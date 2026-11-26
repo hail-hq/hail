@@ -183,7 +183,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "729ee70afd09c5136ead24686da01f74afd0fa4c8a3612c7166f562524149cdd"
+        "865427ef013d9d7feb0305f0b54bcb17c1ec80bdacb7a963d16d34522426aa87"
     )
 
 
