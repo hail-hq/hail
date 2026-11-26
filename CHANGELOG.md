@@ -38,8 +38,8 @@ No database migration.
 - Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
 - Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
-- English call voices include Charon from Gemini on Google Cloud, Ara from xAI, and Audrey from AssemblyAI. Preview the available voices in onboarding and Call settings.
-- Connect your own Google Cloud, xAI, or AssemblyAI credentials for speech.
+- English call voices include Charon from Gemini, Ara from xAI, and Audrey from AssemblyAI. Preview the available voices in onboarding and Call settings.
+- Connect your own Gemini, xAI, or AssemblyAI credentials for speech. Gemini supports API keys and Vertex AI.
 
 ### Changed
 
