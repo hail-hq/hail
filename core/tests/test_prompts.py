@@ -148,6 +148,13 @@ async def test_settings_help_tool_returns_the_guide() -> None:
     assert await hail_help._execute(None, {}) == prompts.VOICE_CONFIGURATION_HELP  # type: ignore[arg-type]
 
 
+def test_settings_help_distinguishes_gemini_key_types() -> None:
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "Bring your own providers" in guide
+    assert "leave Vertex AI project blank" in guide
+    assert "Cloud key bound to a service account" in guide
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -176,7 +183,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "315f0381186b96baa682c0ee42a4fafb7cafb83a652083a56ee750790c237e85"
+        "4bbbe3b3dd8481d22ab0d38fe0840e917f8ef69733de1a91cdb992778ea993da"
     )
 
 
