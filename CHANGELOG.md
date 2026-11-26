@@ -39,7 +39,7 @@ No database migration.
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
 - Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
 - English call voices include Charon from Gemini, Ara from xAI, and Audrey from AssemblyAI. Preview the available voices in onboarding and Call settings.
-- Connect your own Gemini, xAI, or AssemblyAI credentials for speech. Gemini supports API keys and Vertex AI.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 
 ### Changed
 
@@ -134,7 +134,7 @@ migrations (call limits, integration connections).
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
-- When enabled, Charon becomes the English default for agents that inherit Hail's voice. Saved voice selections and the defaults for other languages stay in place.
+- Charon is the default for agents that inherit Hail's English voice. Agents keep their saved voice selections and other languages keep their defaults.
 
 ## [0.43.0] (2026-11-28)
 
