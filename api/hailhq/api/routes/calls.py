@@ -39,7 +39,7 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.route_prefixes import request_mount_prefix
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools.registry import known_tool_names
 from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
@@ -437,7 +437,7 @@ async def create_call(
     # created. `None` (omitted) means "all tools"; `[]` means "only the
     # tools every call keeps" and is passed through as-is below.
     if body.tools is not None:
-        known = {t.name for t in all_tools()}
+        known = known_tool_names()
         unknown = sorted(set(body.tools) - known)
         if unknown:
             raise await cache_failure(

@@ -19,7 +19,7 @@ import time
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.agent_tools import transfer_call
+from hailhq.core.agent_tools import transfer_call, zendesk
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools
@@ -277,6 +277,13 @@ async def build_agent_tools(
     # The agent's own HTTP tools are not built-ins: a `tools` list does not
     # name them, and they stay on with `tools: []`.
     specs.extend(await _http_tools(metadata, call_id, organization_id))
+    # Tools of the workspace's connected tools (Zendesk): opt-in, so only a
+    # `tools` list that names them turns them on.
+    specs.extend(
+        await zendesk.load_integration_tool_specs(
+            zendesk.Where(organization_id, "call", call_id), allowed
+        )
+    )
     # Every-call tools need no database or API: a call with only those
     # (`tools: []`) opens neither.
     checked = [s for s in specs if not s.on_every_call]

@@ -13,7 +13,9 @@ then deletes the registration answers
 number registration kept for a resubmit
 (``hailhq.api.routes.verifications.forget_kept_registrations``), and the
 knowledge base (``hailhq.core.knowledge.access.delete_org_knowledge``; the
-knowledge ingest worker retries it while rows remain). The carrier
+knowledge ingest worker retries it while rows remain), and its integration
+connections with their sign-ins in Nango
+(``hailhq.core.integrations.store.delete_org_connections``). The carrier
 calls can take longer than the caller waits, so they run after the
 response. The verification worker runs both for every closed org on each
 pass, so a failure here is retried there, and a closure row with no call is
@@ -42,6 +44,7 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.api.routes.verifications import forget_kept_registrations
 from hailhq.core.config import settings
 from hailhq.core.db import background_context, get_session, session_scope
+from hailhq.core.integrations.store import delete_org_connections
 from hailhq.core.knowledge.access import (
     FolderSweepFailed,
     delete_org_knowledge,
@@ -129,6 +132,18 @@ async def close_org(organization_id: UUID, lk: LiveKitClient | None) -> None:
                 "knowledge ingest worker retries it when it runs, else run "
                 "the delete by hand (docs/operations/knowledge-base.md)",
                 exc,
+            )
+        try:
+            deleted = await delete_org_connections(db, organization_id)
+            logger.info("org closure: %d integration connection(s) deleted", deleted)
+        except Exception as exc:
+            await db.rollback()
+            logger.error(
+                "org closure: could not delete the integration connections "
+                "(%s). Action: run the delete for %s by hand "
+                "(docs/operations/integrations.md)",
+                type(exc).__name__,
+                organization_id,
             )
 
 

@@ -161,6 +161,11 @@ address also allows outside senders and needs the confirmation shown there. \
 example to look up an order. These are set through the Hail API, CLI or a \
 connected assistant, not in the console. Do not invent a console menu for \
 them.
+- A saved agent can use the business's Zendesk: find the caller's tickets, \
+open a ticket, or add a note. An owner or admin opens Integrations in the \
+console, types Zendesk in the search box, presses Connect and signs in. Then \
+they open the agent in Agents, turn on the Zendesk tools under Tools, and \
+press Save. It comes with the Pro, Business and Enterprise plans.
 - A saved agent can answer from the business's own documents (the \
 knowledge base). It is in early access: Hail support turns it on for a \
 workspace, and documents are added through the Hail API, CLI or a connected \

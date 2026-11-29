@@ -1,0 +1,196 @@
+"""Nango's HTTP API: connect sessions, connections and the proxy.
+
+Nango keeps each workspace's sign-in to a tool (OAuth tokens or an API
+token), refreshes OAuth tokens, and forwards Hail's requests to the tool
+with that sign-in (``proxy``). Hail never stores the tool's credentials.
+
+Every connection carries the tag ``organization_id`` (set by Hail when it
+opens the connect session), so Hail saves a connection only for the
+workspace that made it.
+
+API reference: https://nango.dev/docs/reference/backend/http-api
+Settings: ``NANGO_SECRET_KEY`` (unset: integrations are off) and
+``NANGO_BASE_URL`` (code default: Nango Cloud).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+from urllib.parse import quote
+from uuid import UUID
+
+import httpx
+from hailhq.core.config import settings
+from hailhq.core.urls import join_url
+
+__all__ = [
+    "ORG_TAG",
+    "ConnectSession",
+    "NangoConnection",
+    "NangoError",
+    "NangoNotConfigured",
+    "configured",
+    "create_connect_session",
+    "delete_connection",
+    "get_connection",
+    "proxy",
+]
+
+logger = logging.getLogger(__name__)
+
+ORG_TAG: Final = "organization_id"
+# Seconds for one Nango request (the proxy includes the tool's own answer).
+TIMEOUT_SECONDS: Final = 8.0
+
+
+class NangoNotConfigured(RuntimeError):
+    """``NANGO_SECRET_KEY`` is not set."""
+
+
+class NangoError(RuntimeError):
+    """Nango (or the tool behind its proxy) answered with an error, or could
+    not be reached (``status`` 0)."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"Nango answered {status}: {message}")
+        self.status = status
+
+
+@dataclass(frozen=True)
+class ConnectSession:
+    token: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class NangoConnection:
+    connection_id: str
+    provider_config_key: str
+    tags: dict[str, str]
+    connection_config: dict[str, Any]
+
+
+def configured() -> bool:
+    return bool(settings.nango_secret_key)
+
+
+def _client() -> httpx.AsyncClient:
+    if not configured():
+        raise NangoNotConfigured("NANGO_SECRET_KEY is not set")
+    return httpx.AsyncClient(
+        timeout=TIMEOUT_SECONDS,
+        headers={"Authorization": f"Bearer {settings.nango_secret_key}"},
+        follow_redirects=False,
+    )
+
+
+async def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    """One request to Nango. A network failure or timeout raises
+    ``NangoError`` with status 0."""
+    try:
+        async with _client() as client:
+            return await client.request(method, _url(path), **kwargs)
+    except httpx.HTTPError as exc:
+        raise NangoError(0, type(exc).__name__) from exc
+
+
+def _url(path: str) -> str:
+    return join_url(settings.nango_base_url, path)
+
+
+def _raise_for(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    try:
+        body = resp.json()
+        error = body.get("error") if isinstance(body, dict) else None
+        message = (
+            error.get("message") if isinstance(error, dict) else str(error or body)
+        )
+    except ValueError:
+        message = resp.text
+    raise NangoError(resp.status_code, str(message)[:300])
+
+
+async def create_connect_session(
+    organization_id: UUID, integration_keys: list[str]
+) -> ConnectSession:
+    """A short-lived token for Nango's Connect UI, limited to
+    ``integration_keys``. The connection it makes carries the workspace's
+    tag."""
+    resp = await _send(
+        "POST",
+        "/connect/sessions",
+        json={
+            "tags": {ORG_TAG: str(organization_id)},
+            "allowed_integrations": integration_keys,
+        },
+    )
+    _raise_for(resp)
+    data = resp.json()["data"]
+    return ConnectSession(
+        token=data["token"],
+        expires_at=datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00")),
+    )
+
+
+async def get_connection(connection_id: str, integration_key: str) -> NangoConnection:
+    """One connection, without asking Nango to return its credentials'
+    refresh token."""
+    resp = await _send(
+        "GET",
+        f"/connections/{quote(connection_id, safe='')}",
+        params={"provider_config_key": integration_key},
+    )
+    _raise_for(resp)
+    data = resp.json()
+    return NangoConnection(
+        connection_id=str(data.get("connection_id", "")),
+        provider_config_key=str(data.get("provider_config_key", "")),
+        tags={str(k): str(v) for k, v in (data.get("tags") or {}).items()},
+        connection_config=dict(data.get("connection_config") or {}),
+    )
+
+
+async def delete_connection(connection_id: str, integration_key: str) -> None:
+    """Delete the connection in Nango (its stored sign-in goes with it). A
+    connection Nango no longer has counts as deleted."""
+    resp = await _send(
+        "DELETE",
+        f"/connections/{quote(connection_id, safe='')}",
+        params={"provider_config_key": integration_key},
+    )
+    if resp.status_code == 404:
+        return
+    _raise_for(resp)
+
+
+async def proxy(
+    method: str,
+    path: str,
+    *,
+    connection_id: str,
+    integration_key: str,
+    params: dict[str, str] | None = None,
+    json: dict[str, Any] | None = None,
+) -> Any:
+    """Send one request to the tool through Nango with the connection's
+    sign-in. ``path`` is the tool's own API path (``/api/v2/...``). Returns
+    the parsed JSON answer (None for an empty one)."""
+    resp = await _send(
+        method,
+        "/proxy" + path,
+        params=params,
+        json=json,
+        headers={
+            "Connection-Id": connection_id,
+            "Provider-Config-Key": integration_key,
+        },
+    )
+    _raise_for(resp)
+    if not resp.content:
+        return None
+    return resp.json()

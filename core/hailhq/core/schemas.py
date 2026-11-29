@@ -1145,6 +1145,72 @@ class SipConnectionPassword(BaseModel):
     password: str = Field(description="The password your phone system sends to Hail.")
 
 
+class IntegrationCatalogItem(BaseModel):
+    id: str = Field(
+        description="Integration id, used in the other /integrations routes."
+    )
+    name: str = Field(description="Name of the tool.")
+    category: str = Field(description="Kind of tool, for example 'Help desk'.")
+    description: str = Field(description="What your agents can do with it.")
+    connected: bool = Field(description="True when this workspace is connected.")
+
+
+class IntegrationCatalogResponse(BaseModel):
+    items: list[IntegrationCatalogItem] = Field(
+        description="Integrations whose name starts with the search text."
+    )
+
+
+class IntegrationConnectSession(BaseModel):
+    token: str = Field(
+        description=(
+            "Short-lived token for the Nango Connect UI "
+            "(@nangohq/frontend openConnectUI). It signs in to one tool."
+        )
+    )
+    expires_at: datetime = Field(description="When the token stops working.")
+
+
+class IntegrationConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: str = Field(
+        min_length=1,
+        max_length=255,
+        description="connectionId from the Connect UI's connect event.",
+    )
+    integration_key: str = Field(
+        min_length=1,
+        max_length=100,
+        description="providerConfigKey from the Connect UI's connect event.",
+    )
+
+
+class IntegrationConnectionResponse(BaseModel):
+    id: UUID = Field(description="Unique identifier for this connection.")
+    provider: str = Field(description="Integration id, for example 'zendesk'.")
+    provider_name: str = Field(description="Name of the tool.")
+    auth_method: Literal["oauth", "api_token"] = Field(
+        description="'oauth': signed in with the tool. 'api_token': an API token."
+    )
+    account: str = Field(
+        description="The tool's account, for example the Zendesk subdomain."
+    )
+    tools: list[str] = Field(
+        description=(
+            "Agent tool names this integration adds. Turn them on per agent "
+            "in the agent's tools list."
+        )
+    )
+    created_at: datetime
+
+
+class IntegrationConnectionListResponse(BaseModel):
+    items: list[IntegrationConnectionResponse] = Field(
+        description="The workspace's connections, newest first."
+    )
+
+
 class SipConnectionListResponse(BaseModel):
     items: list[SipConnectionResponse] = Field(
         description="Connections in this page, newest first."
@@ -1274,6 +1340,9 @@ RESERVED_TOOL_NAMES = frozenset(
         "send_sms",
         "thread_history",
         "transfer_call",
+        "zendesk_create_ticket",
+        "zendesk_find_tickets",
+        "zendesk_update_ticket",
     }
 )
 HTTP_TOOLS_MAX = 10

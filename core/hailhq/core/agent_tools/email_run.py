@@ -16,6 +16,7 @@ from hailhq.core.agent_tools import (
     read_email,
     send_email,
     send_sms,
+    zendesk,
 )
 from hailhq.core.agent_tools.http_tool import Conversation, http_tool_specs
 from hailhq.core.agent_tools.spec import ToolSpec
@@ -71,6 +72,17 @@ async def email_run_tools(
             specs.extend(await http_tool_specs(session, conv))
         except Exception:
             logger.exception("http tools failed to load for email %s", email_id)
+            await session.rollback()
+        try:
+            specs.extend(
+                await zendesk.integration_tool_specs(
+                    session,
+                    zendesk.Where(agent.organization_id, "email", email_id),
+                    agent.tools,
+                )
+            )
+        except Exception:
+            logger.exception("integration tools failed to load for email %s", email_id)
             await session.rollback()
     return specs
 

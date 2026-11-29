@@ -1,0 +1,124 @@
+"""The workspace's connections, and who the agent is talking to.
+
+The agent tools act only for the person in the conversation: Hail reads the
+caller's number or the sender's email address from the call, text or email
+row, never from the model, so a caller cannot ask for another customer's
+tickets.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
+
+from hailhq.core.integrations import nango
+from hailhq.core.models import Call, Email, IntegrationConnection, Sms
+from hailhq.core.plans import plan_allows
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+__all__ = [
+    "Person",
+    "conversation_person",
+    "delete_connection",
+    "delete_org_connections",
+    "usable_connection",
+    "workspace_connection",
+]
+
+
+@dataclass(frozen=True)
+class Person:
+    """Who the agent is talking to, as Hail knows it."""
+
+    phone: str | None = None
+    email: str | None = None
+    name: str | None = None
+
+    @property
+    def known(self) -> bool:
+        return bool(self.phone or self.email)
+
+
+async def workspace_connection(
+    db: AsyncSession, organization_id: UUID, provider: str
+) -> IntegrationConnection | None:
+    return (
+        await db.execute(
+            select(IntegrationConnection).where(
+                IntegrationConnection.organization_id == organization_id,
+                IntegrationConnection.provider == provider,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def usable_connection(
+    db: AsyncSession, organization_id: UUID, provider: str
+) -> IntegrationConnection | None:
+    """The workspace's connection while its tools may run: Nango is set up,
+    the plan includes integrations (always, with billing off), and the
+    workspace is connected."""
+    if not nango.configured():
+        return None
+    if not await plan_allows(db, organization_id, "integrations"):
+        return None
+    return await workspace_connection(db, organization_id, provider)
+
+
+async def conversation_person(
+    db: AsyncSession,
+    organization_id: UUID,
+    channel: Literal["call", "sms", "email"],
+    conversation_id: UUID,
+) -> Person:
+    """The other party of a call (the caller, or who Hail called), the
+    sender of the text being answered, or the sender of the email being
+    answered. Empty when the row is not the workspace's."""
+    if channel == "call":
+        call = await db.get(Call, conversation_id)
+        if call is None or call.organization_id != organization_id:
+            return Person()
+        phone = call.from_e164 if call.direction == "inbound" else call.to_e164
+        return Person(phone=phone)
+    if channel == "sms":
+        sms = await db.get(Sms, conversation_id)
+        if sms is None or sms.organization_id != organization_id:
+            return Person()
+        return Person(phone=sms.from_e164)
+    email = await db.get(Email, conversation_id)
+    if email is None or email.organization_id != organization_id:
+        return Person()
+    return Person(email=email.from_address, name=email.from_name)
+
+
+async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:
+    """Delete the sign-in in Nango, then the row (not committed). A Nango
+    failure raises with the row kept, so the delete can run again."""
+    if nango.configured():
+        await nango.delete_connection(row.nango_connection_id, row.nango_integration)
+    await db.execute(
+        delete(IntegrationConnection).where(IntegrationConnection.id == row.id)
+    )
+
+
+async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int:
+    """Every connection of a closing workspace, each committed on its own.
+    Returns how many were deleted; raises on the first failure (the rest
+    stay for a retry)."""
+    rows = (
+        (
+            await db.execute(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.organization_id == organization_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        await delete_connection(db, row)
+        await db.commit()
+    return len(rows)

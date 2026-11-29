@@ -27,7 +27,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core import inbound_routing
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools.registry import known_tool_names
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import (
     HandoverInvalid,
@@ -100,7 +100,7 @@ def _check_tools(tools: list[str] | None) -> None:
     """Unknown tool names fail here, not on the first call that uses the agent."""
     if tools is None:
         return
-    known = {t.name for t in all_tools()}
+    known = known_tool_names()
     unknown = sorted(set(tools) - known)
     if unknown:
         raise unprocessable(
