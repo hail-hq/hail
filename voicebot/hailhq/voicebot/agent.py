@@ -1755,7 +1755,11 @@ def prewarm(proc: JobProcess) -> None:
     # A daemon thread with a join limit: asyncio.run waits for a stuck DNS
     # lookup thread, which could outlast the SDK's process start limit.
     warm = threading.Thread(target=_warm_voice_lists, daemon=True)
-    warm.start()
+    try:
+        warm.start()
+    except RuntimeError:
+        logger.warning("Voice lists could not load before the call", exc_info=True)
+        return
     warm.join(_VOICE_LIST_WARM_LIMIT)
 
 

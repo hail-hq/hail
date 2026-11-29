@@ -871,7 +871,7 @@ def build_tts(
                 and not keeps_row_voice
             ) or (not preset_provider and foreign_preset):
                 # The voice belongs to another provider: use the row's own.
-                # The house chain still gets the chosen voice (fallback_voice).
+                # With fallback on, the house chain gets the chosen voice.
                 primary_voice = None
             byo = _org_tts(org, primary_voice, language)
         except (GoogleAuthError, ValueError, ProviderKeyError):
