@@ -98,6 +98,15 @@ def _needs_nango() -> None:
         raise HTTPException(status_code=503, detail=NOT_SET_UP)
 
 
+async def _drop(connection_id: str, integration_key: str) -> None:
+    """Delete a sign-in Hail will not keep. Best effort: a failure is logged,
+    and an account closing deletes every sign-in with the workspace's tag."""
+    try:
+        await nango.delete_connection(connection_id, integration_key)
+    except (nango.NangoError, nango.NangoNotConfigured) as exc:
+        logger.warning("integrations: unsaved sign-in not deleted (%s)", exc)
+
+
 async def _audit(
     principal: Principal, action: str, resource_id: UUID, payload: dict
 ) -> None:
@@ -200,7 +209,6 @@ async def create_connection(
     auth_method = catalog.auth_method_of(integration, body.integration_key)
     if auth_method is None:
         raise HTTPException(status_code=422, detail=UNKNOWN)
-    await _needs_plan(db, principal)
     _needs_nango()
     try:
         found = await nango.get_connection(body.connection_id, body.integration_key)
@@ -210,6 +218,13 @@ async def create_connection(
         raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
     if found.tags.get(nango.ORG_TAG) != str(principal.organization_id):
         raise HTTPException(status_code=422, detail=NOT_YOURS)
+    # From here the sign-in is this workspace's: a refused or failed save
+    # deletes it, so no unused token stays stored.
+    if not await plan_allows(db, principal.organization_id, "integrations"):
+        await _drop(body.connection_id, body.integration_key)
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
+        )
     account = str(found.connection_config.get("subdomain") or "").strip()
     # One save at a time per workspace: a double connect event must not
     # insert twice.
@@ -239,6 +254,7 @@ async def create_connection(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
+        await _drop(body.connection_id, body.integration_key)
         raise HTTPException(status_code=409, detail=BUSY) from exc
     await db.refresh(row)
     if replaced is not None:

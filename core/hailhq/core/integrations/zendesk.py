@@ -104,6 +104,16 @@ async def _call(
     )
 
 
+def _near(user: dict[str, Any], person: Person) -> bool:
+    """Could be the person: a result of the email search (Zendesk matches
+    every address of a user, not only the main one), or a user with the
+    same number, shared or not. A loose search hit with another number is
+    not."""
+    if person.email:
+        return True
+    return bool(person.phone) and _same_phone(user.get("phone"), person.phone)
+
+
 def _matches(user: dict[str, Any], person: Person) -> bool:
     if person.email:
         email = str(user.get("email") or "").strip().lower()
@@ -117,7 +127,8 @@ def _matches(user: dict[str, Any], person: Person) -> bool:
 @dataclass(frozen=True)
 class Lookup:
     """What a user search found: ``user`` when exactly one matches the
-    person; ``candidates`` is how many users the search returned at all."""
+    person; ``candidates`` counts the users that could be the person
+    (``_near``)."""
 
     user: ZendeskUser | None
     candidates: int
@@ -154,10 +165,11 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
         if any(_matches(u, person) for u in seen.values()):
             break
     found = [u for u in seen.values() if _matches(u, person)]
+    near = sum(1 for u in seen.values() if _near(u, person))
     if len(found) != 1:
-        return Lookup(None, len(seen))
+        return Lookup(None, near)
     user = ZendeskUser(id=int(found[0]["id"]), name=str(found[0].get("name") or ""))
-    return Lookup(user, len(seen))
+    return Lookup(user, near)
 
 
 async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:

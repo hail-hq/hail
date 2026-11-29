@@ -322,7 +322,7 @@ async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) ->
     await async_session.commit()
     forged = await conversation_person(async_session, org, "email", rows[0].id)
     real = await conversation_person(async_session, org, "email", rows[1].id)
-    assert not forged.known
+    assert not forged.known and forged.unverified_email
     assert real.email == "sam.lee@example.com"
 
 
@@ -344,4 +344,18 @@ async def test_closed_workspaces_lose_their_connections(
     )
     await async_session.commit()
     assert await delete_closed_org_connections(async_session, now) == 1
-    assert fake_nango.deleted == [("conn-1", "zendesk"), ("orphan-1", "zendesk")]
+    assert fake_nango.deleted == [("orphan-1", "zendesk"), ("conn-1", "zendesk")]
+
+
+async def test_a_save_on_a_plan_without_integrations_drops_the_sign_in(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr(settings, "hail_base_url", "https://billing.example")
+    org, _key, plain = org_and_key
+    resp = await _connect(client, plain, fake_nango, org, "conn-9")
+    assert resp.status_code == 403
+    assert fake_nango.deleted == [("conn-9", "zendesk")]

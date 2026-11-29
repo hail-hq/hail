@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 ORG_TAG: Final = "organization_id"
 # Seconds for one Nango request (the proxy includes the tool's own answer).
 TIMEOUT_SECONDS: Final = 8.0
+# Connections listed per page, and the most pages read for one workspace.
+LIST_PAGE: Final = 100
+LIST_MAX_PAGES: Final = 50
 
 
 class NangoNotConfigured(RuntimeError):
@@ -159,22 +162,34 @@ async def get_connection(connection_id: str, integration_key: str) -> NangoConne
 async def list_org_connections(organization_id: UUID) -> list[tuple[str, str]]:
     """Every connection Nango holds with the workspace's tag, saved by Hail
     or not (a sign-in whose save never happened): (connection id,
-    integration key)."""
-    resp = await _send(
-        "GET",
-        "/connections",
-        params={f"tags[{ORG_TAG}]": str(organization_id), "limit": "100"},
-    )
-    _raise_for(resp)
+    integration key). Pages through the whole list."""
     org = str(organization_id)
-    return [
-        (str(c["connection_id"]), str(c["provider_config_key"]))
-        for c in (resp.json().get("connections") or [])
-        if c.get("connection_id") and c.get("provider_config_key")
-        # Never trust the filter alone: a Nango that ignored it would list
-        # every workspace's connections, and the caller deletes them.
-        and isinstance(c.get("tags"), dict) and str(c["tags"].get(ORG_TAG, "")) == org
-    ]
+    found: list[tuple[str, str]] = []
+    for page in range(LIST_MAX_PAGES):
+        resp = await _send(
+            "GET",
+            "/connections",
+            params={
+                f"tags[{ORG_TAG}]": org,
+                "limit": str(LIST_PAGE),
+                "page": str(page),
+            },
+        )
+        _raise_for(resp)
+        rows = resp.json().get("connections") or []
+        found.extend(
+            (str(c["connection_id"]), str(c["provider_config_key"]))
+            for c in rows
+            if c.get("connection_id") and c.get("provider_config_key")
+            # Never trust the filter alone: a Nango that ignored it would
+            # list every workspace's connections, and the caller deletes
+            # them.
+            and isinstance(c.get("tags"), dict)
+            and str(c["tags"].get(ORG_TAG, "")) == org
+        )
+        if len(rows) < LIST_PAGE:
+            break
+    return found
 
 
 async def delete_connection(connection_id: str, integration_key: str) -> None:

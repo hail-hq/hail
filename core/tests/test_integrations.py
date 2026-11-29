@@ -495,3 +495,29 @@ async def test_org_listing_keeps_only_that_orgs_tag(monkeypatch) -> None:
         lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
     )
     assert await nango.list_org_connections(org) == [("a", "zendesk")]
+
+
+async def test_an_unrelated_search_hit_still_gets_a_ticket(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+44 20 7946 0018"}]
+            },
+            ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 55}},
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 55 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+
+
+async def test_unverified_email_sender_gets_a_plain_reason(fake, connected) -> None:
+    connected(Person(unverified_email=True))
+    f = fake({})
+    out = await _tool("zendesk_find_tickets")(None, {})
+    assert out == zendesk_tools.UNVERIFIED_SENDER
+    assert f.calls == []

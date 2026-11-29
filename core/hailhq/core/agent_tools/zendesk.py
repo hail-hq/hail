@@ -56,6 +56,10 @@ UNKNOWN_PERSON = (
     "Zendesk cannot be used here: there is no phone number or email address "
     "for this person."
 )
+UNVERIFIED_SENDER = (
+    "Zendesk cannot be used for this email: the sender's address could not "
+    "be confirmed."
+)
 NO_USER = "This person has no Zendesk account yet, so they have no tickets."
 NO_TICKETS = "This person has no Zendesk tickets."
 NOT_THEIRS = "That ticket was not found for this person."
@@ -261,6 +265,8 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                 )
             if conn is None:
                 return FAILED
+            if person.unverified_email:
+                return UNVERIFIED_SENDER
             if not person.known:
                 return UNKNOWN_PERSON
             return await run(conn, person, args)
