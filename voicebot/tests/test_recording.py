@@ -119,9 +119,21 @@ async def test_call_charge_requires_confirmed_capture(
     assert row.units >= 30_000
 
 
-@pytest.mark.parametrize("stale_status", [api.EGRESS_ACTIVE, api.EGRESS_COMPLETE])
-async def test_stale_egress_update_cannot_make_failed_recording_billable(
-    async_session, session_factory, stale_status
+@pytest.mark.parametrize(
+    "current_status,stale_status,expected_status,recording",
+    [
+        (api.EGRESS_FAILED, api.EGRESS_ACTIVE, "failed", False),
+        (api.EGRESS_FAILED, api.EGRESS_COMPLETE, "failed", False),
+        (api.EGRESS_ACTIVE, api.EGRESS_STARTING, "recording", True),
+    ],
+)
+async def test_stale_egress_update_preserves_recording_charge(
+    async_session,
+    session_factory,
+    current_status,
+    stale_status,
+    expected_status,
+    recording,
 ):
     call_id = await _make_call_row(async_session)
     call = await async_session.get(Call, call_id)
@@ -143,7 +155,7 @@ async def test_stale_egress_update_cannot_make_failed_recording_billable(
             api.EgressInfo(
                 egress_id="egress-1",
                 room_name=call.livekit_room,
-                status=api.EGRESS_FAILED,
+                status=current_status,
             ),
         )
         await webhook.commit()
@@ -163,9 +175,9 @@ async def test_stale_egress_update_cannot_make_failed_recording_billable(
     await on_call_end(call_id, call.livekit_room)
 
     row = (await async_session.scalars(select(UsageEvent))).one()
-    assert row.ref == str(call_id)
+    assert row.ref == (f"{call_id}:recording-v1" if recording else str(call_id))
     await async_session.refresh(call)
-    assert call.recording_status == "failed"
+    assert call.recording_status == expected_status
     assert call.recording_s3_key is None
 
 

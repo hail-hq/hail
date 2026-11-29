@@ -85,16 +85,22 @@ def recording_storage():
     return _storage
 
 
-def _recording_status_is_open() -> ColumnElement[bool]:
+def _recording_transition_allowed(next_status: str) -> ColumnElement[bool]:
+    blocked = ("ready", "failed", "erased")
+    if next_status == "starting":
+        # A delayed start response can arrive after capture has begun.
+        blocked += ("recording", "processing")
     status = Call.metadata_["recording_status"].astext
-    return func.coalesce(status, "").not_in(("ready", "failed", "erased"))
+    return func.coalesce(status, "").not_in(blocked)
 
 
 async def recording_state(db: AsyncSession, call_id: UUID, **values) -> None:
     statement = update(Call).where(Call.id == call_id)
     if "recording_status" in values:
         # An Egress response can arrive after another transaction finalized it.
-        statement = statement.where(_recording_status_is_open())
+        statement = statement.where(
+            _recording_transition_allowed(values["recording_status"])
+        )
     await db.execute(
         statement.values(metadata_=Call.metadata_.op("||")(cast(values, JSONB)))
     )
@@ -147,7 +153,7 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         ):
             await db.execute(
                 update(Call)
-                .where(Call.id == call.id, _recording_status_is_open())
+                .where(Call.id == call.id, _recording_transition_allowed("ready"))
                 .values(
                     recording_s3_key=meta["recording_object_key"],
                     recording_duration_ms=file.duration // 1_000_000,
