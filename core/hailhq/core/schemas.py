@@ -208,7 +208,8 @@ class VoiceConfig(BaseModel):
     def _provider_needs_a_voice(self) -> "VoiceConfig":
         # Clearing the voice clears its provider. Clients that edit the saved
         # config (CLI `--voice ""`) send the old provider without a voice.
-        if not self.voice_id:
+        # Only a value to clear: assigning marks the field as sent.
+        if not self.voice_id and self.voice_provider is not None:
             self.voice_provider = None
         return self
 

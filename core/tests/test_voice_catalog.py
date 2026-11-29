@@ -805,3 +805,11 @@ async def test_a_voice_is_not_saved_while_a_list_has_never_loaded(live_lists):
     # A saved default needs no list.
     saved = await catalog.with_voice_provider(VoiceConfig(voice_id="ara"))
     assert saved.voice_provider == "xai"
+
+
+def test_an_empty_voice_provider_is_not_sent():
+    assert VoiceConfig(language="fr").model_dump(exclude_unset=True) == {
+        "language": "fr"
+    }
+    cleared = VoiceConfig(voice_provider="xai")
+    assert cleared.voice_provider is None
