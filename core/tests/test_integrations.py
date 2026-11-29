@@ -460,3 +460,38 @@ async def test_a_slow_zendesk_ends_within_the_tool_budget(
     monkeypatch.setattr(nango, "proxy", slow)
     out = await _tool("zendesk_find_tickets")(None, {})
     assert out == zendesk_tools.FAILED
+
+
+async def test_org_listing_keeps_only_that_orgs_tag(monkeypatch) -> None:
+    """A Nango that ignored the tag filter must not hand back other
+    workspaces' connections for deletion."""
+    org = uuid.uuid4()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "connections": [
+                    {
+                        "connection_id": "a",
+                        "provider_config_key": "zendesk",
+                        "tags": {"organization_id": str(org)},
+                    },
+                    {
+                        "connection_id": "b",
+                        "provider_config_key": "zendesk",
+                        "tags": {"organization_id": str(uuid.uuid4())},
+                    },
+                    {"connection_id": "c", "provider_config_key": "zendesk"},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    assert await nango.list_org_connections(org) == [("a", "zendesk")]

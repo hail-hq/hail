@@ -166,10 +166,14 @@ async def list_org_connections(organization_id: UUID) -> list[tuple[str, str]]:
         params={f"tags[{ORG_TAG}]": str(organization_id), "limit": "100"},
     )
     _raise_for(resp)
+    org = str(organization_id)
     return [
         (str(c["connection_id"]), str(c["provider_config_key"]))
         for c in (resp.json().get("connections") or [])
         if c.get("connection_id") and c.get("provider_config_key")
+        # Never trust the filter alone: a Nango that ignored it would list
+        # every workspace's connections, and the caller deletes them.
+        and isinstance(c.get("tags"), dict) and str(c["tags"].get(ORG_TAG, "")) == org
     ]
 
 
