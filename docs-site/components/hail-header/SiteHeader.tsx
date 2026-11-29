@@ -103,13 +103,15 @@ function usesDesktopNav() {
   return window.matchMedia?.("(width > 900px)").matches;
 }
 
-function hasKeyboardFocus(root: HTMLDivElement | null) {
+function hasKeyboardFocus(
+  root: HTMLDivElement | null,
+  includeTrigger: boolean,
+) {
   const focused = document.activeElement;
-  return (
-    focused?.matches(
-      'a:focus-visible, button[aria-expanded="true"]:focus-visible',
-    ) && root?.contains(focused)
-  );
+  const selector = includeTrigger
+    ? 'a:focus-visible, button[aria-expanded="true"]:focus-visible'
+    : "a:focus-visible";
+  return focused?.matches(selector) && root?.contains(focused);
 }
 
 /** Shared marketing navigation with a collapsible mobile menu. */
@@ -147,6 +149,7 @@ export function SiteHeader({
     },
   ] as const;
   const hoveredMenu = useRef<SiteHeaderActive>(null);
+  const keyboardOpenedMenu = useRef<SiteHeaderActive>(null);
   const {
     open: mobileOpen,
     setOpen: setMobileOpen,
@@ -159,7 +162,8 @@ export function SiteHeader({
   const { setOpen: setSolutionsOpen } = solutions;
   const { setOpen: setSetupOpen } = setup;
   const openMenu = useCallback(
-    (section: SiteHeaderActive) => {
+    (section: SiteHeaderActive, openedByKeyboard = false) => {
+      keyboardOpenedMenu.current = openedByKeyboard ? section : null;
       setProductOpen(section === "product");
       setSolutionsOpen(section === "use-cases");
       setSetupOpen(section === "setup");
@@ -264,11 +268,14 @@ export function SiteHeader({
                     menus.some(
                       (item) =>
                         item.section !== section &&
-                        hasKeyboardFocus(item.menu.ref.current),
+                        hasKeyboardFocus(
+                          item.menu.ref.current,
+                          keyboardOpenedMenu.current === item.section,
+                        ),
                     )
                   )
                     return;
-                  openMenu(section);
+                  if (!open) openMenu(section);
                 }}
                 onPointerLeave={(event) => {
                   if (
@@ -277,7 +284,13 @@ export function SiteHeader({
                   )
                     return;
                   hoveredMenu.current = null;
-                  if (!hasKeyboardFocus(ref.current)) setOpen(false);
+                  if (
+                    !hasKeyboardFocus(
+                      ref.current,
+                      keyboardOpenedMenu.current === section,
+                    )
+                  )
+                    setOpen(false);
                 }}
                 onBlur={(event) => {
                   // Phone panels must stay in place until the next click lands.
@@ -314,6 +327,7 @@ export function SiteHeader({
                       (mouseClick && hoveredMenu.current === section) || !open
                         ? section
                         : null,
+                      event.detail === 0,
                     );
                   }}
                 >
