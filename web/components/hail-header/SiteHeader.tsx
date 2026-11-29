@@ -149,7 +149,7 @@ export function SiteHeader({
     },
   ] as const;
   const hoveredMenu = useRef<SiteHeaderActive>(null);
-  const keyboardOpenedMenu = useRef<SiteHeaderActive>(null);
+  const keyboardMenu = useRef<SiteHeaderActive>(null);
   const {
     open: mobileOpen,
     setOpen: setMobileOpen,
@@ -163,7 +163,7 @@ export function SiteHeader({
   const { setOpen: setSetupOpen } = setup;
   const openMenu = useCallback(
     (section: SiteHeaderActive, openedByKeyboard = false) => {
-      keyboardOpenedMenu.current = openedByKeyboard ? section : null;
+      keyboardMenu.current = openedByKeyboard ? section : null;
       setProductOpen(section === "product");
       setSolutionsOpen(section === "use-cases");
       setSetupOpen(section === "setup");
@@ -270,7 +270,7 @@ export function SiteHeader({
                         item.section !== section &&
                         hasKeyboardFocus(
                           item.menu.ref.current,
-                          keyboardOpenedMenu.current === item.section,
+                          keyboardMenu.current === item.section,
                         ),
                     )
                   )
@@ -287,10 +287,14 @@ export function SiteHeader({
                   if (
                     !hasKeyboardFocus(
                       ref.current,
-                      keyboardOpenedMenu.current === section,
+                      keyboardMenu.current === section,
                     )
                   )
                     setOpen(false);
+                }}
+                onFocus={() => {
+                  if (open && hasKeyboardFocus(ref.current, true))
+                    keyboardMenu.current = section;
                 }}
                 onBlur={(event) => {
                   // Phone panels must stay in place until the next click lands.
