@@ -103,9 +103,13 @@ function usesDesktopNav() {
   return window.matchMedia?.("(width > 900px)").matches;
 }
 
-function hasKeyboardFocusedLink(root: HTMLDivElement | null) {
+function hasKeyboardFocus(root: HTMLDivElement | null) {
   const focused = document.activeElement;
-  return focused?.matches("a:focus-visible") && root?.contains(focused);
+  return (
+    focused?.matches(
+      'a:focus-visible, button[aria-expanded="true"]:focus-visible',
+    ) && root?.contains(focused)
+  );
 }
 
 /** Shared marketing navigation with a collapsible mobile menu. */
@@ -260,7 +264,7 @@ export function SiteHeader({
                     menus.some(
                       (item) =>
                         item.section !== section &&
-                        hasKeyboardFocusedLink(item.menu.ref.current),
+                        hasKeyboardFocus(item.menu.ref.current),
                     )
                   )
                     return;
@@ -273,7 +277,7 @@ export function SiteHeader({
                   )
                     return;
                   hoveredMenu.current = null;
-                  if (!hasKeyboardFocusedLink(ref.current)) setOpen(false);
+                  if (!hasKeyboardFocus(ref.current)) setOpen(false);
                 }}
                 onBlur={(event) => {
                   // Phone panels must stay in place until the next click lands.
