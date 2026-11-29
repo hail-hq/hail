@@ -11,10 +11,13 @@ made because we never invoke ``.chat()``.
 
 from __future__ import annotations
 
+import json
+
+import httpx2 as httpx
 import pytest
 from hailhq.voicebot.pipeline import ResolvedLayer, build_llm, build_session, build_stt
 from livekit.agents import AgentSession
-from livekit.agents.llm import FallbackAdapter
+from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
@@ -91,6 +94,79 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
         "gpt-4.1",
         "gemini-3.5-flash-lite",
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "endpoint", "model", "effort"),
+    [
+        ("call", "https://api.openai.com/v1", "gpt-6-sol", "none"),
+        ("workspace", "https://api.openai.com/v1/", "gpt-6-sol", "none"),
+        ("house", "https://api.openai.com/v1", "gpt-6-sol", "none"),
+        ("call", "https://compatible.example/v1", "gpt-6-sol", None),
+        ("house", "https://compatible.example/v1", "gpt-6-sol", None),
+        ("workspace", "https://api.openai.com/v1", "gpt-4o", None),
+    ],
+)
+async def test_openai_chat_request_preserves_function_tools(
+    monkeypatch, source, endpoint, model, effort
+) -> None:
+    from hailhq.voicebot.pipeline import house_llm
+
+    requests = []
+
+    async def respond(_transport, request):
+        requests.append((request.url, json.loads(request.content)))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content="data: [DONE]\n\n",
+        )
+
+    @function_tool
+    async def check_availability() -> str:
+        """Check availability."""
+        return "available"
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    if source == "house":
+        model_client = house_llm("openai", model)
+    elif source == "workspace":
+        model_client = build_llm(
+            None,
+            ResolvedLayer(
+                provider="openai-compatible",
+                api_key="test-key",
+                params={"base_url": endpoint, "model": model},
+                fallback_enabled=False,
+            ),
+        )
+    else:
+        model_client = build_llm(
+            {"base_url": endpoint, "model": model, "api_key": "test-key"},
+        )
+
+    assert isinstance(model_client, openai_plugin.LLM)
+    try:
+        chat = ChatContext()
+        chat.add_message(role="user", content="Check availability.")
+        async with model_client.chat(
+            chat_ctx=chat, tools=[check_availability]
+        ) as stream:
+            async for _ in stream:
+                pass
+    finally:
+        await model_client.aclose()
+
+    ((url, body),) = requests
+    assert url.host == httpx.URL(endpoint).host
+    assert url.path == "/v1/chat/completions"
+    assert body["model"] == model
+    assert body["tools"][0]["function"]["name"] == "check_availability"
+    if effort is None:
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"] == effort
 
 
 def test_house_chain_gives_each_model_one_try(monkeypatch) -> None:

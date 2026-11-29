@@ -58,8 +58,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 from collections.abc import AsyncIterable
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from hailhq.core.config import settings
@@ -263,6 +265,28 @@ def house_anthropic(model: str) -> agents_llm.LLM:
     )
 
 
+def _openai_chat_llm(
+    *, model: str, api_key: str, base_url: NotGivenOr[str] = NOT_GIVEN
+) -> agents_llm.LLM:
+    # Respect the SDK's endpoint override for house calls as well as explicit
+    # BYO URLs. Only OpenAI's own endpoint has this model-specific constraint.
+    endpoint = base_url if is_given(base_url) else os.environ.get("OPENAI_BASE_URL")
+    target = urlsplit(endpoint or "https://api.openai.com/v1")
+    reasoning_effort = (
+        "none"
+        if model == "gpt-6-sol"
+        and target.scheme == "https"
+        and target.hostname == "api.openai.com"
+        else NOT_GIVEN
+    )
+    return openai_plugin.LLM(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        reasoning_effort=reasoning_effort,
+    )
+
+
 def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None:
     """One house LLM client on Hail's key, or None when its model id or key
     is missing, so a self-host with only some keys still gets a chain.
@@ -275,7 +299,7 @@ def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None
     if provider == "openai":
         if not settings.openai_api_key:
             return None
-        return openai_plugin.LLM(model=model, api_key=settings.openai_api_key)
+        return _openai_chat_llm(model=model, api_key=settings.openai_api_key)
     if not settings.google_api_key:
         return None
     return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)
@@ -493,7 +517,7 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
         base_url = org.params.get("base_url")
         if not base_url:
             raise ProviderKeyError("org llm config is missing base_url")
-        return openai_plugin.LLM(base_url=base_url, api_key=org.api_key, model=model)
+        return _openai_chat_llm(base_url=base_url, api_key=org.api_key, model=model)
     if org.provider == "anthropic":
         kwargs: dict[str, Any] = {"model": model}
         if org.api_key is not None:
@@ -523,7 +547,7 @@ def build_llm(
     hands over to the next one. Texts keep it False, so a failed reply is
     retried whole instead of carrying the failed model's first words."""
     if llm_cfg is not None:
-        return openai_plugin.LLM(
+        return _openai_chat_llm(
             base_url=llm_cfg["base_url"],
             api_key=llm_cfg["api_key"],
             model=llm_cfg["model"],
