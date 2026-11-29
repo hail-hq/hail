@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 
-import anthropic
 import httpx2
 import pytest
 from hailhq.voicebot import pipeline
@@ -76,13 +75,14 @@ async def test_anthropic_serializes_chat_without_unsupported_prefill(
         )
     original = context.to_dict()
 
-    async with anthropic.AsyncAnthropicBedrock(
-        aws_region="eu-central-1",
-        aws_access_key="test-key",
-        aws_secret_key="test-secret",
-        max_retries=0,
-        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(record)),
-    ) as client:
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bearer")
+    monkeypatch.delenv("ANTHROPIC_BEDROCK_BASE_URL", raising=False)
+    async with (
+        pipeline.bedrock_client("eu-central-1") as bedrock,
+        bedrock.with_options(
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(record))
+        ) as client,
+    ):
         monkeypatch.setattr(
             pipeline.settings, "anthropic_bedrock_region", "eu-central-1"
         )
