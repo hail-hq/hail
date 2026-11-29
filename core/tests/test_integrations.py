@@ -82,9 +82,12 @@ def test_zendesk_tools_take_no_address_from_the_model() -> None:
     ("saved", "e164", "same"),
     [
         ("+1 (415) 555-0100", "+14155550100", True),
-        ("415-555-0100", "+14155550100", True),
-        ("+44 20 7946 0000", "+14155550100", False),
-        ("5550100", "+14155550100", False),  # too short to trust
+        ("415-555-0100", "+14155550100", True),  # no country code: caller's
+        ("020 7946 0018", "+442079460018", True),
+        ("+44 20 7946 0018", "+14155550100", False),
+        # Same national digits in another country never match.
+        ("+61 2 7946 0018", "+442079460018", False),
+        ("5550100", "+14155550100", False),
         (None, "+14155550100", False),
     ],
 )

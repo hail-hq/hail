@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final
 
+import phonenumbers
 from hailhq.core.integrations import nango
 from hailhq.core.integrations.store import Person
 from hailhq.core.models import IntegrationConnection
@@ -32,9 +33,6 @@ RECENT_TICKETS: Final = 5
 # Characters kept from each ticket field the model reads.
 SUBJECT_CHARS: Final = 150
 DESCRIPTION_CHARS: Final = 300
-# Shortest phone digits matched by their ending (a number saved without
-# its country code).
-MIN_PHONE_DIGITS: Final = 9
 
 
 @dataclass(frozen=True)
@@ -57,11 +55,28 @@ def _digits(value: str | None) -> str:
     return re.sub(r"\D", "", value or "")
 
 
+def _e164(value: str | None, region: str | None) -> str | None:
+    """``value`` as E.164; a number saved without a country code is read in
+    ``region`` (the caller's country). None when it is not a valid number."""
+    if not value:
+        return None
+    try:
+        parsed = phonenumbers.parse(value, region)
+    except phonenumbers.NumberParseException:
+        return None
+    if not phonenumbers.is_valid_number(parsed):
+        return None
+    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+
 def _same_phone(saved: str | None, e164: str) -> bool:
-    a, b = _digits(saved), _digits(e164)
-    if len(a) < MIN_PHONE_DIGITS or len(b) < MIN_PHONE_DIGITS:
+    """Exactly the same number. Never a partial match: two countries can
+    share the same national digits."""
+    caller = _e164(e164, None)
+    if caller is None:
         return False
-    return a == b or b.endswith(a)
+    region = phonenumbers.region_code_for_number(phonenumbers.parse(caller))
+    return _e164(saved, region) == caller
 
 
 def _clip(text: Any, chars: int) -> str:
