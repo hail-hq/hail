@@ -247,3 +247,66 @@ async def test_agents_may_name_the_zendesk_tools(
     )
     assert resp.status_code == 201, resp.text
     assert "zendesk_find_tickets" in resp.json()["tools"]
+
+
+async def test_disconnect_without_the_sign_in_service_keeps_the_row(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    """The row is the only pointer to the stored sign-in: never drop it
+    while the sign-in cannot be deleted."""
+    org, _key, plain = org_and_key
+    made = (await _connect(client, plain, fake_nango, org)).json()
+    monkeypatch.setattr(settings, "nango_secret_key", "")
+
+    async def not_set_up(*_a):
+        raise nango.NangoNotConfigured("off")
+
+    monkeypatch.setattr(nango, "delete_connection", not_set_up)
+    gone = await client.delete(
+        f"/integrations/connections/{made['id']}", headers=_auth(plain)
+    )
+    assert gone.status_code == 503
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert [c["id"] for c in listed.json()["items"]] == [made["id"]]
+
+
+async def test_reconnect_keeps_the_new_connection_when_the_old_delete_fails(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    org, _key, plain = org_and_key
+    first = (await _connect(client, plain, fake_nango, org, "conn-1")).json()
+
+    async def down(*_a):
+        raise nango.NangoError(0, "ConnectTimeout")
+
+    monkeypatch.setattr(nango, "delete_connection", down)
+    second = await _connect(client, plain, fake_nango, org, "conn-2")
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first["id"]  # same row, new sign-in
+
+
+async def test_closed_workspaces_lose_their_connections(
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+) -> None:
+    from hailhq.core.integrations.closing import delete_closed_org_connections
+    from hailhq.core.models import OrgClosure
+
+    org, _key, plain = org_and_key
+    await _connect(client, plain, fake_nango, org, "conn-1")
+    now = datetime.now(timezone.utc)
+    assert await delete_closed_org_connections(async_session, now) == 0
+    async_session.add(
+        OrgClosure(organization_id=org, closed_at=now, source="hail_website")
+    )
+    await async_session.commit()
+    assert await delete_closed_org_connections(async_session, now) == 1
+    assert fake_nango.deleted == [("conn-1", "zendesk")]

@@ -16,6 +16,7 @@ and can be disconnected on any plan. Agents use it through the tools their
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Final
 from uuid import UUID
 
@@ -25,7 +26,7 @@ from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.agent_tools.registry import integration_tools
-from hailhq.core.db import get_session
+from hailhq.core.db import get_session, key_lock
 from hailhq.core.integrations import catalog, nango
 from hailhq.core.integrations.store import delete_connection, workspace_connection
 from hailhq.core.models import IntegrationConnection
@@ -38,8 +39,11 @@ from hailhq.core.schemas import (
     IntegrationConnectionResponse,
     IntegrationConnectSession,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/integrations",
@@ -157,9 +161,9 @@ async def create_connect_session(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> IntegrationConnectSession:
-    """A token for the Nango Connect UI, where you sign in to the tool (with
-    the tool, or with an API token). Then save the connection it made with
-    POST /integrations/{provider}/connections."""
+    """A short-lived token for the sign-in window, where you sign in to the
+    tool (with the tool, or with an API token). Then save the connection it
+    made with POST /integrations/{provider}/connections."""
     integration = _integration(provider)
     await _needs_plan(db, principal)
     _needs_nango()
@@ -179,6 +183,7 @@ async def create_connect_session(
     operation_id="createIntegrationConnection",
     responses={
         403: {"description": "The workspace's plan does not include it."},
+        409: {"description": "The connection is saved elsewhere."},
         422: {"description": "The connection is not this workspace's."},
     },
 )
@@ -188,8 +193,8 @@ async def create_connection(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> IntegrationConnectionResponse:
-    """Save the connection the Connect UI made. It replaces the workspace's
-    earlier connection to the same tool."""
+    """Save the connection the sign-in window made. It replaces the
+    workspace's earlier connection to the same tool."""
     integration = _integration(provider)
     auth_method = catalog.auth_method_of(integration, body.integration_key)
     if auth_method is None:
@@ -205,18 +210,12 @@ async def create_connection(
     if found.tags.get(nango.ORG_TAG) != str(principal.organization_id):
         raise HTTPException(status_code=422, detail=NOT_YOURS)
     account = str(found.connection_config.get("subdomain") or "").strip()
-    old = await workspace_connection(db, principal.organization_id, provider)
-    if old is not None and (
-        old.nango_connection_id,
-        old.nango_integration,
-    ) != (body.connection_id, body.integration_key):
-        try:
-            await delete_connection(db, old)
-        except nango.NangoError as exc:
-            raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
-        await db.flush()
-        old = None
-    if old is None:
+    # One save at a time per workspace: a double connect event must not
+    # insert twice.
+    await key_lock(db, f"integrations:{principal.organization_id}")
+    row = await workspace_connection(db, principal.organization_id, provider)
+    replaced: tuple[str, str] | None = None
+    if row is None:
         row = IntegrationConnection(
             organization_id=principal.organization_id,
             provider=provider,
@@ -227,10 +226,32 @@ async def create_connection(
         )
         db.add(row)
     else:
-        row = old
+        old_ids = (row.nango_connection_id, row.nango_integration)
+        if old_ids != (body.connection_id, body.integration_key):
+            replaced = old_ids
+        row.auth_method = auth_method
+        row.nango_integration = body.integration_key
+        row.nango_connection_id = body.connection_id
         row.account = account
-    await db.commit()
+        row.updated_at = func.now()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=NOT_YOURS) from exc
     await db.refresh(row)
+    if replaced is not None:
+        # Only once the new connection is saved: the old sign-in is no
+        # longer used. A failure leaves it in the sign-in service only.
+        try:
+            await nango.delete_connection(*replaced)
+        except (nango.NangoError, nango.NangoNotConfigured) as exc:
+            logger.warning(
+                "integrations: old connection of %s not deleted (%s); "
+                "delete it in the sign-in service by hand",
+                principal.organization_id,
+                exc,
+            )
     await _audit(
         principal,
         "integration_connection.create",
@@ -271,20 +292,25 @@ async def list_connections(
     "/connections/{connection_id}",
     status_code=204,
     operation_id="deleteIntegrationConnection",
-    responses={404: {"description": "No such connection in this workspace."}},
+    responses={
+        404: {"description": "No such connection in this workspace."},
+        503: {"description": "Integrations are not set up on this server."},
+    },
 )
 async def disconnect(
     connection_id: UUID,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> Response:
-    """Disconnect: the sign-in is deleted in Nango and agents stop using the
+    """Disconnect: the stored sign-in is deleted and agents stop using the
     tool's tools."""
     row = await db.get(IntegrationConnection, connection_id)
     if row is None or row.organization_id != principal.organization_id:
         raise HTTPException(status_code=404, detail="Not Found")
     try:
         await delete_connection(db, row)
+    except nango.NangoNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=NOT_SET_UP) from exc
     except nango.NangoError as exc:
         raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
     await db.commit()

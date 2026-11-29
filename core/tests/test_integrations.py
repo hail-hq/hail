@@ -358,3 +358,50 @@ async def test_nango_off_without_a_secret(monkeypatch) -> None:
     assert nango.configured() is False
     with pytest.raises(nango.NangoNotConfigured):
         await nango.get_connection("c1", "zendesk")
+
+
+# --- review fixes ----------------------------------------------------------
+
+
+async def test_bound_tools_pass_the_call_availability_check() -> None:
+    """The voicebot drops a call tool whose is_available is False."""
+    for spec in zendesk_tools.SPECS:
+        bound = zendesk_tools._bound(spec, zendesk_tools.Where(ORG, "call", ORG))
+        assert await bound.is_available(ORG, None) is True  # type: ignore[arg-type]
+
+
+async def test_create_never_adds_a_second_account(fake, connected) -> None:
+    """The search found users, but none (or several) match exactly."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [
+                    {"id": 1, "phone": "+14155550100"},
+                    {"id": 2, "phone": "+14155550100"},
+                ]
+            }
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
+    assert not [c for c in f.calls if c[0] == "POST"]
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("+14155550100", True),
+        ("anonymous", False),
+        ("+1", False),
+        ("", False),
+        (None, False),
+        ("4155550100", False),
+    ],
+)
+def test_only_a_valid_e164_caller_counts(value, kept) -> None:
+    from hailhq.core.integrations.store import _valid_e164
+
+    assert _valid_e164(value) == (value if kept else None)

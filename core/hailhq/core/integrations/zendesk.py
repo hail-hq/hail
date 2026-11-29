@@ -18,6 +18,7 @@ from hailhq.core.integrations.store import Person
 from hailhq.core.models import IntegrationConnection
 
 __all__ = [
+    "Lookup",
     "Ticket",
     "ZendeskUser",
     "add_note",
@@ -25,6 +26,7 @@ __all__ = [
     "create_user",
     "find_user",
     "get_ticket",
+    "lookup_user",
     "recent_tickets",
 ]
 
@@ -112,24 +114,39 @@ def _matches(user: dict[str, Any], person: Person) -> bool:
     return False
 
 
-async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:
-    """The one Zendesk user with the person's email address or phone number;
-    None when there is none, or more than one."""
+@dataclass(frozen=True)
+class Lookup:
+    """What a user search found: ``user`` when exactly one matches the
+    person; ``candidates`` is how many users the search returned at all."""
+
+    user: ZendeskUser | None
+    candidates: int
+
+
+async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
+    """The one Zendesk user with the person's email address or phone
+    number. ``user`` is None when there is none or more than one."""
     if person.email:
         query = f"type:user email:{person.email.strip()}"
     elif person.phone:
         query = f"type:user phone:{_digits(person.phone)}"
     else:
-        return None
+        return Lookup(None, 0)
     body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
-    found = [
+    results = [
         u
         for u in (body or {}).get("results", [])
-        if isinstance(u, dict) and u.get("id") is not None and _matches(u, person)
+        if isinstance(u, dict) and u.get("id") is not None
     ]
+    found = [u for u in results if _matches(u, person)]
     if len(found) != 1:
-        return None
-    return ZendeskUser(id=int(found[0]["id"]), name=str(found[0].get("name") or ""))
+        return Lookup(None, len(results))
+    user = ZendeskUser(id=int(found[0]["id"]), name=str(found[0].get("name") or ""))
+    return Lookup(user, len(results))
+
+
+async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:
+    return (await lookup_user(conn, person)).user
 
 
 def _ticket(raw: dict[str, Any]) -> Ticket:

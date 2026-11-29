@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+import phonenumbers
 from hailhq.core.integrations import nango
 from hailhq.core.models import Call, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
@@ -26,6 +27,18 @@ __all__ = [
     "usable_connection",
     "workspace_connection",
 ]
+
+
+def _valid_e164(value: str | None) -> str | None:
+    """``value`` when it is a valid E.164 number; None for a withheld or
+    malformed caller ID (``anonymous``), which must never match anyone."""
+    if not value or not value.startswith("+"):
+        return None
+    try:
+        parsed = phonenumbers.parse(value, None)
+    except phonenumbers.NumberParseException:
+        return None
+    return value if phonenumbers.is_valid_number(parsed) else None
 
 
 @dataclass(frozen=True)
@@ -81,12 +94,12 @@ async def conversation_person(
         if call is None or call.organization_id != organization_id:
             return Person()
         phone = call.from_e164 if call.direction == "inbound" else call.to_e164
-        return Person(phone=phone)
+        return Person(phone=_valid_e164(phone))
     if channel == "sms":
         sms = await db.get(Sms, conversation_id)
         if sms is None or sms.organization_id != organization_id:
             return Person()
-        return Person(phone=sms.from_e164)
+        return Person(phone=_valid_e164(sms.from_e164))
     email = await db.get(Email, conversation_id)
     if email is None or email.organization_id != organization_id:
         return Person()
@@ -95,9 +108,9 @@ async def conversation_person(
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:
     """Delete the sign-in in Nango, then the row (not committed). A Nango
-    failure raises with the row kept, so the delete can run again."""
-    if nango.configured():
-        await nango.delete_connection(row.nango_connection_id, row.nango_integration)
+    failure, or Nango not set up, raises with the row kept, so the delete
+    can run again: the row is the only pointer to the stored sign-in."""
+    await nango.delete_connection(row.nango_connection_id, row.nango_integration)
     await db.execute(
         delete(IntegrationConnection).where(IntegrationConnection.id == row.id)
     )

@@ -234,9 +234,9 @@ open tickets and add notes, on calls, texts and email.
 # 1. Connect: in the console, open Integrations, type "Zendesk", click Connect
 #    and sign in with Zendesk or an API token. The API steps are:
 curl -X POST "$HAIL_API/v1/integrations/zendesk/connect-session" -H "Authorization: Bearer $HAIL_KEY"
-# → {"token": "nango_connect_session_...", "expires_at": "..."}
-#    Open the Nango Connect UI with the token (@nangohq/frontend), then save
-#    the connection from its connect event:
+# → {"token": "...", "expires_at": "..."}
+#    The console opens the sign-in window with the token, then saves the
+#    connection from its connect event:
 curl -X POST "$HAIL_API/v1/integrations/zendesk/connections" -H "Authorization: Bearer $HAIL_KEY" \
   -H "Content-Type: application/json" \
   -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'

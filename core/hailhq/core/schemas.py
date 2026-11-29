@@ -1164,8 +1164,8 @@ class IntegrationCatalogResponse(BaseModel):
 class IntegrationConnectSession(BaseModel):
     token: str = Field(
         description=(
-            "Short-lived token for the Nango Connect UI "
-            "(@nangohq/frontend openConnectUI). It signs in to one tool."
+            "Short-lived token that opens the sign-in window for one tool "
+            "(the console opens it for you)."
         )
     )
     expires_at: datetime = Field(description="When the token stops working.")
@@ -1177,12 +1177,12 @@ class IntegrationConnectionCreate(BaseModel):
     connection_id: str = Field(
         min_length=1,
         max_length=255,
-        description="connectionId from the Connect UI's connect event.",
+        description="connectionId from the sign-in window's connect event.",
     )
     integration_key: str = Field(
         min_length=1,
         max_length=100,
-        description="providerConfigKey from the Connect UI's connect event.",
+        description="providerConfigKey from the sign-in window's connect event.",
     )
 
 

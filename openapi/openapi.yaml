@@ -7926,12 +7926,12 @@ paths:
         - integrations
       summary: Create Connect Session
       description:
-        "A token for the Nango Connect UI, where you sign in to the tool
-        (with
+        "A short-lived token for the sign-in window, where you sign in
+        to the
 
-        the tool, or with an API token). Then save the connection it made with
+        tool (with the tool, or with an API token). Then save the connection it
 
-        POST /integrations/{provider}/connections."
+        made with POST /integrations/{provider}/connections."
       operationId: createIntegrationConnectSession
       parameters:
         - name: provider
@@ -7991,10 +7991,9 @@ paths:
       tags:
         - integrations
       summary: Create Connection
-      description:
-        "Save the connection the Connect UI made. It replaces the workspace's
+      description: "Save the connection the sign-in window made. It replaces the
 
-        earlier connection to the same tool."
+        workspace's earlier connection to the same tool."
       operationId: createIntegrationConnection
       parameters:
         - name: provider
@@ -8047,6 +8046,8 @@ paths:
                 type: integer
         "403":
           description: The workspace's plan does not include it.
+        "409":
+          description: The connection is saved elsewhere.
         "422":
           description: The connection is not this workspace's.
   /v1/integrations/connections:
@@ -8105,7 +8106,7 @@ paths:
         - integrations
       summary: Disconnect
       description:
-        "Disconnect: the sign-in is deleted in Nango and agents stop using
+        "Disconnect: the stored sign-in is deleted and agents stop using
         the
 
         tool's tools."
@@ -8152,6 +8153,8 @@ paths:
                 type: integer
         "404":
           description: No such connection in this workspace.
+        "503":
+          description: Integrations are not set up on this server.
         "422":
           description: Validation Error
           content:
@@ -11606,8 +11609,8 @@ components:
           type: string
           title: Token
           description:
-            Short-lived token for the Nango Connect UI (@nangohq/frontend
-            openConnectUI). It signs in to one tool.
+            Short-lived token that opens the sign-in window for one tool
+            (the console opens it for you).
         expires_at:
           type: string
           format: date-time
@@ -11625,13 +11628,13 @@ components:
           maxLength: 255
           minLength: 1
           title: Connection Id
-          description: connectionId from the Connect UI's connect event.
+          description: connectionId from the sign-in window's connect event.
         integration_key:
           type: string
           maxLength: 100
           minLength: 1
           title: Integration Key
-          description: providerConfigKey from the Connect UI's connect event.
+          description: providerConfigKey from the sign-in window's connect event.
       additionalProperties: false
       type: object
       required:
