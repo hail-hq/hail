@@ -17,7 +17,7 @@ from hailhq.core.file_uploads import (
     valid_content_type,
 )
 from hailhq.core.hail_mail import ROLE_MAILBOXES
-from hailhq.core.languages import Language
+from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
 from hailhq.core.telephony_catalog import catalog_countries
@@ -196,6 +196,19 @@ class VoiceConfig(BaseModel):
             "Omitted: the providers' defaults (English)."
         ),
     )
+    voice_provider: TTSProvider | None = Field(
+        default=None,
+        description=(
+            "Text-to-speech provider that owns voice_id. Omitted: Hail finds "
+            "it when the voice is saved, from the provider's voice list."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _provider_needs_a_voice(self) -> "VoiceConfig":
+        if self.voice_provider is not None and not self.voice_id:
+            raise ValueError("Set voice_id with voice_provider.")
+        return self
 
 
 class ConsentAttestationMixin(BaseModel):

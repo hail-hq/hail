@@ -29,10 +29,12 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import (
     TTS_PRESET_MODELS,
+    configured_house_voice_provider,
     gemini_vertex_location,
     tts_preset,
     tts_preset_configured,
 )
+from hailhq.core.schemas import VoiceConfig
 
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
@@ -503,13 +505,6 @@ async def preset_voices(provider: str, *, timeout: float | None = 10.0) -> list[
         return []
 
 
-async def warm_preset_voices(timeout: float) -> None:
-    """Load every voice list once, so a new call worker starts with them."""
-    await asyncio.gather(
-        *(preset_voices(p, timeout=timeout) for p in TTS_PRESET_MODELS)
-    )
-
-
 def reset_preset_voice_cache() -> None:
     """Forget loaded voice lists (tests, and a key change in one process)."""
     _preset_lists.clear()
@@ -522,21 +517,21 @@ def _same_voice(provider: str, a: str, b: str) -> bool:
     return a.casefold() == b.casefold() if provider == "gemini" else a == b
 
 
-def known_preset_voice_owner(voice_id: str | None) -> str | None:
-    """The owner from the saved defaults and loaded lists, without loading."""
+def default_voice_owner(voice_id: str | None) -> str | None:
+    """The preset provider whose saved default voice this is. No network."""
     if not isinstance(voice_id, str) or not voice_id:
         return None
-    for provider in TTS_PRESET_MODELS:
-        if _same_voice(provider, voice_id, tts_preset(provider)[0]):
-            return provider
-    for provider in TTS_PRESET_MODELS:
-        rows = _preset_lists.get(provider, (0.0, []))[1]
-        if any(_same_voice(provider, voice_id, row["id"]) for row in rows):
-            return provider
-    return None
+    return next(
+        (
+            provider
+            for provider in TTS_PRESET_MODELS
+            if _same_voice(provider, voice_id, tts_preset(provider)[0])
+        ),
+        None,
+    )
 
 
-async def preset_voice_owner(voice_id: str | None, *, timeout: float = 1.0):
+async def preset_voice_owner(voice_id: str | None, *, timeout: float = 10.0):
     """The preset provider that has ``voice_id``, or None when none is known."""
     if not isinstance(voice_id, str) or not voice_id:
         return None
@@ -550,6 +545,21 @@ async def preset_voice_owner(voice_id: str | None, *, timeout: float = 1.0):
         if any(_same_voice(provider, voice_id, row["id"]) for row in rows):
             return provider
     return None
+
+
+async def with_voice_provider(voice_config: VoiceConfig) -> VoiceConfig:
+    """Save the voice's provider next to it, so a call never has to find it.
+
+    Runs when an agent or a call is saved. An ID no provider list knows stays
+    without a provider: calls give it to Cartesia and ElevenLabs, as before.
+    """
+    voice_id = voice_config.voice_id
+    if not voice_id or voice_config.voice_provider is not None:
+        return voice_config
+    provider = await preset_voice_owner(voice_id) or configured_house_voice_provider(
+        voice_id, voice_config.language or "en"
+    )
+    return voice_config.model_copy(update={"voice_provider": provider})
 
 
 async def is_preset_voice(provider: str, voice_id: str) -> bool:

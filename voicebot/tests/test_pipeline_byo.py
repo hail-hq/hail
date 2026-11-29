@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from dataclasses import dataclass
 from importlib import import_module
@@ -11,7 +12,7 @@ import pytest
 from hailhq.core.config import VoicePreference, settings
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
-from hailhq.core.voice_catalog import known_preset_voice_owner, preset_voice_owner
+from hailhq.core.voice_catalog import default_voice_owner, preset_voice_owner
 from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
@@ -833,8 +834,16 @@ def test_legacy_row_with_fallback_keeps_the_preset_voice_for_the_house_chain(
 
 
 def test_a_voice_id_that_is_not_text_does_not_break_the_lookup():
-    assert known_preset_voice_owner(42) is None
+    assert default_voice_owner(42) is None
 
 
 async def test_a_voice_id_that_is_not_text_has_no_owner():
     assert await preset_voice_owner(42) is None
+
+
+@pytest.mark.parametrize("module", ["agent", "browser", "pipeline"])
+def test_calls_never_load_voice_lists(module):
+    """The provider is saved with the voice; a live call never lists voices."""
+    source = inspect.getsource(import_module(f"hailhq.voicebot.{module}"))
+    for name in ("preset_voices", "preset_voice_owner", "is_preset_voice"):
+        assert name not in source

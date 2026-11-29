@@ -1575,6 +1575,33 @@ func (e VoiceConfigLanguage) Valid() bool {
 	}
 }
 
+// Defines values for VoiceConfigVoiceProvider.
+const (
+	Assemblyai VoiceConfigVoiceProvider = "assemblyai"
+	Cartesia   VoiceConfigVoiceProvider = "cartesia"
+	Elevenlabs VoiceConfigVoiceProvider = "elevenlabs"
+	Gemini     VoiceConfigVoiceProvider = "gemini"
+	Xai        VoiceConfigVoiceProvider = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceConfigVoiceProvider enum.
+func (e VoiceConfigVoiceProvider) Valid() bool {
+	switch e {
+	case Assemblyai:
+		return true
+	case Cartesia:
+		return true
+	case Elevenlabs:
+		return true
+	case Gemini:
+		return true
+	case Xai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookDeliveryResponseStatus.
 const (
 	WebhookDeliveryResponseStatusDead      WebhookDeliveryResponseStatus = "dead"
@@ -4939,10 +4966,16 @@ type VoiceConfig struct {
 
 	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the organization's or environment's default voice.
 	VoiceId *string `json:"voice_id,omitempty"`
+
+	// VoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
 // VoiceConfigLanguage Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
 type VoiceConfigLanguage string
+
+// VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+type VoiceConfigVoiceProvider string
 
 // WebhookDeliveryListResponse defines model for WebhookDeliveryListResponse.
 type WebhookDeliveryListResponse struct {

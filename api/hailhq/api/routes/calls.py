@@ -94,6 +94,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -634,7 +635,8 @@ async def create_call(
             )
         from_number = pool_number
 
-    voice_config = body.voice_config.model_dump()
+    # The voice's provider is saved with the call, so the call never looks it up.
+    voice_config = (await with_voice_provider(body.voice_config)).model_dump()
 
     # 2. Insert the Call row. Pool path needs flush-then-bind: see
     #    claim_pool_number docstring for the FK dance.

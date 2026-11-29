@@ -40,6 +40,7 @@ No database migration.
 - Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
 
 ### Changed
 

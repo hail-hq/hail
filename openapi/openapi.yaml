@@ -15082,6 +15082,20 @@ components:
             \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
             \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
             \ (English)."
+        voice_provider:
+          anyOf:
+            - type: string
+              enum:
+                - cartesia
+                - elevenlabs
+                - gemini
+                - xai
+                - assemblyai
+            - type: "null"
+          title: Voice Provider
+          description:
+            "Text-to-speech provider that owns voice_id. Omitted: Hail
+            finds it when the voice is saved, from the provider's voice list."
       additionalProperties: false
       type: object
       title: VoiceConfig

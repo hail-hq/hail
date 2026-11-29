@@ -112,7 +112,7 @@ from hailhq.core.providers.tts import (
     configured_house_voice_provider,
 )
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import known_preset_voice_owner
+from hailhq.core.voice_catalog import default_voice_owner
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -829,7 +829,8 @@ def build_tts(
     dispatches that bypass the API.
     """
     # Callers that did not look the voice up still know the saved defaults.
-    voice_provider = voice_provider or known_preset_voice_owner(voice_id_override)
+    # Saved with the voice; older saves name only a default voice.
+    voice_provider = voice_provider or default_voice_owner(voice_id_override)
     override_provider = None
     if (
         org is not None

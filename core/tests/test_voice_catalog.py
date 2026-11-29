@@ -9,6 +9,7 @@ import respx
 from hailhq.core import voice_catalog as catalog
 from hailhq.core.config import VoicePreference, settings
 from hailhq.core.provider_validation import validate_tts_voice_selection
+from hailhq.core.schemas import VoiceConfig
 
 # The autouse fixture stubs the list loader; these tests use the real one.
 _FETCH_PRESET_VOICES = catalog._fetch_preset_voices
@@ -578,7 +579,9 @@ async def test_a_call_finds_the_provider_of_a_listed_voice(live_lists):
     assert await catalog.preset_voice_owner(None) is None
 
 
-async def test_a_slow_voice_list_does_not_hold_up_a_call(live_lists, monkeypatch):
+async def test_a_slow_voice_list_keeps_loading_for_the_next_lookup(
+    live_lists, monkeypatch
+):
     release = asyncio.Event()
 
     async def slow(provider, key):
@@ -727,7 +730,7 @@ async def test_a_failed_reload_keeps_the_last_good_voice_list(live_lists, monkey
     await catalog._preset_tasks["xai"]
     assert route.call_count == 2
     assert await catalog.is_preset_voice("xai", "rex")
-    assert catalog.known_preset_voice_owner("rex") == "xai"
+    assert await catalog.preset_voice_owner("rex") == "xai"
 
 
 @respx.mock
@@ -737,3 +740,30 @@ async def test_a_voice_list_that_is_not_an_object_counts_as_failed(live_lists):
     assert await catalog.preset_voices("xai") == []
     assert await catalog.preset_voices("xai") == []
     assert route.call_count == 1
+
+
+@respx.mock
+async def test_saving_a_voice_saves_its_provider(live_lists, monkeypatch):
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-cartesia")
+    respx.get("https://api.x.ai/v1/tts/voices").respond(
+        200, json={"voices": [{"voice_id": "rex", "name": "Rex"}]}
+    )
+    respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
+        200, json={"voices": []}
+    )
+
+    async def provider(voice_id, **extra):
+        config = VoiceConfig(voice_id=voice_id, **extra)
+        return (await catalog.with_voice_provider(config)).voice_provider
+
+    assert await provider("rex") == "xai"
+    assert await provider("Charon") == "gemini"
+    assert await provider("house-cartesia") == "cartesia"
+    assert await provider("unknown-voice") is None
+    assert await provider("rex", voice_provider="elevenlabs") == "elevenlabs"
+    assert (await catalog.with_voice_provider(VoiceConfig())).voice_provider is None
+
+
+def test_a_voice_provider_needs_a_voice():
+    with pytest.raises(ValueError, match="voice_id"):
+        VoiceConfig(voice_provider="xai")
