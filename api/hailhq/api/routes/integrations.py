@@ -59,6 +59,7 @@ NOT_SET_UP: Final = "Integrations are not available on this server right now."
 UNREACHABLE: Final = "The sign-in service could not be reached. Try again."
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
 UNKNOWN: Final = "Unknown integration."
+BUSY: Final = "Another save of this connection is running. Reload the page."
 
 
 def _integration(provider: str) -> catalog.Integration:
@@ -238,7 +239,7 @@ async def create_connection(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(status_code=409, detail=NOT_YOURS) from exc
+        raise HTTPException(status_code=409, detail=BUSY) from exc
     await db.refresh(row)
     if replaced is not None:
         # Only once the new connection is saved: the old sign-in is no

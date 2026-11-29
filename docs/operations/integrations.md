@@ -50,8 +50,11 @@ agents get no Zendesk tools.
 ## Delete by hand
 
 A disconnect or an account closing deletes the Nango connection, then the
-row. If Nango failed during a closing, the log says
-`could not delete the integration connections`. Delete it then:
+row; a closing also deletes every Nango connection tagged with the
+workspace (a sign-in whose save never happened). The verification worker's
+pass retries closed workspaces that still have rows. If Nango failed during
+a closing, the log says `could not delete the integration connections`.
+Delete it then:
 
 ```bash
 cd api
@@ -67,3 +70,18 @@ async def main(org: str) -> None:
 asyncio.run(main("<org-id>"))
 PY
 ```
+
+A reconnect that could not delete the old sign-in logs
+`old connection of <org> not deleted`. Delete that one connection in the
+Nango dashboard (Connections, filter by the tag `organization_id`), or:
+
+```bash
+curl -X DELETE \
+  "https://api.nango.dev/connections/<connection-id>?provider_config_key=<zendesk|zendesk-api-key>" \
+  -H "Authorization: Bearer $NANGO_SECRET_KEY"
+```
+
+## Email senders
+
+On email, the tools act only when the sender is verified
+(`emails.from_verified`, a DMARC pass). An unverified From gets no lookup.

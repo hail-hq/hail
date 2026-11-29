@@ -405,3 +405,58 @@ def test_only_a_valid_e164_caller_counts(value, kept) -> None:
     from hailhq.core.integrations.store import _valid_e164
 
     assert _valid_e164(value) == (value if kept else None)
+
+
+async def test_lookup_tries_the_national_number_next(fake) -> None:
+    f = fake({})
+    answers = iter(
+        [
+            {"results": []},
+            {"results": [{"id": 7, "name": "Sam Lee", "phone": "(415) 555-0100"}]},
+        ]
+    )
+
+    async def proxy(method, path, *, params=None, json=None, **_):
+        f.calls.append((method, path, params, json))
+        return next(answers)
+
+    import hailhq.core.integrations.nango as nango_mod
+
+    nango_mod.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 7
+    assert [c[2]["query"] for c in f.calls] == [
+        "type:user phone:14155550100",
+        "type:user phone:4155550100",
+    ]
+
+
+async def test_note_on_a_closed_ticket_says_so(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            **SEARCH_SAM,
+            ("GET", "/api/v2/tickets/41.json"): {
+                "ticket": {"id": 41, "requester_id": 7, "status": "closed"}
+            },
+        }
+    )
+    out = await _tool("zendesk_update_ticket")(None, {"ticket_id": 41, "note": "Hi"})
+    assert out == zendesk_tools.CLOSED
+    assert not [c for c in f.calls if c[0] == "PUT"]
+
+
+async def test_a_slow_zendesk_ends_within_the_tool_budget(
+    connected, monkeypatch
+) -> None:
+    import asyncio
+
+    connected(Person(phone="+14155550100"))
+    monkeypatch.setattr(zendesk_tools, "RUN_SECONDS", 0.05)
+
+    async def slow(*_a, **_k):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(nango, "proxy", slow)
+    out = await _tool("zendesk_find_tickets")(None, {})
+    assert out == zendesk_tools.FAILED

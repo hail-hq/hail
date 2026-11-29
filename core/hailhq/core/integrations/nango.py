@@ -36,6 +36,7 @@ __all__ = [
     "create_connect_session",
     "delete_connection",
     "get_connection",
+    "list_org_connections",
     "proxy",
 ]
 
@@ -153,6 +154,23 @@ async def get_connection(connection_id: str, integration_key: str) -> NangoConne
         tags={str(k): str(v) for k, v in (data.get("tags") or {}).items()},
         connection_config=dict(data.get("connection_config") or {}),
     )
+
+
+async def list_org_connections(organization_id: UUID) -> list[tuple[str, str]]:
+    """Every connection Nango holds with the workspace's tag, saved by Hail
+    or not (a sign-in whose save never happened): (connection id,
+    integration key)."""
+    resp = await _send(
+        "GET",
+        "/connections",
+        params={f"tags[{ORG_TAG}]": str(organization_id), "limit": "100"},
+    )
+    _raise_for(resp)
+    return [
+        (str(c["connection_id"]), str(c["provider_config_key"]))
+        for c in (resp.json().get("connections") or [])
+        if c.get("connection_id") and c.get("provider_config_key")
+    ]
 
 
 async def delete_connection(connection_id: str, integration_key: str) -> None:

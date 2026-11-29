@@ -123,26 +123,41 @@ class Lookup:
     candidates: int
 
 
+def _queries(person: Person) -> list[str]:
+    """Searches to try, in order. A phone is tried with its country code,
+    then as the national number (a user saved as "(415) 555-0100")."""
+    if person.email:
+        return [f"type:user email:{person.email.strip()}"]
+    if not person.phone:
+        return []
+    queries = [f"type:user phone:{_digits(person.phone)}"]
+    try:
+        parsed = phonenumbers.parse(person.phone, None)
+        national = str(parsed.national_number)
+    except phonenumbers.NumberParseException:
+        national = ""
+    if national and national != _digits(person.phone):
+        queries.append(f"type:user phone:{national}")
+    return queries
+
+
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     """The one Zendesk user with the person's email address or phone
-    number. ``user`` is None when there is none or more than one."""
-    if person.email:
-        query = f"type:user email:{person.email.strip()}"
-    elif person.phone:
-        query = f"type:user phone:{_digits(person.phone)}"
-    else:
-        return Lookup(None, 0)
-    body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
-    results = [
-        u
-        for u in (body or {}).get("results", [])
-        if isinstance(u, dict) and u.get("id") is not None
-    ]
-    found = [u for u in results if _matches(u, person)]
+    number. ``user`` is None when there is none or more than one;
+    ``candidates`` counts the users the searches returned."""
+    seen: dict[int, dict[str, Any]] = {}
+    for query in _queries(person):
+        body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
+        for u in (body or {}).get("results", []):
+            if isinstance(u, dict) and u.get("id") is not None:
+                seen.setdefault(int(u["id"]), u)
+        if any(_matches(u, person) for u in seen.values()):
+            break
+    found = [u for u in seen.values() if _matches(u, person)]
     if len(found) != 1:
-        return Lookup(None, len(results))
+        return Lookup(None, len(seen))
     user = ZendeskUser(id=int(found[0]["id"]), name=str(found[0].get("name") or ""))
-    return Lookup(user, len(results))
+    return Lookup(user, len(seen))
 
 
 async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:

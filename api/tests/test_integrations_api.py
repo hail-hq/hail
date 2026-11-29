@@ -46,12 +46,21 @@ class FakeNango:
     async def delete_connection(self, connection_id, key):
         self.deleted.append((connection_id, key))
 
+    async def list_org_connections(self, org):
+        # A sign-in whose save never happened, still tagged with the org.
+        return [("orphan-1", "zendesk")]
+
 
 @pytest.fixture
 def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
     fake = FakeNango()
     monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
-    for name in ("create_connect_session", "get_connection", "delete_connection"):
+    for name in (
+        "create_connect_session",
+        "get_connection",
+        "delete_connection",
+        "list_org_connections",
+    ):
         monkeypatch.setattr(nango, name, getattr(fake, name))
     return fake
 
@@ -291,6 +300,32 @@ async def test_reconnect_keeps_the_new_connection_when_the_old_delete_fails(
     assert second.json()["id"] == first["id"]  # same row, new sign-in
 
 
+async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) -> None:
+    from hailhq.core.integrations.store import conversation_person
+    from hailhq.core.models import Email
+
+    org = uuid4()
+    rows = []
+    for verified in (False, True):
+        email = Email(
+            organization_id=org,
+            direction="inbound",
+            status="received",
+            from_address="sam.lee@example.com",
+            to_addresses=["support@example.com"],
+            subject="Order",
+            body_text="Where is my order?",
+            from_verified=verified,
+        )
+        async_session.add(email)
+        rows.append(email)
+    await async_session.commit()
+    forged = await conversation_person(async_session, org, "email", rows[0].id)
+    real = await conversation_person(async_session, org, "email", rows[1].id)
+    assert not forged.known
+    assert real.email == "sam.lee@example.com"
+
+
 async def test_closed_workspaces_lose_their_connections(
     org_and_key: tuple,
     fake_nango: FakeNango,
@@ -309,4 +344,4 @@ async def test_closed_workspaces_lose_their_connections(
     )
     await async_session.commit()
     assert await delete_closed_org_connections(async_session, now) == 1
-    assert fake_nango.deleted == [("conn-1", "zendesk")]
+    assert fake_nango.deleted == [("conn-1", "zendesk"), ("orphan-1", "zendesk")]

@@ -103,6 +103,10 @@ async def conversation_person(
     email = await db.get(Email, conversation_id)
     if email is None or email.organization_id != organization_id:
         return Person()
+    # A From address proves nothing unless ingest verified it (DMARC pass):
+    # a forged From must never read another customer's tickets.
+    if not email.from_verified:
+        return Person()
     return Person(email=email.from_address, name=email.from_name)
 
 
@@ -117,9 +121,10 @@ async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> Non
 
 
 async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int:
-    """Every connection of a closing workspace, each committed on its own.
-    Returns how many were deleted; raises on the first failure (the rest
-    stay for a retry)."""
+    """Every connection of a closing workspace, each committed on its own,
+    then every sign-in Nango still holds with the workspace's tag (one whose
+    save never happened has no row). Returns the rows deleted; raises on
+    the first failure (the rest stay for a retry)."""
     rows = (
         (
             await db.execute(
@@ -134,4 +139,6 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
     for row in rows:
         await delete_connection(db, row)
         await db.commit()
+    for connection_id, key in await nango.list_org_connections(organization_id):
+        await nango.delete_connection(connection_id, key)
     return len(rows)
