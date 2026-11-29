@@ -10,7 +10,7 @@ import boto3
 from hailhq.core.config import settings
 from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
-from sqlalchemy import cast, update
+from sqlalchemy import ColumnElement, cast, func, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,13 +85,16 @@ def recording_storage():
     return _storage
 
 
+def _recording_status_is_open() -> ColumnElement[bool]:
+    status = Call.metadata_["recording_status"].astext
+    return func.coalesce(status, "").not_in(("ready", "failed", "erased"))
+
+
 async def recording_state(db: AsyncSession, call_id: UUID, **values) -> None:
     statement = update(Call).where(Call.id == call_id)
     if "recording_status" in values:
-        # A late Egress response must never undo an erasure tombstone.
-        statement = statement.where(
-            Call.metadata_["recording_status"].astext.is_distinct_from("erased")
-        )
+        # An Egress response can arrive after another transaction finalized it.
+        statement = statement.where(_recording_status_is_open())
     await db.execute(
         statement.values(metadata_=Call.metadata_.op("||")(cast(values, JSONB)))
     )
@@ -144,12 +147,7 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         ):
             await db.execute(
                 update(Call)
-                .where(
-                    Call.id == call.id,
-                    Call.metadata_["recording_status"].astext.is_distinct_from(
-                        "erased"
-                    ),
-                )
+                .where(Call.id == call.id, _recording_status_is_open())
                 .values(
                     recording_s3_key=meta["recording_object_key"],
                     recording_duration_ms=file.duration // 1_000_000,

@@ -119,6 +119,56 @@ async def test_call_charge_requires_confirmed_capture(
     assert row.units >= 30_000
 
 
+@pytest.mark.parametrize("stale_status", [api.EGRESS_ACTIVE, api.EGRESS_COMPLETE])
+async def test_stale_egress_update_cannot_make_failed_recording_billable(
+    async_session, session_factory, stale_status
+):
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "starting",
+        "recording_egress_id": "egress-1",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+
+    async with session_factory() as webhook:
+        current_call = await webhook.get(Call, call_id)
+        await apply_egress_info(
+            webhook,
+            current_call,
+            api.EgressInfo(
+                egress_id="egress-1",
+                room_name=call.livekit_room,
+                status=api.EGRESS_FAILED,
+            ),
+        )
+        await webhook.commit()
+    # Playback reconciliation can still hold a snapshot from before the webhook.
+    await apply_egress_info(
+        async_session,
+        call,
+        api.EgressInfo(
+            egress_id="egress-1",
+            room_name=call.livekit_room,
+            status=stale_status,
+            file_results=[api.FileInfo(size=12000, duration=30_000_000_000)],
+        ),
+    )
+    await async_session.commit()
+
+    await on_call_end(call_id, call.livekit_room)
+
+    row = (await async_session.scalars(select(UsageEvent))).one()
+    assert row.ref == str(call_id)
+    await async_session.refresh(call)
+    assert call.recording_status == "failed"
+    assert call.recording_s3_key is None
+
+
 async def test_disabled_workspace_never_starts_egress(async_session, monkeypatch):
     monkeypatch.setattr(settings, "hail_recording_enabled", True)
     call_id = await _make_call_row(async_session)
