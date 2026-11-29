@@ -77,6 +77,10 @@ async def test_anthropic_serializes_chat_without_unsupported_prefill(
 
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bearer")
     monkeypatch.delenv("ANTHROPIC_BEDROCK_BASE_URL", raising=False)
+    # The SDK builds its default transport before with_options replaces it.
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     async with (
         pipeline.bedrock_client("eu-central-1") as bedrock,
         bedrock.with_options(

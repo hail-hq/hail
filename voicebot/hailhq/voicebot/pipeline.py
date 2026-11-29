@@ -255,7 +255,7 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
         chat_ctx: agents_llm.ChatContext,
         extra_kwargs: Any = NOT_GIVEN,
         **kwargs: Any,
-    ) -> agents_llm.LLMStream:
+    ) -> anthropic_plugin.LLMStream:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
         thinking = thinking_off(self.model)
         if thinking is not None:
