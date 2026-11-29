@@ -583,6 +583,10 @@ async def create_call(
             ),
         )
 
+    # The voice's provider is saved with the call, so the call never looks it
+    # up. Found before the pool number is locked: a voice list can be slow.
+    voice_config = (await with_voice_provider(body.voice_config)).model_dump()
+
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
@@ -634,9 +638,6 @@ async def create_call(
                 detail="shared call line pool exhausted; try again shortly",
             )
         from_number = pool_number
-
-    # The voice's provider is saved with the call, so the call never looks it up.
-    voice_config = (await with_voice_provider(body.voice_config)).model_dump()
 
     # 2. Insert the Call row. Pool path needs flush-then-bind: see
     #    claim_pool_number docstring for the FK dance.

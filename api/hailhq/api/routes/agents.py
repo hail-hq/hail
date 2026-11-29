@@ -374,7 +374,7 @@ async def update_agent(
             # read of the agent and every call it answers.
             changes.pop(field)
     if "voice_config" in changes:
-        voice_config = await with_voice_provider(body.voice_config)
+        voice_config = await with_voice_provider(body.voice_config, agent.voice_config)
         changes["voice_config"] = voice_config.model_dump(mode="json")
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.

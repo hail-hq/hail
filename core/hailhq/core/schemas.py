@@ -206,8 +206,10 @@ class VoiceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _provider_needs_a_voice(self) -> "VoiceConfig":
-        if self.voice_provider is not None and not self.voice_id:
-            raise ValueError("Set voice_id with voice_provider.")
+        # Clearing the voice clears its provider. Clients that edit the saved
+        # config (CLI `--voice ""`) send the old provider without a voice.
+        if not self.voice_id:
+            self.voice_provider = None
         return self
 
 

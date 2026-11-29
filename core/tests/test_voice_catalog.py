@@ -764,6 +764,30 @@ async def test_saving_a_voice_saves_its_provider(live_lists, monkeypatch):
     assert (await catalog.with_voice_provider(VoiceConfig())).voice_provider is None
 
 
-def test_a_voice_provider_needs_a_voice():
-    with pytest.raises(ValueError, match="voice_id"):
-        VoiceConfig(voice_provider="xai")
+@respx.mock
+async def test_a_changed_voice_does_not_keep_the_old_provider(live_lists, monkeypatch):
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-cartesia")
+    respx.get("https://api.x.ai/v1/tts/voices").respond(
+        200, json={"voices": [{"voice_id": "rex", "name": "Rex"}]}
+    )
+    respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
+        200, json={"voices": []}
+    )
+    saved = {"voice_id": "rex", "voice_provider": "xai"}
+
+    async def provider(voice_id, voice_provider):
+        config = VoiceConfig(voice_id=voice_id, voice_provider=voice_provider)
+        return (await catalog.with_voice_provider(config, saved)).voice_provider
+
+    # A client edits the saved config and sends the old provider back.
+    assert await provider("house-cartesia", "xai") == "cartesia"
+    assert await provider("unknown-voice", "xai") is None
+    assert await provider("Charon", "xai") == "gemini"
+    # The same voice keeps it; a provider the client chose is kept.
+    assert await provider("rex", "xai") == "xai"
+    assert await provider("unknown-voice", "elevenlabs") == "elevenlabs"
+
+
+def test_clearing_the_voice_clears_its_provider():
+    assert VoiceConfig(voice_provider="xai").voice_provider is None
+    assert VoiceConfig(voice_id="", voice_provider="xai").voice_provider is None

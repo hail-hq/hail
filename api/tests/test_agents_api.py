@@ -398,6 +398,35 @@ async def test_patch_null_voice_config_is_ignored(
     assert listed.status_code == 200
 
 
+async def test_patch_new_voice_does_not_keep_the_old_provider(
+    client: httpx.AsyncClient, org
+) -> None:
+    """A client that edits the saved voice_config sends the old provider back
+    with a new voice; the API finds the new voice's provider instead."""
+    _org_id, headers = org
+    created = await _create_agent(client, headers)
+    r = await client.patch(
+        f"/agents/{created['id']}",
+        json={"voice_config": {"voice_id": "ara"}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] == "xai"
+    edited = {**r.json()["voice_config"], "voice_id": "voice-no-list-knows"}
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"voice_config": edited}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] is None
+    cleared = {**r.json()["voice_config"], "voice_provider": "xai"}
+    cleared.pop("voice_id")
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"voice_config": cleared}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] is None
+
+
 async def test_release_works_without_livekit_settings(
     client: httpx.AsyncClient,
     org,

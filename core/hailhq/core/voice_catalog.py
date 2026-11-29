@@ -14,7 +14,9 @@ import hashlib
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from functools import partial
+from typing import Any
 
 import google.auth
 import httpx
@@ -547,14 +549,25 @@ async def preset_voice_owner(voice_id: str | None, *, timeout: float = 10.0):
     return None
 
 
-async def with_voice_provider(voice_config: VoiceConfig) -> VoiceConfig:
+async def with_voice_provider(
+    voice_config: VoiceConfig, saved: Mapping[str, Any] | None = None
+) -> VoiceConfig:
     """Save the voice's provider next to it, so a call never has to find it.
 
     Runs when an agent or a call is saved. An ID no provider list knows stays
     without a provider: calls give it to Cartesia and ElevenLabs, as before.
+    ``saved`` is the config being replaced. Clients that edit it (MCP, CLI,
+    console) send its old provider with a new voice: that provider is found
+    again, so it never sticks to another provider's voice.
     """
     voice_id = voice_config.voice_id
-    if not voice_id or voice_config.voice_provider is not None:
+    if not voice_id:
+        return voice_config
+    saved = saved if isinstance(saved, Mapping) else {}
+    carried = voice_id != saved.get(
+        "voice_id"
+    ) and voice_config.voice_provider == saved.get("voice_provider")
+    if voice_config.voice_provider is not None and not carried:
         return voice_config
     provider = await preset_voice_owner(voice_id) or configured_house_voice_provider(
         voice_id, voice_config.language or "en"
