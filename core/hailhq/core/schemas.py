@@ -1202,7 +1202,7 @@ class IntegrationConnectionResponse(BaseModel):
             "in the agent's tools list."
         )
     )
-    created_at: datetime
+    created_at: datetime = Field(description="When the workspace connected.")
 
 
 class IntegrationConnectionListResponse(BaseModel):

@@ -192,7 +192,9 @@ async def test_generate_reply_builds_chat_from_thread(
 
 def _claimed(org=None, agent_id=None):
     return SimpleNamespace(
-        agent=SimpleNamespace(organization_id=org or uuid.uuid4(), id=agent_id),
+        agent=SimpleNamespace(
+            organization_id=org or uuid.uuid4(), id=agent_id, tools=None
+        ),
         sms=SimpleNamespace(id=uuid.uuid4(), from_e164=PERSON, to_e164=ORG_NUMBER),
     )
 

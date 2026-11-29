@@ -11689,6 +11689,7 @@ components:
           type: string
           format: date-time
           title: Created At
+          description: When the workspace connected.
       type: object
       required:
         - id
