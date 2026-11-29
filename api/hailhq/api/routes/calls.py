@@ -94,7 +94,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import with_voice_provider
+from hailhq.core.voice_catalog import VoiceListUnavailable, with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -585,7 +585,10 @@ async def create_call(
 
     # The voice's provider is saved with the call, so the call never looks it
     # up. Found before the pool number is locked: a voice list can be slow.
-    voice_config = (await with_voice_provider(body.voice_config)).model_dump()
+    try:
+        voice_config = (await with_voice_provider(body.voice_config)).model_dump()
+    except VoiceListUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)

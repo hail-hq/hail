@@ -791,3 +791,17 @@ async def test_a_changed_voice_does_not_keep_the_old_provider(live_lists, monkey
 def test_clearing_the_voice_clears_its_provider():
     assert VoiceConfig(voice_provider="xai").voice_provider is None
     assert VoiceConfig(voice_id="", voice_provider="xai").voice_provider is None
+
+
+@respx.mock
+async def test_a_voice_is_not_saved_while_a_list_has_never_loaded(live_lists):
+    respx.get("https://api.x.ai/v1/tts/voices").respond(500)
+    respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
+        200, json={"voices": []}
+    )
+
+    with pytest.raises(catalog.VoiceListUnavailable, match="Try again"):
+        await catalog.with_voice_provider(VoiceConfig(voice_id="rex"))
+    # A saved default needs no list.
+    saved = await catalog.with_voice_provider(VoiceConfig(voice_id="ara"))
+    assert saved.voice_provider == "xai"

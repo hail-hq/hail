@@ -549,6 +549,14 @@ async def preset_voice_owner(voice_id: str | None, *, timeout: float = 10.0):
     return None
 
 
+class VoiceListUnavailable(ValueError):
+    """A provider's voice list has never loaded, so a voice cannot be saved."""
+
+
+def _list_loaded(provider: str) -> bool:
+    return not _list_key(provider) or provider in _preset_lists
+
+
 async def with_voice_provider(
     voice_config: VoiceConfig, saved: Mapping[str, Any] | None = None
 ) -> VoiceConfig:
@@ -556,6 +564,8 @@ async def with_voice_provider(
 
     Runs when an agent or a call is saved. An ID no provider list knows stays
     without a provider: calls give it to Cartesia and ElevenLabs, as before.
+    When a list that could hold it has never loaded, the save is refused
+    (``VoiceListUnavailable``): a provider is never left unknown by accident.
     ``saved`` is the config being replaced. Clients that edit it (MCP, CLI,
     console) send its old provider with a new voice: that provider is found
     again, so it never sticks to another provider's voice.
@@ -572,6 +582,8 @@ async def with_voice_provider(
     provider = await preset_voice_owner(voice_id) or configured_house_voice_provider(
         voice_id, voice_config.language or "en"
     )
+    if provider is None and not all(_list_loaded(p) for p in TTS_PRESET_MODELS):
+        raise VoiceListUnavailable("This voice could not be checked. Try again soon.")
     return voice_config.model_copy(update={"voice_provider": provider})
 
 
