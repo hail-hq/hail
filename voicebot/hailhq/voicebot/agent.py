@@ -2766,6 +2766,11 @@ async def _run_call(
             agent_speaking=session.agent_state == "speaking",
         )
 
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev: Any) -> None:
+        if getattr(ev, "old_state", None) == "speaking":
+            agent.speech_length.on_agent_stopped(time.monotonic())
+
     knowledge = call_knowledge(metadata)
     other_party_task = asyncio.create_task(other_party(call_id))
     agent_tools, agent_api = await build_tools_safely(

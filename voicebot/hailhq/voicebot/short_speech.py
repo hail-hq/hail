@@ -17,13 +17,15 @@ Known limits:
 
 from __future__ import annotations
 
+import logging
+import time
 from collections import deque
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from typing import Any, Literal
 
 from livekit.agents.stt import SpeechEventType
 
-INSIST_SECONDS = 1.0
+INSIST_SECONDS = 0.8
 # Speech this recent still counts: a transcript arrives after its speech
 # ended, and repeated short words add up.
 RECENT_SECONDS = 3.0
@@ -37,6 +39,8 @@ _TEXT_EVENTS = (
 )
 Verdict = Literal["pass", "drop", "insist"]
 
+logger = logging.getLogger(__name__)
+
 
 class SpeechLength:
     """How long the other party has spoken over the agent, from the session's
@@ -45,44 +49,73 @@ class SpeechLength:
     def __init__(self) -> None:
         self._started: float | None = None
         self._over_agent = False
-        # (ended, length, started over the agent)
-        self._done: deque[tuple[float, float, bool]] = deque(maxlen=8)
+        # Once a stretch insists, all of its text passes.
+        self._insisted = False
+        self._agent_stopped: float | None = None
+        # (started, ended, length, started over the agent)
+        self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
 
     def on_state(
         self, state: str | None, now: float, agent_speaking: bool = False
     ) -> None:
         if state == "speaking":
             if self._started is None:
+                if self._insisted:
+                    # Lengths that already stopped the agent are not counted
+                    # again against its next reply.
+                    self._done.clear()
+                    self._insisted = False
                 self._started = now
                 self._over_agent = agent_speaking
         elif self._started is not None:
             length = max(0.0, now - self._started - VAD_SILENCE_SECONDS)
-            self._done.append((now, length, self._over_agent))
+            self._done.append((self._started, now, length, self._over_agent))
             self._started = None
 
+    def on_agent_stopped(self, now: float) -> None:
+        self._agent_stopped = now
+
     def verdict(self, now: float) -> Verdict:
-        recent = [d for d in self._done if now - d[0] <= RECENT_SECONDS]
+        recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if self._started is not None:
             if not self._over_agent:
                 return "pass"
-            total = now - self._started
-        elif not recent or not recent[-1][2]:
+            started = self._started
+            # The same measure as a finished stretch: the text can arrive
+            # while the VAD still waits for silence.
+            total = max(0.0, now - started - VAD_SILENCE_SECONDS)
+            spoke_until = now
+        elif not recent or not recent[-1][3]:
             return "pass"  # nothing known, or they spoke into a silence
         else:
+            started = recent[-1][0]
             total = 0.0
-        total += sum(length for _, length, over in recent if over)
-        return "insist" if total >= INSIST_SECONDS else "drop"
+            spoke_until = recent[-1][1] - VAD_SILENCE_SECONDS
+        if self._insisted:
+            return "insist"
+        total += sum(length for _, _, length, over in recent if over)
+        # Speech that runs on after the agent stopped is an answer.
+        answered = (
+            self._agent_stopped is not None
+            and started <= self._agent_stopped < spoke_until
+        )
+        if answered or total >= INSIST_SECONDS:
+            self._insisted = True
+            return "insist"
+        return "drop"
 
 
 async def drop_short_speech(
-    events: AsyncIterable[Any], verdict: Callable[[], Verdict]
+    events: AsyncIterable[Any],
+    verdict: Callable[[], Verdict],
+    clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
     Dropped final transcripts are kept for a moment: when the other party
     turns out to be insisting, their first words are passed on first.
     """
-    held: deque[Any] = deque(maxlen=4)
+    held: deque[tuple[float, Any]] = deque(maxlen=4)
     async for event in events:
         if getattr(event, "type", None) not in _TEXT_EVENTS:
             yield event
@@ -90,10 +123,13 @@ async def drop_short_speech(
         decision = verdict()
         if decision == "drop":
             if event.type == SpeechEventType.FINAL_TRANSCRIPT:
-                held.append(event)
+                held.append((clock(), event))
+                logger.debug("short speech over the agent was dropped")
             continue
         if decision == "insist":
-            while held:
-                yield held.popleft()
+            now = clock()
+            for at, kept in held:
+                if now - at <= RECENT_SECONDS:
+                    yield kept
         held.clear()
         yield event
