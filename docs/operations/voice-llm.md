@@ -110,7 +110,7 @@ GOOGLE_MODEL=gemini-3.5-flash-lite
 Before you set a new id, list the provider's models and send one real request
 with the deploy's own keys. A wrong id fails every call over to the next model.
 
-- For direct OpenAI Chat Completions, Hail sends `reasoning_effort="none"`
+- For direct OpenAI Chat Completions (including regional endpoints), Hail sends `reasoning_effort="none"`
   with `gpt-6-sol` so the model accepts function tools. The provider's
   model-list check only confirms access to the endpoint. Verify a tool-enabled
   completion when checking a new model. [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)

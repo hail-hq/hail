@@ -100,6 +100,8 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
     ("source", "endpoint", "model", "effort"),
     [
         ("call", "https://api.openai.com/v1", "gpt-6-sol", "none"),
+        ("call", "https://eu.api.openai.com/v1", "gpt-6-sol", "none"),
+        ("call", "https://api.openai.com.example/v1", "gpt-6-sol", None),
         ("workspace", "https://api.openai.com/v1/", "gpt-6-sol", "none"),
         ("house", "https://api.openai.com/v1", "gpt-6-sol", "none"),
         ("call", "https://compatible.example/v1", "gpt-6-sol", None),

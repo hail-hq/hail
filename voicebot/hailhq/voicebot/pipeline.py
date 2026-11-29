@@ -272,11 +272,12 @@ def _openai_chat_llm(
     # BYO URLs. Only OpenAI's own endpoint has this model-specific constraint.
     endpoint = base_url if is_given(base_url) else os.environ.get("OPENAI_BASE_URL")
     target = urlsplit(endpoint or "https://api.openai.com/v1")
+    host = target.hostname or ""
     reasoning_effort = (
         "none"
         if model == "gpt-6-sol"
         and target.scheme == "https"
-        and target.hostname == "api.openai.com"
+        and (host == "api.openai.com" or host.endswith(".api.openai.com"))
         else NOT_GIVEN
     )
     return openai_plugin.LLM(
