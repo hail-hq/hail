@@ -114,6 +114,9 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   with `gpt-6-sol` so the model accepts function tools. The provider's
   model-list check only confirms access to the endpoint. Verify a tool-enabled
   completion when checking a new model. [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)
+- If only the conversation model needs another endpoint, set a workspace or
+  per-call model URL. The SDK-wide base URL in [`.env.example`](../../.env.example)
+  also applies to OpenAI speech clients, including the pickup transcription.
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
   (`THINKING_OFF` in
   [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared
