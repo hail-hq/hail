@@ -74,7 +74,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
-from hailhq.core.providers.llm.thinking import thinking_off
+from hailhq.core.providers.llm.thinking import base_model_id, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
     AgentSession,
@@ -219,6 +219,22 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
     return llm_cfg
 
 
+_ANTHROPIC_MODELS_WITHOUT_PREFILL = (
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+)
+
+
+class _AnthropicChatContext(agents_llm.ChatContext):
+    """Use LiveKit's existing no-prefill renderer for Claude 5.5."""
+
+    def to_provider_format(self, format: str, **kwargs: Any) -> tuple[list[dict], Any]:
+        if format == "anthropic":
+            kwargs["inject_trailing_user_message"] = True
+        return super().to_provider_format(format, **kwargs)
+
+
 class _FastAnthropicLLM(anthropic_plugin.LLM):
     """Thinking off where the model allows it, and low effort on every
     request: a voice turn needs the first word fast, and the call's turns
@@ -233,13 +249,23 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
             return
         await super()._prewarm_impl()
 
-    def chat(self, *, extra_kwargs: Any = NOT_GIVEN, **kwargs: Any) -> Any:
+    def chat(
+        self,
+        *,
+        chat_ctx: agents_llm.ChatContext,
+        extra_kwargs: Any = NOT_GIVEN,
+        **kwargs: Any,
+    ) -> agents_llm.LLMStream:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
         thinking = thinking_off(self.model)
         if thinking is not None:
             extra.setdefault("thinking", thinking)
         extra.setdefault("output_config", {"effort": "low"})
-        return super().chat(extra_kwargs=extra, **kwargs)
+        if base_model_id(self.model) in _ANTHROPIC_MODELS_WITHOUT_PREFILL:
+            # Apply this to the request only. Other providers and the live
+            # conversation keep the original context.
+            chat_ctx = _AnthropicChatContext(chat_ctx.items.copy())
+        return super().chat(chat_ctx=chat_ctx, extra_kwargs=extra, **kwargs)
 
 
 def house_anthropic_ready() -> bool:
