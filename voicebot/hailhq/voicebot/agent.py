@@ -1147,8 +1147,8 @@ async def speak_greeting(
         # The turn detector can wait up to max_delay (2.5 s) on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
-        # generated opening only through pickup_transcript (AMD's transcript
-        # at the verdict). A first_message opening does not answer them. Not
+        # generated opening only through pickup_transcript (AMD's transcript,
+        # or after a one-word pickup the words the session heard so far). A first_message opening does not answer them. Not
         # when a person just spoke on the menu path (generate_opening=False):
         # there the turn loop answers them.
         try:

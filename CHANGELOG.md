@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?": after about 1.3 seconds, instead of about 2.5.
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
 
 ## [0.43.0] (2026-11-28)
 
@@ -97,9 +97,6 @@ MCP registry **0.3.0**. One database migration (connected phone systems).
 ### Fixed
 
 - Webhooks: a delivery that cannot reach its endpoint shows a short reason, such as a TLS or connection failure.
-
-### Changed
-
 
 ## [0.38.0] (2026-11-24)
 
