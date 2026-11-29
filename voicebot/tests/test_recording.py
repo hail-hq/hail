@@ -1,5 +1,6 @@
 """Recording capacity and billing must never control the live call."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -34,7 +35,7 @@ def test_recording_permission(workspace, override, expected):
     assert recording_enabled(workspace, override) is expected
 
 
-async def test_exhausted_capacity_keeps_call_and_combined_charge(
+async def test_exhausted_capacity_keeps_call_and_base_charge(
     async_session, monkeypatch
 ):
     monkeypatch.setattr(settings, "hail_recording_enabled", True)
@@ -54,20 +55,68 @@ async def test_exhausted_capacity_keeps_call_and_combined_charge(
     await async_session.refresh(call)
     assert call.metadata_["recording_status"] == "unavailable"
     assert call.status == "dialing"
-    await on_call_end(call_id, f"hail-{call_id}")
-    await on_call_end(call_id, f"hail-{call_id}")
-    rows = (
-        (
-            await async_session.execute(
-                select(UsageEvent).where(UsageEvent.ref == f"{call_id}:recording-v1")
-            )
-        )
-        .scalars()
-        .all()
+    await asyncio.gather(
+        on_call_end(call_id, f"hail-{call_id}"),
+        on_call_end(call_id, f"hail-{call_id}"),
     )
+    rows = (await async_session.scalars(select(UsageEvent))).all()
     assert len(rows) == 1
+    assert rows[0].ref == str(call_id)
     assert rows[0].units >= 30_000
     assert lk.egress.start_room_composite_egress.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "statuses,recording",
+    [
+        ([api.EGRESS_STARTING], False),
+        ([api.EGRESS_ACTIVE], True),
+        ([api.EGRESS_ACTIVE, api.EGRESS_ENDING], True),
+        ([api.EGRESS_STARTING, api.EGRESS_ENDING], False),
+        ([api.EGRESS_ACTIVE, api.EGRESS_FAILED], False),
+        ([api.EGRESS_COMPLETE], True),
+    ],
+)
+async def test_call_charge_requires_confirmed_capture(
+    async_session, monkeypatch, statuses, recording
+):
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    call.metadata_ = {"recording_enabled": True, "recording_status": "requested"}
+    await async_session.commit()
+    updates = [
+        api.EgressInfo(
+            egress_id="egress-1",
+            room_name=call.livekit_room,
+            status=status,
+            started_at=1_800_000_000_000_000_000,
+            file_results=(
+                [api.FileInfo(size=12000, duration=30_000_000_000)]
+                if status == api.EGRESS_COMPLETE
+                else []
+            ),
+        )
+        for status in statuses
+    ]
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            start_room_composite_egress=AsyncMock(return_value=updates[0])
+        )
+    )
+    await start_recording(call_id, call.livekit_room, lk)
+    await async_session.refresh(call)
+    for info in updates[1:]:
+        await apply_egress_info(async_session, call, info)
+    await async_session.commit()
+
+    await on_call_end(call_id, call.livekit_room)
+
+    row = (await async_session.scalars(select(UsageEvent))).one()
+    assert row.ref == (f"{call_id}:recording-v1" if recording else str(call_id))
+    assert row.units >= 30_000
 
 
 async def test_disabled_workspace_never_starts_egress(async_session, monkeypatch):

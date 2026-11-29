@@ -70,6 +70,7 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
+from hailhq.core.recordings import recording_capture_confirmed
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
@@ -2208,9 +2209,12 @@ async def on_call_end(
                 # Egress writes recording metadata independently.
                 **failure_values,
             )
+            # Use the recording state at the terminal write. An Egress
+            # update can commit after the initial read.
+            .returning(Call.metadata_)
         )
-        transitioned = (result.rowcount or 0) > 0
-        if transitioned:
+        finalized_metadata = result.scalar_one_or_none()
+        if finalized_metadata is not None:
             # Terminal state_change so observers see the full lifecycle, not
             # just queued→dialing. Same transaction as the status UPDATE, they
             # commit atomically. `prior_status` is whatever the row held coming
@@ -2273,17 +2277,17 @@ async def on_call_end(
         #     row predating `answered_at`, or the `recording_duration_ms`
         #     fallback above, is still billed rather than silently free.
         # A genuine no-answer satisfies neither and stays unbilled. An
-        # already-terminal row (transitioned is False) was billed, or
+        # already-terminal row was billed, or
         # deliberately not, by whoever closed it first.
         billable = answered_at is not None or final_status == "completed"
-        if transitioned and billable and duration_ms > 0:
+        if finalized_metadata is not None and billable and duration_ms > 0:
             usage = UsageEvent(
                 organization_id=organization_id,
                 channel="voice",
                 units=duration_ms,
                 ref=(
                     f"{call_id}{RECORDING_USAGE_REF_SUFFIX}"
-                    if (call_metadata or {}).get("recording_enabled")
+                    if recording_capture_confirmed(finalized_metadata)
                     else str(call_id)
                 ),
             )

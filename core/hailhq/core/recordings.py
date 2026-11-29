@@ -60,6 +60,14 @@ def recording_retention_days(call: Call) -> int:
     return days if type(days) is int and days in (7, 30, 365) else 365
 
 
+def recording_capture_confirmed(meta: dict) -> bool:
+    """Whether Egress confirmed capture without a known failure."""
+    status = meta.get("recording_status")
+    return status in ("recording", "ready") or (
+        status == "processing" and meta.get("recording_was_active") is True
+    )
+
+
 _storage = None
 
 
@@ -124,6 +132,9 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         values["recording_status"] = "starting"
     elif info.status == api.EGRESS_ACTIVE:
         values["recording_status"] = "recording"
+        # Keep evidence of capture through EGRESS_ENDING. LiveKit can set
+        # started_at while Egress is still starting, before it records.
+        values["recording_was_active"] = True
     elif info.status in {api.EGRESS_COMPLETE, api.EGRESS_LIMIT_REACHED}:
         if (
             file
