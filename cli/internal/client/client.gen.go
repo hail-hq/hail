@@ -618,6 +618,7 @@ func (e FieldSpecKind) Valid() bool {
 // Defines values for FileUploadCreatePurpose.
 const (
 	FileUploadCreatePurposeEmailAttachment      FileUploadCreatePurpose = "email_attachment"
+	FileUploadCreatePurposeKnowledgeDocument    FileUploadCreatePurpose = "knowledge_document"
 	FileUploadCreatePurposeSmsEvidence          FileUploadCreatePurpose = "sms_evidence"
 	FileUploadCreatePurposeVerificationDocument FileUploadCreatePurpose = "verification_document"
 )
@@ -626,6 +627,8 @@ const (
 func (e FileUploadCreatePurpose) Valid() bool {
 	switch e {
 	case FileUploadCreatePurposeEmailAttachment:
+		return true
+	case FileUploadCreatePurposeKnowledgeDocument:
 		return true
 	case FileUploadCreatePurposeSmsEvidence:
 		return true
@@ -639,6 +642,7 @@ func (e FileUploadCreatePurpose) Valid() bool {
 // Defines values for FileUploadLinkResponsePurpose.
 const (
 	FileUploadLinkResponsePurposeEmailAttachment      FileUploadLinkResponsePurpose = "email_attachment"
+	FileUploadLinkResponsePurposeKnowledgeDocument    FileUploadLinkResponsePurpose = "knowledge_document"
 	FileUploadLinkResponsePurposeSmsEvidence          FileUploadLinkResponsePurpose = "sms_evidence"
 	FileUploadLinkResponsePurposeVerificationDocument FileUploadLinkResponsePurpose = "verification_document"
 )
@@ -647,6 +651,8 @@ const (
 func (e FileUploadLinkResponsePurpose) Valid() bool {
 	switch e {
 	case FileUploadLinkResponsePurposeEmailAttachment:
+		return true
+	case FileUploadLinkResponsePurposeKnowledgeDocument:
 		return true
 	case FileUploadLinkResponsePurposeSmsEvidence:
 		return true
@@ -660,6 +666,7 @@ func (e FileUploadLinkResponsePurpose) Valid() bool {
 // Defines values for FileUploadResponsePurpose.
 const (
 	EmailAttachment      FileUploadResponsePurpose = "email_attachment"
+	KnowledgeDocument    FileUploadResponsePurpose = "knowledge_document"
 	SmsEvidence          FileUploadResponsePurpose = "sms_evidence"
 	VerificationDocument FileUploadResponsePurpose = "verification_document"
 )
@@ -668,6 +675,8 @@ const (
 func (e FileUploadResponsePurpose) Valid() bool {
 	switch e {
 	case EmailAttachment:
+		return true
+	case KnowledgeDocument:
 		return true
 	case SmsEvidence:
 		return true
@@ -711,6 +720,54 @@ func (e ForwardTargetResponseStatus) Valid() bool {
 	case ForwardTargetResponseStatusStopped:
 		return true
 	case ForwardTargetResponseStatusVerified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentResponseStatus.
+const (
+	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
+	KnowledgeDocumentResponseStatusPending    KnowledgeDocumentResponseStatus = "pending"
+	KnowledgeDocumentResponseStatusProcessing KnowledgeDocumentResponseStatus = "processing"
+	KnowledgeDocumentResponseStatusReady      KnowledgeDocumentResponseStatus = "ready"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentResponseStatus enum.
+func (e KnowledgeDocumentResponseStatus) Valid() bool {
+	switch e {
+	case KnowledgeDocumentResponseStatusFailed:
+		return true
+	case KnowledgeDocumentResponseStatusPending:
+		return true
+	case KnowledgeDocumentResponseStatusProcessing:
+		return true
+	case KnowledgeDocumentResponseStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeUploadSignMethod.
+const (
+	DELETE KnowledgeUploadSignMethod = "DELETE"
+	GET    KnowledgeUploadSignMethod = "GET"
+	POST   KnowledgeUploadSignMethod = "POST"
+	PUT    KnowledgeUploadSignMethod = "PUT"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeUploadSignMethod enum.
+func (e KnowledgeUploadSignMethod) Valid() bool {
+	switch e {
+	case DELETE:
+		return true
+	case GET:
+		return true
+	case POST:
+		return true
+	case PUT:
 		return true
 	default:
 		return false
@@ -977,22 +1034,22 @@ func (e QuoteOfferReadiness) Valid() bool {
 
 // Defines values for QuoteOfferRegulatoryFriction.
 const (
-	Documents   QuoteOfferRegulatoryFriction = "documents"
-	Information QuoteOfferRegulatoryFriction = "information"
-	None        QuoteOfferRegulatoryFriction = "none"
-	Unknown     QuoteOfferRegulatoryFriction = "unknown"
+	QuoteOfferRegulatoryFrictionDocuments   QuoteOfferRegulatoryFriction = "documents"
+	QuoteOfferRegulatoryFrictionInformation QuoteOfferRegulatoryFriction = "information"
+	QuoteOfferRegulatoryFrictionNone        QuoteOfferRegulatoryFriction = "none"
+	QuoteOfferRegulatoryFrictionUnknown     QuoteOfferRegulatoryFriction = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the QuoteOfferRegulatoryFriction enum.
 func (e QuoteOfferRegulatoryFriction) Valid() bool {
 	switch e {
-	case Documents:
+	case QuoteOfferRegulatoryFrictionDocuments:
 		return true
-	case Information:
+	case QuoteOfferRegulatoryFrictionInformation:
 		return true
-	case None:
+	case QuoteOfferRegulatoryFrictionNone:
 		return true
-	case Unknown:
+	case QuoteOfferRegulatoryFrictionUnknown:
 		return true
 	default:
 		return false
@@ -1890,6 +1947,9 @@ type AgentCreate struct {
 	// HttpTools Your APIs the agent may call during calls, texts and email (up to 10). Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
+	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
+	Knowledge *bool `json:"knowledge,omitempty"`
+
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
@@ -1957,6 +2017,9 @@ type AgentResponse struct {
 	// Id Unique identifier for this agent.
 	Id openapi_types.UUID `json:"id"`
 
+	// Knowledge Whether the agent answers from the workspace's knowledge base.
+	Knowledge *bool `json:"knowledge,omitempty"`
+
 	// MaxDurationSeconds Soft cap per call; null means the workspace limit.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
 
@@ -2018,6 +2081,9 @@ type AgentUpdate struct {
 
 	// HttpTools New HTTP tool list; replaces the old one. [] removes all; null leaves it. A tool sent without headers keeps the saved headers of the tool with the same name.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
+
+	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
+	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
@@ -2082,7 +2148,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the key 'failure_code' are reserved and rejected.
+	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code' and 'caller_hidden_reason' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -2121,6 +2187,9 @@ type CallResponse struct {
 
 	// AnsweredAt When the callee answered, ISO 8601 timestamp. Null if never answered.
 	AnsweredAt *time.Time `json:"answered_at"`
+
+	// CallerHiddenReason Why Hail recorded an inbound caller as 'anonymous'. 'phone_system_sent_own_number': the connected phone system sent one of your own numbers as the caller, not the real caller's number. Set your phone system to pass the caller's number. Null when Hail kept the caller as sent, including a caller who withheld their number.
+	CallerHiddenReason *string `json:"caller_hidden_reason,omitempty"`
 
 	// Direction 'outbound' for calls Hail placed, 'inbound' for calls received.
 	Direction CallResponseDirection `json:"direction"`
@@ -3145,17 +3214,17 @@ type FieldSpecKind string
 
 // FileUploadCreate Body of “POST /uploads“: what the file is for, and its name and type.
 type FileUploadCreate struct {
-	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. This type is stored; the PUT request's own `Content-Type` header is not used.
+	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
 	Filename string `json:"filename"`
 
-	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`.
+	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
 	Purpose FileUploadCreatePurpose `json:"purpose"`
 }
 
-// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`.
+// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
 type FileUploadCreatePurpose string
 
 // FileUploadLinkResponse Returned by “POST /uploads“: a one-time link to send the bytes to.
@@ -3350,6 +3419,165 @@ type KeptFileInfo struct {
 
 	// Slot The document slot it was filed for.
 	Slot string `json:"slot"`
+}
+
+// KnowledgeDocumentCreate Body of “POST /knowledge/documents“: an uploaded file to add.
+type KnowledgeDocumentCreate struct {
+	// Name Display name. Omitted: the upload's filename.
+	Name *string `json:"name,omitempty"`
+
+	// UploadId A `knowledge_document` upload (`POST /v1/uploads`, then the PUT), stored and not yet used by another document.
+	UploadId openapi_types.UUID `json:"upload_id"`
+}
+
+// KnowledgeDocumentListResponse defines model for KnowledgeDocumentListResponse.
+type KnowledgeDocumentListResponse struct {
+	// Items Documents in this page, newest first.
+	Items []KnowledgeDocumentResponse `json:"items"`
+
+	// NextCursor Opaque cursor for the next page. Null when there are no more results.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// KnowledgeDocumentResponse One knowledge base document and how far its reading got.
+type KnowledgeDocumentResponse struct {
+	// ContentType The file's MIME type.
+	ContentType string `json:"content_type"`
+
+	// CreatedAt ISO 8601 timestamp.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Error Why the document failed, in plain words. Null otherwise.
+	Error *string `json:"error"`
+
+	// Id The document's id.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name Display name.
+	Name string `json:"name"`
+
+	// PieceCount Searchable pieces made from the file (0 until ready).
+	PieceCount int `json:"piece_count"`
+
+	// SizeBytes The file's size in bytes.
+	SizeBytes int `json:"size_bytes"`
+
+	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+	Status KnowledgeDocumentResponseStatus `json:"status"`
+
+	// UpdatedAt ISO 8601 timestamp.
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+type KnowledgeDocumentResponseStatus string
+
+// KnowledgeSearchRequest Body of “POST /knowledge/search“.
+type KnowledgeSearchRequest struct {
+	// Limit How many pieces to return (1 to 10).
+	Limit *int `json:"limit,omitempty"`
+
+	// Query A question or keywords, in any supported language.
+	Query string `json:"query"`
+}
+
+// KnowledgeSearchResponse defines model for KnowledgeSearchResponse.
+type KnowledgeSearchResponse struct {
+	// Results The best pieces, best first. Empty when nothing matches well.
+	Results []KnowledgeSearchResult `json:"results"`
+}
+
+// KnowledgeSearchResult defines model for KnowledgeSearchResult.
+type KnowledgeSearchResult struct {
+	// DocumentId The document the piece comes from.
+	DocumentId openapi_types.UUID `json:"document_id"`
+
+	// DocumentName That document's name.
+	DocumentName string `json:"document_name"`
+
+	// Page The PDF page it starts on, or null.
+	Page *int `json:"page"`
+
+	// Row The CSV data row (1 = first row under the header), or null.
+	Row *int `json:"row"`
+
+	// Score Fused rank score; higher is better. Compare within one response only.
+	Score float32 `json:"score"`
+
+	// Text The piece's text.
+	Text string `json:"text"`
+}
+
+// KnowledgeUploadComplete Body of “POST /knowledge/uploads/{id}/complete“.
+type KnowledgeUploadComplete struct {
+	// Name Display name. Omitted: the upload's filename.
+	Name *string `json:"name,omitempty"`
+}
+
+// KnowledgeUploadCreate Body of “POST /knowledge/uploads“: the file a browser will send
+// straight to storage.
+type KnowledgeUploadCreate struct {
+	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
+	ContentType string `json:"content_type"`
+
+	// Filename The file's name, 1 to 255 chars, no control characters.
+	Filename string `json:"filename"`
+
+	// SizeBytes The file's size in bytes. At most the workspace's file limit (413). Every signed upload request is bound to it: storage refuses a body of any other size.
+	SizeBytes int `json:"size_bytes"`
+}
+
+// KnowledgeUploadResponse Returned by “POST /knowledge/uploads“: a reserved storage key.
+type KnowledgeUploadResponse struct {
+	// ContentType The type the upload must send.
+	ContentType string `json:"content_type"`
+
+	// ExpiresAt Sign requests until then. Call `/complete` at most 15 minutes later.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id The upload's id, for `/sign` and `/complete`.
+	Id openapi_types.UUID `json:"id"`
+
+	// Key The storage key Hail chose for the file. Every signed request is for this key.
+	Key string `json:"key"`
+
+	// MaxBytes The workspace's file limit in bytes.
+	MaxBytes int `json:"max_bytes"`
+}
+
+// KnowledgeUploadSign Body of “POST /knowledge/uploads/{id}/sign“: one storage request to
+// sign. The six allowed shapes are `PUT` (put the whole file), `POST`
+// (start a multipart upload), `PUT` with `s3_upload_id` and `part_number`
+// (one part), `GET` with `s3_upload_id` (list parts), `POST` with
+// `s3_upload_id` (finish the multipart upload) and `DELETE` with
+// `s3_upload_id` (cancel it).
+type KnowledgeUploadSign struct {
+	// Method The HTTP method of the storage request.
+	Method KnowledgeUploadSignMethod `json:"method"`
+
+	// PartNumber The part number, from 1. Part uploads only. Parts are 5 MiB (5242880 bytes), the last one the rest of the file.
+	PartNumber *int `json:"part_number,omitempty"`
+
+	// S3UploadId The multipart upload id storage returned. Multipart requests only.
+	S3UploadId *string `json:"s3_upload_id,omitempty"`
+}
+
+// KnowledgeUploadSignMethod The HTTP method of the storage request.
+type KnowledgeUploadSignMethod string
+
+// KnowledgeUploadSignResponse A presigned storage URL for one request.
+type KnowledgeUploadSignResponse struct {
+	// ExpiresAt The URL works until then.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Headers Send these headers with the request, exactly.
+	Headers map[string]string `json:"headers"`
+
+	// Key The upload's storage key.
+	Key string `json:"key"`
+
+	// Url Send the request to this URL.
+	Url string `json:"url"`
 }
 
 // LLMConfig defines model for LLMConfig.
@@ -5014,6 +5242,56 @@ type ResendForwardConfirmV1ForwardTargetsAddressResendPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParams struct {
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateKnowledgeDocumentParams defines parameters for CreateKnowledgeDocument.
+type CreateKnowledgeDocumentParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteKnowledgeDocumentParams defines parameters for DeleteKnowledgeDocument.
+type DeleteKnowledgeDocumentParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetKnowledgeDocumentParams defines parameters for GetKnowledgeDocument.
+type GetKnowledgeDocumentParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SearchKnowledgeParams defines parameters for SearchKnowledge.
+type SearchKnowledgeParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateKnowledgeUploadParams defines parameters for CreateKnowledgeUpload.
+type CreateKnowledgeUploadParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteKnowledgeUploadParams defines parameters for DeleteKnowledgeUpload.
+type DeleteKnowledgeUploadParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CompleteKnowledgeUploadJSONBody defines parameters for CompleteKnowledgeUpload.
+type CompleteKnowledgeUploadJSONBody = KnowledgeUploadComplete
+
+// CompleteKnowledgeUploadParams defines parameters for CompleteKnowledgeUpload.
+type CompleteKnowledgeUploadParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SignKnowledgeUploadParams defines parameters for SignKnowledgeUpload.
+type SignKnowledgeUploadParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // DeleteMemberPhoneV1MembersUserIdPhoneDeleteParams defines parameters for DeleteMemberPhoneV1MembersUserIdPhoneDelete.
 type DeleteMemberPhoneV1MembersUserIdPhoneDeleteParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -5426,6 +5704,21 @@ type PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody = EmailDomainPat
 
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
+
+// CreateKnowledgeDocumentJSONRequestBody defines body for CreateKnowledgeDocument for application/json ContentType.
+type CreateKnowledgeDocumentJSONRequestBody = KnowledgeDocumentCreate
+
+// SearchKnowledgeJSONRequestBody defines body for SearchKnowledge for application/json ContentType.
+type SearchKnowledgeJSONRequestBody = KnowledgeSearchRequest
+
+// CreateKnowledgeUploadJSONRequestBody defines body for CreateKnowledgeUpload for application/json ContentType.
+type CreateKnowledgeUploadJSONRequestBody = KnowledgeUploadCreate
+
+// CompleteKnowledgeUploadJSONRequestBody defines body for CompleteKnowledgeUpload for application/json ContentType.
+type CompleteKnowledgeUploadJSONRequestBody = CompleteKnowledgeUploadJSONBody
+
+// SignKnowledgeUploadJSONRequestBody defines body for SignKnowledgeUpload for application/json ContentType.
+type SignKnowledgeUploadJSONRequestBody = KnowledgeUploadSign
 
 // PutMemberPhoneV1MembersUserIdPhonePutJSONRequestBody defines body for PutMemberPhoneV1MembersUserIdPhonePut for application/json ContentType.
 type PutMemberPhoneV1MembersUserIdPhonePutJSONRequestBody = MemberPhonePut
@@ -5988,6 +6281,43 @@ type ClientInterface interface {
 
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPost request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListKnowledgeDocuments request
+	ListKnowledgeDocuments(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateKnowledgeDocumentWithBody request with any body
+	CreateKnowledgeDocumentWithBody(ctx context.Context, params *CreateKnowledgeDocumentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateKnowledgeDocument(ctx context.Context, params *CreateKnowledgeDocumentParams, body CreateKnowledgeDocumentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteKnowledgeDocument request
+	DeleteKnowledgeDocument(ctx context.Context, documentId openapi_types.UUID, params *DeleteKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetKnowledgeDocument request
+	GetKnowledgeDocument(ctx context.Context, documentId openapi_types.UUID, params *GetKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SearchKnowledgeWithBody request with any body
+	SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SearchKnowledge(ctx context.Context, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateKnowledgeUploadWithBody request with any body
+	CreateKnowledgeUploadWithBody(ctx context.Context, params *CreateKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateKnowledgeUpload(ctx context.Context, params *CreateKnowledgeUploadParams, body CreateKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteKnowledgeUpload request
+	DeleteKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *DeleteKnowledgeUploadParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CompleteKnowledgeUploadWithBody request with any body
+	CompleteKnowledgeUploadWithBody(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CompleteKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, body CompleteKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SignKnowledgeUploadWithBody request with any body
+	SignKnowledgeUploadWithBody(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SignKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, body SignKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DeleteMemberPhoneV1MembersUserIdPhoneDelete request
 	DeleteMemberPhoneV1MembersUserIdPhoneDelete(ctx context.Context, userId string, params *DeleteMemberPhoneV1MembersUserIdPhoneDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -6755,6 +7085,174 @@ func (c *Client) ListForwardTargetsV1ForwardTargetsGet(ctx context.Context, para
 
 func (c *Client) ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewResendForwardConfirmV1ForwardTargetsAddressResendPostRequest(c.Server, address, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListKnowledgeDocuments(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListKnowledgeDocumentsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateKnowledgeDocumentWithBody(ctx context.Context, params *CreateKnowledgeDocumentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateKnowledgeDocumentRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateKnowledgeDocument(ctx context.Context, params *CreateKnowledgeDocumentParams, body CreateKnowledgeDocumentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateKnowledgeDocumentRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteKnowledgeDocument(ctx context.Context, documentId openapi_types.UUID, params *DeleteKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteKnowledgeDocumentRequest(c.Server, documentId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetKnowledgeDocument(ctx context.Context, documentId openapi_types.UUID, params *GetKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetKnowledgeDocumentRequest(c.Server, documentId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchKnowledgeRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SearchKnowledge(ctx context.Context, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchKnowledgeRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateKnowledgeUploadWithBody(ctx context.Context, params *CreateKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateKnowledgeUploadRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateKnowledgeUpload(ctx context.Context, params *CreateKnowledgeUploadParams, body CreateKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateKnowledgeUploadRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *DeleteKnowledgeUploadParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteKnowledgeUploadRequest(c.Server, uploadId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CompleteKnowledgeUploadWithBody(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCompleteKnowledgeUploadRequestWithBody(c.Server, uploadId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CompleteKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, body CompleteKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCompleteKnowledgeUploadRequest(c.Server, uploadId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SignKnowledgeUploadWithBody(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSignKnowledgeUploadRequestWithBody(c.Server, uploadId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SignKnowledgeUpload(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, body SignKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSignKnowledgeUploadRequest(c.Server, uploadId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -10041,6 +10539,522 @@ func NewResendForwardConfirmV1ForwardTargetsAddressResendPostRequest(server stri
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListKnowledgeDocumentsRequest generates requests for ListKnowledgeDocuments
+func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocumentsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateKnowledgeDocumentRequest calls the generic CreateKnowledgeDocument builder with application/json body
+func NewCreateKnowledgeDocumentRequest(server string, params *CreateKnowledgeDocumentParams, body CreateKnowledgeDocumentJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateKnowledgeDocumentRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateKnowledgeDocumentRequestWithBody generates requests for CreateKnowledgeDocument with any type of body
+func NewCreateKnowledgeDocumentRequestWithBody(server string, params *CreateKnowledgeDocumentParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteKnowledgeDocumentRequest generates requests for DeleteKnowledgeDocument
+func NewDeleteKnowledgeDocumentRequest(server string, documentId openapi_types.UUID, params *DeleteKnowledgeDocumentParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "document_id", documentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetKnowledgeDocumentRequest generates requests for GetKnowledgeDocument
+func NewGetKnowledgeDocumentRequest(server string, documentId openapi_types.UUID, params *GetKnowledgeDocumentParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "document_id", documentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSearchKnowledgeRequest calls the generic SearchKnowledge builder with application/json body
+func NewSearchKnowledgeRequest(server string, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSearchKnowledgeRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewSearchKnowledgeRequestWithBody generates requests for SearchKnowledge with any type of body
+func NewSearchKnowledgeRequestWithBody(server string, params *SearchKnowledgeParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/search")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateKnowledgeUploadRequest calls the generic CreateKnowledgeUpload builder with application/json body
+func NewCreateKnowledgeUploadRequest(server string, params *CreateKnowledgeUploadParams, body CreateKnowledgeUploadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateKnowledgeUploadRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateKnowledgeUploadRequestWithBody generates requests for CreateKnowledgeUpload with any type of body
+func NewCreateKnowledgeUploadRequestWithBody(server string, params *CreateKnowledgeUploadParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/uploads")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteKnowledgeUploadRequest generates requests for DeleteKnowledgeUpload
+func NewDeleteKnowledgeUploadRequest(server string, uploadId openapi_types.UUID, params *DeleteKnowledgeUploadParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "upload_id", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/uploads/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCompleteKnowledgeUploadRequest calls the generic CompleteKnowledgeUpload builder with application/json body
+func NewCompleteKnowledgeUploadRequest(server string, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, body CompleteKnowledgeUploadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCompleteKnowledgeUploadRequestWithBody(server, uploadId, params, "application/json", bodyReader)
+}
+
+// NewCompleteKnowledgeUploadRequestWithBody generates requests for CompleteKnowledgeUpload with any type of body
+func NewCompleteKnowledgeUploadRequestWithBody(server string, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "upload_id", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/uploads/%s/complete", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSignKnowledgeUploadRequest calls the generic SignKnowledgeUpload builder with application/json body
+func NewSignKnowledgeUploadRequest(server string, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, body SignKnowledgeUploadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSignKnowledgeUploadRequestWithBody(server, uploadId, params, "application/json", bodyReader)
+}
+
+// NewSignKnowledgeUploadRequestWithBody generates requests for SignKnowledgeUpload with any type of body
+func NewSignKnowledgeUploadRequestWithBody(server string, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "upload_id", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/uploads/%s/sign", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -14054,6 +15068,43 @@ type ClientWithResponsesInterface interface {
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse, error)
 
+	// ListKnowledgeDocumentsWithResponse request
+	ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error)
+
+	// CreateKnowledgeDocumentWithBodyWithResponse request with any body
+	CreateKnowledgeDocumentWithBodyWithResponse(ctx context.Context, params *CreateKnowledgeDocumentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKnowledgeDocumentResponse, error)
+
+	CreateKnowledgeDocumentWithResponse(ctx context.Context, params *CreateKnowledgeDocumentParams, body CreateKnowledgeDocumentJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKnowledgeDocumentResponse, error)
+
+	// DeleteKnowledgeDocumentWithResponse request
+	DeleteKnowledgeDocumentWithResponse(ctx context.Context, documentId openapi_types.UUID, params *DeleteKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeDocumentResponse, error)
+
+	// GetKnowledgeDocumentWithResponse request
+	GetKnowledgeDocumentWithResponse(ctx context.Context, documentId openapi_types.UUID, params *GetKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*GetKnowledgeDocumentResponse, error)
+
+	// SearchKnowledgeWithBodyWithResponse request with any body
+	SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error)
+
+	SearchKnowledgeWithResponse(ctx context.Context, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error)
+
+	// CreateKnowledgeUploadWithBodyWithResponse request with any body
+	CreateKnowledgeUploadWithBodyWithResponse(ctx context.Context, params *CreateKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKnowledgeUploadResponse, error)
+
+	CreateKnowledgeUploadWithResponse(ctx context.Context, params *CreateKnowledgeUploadParams, body CreateKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKnowledgeUploadResponse, error)
+
+	// DeleteKnowledgeUploadWithResponse request
+	DeleteKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *DeleteKnowledgeUploadParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeUploadResponse, error)
+
+	// CompleteKnowledgeUploadWithBodyWithResponse request with any body
+	CompleteKnowledgeUploadWithBodyWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CompleteKnowledgeUploadResponse, error)
+
+	CompleteKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, body CompleteKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteKnowledgeUploadResponse, error)
+
+	// SignKnowledgeUploadWithBodyWithResponse request with any body
+	SignKnowledgeUploadWithBodyWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SignKnowledgeUploadResponse, error)
+
+	SignKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, body SignKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*SignKnowledgeUploadResponse, error)
+
 	// DeleteMemberPhoneV1MembersUserIdPhoneDeleteWithResponse request
 	DeleteMemberPhoneV1MembersUserIdPhoneDeleteWithResponse(ctx context.Context, userId string, params *DeleteMemberPhoneV1MembersUserIdPhoneDeleteParams, reqEditors ...RequestEditorFn) (*DeleteMemberPhoneV1MembersUserIdPhoneDeleteResponse, error)
 
@@ -15118,6 +16169,209 @@ func (r ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse) Status() 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListKnowledgeDocumentsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KnowledgeDocumentListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListKnowledgeDocumentsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListKnowledgeDocumentsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateKnowledgeDocumentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *KnowledgeDocumentResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateKnowledgeDocumentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateKnowledgeDocumentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteKnowledgeDocumentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteKnowledgeDocumentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteKnowledgeDocumentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetKnowledgeDocumentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KnowledgeDocumentResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetKnowledgeDocumentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetKnowledgeDocumentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SearchKnowledgeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KnowledgeSearchResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SearchKnowledgeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SearchKnowledgeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateKnowledgeUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *KnowledgeUploadResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateKnowledgeUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateKnowledgeUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteKnowledgeUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteKnowledgeUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteKnowledgeUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CompleteKnowledgeUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *KnowledgeDocumentResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r CompleteKnowledgeUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CompleteKnowledgeUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SignKnowledgeUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KnowledgeUploadSignResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r SignKnowledgeUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SignKnowledgeUploadResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -17027,6 +18281,127 @@ func (c *ClientWithResponses) ResendForwardConfirmV1ForwardTargetsAddressResendP
 		return nil, err
 	}
 	return ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp)
+}
+
+// ListKnowledgeDocumentsWithResponse request returning *ListKnowledgeDocumentsResponse
+func (c *ClientWithResponses) ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error) {
+	rsp, err := c.ListKnowledgeDocuments(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListKnowledgeDocumentsResponse(rsp)
+}
+
+// CreateKnowledgeDocumentWithBodyWithResponse request with arbitrary body returning *CreateKnowledgeDocumentResponse
+func (c *ClientWithResponses) CreateKnowledgeDocumentWithBodyWithResponse(ctx context.Context, params *CreateKnowledgeDocumentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKnowledgeDocumentResponse, error) {
+	rsp, err := c.CreateKnowledgeDocumentWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateKnowledgeDocumentResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateKnowledgeDocumentWithResponse(ctx context.Context, params *CreateKnowledgeDocumentParams, body CreateKnowledgeDocumentJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKnowledgeDocumentResponse, error) {
+	rsp, err := c.CreateKnowledgeDocument(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateKnowledgeDocumentResponse(rsp)
+}
+
+// DeleteKnowledgeDocumentWithResponse request returning *DeleteKnowledgeDocumentResponse
+func (c *ClientWithResponses) DeleteKnowledgeDocumentWithResponse(ctx context.Context, documentId openapi_types.UUID, params *DeleteKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeDocumentResponse, error) {
+	rsp, err := c.DeleteKnowledgeDocument(ctx, documentId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteKnowledgeDocumentResponse(rsp)
+}
+
+// GetKnowledgeDocumentWithResponse request returning *GetKnowledgeDocumentResponse
+func (c *ClientWithResponses) GetKnowledgeDocumentWithResponse(ctx context.Context, documentId openapi_types.UUID, params *GetKnowledgeDocumentParams, reqEditors ...RequestEditorFn) (*GetKnowledgeDocumentResponse, error) {
+	rsp, err := c.GetKnowledgeDocument(ctx, documentId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetKnowledgeDocumentResponse(rsp)
+}
+
+// SearchKnowledgeWithBodyWithResponse request with arbitrary body returning *SearchKnowledgeResponse
+func (c *ClientWithResponses) SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error) {
+	rsp, err := c.SearchKnowledgeWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchKnowledgeResponse(rsp)
+}
+
+func (c *ClientWithResponses) SearchKnowledgeWithResponse(ctx context.Context, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error) {
+	rsp, err := c.SearchKnowledge(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchKnowledgeResponse(rsp)
+}
+
+// CreateKnowledgeUploadWithBodyWithResponse request with arbitrary body returning *CreateKnowledgeUploadResponse
+func (c *ClientWithResponses) CreateKnowledgeUploadWithBodyWithResponse(ctx context.Context, params *CreateKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKnowledgeUploadResponse, error) {
+	rsp, err := c.CreateKnowledgeUploadWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateKnowledgeUploadResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateKnowledgeUploadWithResponse(ctx context.Context, params *CreateKnowledgeUploadParams, body CreateKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKnowledgeUploadResponse, error) {
+	rsp, err := c.CreateKnowledgeUpload(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateKnowledgeUploadResponse(rsp)
+}
+
+// DeleteKnowledgeUploadWithResponse request returning *DeleteKnowledgeUploadResponse
+func (c *ClientWithResponses) DeleteKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *DeleteKnowledgeUploadParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeUploadResponse, error) {
+	rsp, err := c.DeleteKnowledgeUpload(ctx, uploadId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteKnowledgeUploadResponse(rsp)
+}
+
+// CompleteKnowledgeUploadWithBodyWithResponse request with arbitrary body returning *CompleteKnowledgeUploadResponse
+func (c *ClientWithResponses) CompleteKnowledgeUploadWithBodyWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CompleteKnowledgeUploadResponse, error) {
+	rsp, err := c.CompleteKnowledgeUploadWithBody(ctx, uploadId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCompleteKnowledgeUploadResponse(rsp)
+}
+
+func (c *ClientWithResponses) CompleteKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *CompleteKnowledgeUploadParams, body CompleteKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteKnowledgeUploadResponse, error) {
+	rsp, err := c.CompleteKnowledgeUpload(ctx, uploadId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCompleteKnowledgeUploadResponse(rsp)
+}
+
+// SignKnowledgeUploadWithBodyWithResponse request with arbitrary body returning *SignKnowledgeUploadResponse
+func (c *ClientWithResponses) SignKnowledgeUploadWithBodyWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SignKnowledgeUploadResponse, error) {
+	rsp, err := c.SignKnowledgeUploadWithBody(ctx, uploadId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignKnowledgeUploadResponse(rsp)
+}
+
+func (c *ClientWithResponses) SignKnowledgeUploadWithResponse(ctx context.Context, uploadId openapi_types.UUID, params *SignKnowledgeUploadParams, body SignKnowledgeUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*SignKnowledgeUploadResponse, error) {
+	rsp, err := c.SignKnowledgeUpload(ctx, uploadId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignKnowledgeUploadResponse(rsp)
 }
 
 // DeleteMemberPhoneV1MembersUserIdPhoneDeleteWithResponse request returning *DeleteMemberPhoneV1MembersUserIdPhoneDeleteResponse
@@ -18956,6 +20331,275 @@ func ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp *htt
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListKnowledgeDocumentsResponse parses an HTTP response from a ListKnowledgeDocumentsWithResponse call
+func ParseListKnowledgeDocumentsResponse(rsp *http.Response) (*ListKnowledgeDocumentsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListKnowledgeDocumentsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeDocumentListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateKnowledgeDocumentResponse parses an HTTP response from a CreateKnowledgeDocumentWithResponse call
+func ParseCreateKnowledgeDocumentResponse(rsp *http.Response) (*CreateKnowledgeDocumentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateKnowledgeDocumentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest KnowledgeDocumentResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteKnowledgeDocumentResponse parses an HTTP response from a DeleteKnowledgeDocumentWithResponse call
+func ParseDeleteKnowledgeDocumentResponse(rsp *http.Response) (*DeleteKnowledgeDocumentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteKnowledgeDocumentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetKnowledgeDocumentResponse parses an HTTP response from a GetKnowledgeDocumentWithResponse call
+func ParseGetKnowledgeDocumentResponse(rsp *http.Response) (*GetKnowledgeDocumentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetKnowledgeDocumentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeDocumentResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSearchKnowledgeResponse parses an HTTP response from a SearchKnowledgeWithResponse call
+func ParseSearchKnowledgeResponse(rsp *http.Response) (*SearchKnowledgeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchKnowledgeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeSearchResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateKnowledgeUploadResponse parses an HTTP response from a CreateKnowledgeUploadWithResponse call
+func ParseCreateKnowledgeUploadResponse(rsp *http.Response) (*CreateKnowledgeUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateKnowledgeUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest KnowledgeUploadResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteKnowledgeUploadResponse parses an HTTP response from a DeleteKnowledgeUploadWithResponse call
+func ParseDeleteKnowledgeUploadResponse(rsp *http.Response) (*DeleteKnowledgeUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteKnowledgeUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCompleteKnowledgeUploadResponse parses an HTTP response from a CompleteKnowledgeUploadWithResponse call
+func ParseCompleteKnowledgeUploadResponse(rsp *http.Response) (*CompleteKnowledgeUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CompleteKnowledgeUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest KnowledgeDocumentResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSignKnowledgeUploadResponse parses an HTTP response from a SignKnowledgeUploadWithResponse call
+func ParseSignKnowledgeUploadResponse(rsp *http.Response) (*SignKnowledgeUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SignKnowledgeUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeUploadSignResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	}
 

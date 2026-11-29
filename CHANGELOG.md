@@ -8,6 +8,44 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?": after about 1.3 seconds, instead of about 2.5.
 
+## [0.43.0] (2026-11-28)
+
+Subscription plans: the call minutes, texts, emails and numbers a plan
+includes are used first, then credits pay the rest. Knowledge files can go
+from a browser straight to storage.
+
+Component versions cut alongside this release:
+**`cli-v0.40.0`** (Homebrew + GitHub Releases). One database migration
+(subscription plans).
+
+### Added
+
+- Plans: the call minutes, texts, emails and numbers a workspace's plan includes are used first, then credits pay the rest.
+- Knowledge files can go from a browser straight to storage (`/v1/knowledge/uploads`, for Uppy). Self-host: run `terragrunt apply` for the bucket's CORS rules.
+
+### Changed
+
+- Connecting a new phone system comes with the Business and Enterprise plans (`POST /v1/sip-connections`). Self-hosted Hail has no plans, so every workspace can connect one.
+
+## [0.42.0] (2026-11-27)
+
+Agents answer calls, texts and email from your own documents with the
+knowledge base (early access). A call whose phone system sent one of your own
+numbers as the caller now says why its caller is hidden.
+
+Component versions cut alongside this release:
+**`cli-v0.39.0`** (Homebrew + GitHub Releases), **`sdk-v0.27.0`** (PyPI),
+MCP registry **0.4.0**. One database migration (the knowledge base).
+
+### Added
+
+- Knowledge base (early access): upload manuals, FAQs and part lists, and agents answer calls, texts and email from them, in any supported language (`/v1/knowledge`, `knowledge` on agents, CLI `hail knowledge`, SDK and MCP).
+- A call whose phone system sent one of your own numbers as the caller says why its caller is `anonymous`: `caller_hidden_reason` on the call and its `call.*` webhooks.
+
+### Changed
+
+- `POST /v1/calls` reserves the `caller_hidden_reason` metadata key.
+
 ## [0.41.0] (2026-11-27)
 
 Connect your phone system needs no country: Hail reads each caller with the

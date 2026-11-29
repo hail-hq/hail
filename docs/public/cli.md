@@ -112,7 +112,7 @@ hail sip-connections remove-number <connection_id> <number_id>
 hail sip-connections delete <connection_id>
 ```
 
-The SIP server shows its first characters; Hail's team sends you the full address (hi@hail.so). Hail reads each caller with the country of the number that was called, so most connections need no `--region`. A phone system whose numbers come from several countries should set its own country with `--region`: it is then read first for callers on every number.
+If you don't see the full SIP server address, please contact support. Hail reads each caller with the country of the number that was called, so most connections need no `--region`. A phone system whose numbers come from several countries should set its own country with `--region`: it is then read first for callers on every number.
 
 ## Email
 
@@ -200,6 +200,19 @@ hail contacts clear-phone me
 ```
 
 `create` requires one of `--phone` / `--email` / `--extension` (an extension on your connected phone system, 1 to 6 digits, `*` or `#`, for handover). `list` takes `--q`, `--limit`, `--cursor`, `--all`.
+
+## Knowledge base
+
+Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Off until Hail support turns it on for the workspace (list, get and delete still work).
+
+```bash
+hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv
+hail knowledge list
+hail knowledge get <id>                                  # pending, processing, ready or failed
+hail knowledge search "error E-204" --limit 3
+hail knowledge delete <id>
+hail agents update <agent_id> --knowledge                # --knowledge=false turns it off
+```
 
 ## Providers
 

@@ -39,17 +39,33 @@ import hmac
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.billing import CALL_META_BILLED, has_funds
+from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.call_allowance import (
+    available_cents,
+    cap_seconds,
+    hold,
+    hold_parts,
+    hold_until,
+    paid_minutes,
+    plan_minutes_left,
+    plan_split,
+    shorter_limit,
+)
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.handover import handover_limit, handover_targets
-from hailhq.core.internal_webhook import fetch_organization_name
+from hailhq.core.internal_webhook import (
+    fetch_organization_name,
+    quote_call_price,
+    quotes_enabled,
+)
 from hailhq.core.models import (
     Agent,
     Call,
@@ -59,6 +75,7 @@ from hailhq.core.models import (
     PhoneNumber,
 )
 from hailhq.core.recordings import recording_call_metadata
+from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
 from hailhq.core.sip_connections import (
     CHECK_CODE_META,
     CHECK_EVENT_KIND,
@@ -114,6 +131,8 @@ class SipAttributes:
     provider_call_sid: str | None  # sip.callIDFull
     # The SIP_SECRET_ATTRIBUTE attribute. Never printed.
     sip_secret: str = field(default="", repr=False)
+    # Set by Hail, not LiveKit: why ``caller`` was replaced with HIDDEN_CALLER.
+    caller_hidden_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -166,7 +185,7 @@ async def _refuse(
         voice_config={},
         started_at=now,
         ended_at=now,
-        metadata_={CALL_META_BILLED: True},
+        metadata_={CALL_META_BILLED: True, **_caller_meta(attrs)},
     )
     db.add(call)
     await db.flush()
@@ -195,14 +214,61 @@ async def _refuse(
     return Rejected(end_reason.value, call.id)
 
 
-async def _caller_of(db: AsyncSession, number: PhoneNumber, raw: str) -> str:
+# What a PBX caller is recorded as when the phone system sends one of the
+# workspace's own numbers instead of the real caller (3CX does by default).
+HIDDEN_CALLER = "anonymous"
+
+
+async def _caller_of(
+    db: AsyncSession, number: PhoneNumber, raw: str
+) -> tuple[str, str | None]:
+    """The caller Hail records, and why it was hidden (None when kept). A PBX
+    caller that is one of the workspace's active numbers is not the real
+    caller: the phone system replaced it (3CX sends its trunk number by
+    default). Recorded as hidden, so callers never share call history,
+    contacts or a thread. Only active numbers count: a pending order or an
+    unproven connected number may belong to someone else. A call the
+    workspace places from one of its own numbers to its phone system is
+    hidden too: it is not a customer."""
+    caller = await _read_caller(db, number, raw)
+    if number.provider != PBX or not (
+        caller.startswith("+") and looks_like_phone_number(caller)
+    ):
+        return caller, None
+    own = await db.scalar(
+        select(PhoneNumber.id)
+        .where(
+            PhoneNumber.organization_id == number.organization_id,
+            PhoneNumber.e164 == caller,
+            PhoneNumber.released_at.is_(None),
+            PhoneNumber.provisioning_state == "active",
+        )
+        .limit(1)
+    )
+    if own is None:
+        return caller, None
+    logger.info(
+        "pbx call to number %s: caller is the workspace's own number; recorded as hidden",
+        number.id,
+    )
+    return HIDDEN_CALLER, CALLER_HIDDEN_OWN_NUMBER
+
+
+def _caller_meta(attrs: SipAttributes) -> dict[str, str]:
+    """The Call.metadata entry that says why the caller was hidden, if it was."""
+    if attrs.caller_hidden_reason is None:
+        return {}
+    return {CALLER_HIDDEN_META: attrs.caller_hidden_reason}
+
+
+async def _read_caller(db: AsyncSession, number: PhoneNumber, raw: str) -> str:
     """A phone system writes local callers in its country's national form and
     callers from abroad with that country's international prefix. Hail reads
     a PBX caller with the connection's ``default_region`` first when it is set
     (it names the phone system's country), else with the country of the
     number called; when that gives no valid number, with the countries of the
     connection's other numbers. A carrier caller only gets a leading ``+``."""
-    if number.provider == "pbx":
+    if number.provider == PBX:
         try:
             conn = await connection_of(db, number)
         except ValueError:
@@ -256,7 +322,8 @@ async def open_inbound_call(
         # customer's log. Only after a valid secret does the trunk check
         # below keep a visible failed row for real misrouting.
         return Rejected("bad_secret")
-    attrs = replace(attrs, caller=await _caller_of(db, number, attrs.caller))
+    caller, hidden = await _caller_of(db, number, attrs.caller)
+    attrs = replace(attrs, caller=caller, caller_hidden_reason=hidden)
     # The INVITE must arrive on the LiveKit inbound trunk configured for the
     # number's carrier: its own trunk when its key is set, else the shared
     # one. While the shared trunk exists it is accepted too, so numbers can
@@ -537,6 +604,53 @@ async def _can_hand_over(db: AsyncSession, number: PhoneNumber) -> bool:
     return conn.livekit_outbound_trunk_id is not None
 
 
+async def _plan_cap(
+    db: AsyncSession,
+    number: PhoneNumber,
+    org_id: UUID,
+    attrs: SipAttributes,
+    max_duration: int,
+    recording: bool,
+) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
+    """The time limit of a call that only the plan pays for (the balance is
+    0 or below), and the hold that sets its minutes aside (cents, until,
+    the price per minute and per call, plan minutes), as POST /calls does.
+    Takes the org lock, held until the call row is committed. None when the
+    price is unknown or the plan and the balance do not pay for one
+    minute."""
+    quote = await quote_call_price(
+        str(org_id),
+        [
+            {
+                "direction": "inbound",
+                "carrier": number.provider,
+                "number_e164": attrs.dialed,
+                "caller_e164": attrs.caller or "",
+            }
+        ],
+        recording,
+    )
+    if quote is None:
+        logger.warning("inbound call price unknown for org %s; no credits", org_id)
+        return None
+    per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
+    await org_lock(db, org_id)
+    now = datetime.now(timezone.utc)
+    plan_left = (
+        await plan_minutes_left(db, org_id, now=now)
+        if quote.plan_minutes_per_minute > 0
+        else Decimal(0)
+    )
+    minutes, on_plan = plan_split(
+        await available_cents(db, org_id, now=now), plan_left, quote, per_call
+    )
+    if minutes < 1:
+        return None
+    seconds = shorter_limit(max_duration, cap_seconds(minutes))
+    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
+    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+
+
 async def _answer_or_refuse(
     db: AsyncSession,
     number: PhoneNumber,
@@ -551,7 +665,7 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.NO_AGENT)
     if await check_channel_suspended(db, org_id, "voice"):
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
-    if not await has_funds(db, org_id):
+    if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
@@ -563,6 +677,31 @@ async def _answer_or_refuse(
     disclosure_line = agent.ai_disclosure_line or (
         workspace.ai_disclosure_line if workspace else None
     )
+    recording_meta = recording_call_metadata(
+        workspace,
+        override=agent.recording_enabled,
+        # Same rule as outbound: only the shared-key sentinel org is
+        # self-hosted, never every org on a deploy that sets the key.
+        self_hosted=org_id == SELF_HOSTED_ORG_ID,
+    )
+    plan_hold = None
+    if quotes_enabled() and await get_balance_cents(db, org_id) <= 0:
+        # Only the plan pays (has_funds passed on its minutes): the call is
+        # cut at the minutes left, and they are set aside, so calls at the
+        # same time share them.
+        capped = await _plan_cap(
+            db,
+            number,
+            org_id,
+            attrs,
+            max_duration,
+            bool(recording_meta.get("recording_enabled")),
+        )
+        if capped is None:
+            return await _refuse(
+                db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS
+            )
+        max_duration, plan_hold = capped
     now = datetime.now(timezone.utc)
     call = Call(
         organization_id=org_id,
@@ -581,17 +720,23 @@ async def _answer_or_refuse(
         started_at=now,
         metadata_={
             CALL_META_BILLED: True,
-            **recording_call_metadata(
-                workspace,
-                override=agent.recording_enabled,
-                # Same rule as outbound: only the shared-key sentinel org is
-                # self-hosted, never every org on a deploy that sets the key.
-                self_hosted=org_id == SELF_HOSTED_ORG_ID,
-            ),
+            **_caller_meta(attrs),
+            **recording_meta,
         },
     )
     db.add(call)
     await db.flush()
+    if plan_hold is not None:
+        cents, until, per_minute, per_call, plan = plan_hold
+        await hold(
+            db,
+            call.id,
+            cents,
+            until,
+            cents_per_minute=per_minute,
+            cents_per_call=per_call,
+            plan_minutes=plan,
+        )
     db.add(
         CallEvent(
             call_id=call.id,
