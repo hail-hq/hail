@@ -6,6 +6,20 @@ voicebot reads the SIP participant's attributes and calls
 :func:`open_inbound_call`, which decides who answers:
 
 * unknown or pool number: dropped, no row (same as inbound SMS);
+* an ``unverified`` connected number with an ownership check in flight:
+  :class:`CheckArrived` on the connection's trunk, else refused; either way
+  a ``pbx_check`` event on the check call and no row for this leg. The
+  number turns ``active`` only in :func:`finish_check`, when the code the
+  check call sent arrives as key presses;
+* a Twilio call without the shared secret (``HAIL_SIP_INBOUND_SECRET``) or
+  with a wrong one, on any trunk: dropped, no row and no webhook (logged at
+  WARNING), so a forged call never fills a customer's call log. Checked
+  before the trunk: a real call on the shared trunk carries no secret
+  either, so it cannot be told from a forged one (only a hint to move the
+  number). A malformed secret, or no Twilio trunk of its own, turns the
+  check off with an ERROR log: it never stops a service. A connected
+  (``pbx``) number needs no header: LiveKit checks the digest login of its
+  connection's own inbound trunk, the only trunk its calls are accepted on;
 * known number on the wrong trunk, or without voice: ``Call`` failed with
   ``end_reason = carrier_route_failed`` (logged at WARNING);
 * no live voice agent: ``Call`` failed with ``end_reason = no_agent``;
@@ -21,20 +35,37 @@ Mirrors ``sms_ingest.ingest_inbound_sms`` for the resolution rules and
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.billing import CALL_META_BILLED, has_funds
+from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.call_allowance import (
+    available_cents,
+    cap_seconds,
+    hold,
+    hold_parts,
+    hold_until,
+    paid_minutes,
+    plan_minutes_left,
+    plan_split,
+    shorter_limit,
+)
 from hailhq.core.call_end_reasons import CallEndReason
-from hailhq.core.carrier_routing import inbound_trunk
+from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
-from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
-from hailhq.core.db import session_scope
+from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
+from hailhq.core.db import org_lock, session_scope
 from hailhq.core.handover import handover_limit, handover_targets
-from hailhq.core.internal_webhook import fetch_organization_name
+from hailhq.core.internal_webhook import (
+    fetch_organization_name,
+    quote_call_price,
+    quotes_enabled,
+)
 from hailhq.core.models import (
     Agent,
     Call,
@@ -44,14 +75,49 @@ from hailhq.core.models import (
     PhoneNumber,
 )
 from hailhq.core.recordings import recording_call_metadata
+from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
+from hailhq.core.sip_connections import (
+    CHECK_CODE_META,
+    CHECK_EVENT_KIND,
+    carrier_caller,
+    check_call,
+    check_code_matches,
+    check_in_flight,
+    connection_of,
+    looks_like_phone_number,
+    read_caller,
+)
 from hailhq.core.sms_ingest import active_dedicated_number
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Accepted", "Rejected", "SipAttributes", "open_inbound_call"]
+__all__ = [
+    "SIP_SECRET_ATTRIBUTE",
+    "SIP_SECRET_HEADER",
+    "Accepted",
+    "CheckArrived",
+    "Rejected",
+    "SipAttributes",
+    "finish_check",
+    "open_inbound_call",
+]
+
+# Twilio sends HAIL_SIP_INBOUND_SECRET in this header (set in the Elastic SIP
+# trunk's origination URI); the LiveKit Twilio trunk maps it to this
+# participant attribute (headers_to_attributes in
+# infra/livekit/inbound-trunks.json). Both set by scripts/ops/sip_trunks.py.
+SIP_SECRET_HEADER = "X-Hail-Secret"
+SIP_SECRET_ATTRIBUTE = "hail.sip_secret"
+# Carriers whose calls must carry the secret. Telnyx has no documented way to
+# add a fixed header to its inbound INVITEs; DIDWW uses digest auth.
+SIP_SECRET_CARRIERS = frozenset({"twilio"})
+# Once per process: the ERROR that the check is off, and the hint to move a
+# number off the shared trunk (by number).
+_secret_off_logged = False
+_shared_hint_logged: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -59,10 +125,14 @@ class SipAttributes:
     """What LiveKit exposes on the SIP participant at join."""
 
     dialed: str  # sip.trunkPhoneNumber: the org number
-    caller: str  # sip.phoneNumber
+    caller: str  # sip.phoneNumber, raw; ``open_inbound_call`` normalizes it
     trunk_id: str  # sip.trunkID
     room_name: str
     provider_call_sid: str | None  # sip.callIDFull
+    # The SIP_SECRET_ATTRIBUTE attribute. Never printed.
+    sip_secret: str = field(default="", repr=False)
+    # Set by Hail, not LiveKit: why ``caller`` was replaced with HIDDEN_CALLER.
+    caller_hidden_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +150,16 @@ class Rejected:
 
     reason: str
     call_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class CheckArrived:
+    """An ownership check call reached the connection's trunk. No Call row
+    for this leg; the check call row (outbound) carries the result. The
+    voicebot still has to receive the code before the number turns active."""
+
+    number_id: UUID
+    check_call_id: UUID
 
 
 async def _refuse(
@@ -105,7 +185,7 @@ async def _refuse(
         voice_config={},
         started_at=now,
         ended_at=now,
-        metadata_={CALL_META_BILLED: True},
+        metadata_={CALL_META_BILLED: True, **_caller_meta(attrs)},
     )
     db.add(call)
     await db.flush()
@@ -134,14 +214,116 @@ async def _refuse(
     return Rejected(end_reason.value, call.id)
 
 
+# What a PBX caller is recorded as when the phone system sends one of the
+# workspace's own numbers instead of the real caller (3CX does by default).
+HIDDEN_CALLER = "anonymous"
+
+
+async def _caller_of(
+    db: AsyncSession, number: PhoneNumber, raw: str
+) -> tuple[str, str | None]:
+    """The caller Hail records, and why it was hidden (None when kept). A PBX
+    caller that is one of the workspace's active numbers is not the real
+    caller: the phone system replaced it (3CX sends its trunk number by
+    default). Recorded as hidden, so callers never share call history,
+    contacts or a thread. Only active numbers count: a pending order or an
+    unproven connected number may belong to someone else. A call the
+    workspace places from one of its own numbers to its phone system is
+    hidden too: it is not a customer."""
+    caller = await _read_caller(db, number, raw)
+    if number.provider != PBX or not (
+        caller.startswith("+") and looks_like_phone_number(caller)
+    ):
+        return caller, None
+    own = await db.scalar(
+        select(PhoneNumber.id)
+        .where(
+            PhoneNumber.organization_id == number.organization_id,
+            PhoneNumber.e164 == caller,
+            PhoneNumber.released_at.is_(None),
+            PhoneNumber.provisioning_state == "active",
+        )
+        .limit(1)
+    )
+    if own is None:
+        return caller, None
+    logger.info(
+        "pbx call to number %s: caller is the workspace's own number; recorded as hidden",
+        number.id,
+    )
+    return HIDDEN_CALLER, CALLER_HIDDEN_OWN_NUMBER
+
+
+def _caller_meta(attrs: SipAttributes) -> dict[str, str]:
+    """The Call.metadata entry that says why the caller was hidden, if it was."""
+    if attrs.caller_hidden_reason is None:
+        return {}
+    return {CALLER_HIDDEN_META: attrs.caller_hidden_reason}
+
+
+async def _read_caller(db: AsyncSession, number: PhoneNumber, raw: str) -> str:
+    """A phone system writes local callers in its country's national form and
+    callers from abroad with that country's international prefix. Hail reads
+    a PBX caller with the connection's ``default_region`` first when it is set
+    (it names the phone system's country), else with the country of the
+    number called; when that gives no valid number, with the countries of the
+    connection's other numbers. A carrier caller only gets a leading ``+``."""
+    if number.provider == PBX:
+        try:
+            conn = await connection_of(db, number)
+        except ValueError:
+            # The trunk check refuses this call. An extension stays as given.
+            raw = raw.strip()
+            if raw.isascii() and raw.isdigit() and len(raw) <= 6:
+                return raw
+            return carrier_caller(raw)
+        tried = [conn.default_region, number.country_code]
+        first = read_caller(raw, tried)
+        if first.startswith("+") or not looks_like_phone_number(raw):
+            # Read, or an extension, "anonymous" or empty: no country changes it.
+            return first
+        # Not read yet (a phone system in another country than the number):
+        # the countries of the connection's other numbers, the country with
+        # the most numbers first, then the one added first.
+        others = (
+            await db.scalars(
+                select(PhoneNumber.country_code)
+                .where(
+                    PhoneNumber.sip_connection_id == conn.id,
+                    PhoneNumber.id != number.id,
+                    PhoneNumber.provisioning_state.not_in(("released", "failed")),
+                    PhoneNumber.country_code.not_in([c for c in tried if c]),
+                )
+                .group_by(PhoneNumber.country_code)
+                .order_by(
+                    func.count().desc(),
+                    func.min(PhoneNumber.created_at),
+                    PhoneNumber.country_code,
+                )
+            )
+        ).all()
+        return read_caller(raw, list(others))
+    return carrier_caller(raw)
+
+
 async def open_inbound_call(
     db: AsyncSession, attrs: SipAttributes
-) -> Accepted | Rejected:
+) -> Accepted | Rejected | CheckArrived:
     """Decide who answers and write the ``Call`` row. Commits."""
     number = await active_dedicated_number(db, attrs.dialed)
-    if number is None or number.organization_id is None:
+    if number is None:
+        return await _check_arrival(db, attrs)
+    if number.organization_id is None:
         logger.info("inbound call to unknown/pool number %s dropped", attrs.dialed)
         return Rejected("unknown_number")
+    if not _secret_ok(number.provider, attrs):
+        # Maybe forged, on any trunk: no Call row, no event, no webhook. A
+        # failed row would let a forger write calls (any caller ID) into a
+        # customer's log. Only after a valid secret does the trunk check
+        # below keep a visible failed row for real misrouting.
+        return Rejected("bad_secret")
+    caller, hidden = await _caller_of(db, number, attrs.caller)
+    attrs = replace(attrs, caller=caller, caller_hidden_reason=hidden)
     # The INVITE must arrive on the LiveKit inbound trunk configured for the
     # number's carrier: its own trunk when its key is set, else the shared
     # one. While the shared trunk exists it is accepted too, so numbers can
@@ -149,13 +331,24 @@ async def open_inbound_call(
     # number on one trunk only). Each trunk keeps a placeholder entry,
     # because a trunk with no numbers matches every dialed number.
     try:
-        expected_trunk = inbound_trunk(number.provider)
+        expected_trunk = await inbound_trunk(db, number)
     except ValueError:
         expected_trunk = None
     shared = settings.livekit_sip_inbound_trunk_id
-    # The shared trunk counts only for a carrier Hail can route.
-    accepted = {expected_trunk, shared} - {None, ""} if expected_trunk else set()
-    if shared and attrs.trunk_id == shared and expected_trunk not in (None, shared):
+    if number.provider == PBX:
+        # A connected number: only its connection's own trunk, whose digest
+        # login authenticates the customer's phone system. Never the shared
+        # or a carrier trunk.
+        accepted = {expected_trunk} - {None, ""}
+    else:
+        # The shared trunk counts only for a carrier Hail can route.
+        accepted = {expected_trunk, shared} - {None, ""} if expected_trunk else set()
+    if (
+        number.provider != PBX
+        and shared
+        and attrs.trunk_id == shared
+        and expected_trunk not in (None, shared)
+    ):
         # Expected only for a number not moved yet. After the move, a call
         # here means the shared trunk matched a moved number: check that it
         # still lists its placeholder (sip_trunks.py status).
@@ -195,6 +388,192 @@ async def open_inbound_call(
         org_name.cancel()  # no-op once it has finished (refusals never await it)
 
 
+async def _check_event(db: AsyncSession, check_call_id: UUID, outcome: str) -> None:
+    db.add(
+        CallEvent(
+            call_id=check_call_id, kind=CHECK_EVENT_KIND, payload={"outcome": outcome}
+        )
+    )
+    await db.commit()
+
+
+async def _check_arrival(
+    db: AsyncSession, attrs: SipAttributes
+) -> CheckArrived | Rejected:
+    """An INVITE for a number with no ``active`` row: Hail's own ownership
+    check call, or nothing. Arrival alone never activates the number: the
+    customer's own trunk can send an INVITE for any number."""
+    number = (
+        await db.execute(
+            select(PhoneNumber).where(
+                PhoneNumber.e164 == attrs.dialed,
+                PhoneNumber.provider == PBX,
+                PhoneNumber.provisioning_state == "unverified",
+            )
+        )
+    ).scalar_one_or_none()
+    check = (
+        await check_in_flight(db, number.id, datetime.now(timezone.utc))
+        if number is not None
+        else None
+    )
+    if number is None or check is None:
+        logger.info("inbound call to unknown/pool number %s dropped", attrs.dialed)
+        return Rejected("unknown_number")
+    try:
+        expected_trunk = await inbound_trunk(db, number)
+    except ValueError:
+        expected_trunk = None
+    if attrs.trunk_id and attrs.trunk_id == expected_trunk:
+        await _check_event(db, check.id, "arrived")
+        logger.info(
+            "ownership check call %s arrived for number %s", check.id, number.id
+        )
+        return CheckArrived(number.id, check.id)
+    await _check_event(db, check.id, "not_authenticated")
+    logger.warning(
+        "ownership check call %s for number %s arrived on trunk=%s expected=%s",
+        check.id,
+        number.id,
+        attrs.trunk_id,
+        expected_trunk,
+    )
+    return Rejected("pbx_check_wrong_trunk")
+
+
+async def finish_check(
+    db: AsyncSession, arrived: CheckArrived, digits: str, *, now: datetime | None = None
+) -> bool:
+    """Count the key presses the check leg received. The right code turns
+    the number ``active``; anything else records ``code_not_received``.
+
+    Only for a real check call of this number (``check_call``), under the
+    org lock (the stale cleanup takes it too), and only once per check call: a second INVITE during the same check is not a second guess,
+    and a number removed meanwhile never turns active. Commits; returns
+    whether the code matched. Never logs the digits."""
+    now = now or datetime.now(timezone.utc)
+    number = await db.get(PhoneNumber, arrived.number_id)
+    if number is None or number.organization_id is None:
+        await db.commit()  # nothing written; ends the read transaction
+        return False
+    await org_lock(db, number.organization_id)
+    await db.refresh(number)
+    check = await check_call(db, arrived.check_call_id, number.id)
+    meta = (check.metadata_ or {}) if check is not None else {}
+    counted = (
+        await db.scalar(
+            select(CallEvent.id)
+            .where(
+                CallEvent.call_id == arrived.check_call_id,
+                CallEvent.kind == CHECK_EVENT_KIND,
+                CallEvent.payload["outcome"].astext.in_(
+                    ("passed", "code_not_received")
+                ),
+            )
+            .limit(1)
+        )
+        if check is not None
+        else None
+    )
+    if (
+        check is None
+        or counted is not None
+        or number.provider != PBX
+        or number.provisioning_state != "unverified"
+    ):
+        logger.warning(
+            "ownership check call %s for number %s not counted (state=%s)",
+            arrived.check_call_id,
+            number.id,
+            number.provisioning_state,
+        )
+        await db.commit()  # nothing written; ends the transaction and the lock
+        return False
+    passed = check_code_matches(digits, meta.get(CHECK_CODE_META))
+    if passed:
+        number.provisioning_state = "active"
+        number.acquired_at = now
+    await _check_event(db, check.id, "passed" if passed else "code_not_received")
+    logger.info(
+        "ownership check call %s for number %s: %s",
+        check.id,
+        number.id,
+        "passed" if passed else "code_not_received",
+    )
+    return passed
+
+
+def _secret_ok(carrier: str | None, attrs: SipAttributes) -> bool:
+    """True unless the carrier must send the shared secret and did not.
+
+    Anyone can send an INVITE to the LiveKit SIP host. LiveKit Cloud checks a
+    trunk's allowed addresses only once that check is enabled for the
+    project, and Twilio cannot answer a digest challenge, so Twilio sends a
+    fixed header instead (docs/operations/inbound-trunk-lockdown.md). Logs
+    never hold the secret.
+    """
+    if carrier not in SIP_SECRET_CARRIERS:
+        return True
+    sent = attrs.sip_secret
+    # Logged with the setting empty too: the rollout's test call checks that
+    # the header arrives before Hail starts to refuse calls without it.
+    logger.info(
+        "inbound %s call to %s: %s header %s",
+        carrier,
+        attrs.dialed,
+        SIP_SECRET_HEADER,
+        "present" if sent else "missing",
+    )
+    secret = _active_secret()
+    if not secret:
+        return True
+    # Bytes: compare_digest raises TypeError on a non-ASCII str.
+    if sent and hmac.compare_digest(sent.encode(), secret.encode()):
+        return True
+    logger.warning(
+        "inbound call to %s refused: %s header %s (carrier=%s)",
+        attrs.dialed,
+        SIP_SECRET_HEADER,
+        "wrong" if sent else "missing",
+        carrier,
+    )
+    shared = settings.livekit_sip_inbound_trunk_id
+    if shared and attrs.trunk_id == shared and attrs.dialed not in _shared_hint_logged:
+        # Only the Twilio trunk maps the header: every call here is refused.
+        _shared_hint_logged.add(attrs.dialed)
+        logger.info(
+            "inbound call to %s: Twilio number still on the shared trunk; move "
+            "it (scripts/ops/sip_trunks.py move --carrier twilio)",
+            attrs.dialed,
+        )
+    return False
+
+
+def _active_secret() -> str:
+    """HAIL_SIP_INBOUND_SECRET, or "" (check off) when it cannot work: a
+    value unfit for a SIP URI, or no Twilio trunk of its own (only that
+    trunk maps the header, so every Twilio call would be refused). Logs an
+    ERROR once per process instead of stopping a service. Never logs the
+    value."""
+    global _secret_off_logged
+    secret = settings.hail_sip_inbound_secret
+    if not secret:
+        return ""
+    why = ""
+    if not SIP_SECRET_PATTERN.fullmatch(secret):
+        why = "is not 20 or more letters, digits, - or _"
+    else:
+        twilio_trunk = settings.livekit_twilio_sip_inbound_trunk_id
+        if not twilio_trunk or twilio_trunk == settings.livekit_sip_inbound_trunk_id:
+            why = "is set but no Twilio inbound trunk"
+    if not why:
+        return secret
+    if not _secret_off_logged:
+        _secret_off_logged = True
+        logger.error("HAIL_SIP_INBOUND_SECRET %s: secret check off", why)
+    return ""
+
+
 async def _organization_name(org_id: UUID) -> str | None:
     """The org's display name from the mirrored ``organizations`` table, in
     its own session so it runs beside the answer checks. Each inbound call is
@@ -213,6 +592,65 @@ async def _organization_name(org_id: UUID) -> str | None:
     return await fetch_organization_name(str(org_id))
 
 
+async def _can_hand_over(db: AsyncSession, number: PhoneNumber) -> bool:
+    """False for a connected number whose phone system only answers: with no
+    outbound trunk, every handover leg would fail, so none is offered."""
+    if number.provider != PBX:
+        return True
+    try:
+        conn = await connection_of(db, number)
+    except ValueError:
+        return False
+    return conn.livekit_outbound_trunk_id is not None
+
+
+async def _plan_cap(
+    db: AsyncSession,
+    number: PhoneNumber,
+    org_id: UUID,
+    attrs: SipAttributes,
+    max_duration: int,
+    recording: bool,
+) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
+    """The time limit of a call that only the plan pays for (the balance is
+    0 or below), and the hold that sets its minutes aside (cents, until,
+    the price per minute and per call, plan minutes), as POST /calls does.
+    Takes the org lock, held until the call row is committed. None when the
+    price is unknown or the plan and the balance do not pay for one
+    minute."""
+    quote = await quote_call_price(
+        str(org_id),
+        [
+            {
+                "direction": "inbound",
+                "carrier": number.provider,
+                "number_e164": attrs.dialed,
+                "caller_e164": attrs.caller or "",
+            }
+        ],
+        recording,
+    )
+    if quote is None:
+        logger.warning("inbound call price unknown for org %s; no credits", org_id)
+        return None
+    per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
+    await org_lock(db, org_id)
+    now = datetime.now(timezone.utc)
+    plan_left = (
+        await plan_minutes_left(db, org_id, now=now)
+        if quote.plan_minutes_per_minute > 0
+        else Decimal(0)
+    )
+    minutes, on_plan = plan_split(
+        await available_cents(db, org_id, now=now), plan_left, quote, per_call
+    )
+    if minutes < 1:
+        return None
+    seconds = shorter_limit(max_duration, cap_seconds(minutes))
+    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
+    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+
+
 async def _answer_or_refuse(
     db: AsyncSession,
     number: PhoneNumber,
@@ -227,7 +665,7 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.NO_AGENT)
     if await check_channel_suspended(db, org_id, "voice"):
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
-    if not await has_funds(db, org_id):
+    if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
@@ -239,6 +677,31 @@ async def _answer_or_refuse(
     disclosure_line = agent.ai_disclosure_line or (
         workspace.ai_disclosure_line if workspace else None
     )
+    recording_meta = recording_call_metadata(
+        workspace,
+        override=agent.recording_enabled,
+        # Same rule as outbound: only the shared-key sentinel org is
+        # self-hosted, never every org on a deploy that sets the key.
+        self_hosted=org_id == SELF_HOSTED_ORG_ID,
+    )
+    plan_hold = None
+    if quotes_enabled() and await get_balance_cents(db, org_id) <= 0:
+        # Only the plan pays (has_funds passed on its minutes): the call is
+        # cut at the minutes left, and they are set aside, so calls at the
+        # same time share them.
+        capped = await _plan_cap(
+            db,
+            number,
+            org_id,
+            attrs,
+            max_duration,
+            bool(recording_meta.get("recording_enabled")),
+        )
+        if capped is None:
+            return await _refuse(
+                db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS
+            )
+        max_duration, plan_hold = capped
     now = datetime.now(timezone.utc)
     call = Call(
         organization_id=org_id,
@@ -257,17 +720,23 @@ async def _answer_or_refuse(
         started_at=now,
         metadata_={
             CALL_META_BILLED: True,
-            **recording_call_metadata(
-                workspace,
-                override=agent.recording_enabled,
-                # Same rule as outbound: only the shared-key sentinel org is
-                # self-hosted, never every org on a deploy that sets the key.
-                self_hosted=org_id == SELF_HOSTED_ORG_ID,
-            ),
+            **_caller_meta(attrs),
+            **recording_meta,
         },
     )
     db.add(call)
     await db.flush()
+    if plan_hold is not None:
+        cents, until, per_minute, per_call, plan = plan_hold
+        await hold(
+            db,
+            call.id,
+            cents,
+            until,
+            cents_per_minute=per_minute,
+            cents_per_call=per_call,
+            plan_minutes=plan,
+        )
     db.add(
         CallEvent(
             call_id=call.id,
@@ -290,6 +759,13 @@ async def _answer_or_refuse(
         attrs.caller,
         agent.id,
     )
+    targets = (
+        await handover_targets(
+            db, agent.id, attrs.caller, via_pbx=number.provider == PBX
+        )
+        if await _can_hand_over(db, number)
+        else []
+    )
     return Accepted(
         {
             "call_id": call.id,
@@ -306,7 +782,7 @@ async def _answer_or_refuse(
             "ai_disclosure": agent.ai_disclosure,
             "ai_disclosure_line": disclosure_line,
             "tools": agent.tools,
-            "handover_targets": await handover_targets(db, agent.id, attrs.caller),
+            "handover_targets": targets,
             "handover_max_duration_seconds": handover_limit(agent),
             "org_name": await org_name,
         }

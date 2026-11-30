@@ -124,6 +124,7 @@ type agentFlags struct {
 	name            string
 	handover        []string
 	httpToolsFile   string
+	knowledge       bool
 }
 
 func (f *agentFlags) bind(cmd *cobra.Command) {
@@ -136,12 +137,13 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.language, "language", "", "Spoken language, ISO 639-1 (e.g. fr)")
 	cmd.Flags().IntVar(&f.maxMinutes, "max-minutes", 0, "Soft cap per call, 1..60 minutes (0 = workspace limit)")
 	cmd.Flags().IntVar(&f.handoverMinutes, "handover-max-minutes", 0, "Call limit after a handover contact answers, 1..60 minutes (0 = default, 30)")
-	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Allowed tools, comma-separated ('' = none; omitted = all; on update, --all-tools resets to all)")
+	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Allowed tools, comma-separated ('' = none but the tools every call keeps; omitted = all; on update, --all-tools resets to all)")
 	cmd.Flags().BoolVar(&f.noSms, "no-sms", false, "Do not answer texts")
 	cmd.Flags().BoolVar(&f.noEmail, "no-email", false, "Do not answer email")
 	cmd.Flags().BoolVar(&f.noCalls, "no-calls", false, "Do not answer calls")
 	cmd.Flags().StringVar(&f.status, "status", "", "live or paused")
 	cmd.Flags().StringArrayVar(&f.handover, "handover", nil, "Person the agent may hand a live call to: <contact_id>=<note>, where contact_id is a contact id or member:<user id> (repeatable, max 10; replaces the list)")
+	cmd.Flags().BoolVar(&f.knowledge, "knowledge", false, "Answer from the workspace's knowledge base (hail knowledge); --knowledge=false turns it off")
 	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (max 10; replaces the list). See docs/public/agents.md")
 }
 
@@ -231,6 +233,9 @@ func (f *agentFlags) body(cmd *cobra.Command, create bool, voice map[string]any)
 	if changed("no-calls") {
 		b["voice_enabled"] = !f.noCalls
 	}
+	if changed("knowledge") {
+		b["knowledge"] = f.knowledge
+	}
 	if changed("status") && f.status != "" {
 		b["status"] = f.status
 	}
@@ -249,7 +254,8 @@ func (f *agentFlags) body(cmd *cobra.Command, create bool, voice map[string]any)
 		}
 	}
 	if changed("tools") {
-		// pflag hands `--tools ''` over as an empty, non-nil slice: no tools.
+		// pflag hands `--tools ''` over as an empty, non-nil slice: only the
+		// tools every call keeps.
 		b["tools"] = f.tools
 	}
 	if changed("handover") {
@@ -587,6 +593,7 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	fmt.Fprintf(opts.Stdout, "  Calls:         %s\n", yesNo(a.VoiceEnabled))
 	fmt.Fprintf(opts.Stdout, "  Texts:         %s\n", yesNo(a.SmsEnabled))
 	fmt.Fprintf(opts.Stdout, "  Email:         %s\n", yesNo(a.EmailEnabled == nil || *a.EmailEnabled))
+	fmt.Fprintf(opts.Stdout, "  Knowledge:     %s\n", yesNo(a.Knowledge != nil && *a.Knowledge))
 	if a.MaxDurationSeconds != nil {
 		fmt.Fprintf(opts.Stdout, "  Max length:    %d min\n", *a.MaxDurationSeconds/60)
 	}

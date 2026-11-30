@@ -1,9 +1,13 @@
 import re
 import socket
+import ssl
+from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 from hailhq.core.http_post import (
     PrivateNetworkBlockedError,
+    describe_send_error,
     httpx_post,
     validate_webhook_target,
 )
@@ -78,12 +82,47 @@ async def test_httpx_post_allows_private_when_flag_true(respx_mock):
 
 @pytest.mark.asyncio
 async def test_httpx_post_returns_status_and_body(respx_mock, public_dns):
-    respx_mock.post("https://example.com/x").respond(200, text="ok")
+    route = respx_mock.post("https://93.184.216.34/x").respond(200, text="ok")
     status, body = await httpx_post(
         "https://example.com/x", b"{}", {}, allow_private_networks=False
     )
     assert status == 200
     assert body == "ok"
+    sent = route.calls.last.request
+    # Sent to the checked address, under the original name.
+    assert sent.headers["host"] == "example.com"
+    assert sent.extensions["sni_hostname"] == "example.com"
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_connects_to_the_checked_address(respx_mock, monkeypatch):
+    """A second DNS answer (a rebind to a private address) is never used."""
+    answers = iter(["93.184.216.34", "169.254.169.254"])
+
+    def fake_getaddrinfo(host, port, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    route = respx_mock.post("https://93.184.216.34:8443/x").respond(204)
+    status, _ = await httpx_post(
+        "https://rebind.example.com:8443/x", b"{}", {}, allow_private_networks=False
+    )
+    assert status == 204
+    assert route.calls.last.request.headers["host"] == "rebind.example.com:8443"
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_stops_reading_at_max_body_bytes(respx_mock, public_dns):
+    respx_mock.post("https://93.184.216.34/x").respond(200, text="a" * 10_000)
+    status, body = await httpx_post(
+        "https://example.com/x",
+        b"{}",
+        {},
+        allow_private_networks=False,
+        max_body_bytes=100,
+    )
+    assert status == 200
+    assert body == "a" * 100
 
 
 # ---------------------------------------------------------------------------
@@ -279,3 +318,265 @@ async def test_errors_never_show_the_resolved_address(monkeypatch):
     for err in (write_err.value, send_err.value):
         assert "10.4.2.7" not in str(err)
         assert NOT_PUBLIC in str(err)
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_tries_ipv4_first_then_the_next_address(
+    respx_mock, monkeypatch
+):
+    def fake_getaddrinfo(host, port, **kw):
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1", 0, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    first = respx_mock.post("https://93.184.216.34/x").mock(
+        side_effect=httpx.ConnectError("refused")
+    )
+    second = respx_mock.post("https://93.184.216.35/x").respond(200, text="ok")
+    status, body = await httpx_post(
+        "https://example.com/x", b"{}", {}, allow_private_networks=False
+    )
+    assert (status, body) == (200, "ok")
+    assert first.called and second.called
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_tries_the_next_address_after_a_connect_timeout(
+    respx_mock, monkeypatch
+):
+    def fake_getaddrinfo(host, port, **kw):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    respx_mock.post("https://93.184.216.34/x").mock(
+        side_effect=httpx.ConnectTimeout("timed out")
+    )
+    respx_mock.post("https://93.184.216.35/x").respond(200, text="ok")
+    status, body = await httpx_post(
+        "https://example.com/x", b"{}", {}, allow_private_networks=False
+    )
+    assert (status, body) == (200, "ok")
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_tries_at_most_three_addresses(respx_mock, monkeypatch):
+    ips = [f"93.184.216.{n}" for n in range(30, 35)]
+
+    def fake_getaddrinfo(host, port, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in ips]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    routes = [
+        respx_mock.post(f"https://{ip}/x").mock(
+            side_effect=httpx.ConnectError("refused")
+        )
+        for ip in ips
+    ]
+    with pytest.raises(httpx.ConnectError):
+        await httpx_post(
+            "https://example.com/x", b"{}", {}, allow_private_networks=False
+        )
+    assert [route.called for route in routes] == [True, True, True, False, False]
+
+
+def _tls_connect_error(cause: ssl.SSLError) -> httpx.ConnectError:
+    """A connect error as httpcore raises it: chained from the ssl error."""
+    try:
+        try:
+            raise cause
+        except ssl.SSLError as exc:
+            raise httpx.ConnectError("connect failed") from exc
+    except httpx.ConnectError as exc:
+        return exc
+
+
+def _cert_alert() -> ssl.SSLError:
+    """The endpoint's TLS alert about a certificate (ssl sets ``reason``)."""
+    alert = ssl.SSLError("alert")
+    alert.reason = "SSLV3_ALERT_CERTIFICATE_UNKNOWN"
+    return alert
+
+
+def _hidden_tls_error() -> httpx.ConnectError:
+    """A refused connect raised ``from None`` while a TLS error was handled."""
+    try:
+        try:
+            raise ssl.SSLError("cleanup")
+        except ssl.SSLError:
+            raise httpx.ConnectError("refused") from None
+    except httpx.ConnectError as exc:
+        return exc
+
+
+def _two_addresses(monkeypatch):
+    def fake_getaddrinfo(host, port, **kw):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+
+def _fail_sends(monkeypatch, outcomes):
+    """Each address answers from ``outcomes`` (an exception or a status). Not
+    respx: respx rewrites a raised error's chain, and the TLS check reads it."""
+    tried = []
+    budgets = []
+
+    class _Response:
+        def __init__(self, status):
+            self.status_code, self.encoding = status, "utf-8"
+
+        async def aiter_bytes(self):
+            yield b"ok"
+
+    @asynccontextmanager
+    async def fake_stream(self, method, url, **kw):
+        tried.append(str(url))
+        budgets.append(kw["timeout"].connect)
+        outcome = outcomes[str(url)]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        yield _Response(outcome)
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+    return tried, budgets
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_tries_the_next_address_after_a_tls_error(monkeypatch):
+    _two_addresses(monkeypatch)
+    tried, _ = _fail_sends(
+        monkeypatch,
+        {
+            "https://93.184.216.34/x": _tls_connect_error(
+                ssl.SSLCertVerificationError("expired")
+            ),
+            "https://93.184.216.35/x": 200,
+        },
+    )
+    assert await httpx_post(
+        "https://example.com/x", b"{}", {}, allow_private_networks=False
+    ) == (200, "ok")
+    assert len(tried) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "last", "reason"),
+    [
+        # A certificate failure wins over a later refuse or timeout.
+        (
+            _tls_connect_error(ssl.SSLCertVerificationError("expired")),
+            httpx.ConnectError("network unreachable"),
+            "The TLS certificate check failed.",
+        ),
+        (
+            _tls_connect_error(ssl.SSLCertVerificationError("expired")),
+            httpx.ConnectTimeout("timed out"),
+            "The TLS certificate check failed.",
+        ),
+        # A certificate failure beats an earlier handshake failure.
+        (
+            _tls_connect_error(ssl.SSLError("WRONG_VERSION_NUMBER")),
+            _tls_connect_error(ssl.SSLCertVerificationError("expired")),
+            "The TLS certificate check failed.",
+        ),
+        # Otherwise the last address's error is reported.
+        (
+            httpx.ConnectTimeout("timed out"),
+            httpx.ConnectError("refused"),
+            "Could not connect to your endpoint.",
+        ),
+    ],
+)
+async def test_httpx_post_reports_the_most_useful_error_when_every_address_fails(
+    monkeypatch, first, last, reason
+):
+    _two_addresses(monkeypatch)
+    _, budgets = _fail_sends(
+        monkeypatch,
+        {"https://93.184.216.34/x": first, "https://93.184.216.35/x": last},
+    )
+    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)) as caught:
+        await httpx_post(
+            "https://example.com/x", b"{}", {}, allow_private_networks=False
+        )
+    assert describe_send_error(caught.value) == reason
+    # The last address keeps the full connect budget: a slow but working
+    # address must still get its delivery.
+    assert budgets[-1] == 10.0
+
+
+@pytest.mark.asyncio
+async def test_httpx_post_keeps_a_tls_failure_from_a_middle_address(monkeypatch):
+    def fake_getaddrinfo(host, port, **kw):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"93.184.216.{n}", 0))
+            for n in (34, 35, 36)
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    _fail_sends(
+        monkeypatch,
+        {
+            "https://93.184.216.34/x": httpx.ConnectTimeout("timed out"),
+            "https://93.184.216.35/x": _tls_connect_error(
+                ssl.SSLCertVerificationError("expired")
+            ),
+            "https://93.184.216.36/x": httpx.ConnectTimeout("timed out"),
+        },
+    )
+    with pytest.raises(httpx.ConnectError) as caught:
+        await httpx_post(
+            "https://example.com/x", b"{}", {}, allow_private_networks=False
+        )
+    assert describe_send_error(caught.value) == "The TLS certificate check failed."
+
+
+@pytest.mark.parametrize(
+    ("exc", "reason"),
+    [
+        (httpx.ConnectTimeout("t"), "Could not connect to your endpoint in time."),
+        (
+            httpx.ConnectTimeout("_ssl.c:989: The handshake operation timed out"),
+            "Could not connect to your endpoint in time.",
+        ),
+        (httpx.ReadTimeout("t"), "No answer from your endpoint in time."),
+        (TimeoutError(), "No answer from your endpoint in time."),
+        (
+            PrivateNetworkBlockedError(NOT_PUBLIC),
+            "target_url is not allowed: it does not resolve to a public address.",
+        ),
+        (UnsafeUrlError("URL has no host"), "target_url is not a valid URL."),
+        (
+            _tls_connect_error(ssl.SSLCertVerificationError("expired")),
+            "The TLS certificate check failed.",
+        ),
+        (
+            _tls_connect_error(ssl.SSLError("WRONG_VERSION_NUMBER")),
+            "The TLS handshake failed.",
+        ),
+        (_tls_connect_error(_cert_alert()), "The TLS handshake failed."),
+        (_hidden_tls_error(), "Could not connect to your endpoint."),
+        # Words in a message are not a TLS error: only the ssl exception is.
+        (
+            httpx.ConnectError("connect to tls-gw.example.com (10.0.0.5) failed"),
+            "Could not connect to your endpoint.",
+        ),
+        (
+            httpx.RemoteProtocolError("bad"),
+            "Your endpoint closed the connection without a valid answer.",
+        ),
+        (RuntimeError("Bearer secret-key-value"), "Could not reach your endpoint."),
+    ],
+)
+def test_describe_send_error_gives_a_fixed_reason(exc, reason):
+    assert describe_send_error(exc) == reason

@@ -5,6 +5,7 @@
     "agents",
     "call-controls",
     "languages",
+    "connect-phone-system",
     "webhooks",
     "email",
     "react-email",
