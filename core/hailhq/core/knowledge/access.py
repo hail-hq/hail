@@ -117,6 +117,25 @@ def knowledge_off_detail() -> str:
     return KNOWLEDGE_OFF if quotes_enabled() else KNOWLEDGE_OFF_SELF_HOST
 
 
+def ask_for_more(limits: OrganizationKnowledge) -> str:
+    """The tail of a "limit reached" detail: who can raise a count limit.
+    A plan row already has the highest document and piece counts any
+    plan gives (the CHECK limits), so nobody can; a staff row is raised by
+    Hail support (cloud) or the operator (self-host)."""
+    if limits.source == "plan":
+        return ""
+    who = "Hail support" if quotes_enabled() else "your Hail operator"
+    return f", or ask {who} for more"
+
+
+def documents_full_detail(limits: OrganizationKnowledge) -> str:
+    """The 409 detail when a workspace holds its most documents."""
+    return (
+        f"the workspace holds its limit of {limits.max_documents} documents; "
+        f"delete one to add another{ask_for_more(limits)}"
+    )
+
+
 WORKSPACE_FULL = (
     "this workspace's knowledge base is full; delete a document to add "
     "another, or move to a plan with more knowledge storage"

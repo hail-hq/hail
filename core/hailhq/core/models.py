@@ -2837,10 +2837,12 @@ EMBEDDING_DIMS = 1536
 
 class OrganizationKnowledge(Base):
     """The knowledge base limits of one workspace. No row: the knowledge base
-    is off (every knowledge route answers 403). Hail adds the row by hand
-    for a paying customer (docs/operations/knowledge-base.md); no API or
-    console path writes it, so a customer can never raise its own limits.
-    The column defaults are the early-access limits."""
+    is off (every knowledge route answers 403). On Hail's cloud the billing
+    site's plan sync writes ``source = 'plan'`` rows from the workspace's
+    plan and deletes them when it ends; staff write ``source = 'staff'``
+    rows by hand (docs/operations/knowledge-base.md). No API or console
+    path writes it, so a customer can never raise its own limits. The
+    column defaults are a staff row's limits."""
 
     __tablename__ = "organization_knowledge"
 

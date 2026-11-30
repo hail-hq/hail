@@ -288,7 +288,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | Markdown | `text/markdown`                                                           | Paragraphs, `#` headings              |
 | CSV      | `text/csv`                                                                | One piece per row: `Header: value; …` |
 
-Early-access limits per workspace: 10 documents, 20 MB per file, 1,000 pieces. One file gives at most 1,500 pieces whatever the workspace limit; split a larger one. A piece is about 300 to 500 words of text, or one CSV row. Ask Hail support for more.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or one CSV row.
 
 ### What the agent does with it
 

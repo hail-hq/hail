@@ -21,11 +21,11 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
 
 Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
-Turn it off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work):
+Turn a staff row off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
-  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>';"
+  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>' AND source = 'staff';"
 ```
 
 Delete everything (files, pieces and the limits row), for example when a plan ends. One function does every full delete (`delete_org_knowledge`; account closure already runs it). By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):

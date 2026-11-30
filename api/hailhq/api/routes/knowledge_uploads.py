@@ -126,8 +126,9 @@ _OPERATIONS: dict[tuple[str, bool, bool], tuple[str, bool]] = {
 _OFF = {
     403: {
         "description": (
-            "The knowledge base is not turned on for this workspace. Contact "
-            "Hail support."
+            "The knowledge base is not turned on for this workspace. On Hail's "
+            "cloud it comes with the Pro, Business and Enterprise plans; on a "
+            "self-hosted Hail, the operator turns it on."
         )
     }
 }

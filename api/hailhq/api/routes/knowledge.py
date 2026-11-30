@@ -32,6 +32,7 @@ from hailhq.core.file_uploads import KNOWLEDGE_MAX_FILE_BYTES, delete_upload_obj
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
+    documents_full_detail,
     knowledge_limits,
     knowledge_lock,
     knowledge_off_detail,
@@ -67,8 +68,9 @@ router = APIRouter(
 _OFF = {
     403: {
         "description": (
-            "The knowledge base is not turned on for this workspace. Contact "
-            "Hail support."
+            "The knowledge base is not turned on for this workspace. On Hail's "
+            "cloud it comes with the Pro, Business and Enterprise plans; on a "
+            "self-hosted Hail, the operator turns it on."
         )
     }
 }
@@ -152,10 +154,7 @@ async def ensure_room(
     if held >= limits.max_documents:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail=(
-                f"the workspace holds its limit of {limits.max_documents} "
-                "documents; delete one or ask Hail support for more"
-            ),
+            detail=documents_full_detail(limits),
         )
     if await storage_full(db):
         raise HTTPException(
