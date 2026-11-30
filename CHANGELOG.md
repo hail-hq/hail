@@ -9,6 +9,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
 
 ## [0.43.0] (2026-11-28)
 
