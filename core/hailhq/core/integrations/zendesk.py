@@ -87,7 +87,9 @@ def _same_phone(saved: str | None, e164: str) -> bool:
     share the same national digits. A number saved without a country code
     counts only when written the way the caller's own country writes it
     nationally (with its trunk prefix, like the 0 of "020 7946 0018"), or
-    with the country code digits but no "+"."""
+    after an international prefix ("00", "011"). Bare digits that start
+    with the country code are not enough: other countries write their own
+    numbers that way."""
     caller = _e164(e164, None)
     if caller is None or not saved:
         return False
@@ -99,7 +101,13 @@ def _same_phone(saved: str | None, e164: str) -> bool:
     national = _digits(
         phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.NATIONAL)
     )
-    return _digits(saved) in {national, cc + nsn, "00" + cc + nsn, "011" + cc + nsn}
+    return _digits(saved) in {national, "00" + cc + nsn, "011" + cc + nsn}
+
+
+def _international(saved: Any) -> bool:
+    """Written with its country: "+" or an international prefix."""
+    text = str(saved or "").strip()
+    return text.startswith("+") or _digits(text).startswith(("00", "011"))
 
 
 def _clip(text: Any, chars: int) -> str:
@@ -204,7 +212,10 @@ async def _identity_match(
         )
         if not same:
             continue
-        if ident.get("verified") is True or ident.get("primary") is True:
+        # A second phone saved without its country could be the same
+        # digits in another country: it blocks a new account, never more.
+        exact = kind == "email" or _international(value)
+        if exact and (ident.get("verified") is True or ident.get("primary") is True):
             return "yes"
         answer = "maybe"
     return answer
