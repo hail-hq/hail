@@ -32,6 +32,7 @@ from hailhq.core.plans import (
     call_limit_reached,
     live_phone_calls,
 )
+from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
@@ -149,6 +150,13 @@ async def test_only_live_phone_calls_count(async_session):
     assert await live_phone_calls(async_session, org) == 3
 
 
+async def test_phone_system_checks_do_not_count(async_session):
+    org, _, _ = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await _live(async_session, org, 1, metadata_={CHECK_CALL_META: "n-1"})
+    await _live(async_session, org, 1)
+    assert await live_phone_calls(async_session, org) == 1
+
+
 async def test_stuck_rows_do_not_count(async_session):
     org, _, _ = await insert_org_and_key(async_session, initial_credit_cents=0)
     grace = settings.hail_pool_release_grace_seconds
@@ -197,7 +205,7 @@ async def test_call_out_over_the_limit_is_refused(
     assert refused.status_code == 429
     detail = refused.json()["detail"]
     assert detail.startswith("too many calls at once")
-    assert "2 calls in progress" in detail and "/console/billing#plan" in detail
+    assert "its plan allows (2)" in detail and "/console/billing#plan" in detail
     blocked = (
         (
             await async_session.execute(
@@ -271,7 +279,7 @@ async def test_call_in_over_the_limit_is_refused(async_session, inbound, billing
     )
     assert [d.payload["data"]["end_reason"] for d in deliveries] == ["too_many_calls"]
     assert call_failure_message("failed", {}, "too_many_calls").startswith(
-        "Your workspace had the most calls at once"
+        "Too many calls were in progress"
     )
 
 

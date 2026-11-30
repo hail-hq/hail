@@ -228,8 +228,9 @@ _PLANS_URL = f"{BILLING_URL}#plan"
 TOO_MANY_CALLS_RESPONSES: dict[int | str, dict[str, Any]] = {
     429: {
         "description": (
-            "Also returned when the workspace already has the most calls at "
-            "once its plan allows; try again when a call ends."
+            "Also returned, without a Retry-After header, when the workspace "
+            "already has the most calls at once its plan allows; try again "
+            "when a call ends."
         )
     },
 }
@@ -262,8 +263,8 @@ async def _refuse_too_many_calls(
     raise HTTPException(
         status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
         detail=(
-            f"too many calls at once: your workspace has {limit} calls in "
-            "progress, the most your plan allows; try again when one ends, "
+            "too many calls at once: your workspace has the most calls in "
+            f"progress its plan allows ({limit}); try again when one ends, "
             f"or upgrade your plan at {_PLANS_URL}"
         ),
     )
@@ -578,6 +579,12 @@ async def create_call(
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
+    # Calls at once, a quick check before the pool line and the price quote;
+    # the locked check runs again just before the call row.
+    if principal.auth_kind != "shared":
+        limit = await call_limit_reached(db, principal.organization_id, lock=False)
+        if limit is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
 
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
     #    pool. Pool numbers are never explicitly addressable; naming one would

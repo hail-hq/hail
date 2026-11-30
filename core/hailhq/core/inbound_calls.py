@@ -671,20 +671,6 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
     if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
-    # Calls at once: under the org lock until the call row is committed, so
-    # two calls at the same moment cannot both take the last place.
-    # One caller holds at most CALLS_PER_CALLER of them. Only a shown caller
-    # on a carrier number: a phone system can send one number for every
-    # caller.
-    caller = (
-        attrs.caller
-        if number.provider != PBX
-        and attrs.caller_hidden_reason is None
-        and attrs.caller.startswith("+")
-        else None
-    )
-    if await call_limit_reached(db, org_id, caller=caller) is not None:
-        return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
     max_duration = (
@@ -720,6 +706,20 @@ async def _answer_or_refuse(
                 db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS
             )
         max_duration, plan_hold = capped
+    # Calls at once, last, so the lock is never held over the price quote
+    # above: under the org lock until the call row is committed, so two
+    # calls at the same moment cannot both take the last place. One caller
+    # holds at most CALLS_PER_CALLER of them. Only a shown caller on a
+    # carrier number: a phone system can send one number for every caller.
+    caller = (
+        attrs.caller
+        if number.provider != PBX
+        and attrs.caller_hidden_reason is None
+        and attrs.caller.startswith("+")
+        else None
+    )
+    if await call_limit_reached(db, org_id, caller=caller) is not None:
+        return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
     now = datetime.now(timezone.utc)
     call = Call(
         organization_id=org_id,

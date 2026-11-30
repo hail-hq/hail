@@ -14,8 +14,8 @@ _END_REASON_MESSAGES = {
         "Your balance is empty. Add funds to make and receive calls."
     ),
     CallEndReason.TOO_MANY_CALLS.value: (
-        "Your workspace had the most calls at once its plan allows. "
-        "Upgrade your plan to take more calls at the same time."
+        "Too many calls were in progress at the same time. New calls go "
+        "through once a call ends, and a bigger plan takes more at once."
     ),
     CallEndReason.NO_AGENT.value: (
         "This number has no active voice agent. "

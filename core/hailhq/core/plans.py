@@ -31,6 +31,7 @@ from hailhq.core.models import (
     PlanAllowance,
 )
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import (
     Text,
     and_,
@@ -268,6 +269,8 @@ _LIVE_PHONE_CALLS_SQL = text(f"""
     SELECT count(*) FROM calls c
      WHERE c.organization_id = :org
        AND c.transport = 'phone'
+       -- A phone system ownership check is Hail's own call.
+       AND c.metadata ->> :check_key IS NULL
        AND (CAST(:caller AS text) IS NULL
             OR (c.direction = 'inbound' AND c.from_e164 = :caller))
        AND c.status NOT IN :terminal_statuses
@@ -287,14 +290,15 @@ async def live_phone_calls(
     db: AsyncSession, organization_id: uuid.UUID, *, caller: str | None = None
 ) -> int:
     """The workspace's phone calls in progress, in and out (queued to
-    answered), or only the calls in from ``caller``. Browser test calls do
-    not count."""
+    answered), or only the calls in from ``caller``. Browser test calls and
+    phone system ownership checks do not count."""
     return (
         await db.execute(
             _LIVE_PHONE_CALLS_SQL,
             {
                 "org": organization_id,
                 "caller": caller,
+                "check_key": CHECK_CALL_META,
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "grace_s": settings.hail_pool_release_grace_seconds,
@@ -316,18 +320,24 @@ async def call_limit(db: AsyncSession, organization_id: uuid.UUID) -> int | None
 
 
 async def call_limit_reached(
-    db: AsyncSession, organization_id: uuid.UUID, *, caller: str | None = None
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    caller: str | None = None,
+    lock: bool = True,
 ) -> int | None:
     """The limit a new call would pass, else None: the workspace's limit
     when it already has that many live phone calls, or CALLS_PER_CALLER when
     ``caller`` (a call in) already has that many. Takes ``org_lock`` and
     keeps it until the transaction ends: commit the new call row in the same
     transaction, so two calls at the same moment cannot both take the last
-    place."""
+    place. ``lock=False``: a quick check before slower work, without the
+    lock; the locked check must still run before the call row."""
     limit = await call_limit(db, organization_id)
     if limit is None:
         return None
-    await org_lock(db, organization_id)
+    if lock:
+        await org_lock(db, organization_id)
     if await live_phone_calls(db, organization_id) >= limit:
         return limit
     if (
