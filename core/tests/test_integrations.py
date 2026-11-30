@@ -398,6 +398,29 @@ async def test_nango_delete_counts_a_missing_connection_as_deleted(
             await nango.delete_connection("c1", "zendesk")
 
 
+async def test_the_shared_nango_client_keeps_no_cookies(monkeypatch) -> None:
+    """One client serves every workspace: a cookie set by one answer must
+    never go out with the next request."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, json={}, headers={"Set-Cookie": "_session=abc; Path=/"}
+        )
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    await nango.proxy("GET", "/a", connection_id="c1", integration_key="zd")
+    await nango.proxy("GET", "/b", connection_id="c2", integration_key="zd")
+    assert "cookie" not in seen[1].headers
+
+
 async def test_nango_off_without_a_secret(monkeypatch) -> None:
     monkeypatch.setattr(settings, "nango_secret_key", "")
     assert nango.configured() is False

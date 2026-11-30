@@ -20,6 +20,7 @@ import logging
 import weakref
 from dataclasses import dataclass
 from datetime import datetime
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Final
 from urllib.parse import quote
 from uuid import UUID
@@ -109,6 +110,9 @@ def _client() -> httpx.AsyncClient:
         headers={"Authorization": f"Bearer {secret}"},
         follow_redirects=False,
     )
+    # The client is shared by every workspace: a cookie one customer's tool
+    # answer sets must never go out with another's request.
+    client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     _clients[loop] = (secret, client)
     return client
 
