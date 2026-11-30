@@ -228,14 +228,26 @@ class _Progress:
 # Time a write needs at least (a new connection to Nango, then the
 # request): less, and it could be cut off before it is sent while the agent
 # is told it may be saved.
-WRITE_SECONDS: Final = 4.0
+WRITE_SECONDS: Final = 3.0
+
+
+# Nango's own answers to Hail's key (not the workspace's sign-in).
+NANGO_KEY_CODES: Final = frozenset(
+    {
+        "unknown_account",
+        "invalid_secret_key",
+        "invalid_secret_key_format",
+        "missing_auth_header",
+        "malformed_auth_header",
+    }
+)
 
 
 def _nango_refused_hail(exc: nango.NangoError) -> bool:
-    """Nango itself refused Hail's own key (its errors carry a ``code``);
-    not the workspace's Zendesk sign-in."""
+    """Nango itself refused Hail's own key, not the workspace's Zendesk
+    sign-in."""
     error = exc.body.get("error") if isinstance(exc.body, dict) else None
-    return isinstance(error, dict) and "code" in error
+    return isinstance(error, dict) and error.get("code") in NANGO_KEY_CODES
 
 
 def _refusal(exc: nango.NangoError, message: str, where: str) -> str:

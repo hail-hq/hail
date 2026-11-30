@@ -928,52 +928,52 @@ async def test_an_unreadable_identity_is_try_again_later(fake, connected) -> Non
     assert out == zendesk_tools.FAILED
 
 
-async def test_a_person_with_both_details_finds_the_phone_user(fake) -> None:
+async def test_a_contact_finds_the_user_hail_made_by_phone(fake) -> None:
     """A call made the user by phone; the same person now emails (the
-    workspace contact links the two): the phone user is found."""
-    f = fake({})
-    answers = iter(
-        [
-            {"results": []},
-            {"results": [{"id": 9, "name": "Sam Lee", "phone": "+14155550100"}]},
-            {"results": []},
-        ]
-    )
+    workspace contact links the two): Hail's phone user is found by its
+    external id. The contact's phone is never searched."""
+    f = fake({("GET", "/api/v2/search.json"): {"results": []}})
+    answers = iter([None, {"users": [{"id": 9, "name": "Sam Lee"}]}])
+    inner = nango.proxy
 
-    async def proxy(method, path, *, params=None, json=None, **_):
-        f.calls.append((method, path, params, json))
-        return next(answers)
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/users/search.json":
+            f.calls.append((method, path, params, json))
+            return next(answers)
+        return await inner(method, path, params=params, json=json, **kw)
 
     nango.proxy = proxy  # restored by the fake fixture's monkeypatch
     found = await zendesk.lookup_user(
-        _conn(), Person(phone="+14155550100", email="sam.lee@example.com")
+        _conn(), Person(email="sam.lee@example.com", linked="+14155550100")
     )
     assert found.user is not None and found.user.id == 9
-    assert [c[2]["query"] for c in f.calls] == [
-        "type:user email:sam.lee@example.com",
-        "type:user phone:14155550100",
-        "type:user phone:4155550100",
+    assert [c[2] for c in f.calls] == [
+        {"query": "type:user email:sam.lee@example.com"},
+        {"external_id": "hail:sam.lee@example.com"},
+        {"external_id": "hail:+14155550100"},
     ]
 
 
-async def test_a_number_saved_both_ways_by_two_users_is_unsure(fake) -> None:
-    """User 7 has the number with its country code, user 8 without: the
-    national search runs too, and both count."""
-    f = fake({})
-    answers = iter(
-        [
-            {"results": [{"id": 7, "phone": "+14155550100"}]},
-            {"results": [{"id": 8, "phone": "(415) 555-0100"}]},
-        ]
+async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> None:
+    """The contact's office phone is a colleague's main phone in Zendesk:
+    the email sender is never matched to the colleague."""
+    connected(Person(email="sam.lee@example.com", linked="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("POST", "/api/v2/users.json"): {"user": {"id": 10}},
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 60}},
+        }
     )
-
-    async def proxy(method, path, *, params=None, json=None, **_):
-        f.calls.append((method, path, params, json))
-        return next(answers)
-
-    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
-    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
-    assert found.user is None and found.candidates == 2
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 60 is open."
+    made = next(c for c in f.calls if c[1] == "/api/v2/users.json")[3]["user"]
+    assert made["external_id"] == "hail:sam.lee@example.com"
+    assert "phone" not in made
+    queries = [c[2]["query"] for c in f.calls if c[1] == "/api/v2/search.json"]
+    assert queries == ["type:user email:sam.lee@example.com"]
 
 
 async def test_a_main_phone_among_too_many_loose_hits_is_no_guess(fake) -> None:
@@ -987,6 +987,20 @@ async def test_a_main_phone_among_too_many_loose_hits_is_no_guess(fake) -> None:
     )
     found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
     assert found.user is None
+
+
+async def test_hails_own_user_is_kept_among_too_many_loose_hits(fake) -> None:
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 9, "phone": "+14155550100"}, *hits]
+            },
+            ("GET", "/api/v2/users/search.json"): {"users": [{"id": 9}]},
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 9
 
 
 @pytest.mark.parametrize(

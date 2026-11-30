@@ -149,14 +149,13 @@ class Lookup:
 
 def _queries(person: Person) -> list[tuple[str, str]]:
     """Searches to try, in order, each with what it searches ("email" or
-    "phone"). The email first; a phone with its country code, then as the
-    national number (a user saved as "(415) 555-0100")."""
-    queries: list[tuple[str, str]] = []
+    "phone"). A phone is tried with its country code, then as the national
+    number (a user saved as "(415) 555-0100")."""
     if person.email:
-        queries.append(("email", f"type:user email:{person.email.strip()}"))
+        return [("email", f"type:user email:{person.email.strip()}")]
     if not person.phone:
-        return queries
-    queries.append(("phone", f"type:user phone:{_digits(person.phone)}"))
+        return []
+    queries = [("phone", f"type:user phone:{_digits(person.phone)}")]
     try:
         parsed = phonenumbers.parse(person.phone, None)
         national = str(parsed.national_number)
@@ -200,29 +199,30 @@ async def _identity_match(
     return answer
 
 
-def _external_ids(person: Person) -> list[str]:
-    ids = []
-    if person.email:
-        ids.append(f"hail:{person.email.strip().lower()}")
-    if person.phone:
-        ids.append(f"hail:{person.phone}")
-    return ids
+def _external_id_of(detail: str) -> str:
+    return f"hail:{detail.strip().lower()}" if "@" in detail else f"hail:{detail}"
 
 
 def external_id(person: Person) -> str | None:
-    """The ``external_id`` Hail gives a user it creates for the person: by
-    email when known, else by phone."""
-    ids = _external_ids(person)
-    return ids[0] if ids else None
+    """The ``external_id`` Hail gives a user it creates for the person: from
+    the conversation's own email or phone."""
+    own = person.email or person.phone
+    return _external_id_of(own) if own else None
 
 
 async def _created_by_hail(
     conn: IntegrationConnection, person: Person
 ) -> dict[str, Any] | None:
-    """The user Hail created for the person earlier (from the email or from
-    the phone). Read by external id, which does not wait for the search
-    index."""
-    for ext in _external_ids(person):
+    """The user Hail made for the person earlier: from this conversation's
+    phone or email, else from the other detail of the workspace's contact
+    for them (a call, then an email). Read by external id, which does not
+    wait for the search index."""
+    ids = [external_id(person)]
+    if person.linked:
+        ids.append(_external_id_of(person.linked))
+    for ext in ids:
+        if not ext:
+            continue
         body = await _call(
             conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
         )
@@ -279,27 +279,23 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 confirmed.add(uid)
             elif check == "maybe":
                 possible.add(uid)
-        if kind == "email" and confirmed:
+        if confirmed:
             break
-        # A phone runs every search (with and without the country code)
-        # before deciding: another user may have the number saved the
-        # other way.
-    made_by_hail = False
-    if not confirmed:
-        # The user Hail made for exactly this phone or email is the person,
-        # whatever else search returned.
-        made = await _created_by_hail(conn, person)
-        if made is not None:
-            seen[int(made["id"])] = made
-            confirmed.add(int(made["id"]))
-            made_by_hail = True
     candidates = len(confirmed) + len(possible) + len(unknown)
-    if len(confirmed) != 1 or (unknown and not made_by_hail):
-        return Lookup(None, candidates)
-    raw = seen[next(iter(confirmed))]
-    return Lookup(
-        ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or "")), candidates
-    )
+    if confirmed and not unknown:
+        return Lookup(
+            _user(seen[min(confirmed)]) if len(confirmed) == 1 else None, candidates
+        )
+    # Nothing confirmed, or hits left unchecked: only the user Hail made for
+    # exactly this person counts, whatever else search returned.
+    made = await _created_by_hail(conn, person)
+    if made is not None and (not confirmed or confirmed == {int(made["id"])}):
+        return Lookup(_user(made), max(candidates, 1))
+    return Lookup(None, candidates)
+
+
+def _user(raw: dict[str, Any]) -> ZendeskUser:
+    return ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or ""))
 
 
 async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:

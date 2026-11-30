@@ -8,7 +8,7 @@ tickets.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID
 
@@ -50,6 +50,10 @@ class Person:
     name: str | None = None
     # An email whose sender could not be confirmed (no DMARC pass).
     unverified_email: bool = False
+    # The other detail (phone or email) of the workspace's contact for this
+    # person. Used only to find the help desk user Hail itself made from
+    # it, never to match anyone else.
+    linked: str | None = None
 
     @property
     def known(self) -> bool:
@@ -91,8 +95,7 @@ async def conversation_person(
     """The other party of a call (the caller, or who Hail called), the
     sender of the text being answered, or the sender of the email being
     answered. Empty when the row is not the workspace's. The workspace's own
-    contact for that phone or email adds the other detail, so the same
-    person by call and by email is one help desk user."""
+    contact for that phone or email adds the other detail as ``linked``."""
     person = await _channel_person(db, organization_id, channel, conversation_id)
     if not person.known:
         return person
@@ -150,11 +153,8 @@ async def _with_contact(
     )
     if contact is None:
         return person
-    return Person(
-        phone=person.phone or _valid_e164(contact.phone_e164),
-        email=person.email or contact.email,
-        name=person.name or contact.name,
-    )
+    other = contact.email if person.phone else _valid_e164(contact.phone_e164)
+    return replace(person, linked=other or None, name=person.name or contact.name)
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

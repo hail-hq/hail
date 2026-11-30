@@ -346,9 +346,9 @@ async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) ->
 async def test_a_workspace_contact_adds_the_other_detail(
     async_session: AsyncSession,
 ) -> None:
-    """The workspace's contact with both a phone and an email links them,
-    so the same person by call and by email is one help desk user. Another
-    workspace's contact, or an unverified sender, adds nothing."""
+    """The workspace's contact with both a phone and an email adds the
+    other detail as ``linked``. Another workspace's contact, or an
+    unverified sender, adds nothing."""
     org, other = uuid4(), uuid4()
     async_session.add_all(
         [
@@ -386,12 +386,12 @@ async def test_a_workspace_contact_adds_the_other_detail(
         rows.append(email)
     await async_session.commit()
     linked = await conversation_person(async_session, org, "email", rows[0].id)
-    assert linked.phone == "+14155550100"
+    assert linked.linked == "+14155550100" and linked.phone is None
     assert linked.email == "Sam.Lee@example.com" and linked.name == "Sam Lee"
     unverified = await conversation_person(async_session, org, "email", rows[1].id)
-    assert unverified.phone is None and unverified.unverified_email
+    assert unverified.linked is None and unverified.unverified_email
     elsewhere = await conversation_person(async_session, org, "email", rows[2].id)
-    assert elsewhere.phone is None
+    assert elsewhere.linked is None
 
 
 async def test_closed_workspaces_lose_their_connections(
