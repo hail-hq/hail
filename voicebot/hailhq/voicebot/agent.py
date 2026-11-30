@@ -1030,7 +1030,9 @@ def opening_instructions(
     return f"{base} They have not said anything yet."
 
 
-def _say_first_message(session: Any, first_message: str, disclosure: str) -> None:
+def _say_first_message(
+    session: Any, first_message: str, disclosure: str, built_in: bool = True
+) -> None:
     """Have the agent say ``first_message`` after the disclosure (see
     :func:`first_message_instructions`), as a text-only turn, the way the
     generated opening runs for calls without one. The turn cannot be talked
@@ -1049,7 +1051,9 @@ def _say_first_message(session: Any, first_message: str, disclosure: str) -> Non
 
     try:
         handle = session.generate_reply(
-            instructions=first_message_instructions(first_message, disclosure),
+            instructions=first_message_instructions(
+                first_message, disclosure, built_in
+            ),
             tool_choice="none",
             allow_interruptions=False,
         )
@@ -1078,18 +1082,38 @@ def _say_first_message(session: Any, first_message: str, disclosure: str) -> Non
     add_done(on_done)
 
 
-def first_message_instructions(first_message: str, disclosure: str) -> str:
+def first_message_instructions(
+    first_message: str, disclosure: str, built_in: bool = True
+) -> str:
     """The prompt for the opening turn that says the agent's ``first_message``
     right after the AI ``disclosure``, as one greeting with it. Both are
     quoted as JSON strings, so a quote inside them cannot end the quote. The
     other party's pickup words stay out: they are untrusted. Words from a
-    turn that ended during the notice reach this turn through the chat."""
+    turn that ended during the notice reach this turn through the chat.
+
+    The built-in disclosure always greets. A custom one may not
+    (``built_in`` False), so the agent first judges whether it did."""
+    if built_in:
+        greeted = (
+            "The introduction already greeted them, so do not greet them a "
+            "second time: leave out the greeting at the start of the line, "
+        )
+    else:
+        greeted = (
+            "First check the introduction, in whatever language it is. A "
+            "statement that the call uses an AI is not a greeting. If the "
+            "introduction has no greeting word in it (no hello, no good "
+            'morning, no "buongiorno"), the line carries the only greeting '
+            "of the call: say the whole line exactly as written, with its "
+            "greeting, and change nothing. Only if the introduction does "
+            "greet them, do not greet them a second time: leave out the "
+            "greeting at the start of the line, "
+        )
     return (
         f"You just said this introduction: {json.dumps(disclosure, ensure_ascii=False)}. "
         "Now say your opening line, below, so that the introduction and the "
-        "line sound like one greeting from one speaker. The introduction "
-        "already greeted them, so do not greet them a second time: leave out "
-        "the greeting at the start of the line, however formal, casual or "
+        f"line sound like one greeting from one speaker. {greeted}"
+        "however formal, casual or "
         'unusual it is, in any language ("Hi", "Good morning", "Ahoy '
         'there", "Guten Tag"). That is the only change. Say every other '
         "word of the line as written, in its own language and order: the "
@@ -1179,6 +1203,43 @@ def _heard_so_far(session: Any) -> str | None:
     return text.strip() or None if isinstance(text, str) else None
 
 
+def _opening_lines(
+    metadata: dict[str, Any], language: str | None
+) -> tuple[str | None, bool]:
+    """The AI disclosure to speak (None when opted out) and whether it is the
+    built-in line. A custom line that cannot be spoken falls back to the
+    built-in one."""
+    if not metadata.get("ai_disclosure", True):
+        return None, False
+    disclosure = disclosure_line(
+        metadata.get("org_name"),
+        metadata.get("direction"),
+        metadata.get("ai_disclosure_line"),
+        language,
+    )
+    built_in = disclosure == disclosure_line(
+        metadata.get("org_name"), metadata.get("direction"), None, language
+    )
+    return disclosure, built_in
+
+
+def blends_greeting(
+    metadata: dict[str, Any], language: str | None = None, blend: bool = True
+) -> bool:
+    """Whether the agent's model says the ``first_message`` after the AI
+    disclosure, as one greeting with it (see :func:`speak_greeting`). Not on
+    an inbound call with the built-in line: there the short AI line goes
+    inside the greeting."""
+    disclosure, built_in = _opening_lines(metadata, language)
+    inbound = metadata.get("direction") == "inbound"
+    return bool(
+        blend
+        and metadata.get("first_message")
+        and disclosure
+        and not (inbound and built_in)
+    )
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -1202,15 +1263,16 @@ async def speak_greeting(
     ``ai_disclosure`` default is ``True`` so a dispatch that predates the
     field (rolling deploy) keeps the disclosure.
 
-    On an outbound call with a disclosure, the disclosure is said as written
+    With a disclosure, the disclosure is said as written
     and the agent's model then says the ``first_message`` word for word,
     without a hello the disclosure already said
     (:func:`first_message_instructions`), so the two sound like one
     greeting instead of the agent greeting twice ("Hi, this is an AI
-    assistant… Hi, this is…"). On the phone-menu path
+    assistant… Hi, this is…"). That holds in both directions and with a
+    custom AI line. On the phone-menu path
     (``generate_opening=False``) the two are joined as written, since the
-    turn loop is already answering the person. An inbound agent with no
-    custom line keeps one literal turn: the
+    turn loop is already answering the person. An inbound agent with the
+    built-in line keeps one literal turn: the
     short line goes inside its greeting (:func:`greeting_with_ai_line`),
     because "Hi, this is an AI assistant… Hey, this is Joker!" still
     greets the caller twice. Without a ``first_message``, the LLM generates the
@@ -1228,20 +1290,7 @@ async def speak_greeting(
     premise would be false. A greeting after the bounded wait has no such
     turn, so it keeps the generated opening.
     """
-    disclosure = (
-        disclosure_line(
-            metadata.get("org_name"),
-            metadata.get("direction"),
-            metadata.get("ai_disclosure_line"),
-            language,
-        )
-        if metadata.get("ai_disclosure", True)
-        else None
-    )
-    # A custom line that cannot be spoken falls back to the built-in one.
-    built_in_line = disclosure == disclosure_line(
-        metadata.get("org_name"), metadata.get("direction"), None, language
-    )
+    disclosure, built_in_line = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
     if generate_opening and not inbound:
@@ -1287,13 +1336,14 @@ async def speak_greeting(
                 # The AI line sits after the first sentence: a caller who
                 # speaks over the greeting must still hear it.
                 interruptible = False
-            elif blend and generate_opening and not inbound and built_in_line:
+            elif generate_opening and blends_greeting(metadata, language, blend):
                 # The agent says the greeting right after the notice, as one
                 # opening, so the caller is not greeted twice ("Hi, this is an
-                # AI assistant ... Hi, this is ..."). Outbound with the
-                # built-in AI line only: it always greets, and there the
-                # pickup turn is cleared. The turn runs even if the notice was
-                # talked over, as the generated opening does.
+                # AI assistant ... Hi, this is ..."). Every call with a notice
+                # and a greeting, in both directions, with the built-in or a
+                # custom AI line: the agent judges whether the notice already
+                # greeted. The turn runs even if the notice was talked over,
+                # as the generated opening does.
                 await session.say(disclosure, allow_interruptions=True)
                 blended = True
                 return
@@ -1308,7 +1358,7 @@ async def speak_greeting(
         heard = on_opened() if on_opened is not None else None
         if blended:
             # After the hold is released, as the generated opening runs.
-            _say_first_message(session, first_message, disclosure)
+            _say_first_message(session, first_message, disclosure, built_in_line)
     # An inbound caller dialed in: with no ``first_message`` the agent waits
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
@@ -2922,7 +2972,11 @@ async def _run_call(
         session.update_options(keyterms=[known.name])
 
     agent = SpeechSanitizingAgent(
-        opening_pending=not inbound,
+        # Replies wait for the opening on calls Hail places, and on any
+        # call whose greeting the agent says after the notice: a reply
+        # to words said over the notice would greet a second time.
+        opening_pending=not inbound
+        or blends_greeting(metadata, language, not own_model),
         knowledge=knowledge,
         instructions=build_instructions(
             metadata.get("system_prompt"),

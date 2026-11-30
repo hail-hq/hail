@@ -1227,20 +1227,26 @@ async def test_failed_greeting_turn_says_the_line_as_written(
     assert session.say_calls == expected
 
 
-async def test_a_custom_ai_line_keeps_the_literal_greeting() -> None:
-    """A custom AI line may not greet, so the greeting keeps its hello."""
+@pytest.mark.parametrize("direction", ["outbound", "inbound"])
+async def test_a_custom_ai_line_blends_and_the_agent_judges_its_greeting(
+    direction,
+) -> None:
+    """A custom AI line may not greet: the agent is told to check first."""
     session = FakeAnnouncingSession()
+    line = "This call uses an AI assistant."
     await speak_greeting(
         session,
         {
             "first_message": "Hi Sam, about your order.",
-            "ai_disclosure_line": "This call uses an AI assistant.",
+            "ai_disclosure_line": line,
+            "direction": direction,
         },
     )
-    assert session.say_calls == [
-        ("This call uses an AI assistant. Hi Sam, about your order.", True)
+    assert session.say_calls == [(line, True)]
+    assert session.generate_reply_calls == [
+        first_message_instructions("Hi Sam, about your order.", line, built_in=False)
     ]
-    assert session.generate_reply_calls == []
+    assert "First check the introduction" in session.generate_reply_calls[0]
 
 
 async def test_an_unspeakable_custom_ai_line_blends_like_the_built_in_one() -> None:
@@ -1819,9 +1825,27 @@ async def test_speak_greeting_uses_inbound_line_and_agent_template():
             "first_message": "Hello.",
         },
     )
-    # Inbound keeps the literal join: replies are not held for the opening.
-    assert session.say_calls == [("You reached Acme. I am an AI. Hello.", True)]
-    assert session.generate_reply_calls == []
+    # A custom line: the notice, then the agent says the greeting.
+    assert session.say_calls == [("You reached Acme. I am an AI.", True)]
+    assert session.generate_reply_calls == [
+        first_message_instructions(
+            "Hello.", "You reached Acme. I am an AI.", built_in=False
+        )
+    ]
+
+
+def test_replies_wait_for_the_opening_only_when_the_agent_says_the_greeting():
+    from hailhq.voicebot.agent import blends_greeting
+
+    custom = {"ai_disclosure_line": "This call uses an AI assistant."}
+    line = {"first_message": "Hi, thanks for calling."}
+    assert blends_greeting({"direction": "inbound", **custom, **line})
+    assert blends_greeting({"direction": "outbound", **line})
+    # The built-in inbound line goes inside the greeting: one literal turn.
+    assert not blends_greeting({"direction": "inbound", **line})
+    assert not blends_greeting({"direction": "inbound", **custom})
+    assert not blends_greeting({**line, "ai_disclosure": False})
+    assert not blends_greeting({**line}, blend=False)
 
 
 # --- human handover bridge -------------------------------------------------

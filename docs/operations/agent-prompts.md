@@ -62,8 +62,11 @@ JSON strings, and the turn cannot call tools.
 - The turn runs even if the person talked over the notice, as the generated
   opening does.
 - Exact wording is not guaranteed: the model writes the turn.
-- Kept literal: inbound calls, the phone-menu path when a person was heard,
-  calls without an AI notice, calls with a custom AI line (it may not greet),
+- With a custom AI line, in both directions, the agent first judges whether
+  that line greets. If it does not, the greeting keeps its hello.
+- Kept literal: inbound calls with the default AI line (it goes after the
+  greeting's first sentence), the phone-menu path when a person was heard,
+  calls without an AI notice,
   and calls on a customer's own model (a per-call `llm`, or any workspace
   model setting), which may ignore the instruction.
 
