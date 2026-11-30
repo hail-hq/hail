@@ -49,8 +49,65 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "optional tools" in guide
-    assert "Every call keeps the ability to hang up, press keypad digits," in guide
-    assert "and explain where to change Hail settings." in guide
+    assert "Every call keeps the ability to hang up and press keypad digits." in guide
+    assert "only when a workspace member" in guide
+    assert "voice was made for another language" in guide
+    assert "voice_id for a saved agent or a one-off call" in guide
+
+
+def test_callers_who_are_not_members_hear_no_setup_steps() -> None:
+    """Without the settings help tool (only a workspace member on the line
+    gets it), the settings section becomes a short apology rule that keeps
+    Hail and its menus out of the call."""
+    have = ["end_call", "send_dtmf"]
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions("Be kind.", direction, tool_names=have)
+        assert prompts.SETTINGS_HELP_STUB not in text
+        assert prompts.SETTINGS_HELP_OUTSIDER in text
+        assert "hail_settings_help" not in text
+        assert "Call settings" not in text
+        # The privacy rule keeps its private-details refusal, without the
+        # offer to explain settings.
+        assert "explain supported settings" not in text
+        assert "offer help with the setting" not in text
+        assert "briefly decline that part." in text
+        member = prompts.build_voice_instructions(
+            "Be kind.", direction, tool_names=[*have, "hail_settings_help"]
+        )
+        assert prompts.SETTINGS_HELP_STUB in member
+        assert prompts.SETTINGS_HELP_OUTSIDER not in member
+    assert "Always identify honestly as AI if asked." in prompts.SETTINGS_HELP_OUTSIDER
+    assert "Never mention Hail" in prompts.SETTINGS_HELP_OUTSIDER
+
+
+def test_call_language_section_keeps_the_call_in_its_language() -> None:
+    text = prompts.call_language_section("German")
+    assert text.startswith(prompts.CALL_LANGUAGE_HEADING)
+    assert "Speak in German for this call." in text
+    assert "can't switch languages on this call" in text
+    assert "then continue in German" in text
+    assert "Hail" not in text
+
+
+def test_members_get_steps_to_set_the_call_language() -> None:
+    """Only the member version of the settings section (with the help tool)
+    offers the steps; the guide has them."""
+    assert "language this call is not set up for" in prompts.SETTINGS_HELP_STUB
+    assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
+    assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "you cannot switch during the call" in guide
+    assert "voice_config.language" in guide
+    assert "Language, then Save" in guide
+
+
+def test_voice_language_section_names_the_voice_language_only() -> None:
+    text = prompts.voice_language_section("English")
+    assert text.startswith(prompts.VOICE_LANGUAGE_HEADING)
+    assert "made for English" in text
+    assert "one sentence" in text
+    for vendor in ("Cartesia", "ElevenLabs", "Hail"):
+        assert vendor not in text
 
 
 def test_text_instructions_keep_the_same_private_boundary() -> None:
