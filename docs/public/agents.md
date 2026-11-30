@@ -254,6 +254,8 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
 - The person is the caller (or who the agent called), the sender of the text,
   or the sender of the email. Hail reads their number or address from the
   conversation; the model never chooses whose tickets to read.
+- Save a customer as a contact with both their phone number and email
+  address, and their calls, texts and emails share one Zendesk user.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.

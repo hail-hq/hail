@@ -915,6 +915,32 @@ async def test_an_unreadable_identity_blocks_but_does_not_fail(fake, connected) 
     assert out == zendesk_tools.UNSURE_USER
 
 
+async def test_a_person_with_both_details_finds_the_phone_user(fake) -> None:
+    """A call made the user by phone; the same person now emails (the
+    workspace contact links the two): the phone user is found."""
+    f = fake({})
+    answers = iter(
+        [
+            {"results": []},
+            {"results": [{"id": 9, "name": "Sam Lee", "phone": "+14155550100"}]},
+        ]
+    )
+
+    async def proxy(method, path, *, params=None, json=None, **_):
+        f.calls.append((method, path, params, json))
+        return next(answers)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(
+        _conn(), Person(phone="+14155550100", email="sam.lee@example.com")
+    )
+    assert found.user is not None and found.user.id == 9
+    assert [c[2]["query"] for c in f.calls] == [
+        "type:user email:sam.lee@example.com",
+        "type:user phone:14155550100",
+    ]
+
+
 async def test_a_connection_that_never_opened_is_not_sent(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)

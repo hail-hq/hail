@@ -9,7 +9,8 @@ import httpx
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.integrations import nango
-from hailhq.core.models import IntegrationConnection, OrganizationPlan
+from hailhq.core.integrations.store import conversation_person
+from hailhq.core.models import Contact, Email, IntegrationConnection, OrganizationPlan
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -320,9 +321,6 @@ async def test_reconnect_keeps_the_new_connection_when_the_old_delete_fails(
 
 
 async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) -> None:
-    from hailhq.core.integrations.store import conversation_person
-    from hailhq.core.models import Email
-
     org = uuid4()
     rows = []
     for verified in (False, True):
@@ -343,6 +341,57 @@ async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) ->
     real = await conversation_person(async_session, org, "email", rows[1].id)
     assert not forged.known and forged.unverified_email
     assert real.email == "sam.lee@example.com"
+
+
+async def test_a_workspace_contact_adds_the_other_detail(
+    async_session: AsyncSession,
+) -> None:
+    """The workspace's contact with both a phone and an email links them,
+    so the same person by call and by email is one help desk user. Another
+    workspace's contact, or an unverified sender, adds nothing."""
+    org, other = uuid4(), uuid4()
+    async_session.add_all(
+        [
+            Contact(
+                organization_id=org,
+                name="Sam Lee",
+                phone_e164="+14155550100",
+                email="sam.lee@example.com",
+            ),
+            Contact(
+                organization_id=other,
+                name="Not Sam",
+                phone_e164="+14155550199",
+                email="pat.kim@example.com",
+            ),
+        ]
+    )
+    rows = []
+    for sender, verified in (
+        ("Sam.Lee@example.com", True),
+        ("sam.lee@example.com", False),
+        ("pat.kim@example.com", True),
+    ):
+        email = Email(
+            organization_id=org,
+            direction="inbound",
+            status="received",
+            from_address=sender,
+            to_addresses=["support@example.com"],
+            subject="Order",
+            body_text="Where is my order?",
+            from_verified=verified,
+        )
+        async_session.add(email)
+        rows.append(email)
+    await async_session.commit()
+    linked = await conversation_person(async_session, org, "email", rows[0].id)
+    assert linked.phone == "+14155550100"
+    assert linked.email == "Sam.Lee@example.com" and linked.name == "Sam Lee"
+    unverified = await conversation_person(async_session, org, "email", rows[1].id)
+    assert unverified.phone is None and unverified.unverified_email
+    elsewhere = await conversation_person(async_session, org, "email", rows[2].id)
+    assert elsewhere.phone is None
 
 
 async def test_closed_workspaces_lose_their_connections(

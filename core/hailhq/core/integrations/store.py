@@ -14,7 +14,7 @@ from uuid import UUID
 
 import phonenumbers
 from hailhq.core.integrations import nango
-from hailhq.core.models import Call, Email, IntegrationConnection, Sms
+from hailhq.core.models import Call, Contact, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,7 +90,21 @@ async def conversation_person(
 ) -> Person:
     """The other party of a call (the caller, or who Hail called), the
     sender of the text being answered, or the sender of the email being
-    answered. Empty when the row is not the workspace's."""
+    answered. Empty when the row is not the workspace's. The workspace's own
+    contact for that phone or email adds the other detail, so the same
+    person by call and by email is one help desk user."""
+    person = await _channel_person(db, organization_id, channel, conversation_id)
+    if not person.known:
+        return person
+    return await _with_contact(db, organization_id, person)
+
+
+async def _channel_person(
+    db: AsyncSession,
+    organization_id: UUID,
+    channel: Literal["call", "sms", "email"],
+    conversation_id: UUID,
+) -> Person:
     if channel == "call":
         call = await db.get(Call, conversation_id)
         if call is None or call.organization_id != organization_id:
@@ -110,6 +124,37 @@ async def conversation_person(
     if not email.from_verified:
         return Person(unverified_email=True)
     return Person(email=email.from_address, name=email.from_name)
+
+
+async def _with_contact(
+    db: AsyncSession, organization_id: UUID, person: Person
+) -> Person:
+    """``person`` with the other detail of the workspace's contact for their
+    phone or email. Contacts are written by the workspace, never by the
+    person, so the added detail is trusted like the workspace's own data.
+    Contacts are unique per phone and per email (lowercased)."""
+    if person.phone:
+        match = Contact.phone_e164 == person.phone
+    else:
+        match = Contact.email == (person.email or "").strip().lower()
+    contact = (
+        (
+            await db.execute(
+                select(Contact)
+                .where(Contact.organization_id == organization_id, match)
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if contact is None:
+        return person
+    return Person(
+        phone=person.phone or _valid_e164(contact.phone_e164),
+        email=person.email or contact.email,
+        name=person.name or contact.name,
+    )
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

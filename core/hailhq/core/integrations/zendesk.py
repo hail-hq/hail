@@ -147,21 +147,23 @@ class Lookup:
     candidates: int
 
 
-def _queries(person: Person) -> list[str]:
-    """Searches to try, in order. A phone is tried with its country code,
-    then as the national number (a user saved as "(415) 555-0100")."""
+def _queries(person: Person) -> list[tuple[str, str]]:
+    """Searches to try, in order, each with what it searches ("email" or
+    "phone"). The email first; a phone with its country code, then as the
+    national number (a user saved as "(415) 555-0100")."""
+    queries: list[tuple[str, str]] = []
     if person.email:
-        return [f"type:user email:{person.email.strip()}"]
+        queries.append(("email", f"type:user email:{person.email.strip()}"))
     if not person.phone:
-        return []
-    queries = [f"type:user phone:{_digits(person.phone)}"]
+        return queries
+    queries.append(("phone", f"type:user phone:{_digits(person.phone)}"))
     try:
         parsed = phonenumbers.parse(person.phone, None)
         national = str(parsed.national_number)
     except phonenumbers.NumberParseException:
         national = ""
     if national and national != _digits(person.phone):
-        queries.append(f"type:user phone:{national}")
+        queries.append(("phone", f"type:user phone:{national}"))
     return queries
 
 
@@ -197,28 +199,36 @@ async def _identity_match(
     return answer
 
 
-def external_id(person: Person) -> str | None:
-    """The ``external_id`` Hail gives a user it creates for the person."""
+def _external_ids(person: Person) -> list[str]:
+    ids = []
     if person.email:
-        return f"hail:{person.email.strip().lower()}"
+        ids.append(f"hail:{person.email.strip().lower()}")
     if person.phone:
-        return f"hail:{person.phone}"
-    return None
+        ids.append(f"hail:{person.phone}")
+    return ids
+
+
+def external_id(person: Person) -> str | None:
+    """The ``external_id`` Hail gives a user it creates for the person: by
+    email when known, else by phone."""
+    ids = _external_ids(person)
+    return ids[0] if ids else None
 
 
 async def _created_by_hail(
     conn: IntegrationConnection, person: Person
 ) -> dict[str, Any] | None:
-    """The user Hail created for the person earlier. Read by external id,
-    which does not wait for the search index."""
-    ext = external_id(person)
-    if ext is None:
-        return None
-    body = await _call(
-        conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
-    )
-    users = [u for u in (body or {}).get("users", []) or [] if isinstance(u, dict)]
-    return users[0] if len(users) == 1 and users[0].get("id") is not None else None
+    """The user Hail created for the person earlier (from the email or from
+    the phone). Read by external id, which does not wait for the search
+    index."""
+    for ext in _external_ids(person):
+        body = await _call(
+            conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
+        )
+        users = [u for u in (body or {}).get("users", []) or [] if isinstance(u, dict)]
+        if len(users) == 1 and users[0].get("id") is not None:
+            return users[0]
+    return None
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
@@ -230,7 +240,7 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Could be the person, never treated as them: a shared number, or an
     # identity nobody verified.
     possible: set[int] = set()
-    for query in _queries(person):
+    for kind, query in _queries(person):
         body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
         unchecked: list[int] = []
         for u in (body or {}).get("results", []) or []:
@@ -246,7 +256,7 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 possible.add(uid)
             else:
                 unchecked.append(uid)
-        if confirmed and (person.email or len(unchecked) > MAX_IDENTITY_CHECKS):
+        if confirmed and (kind == "email" or len(unchecked) > MAX_IDENTITY_CHECKS):
             # A main email matched (Zendesk keeps emails unique across
             # users), or a main phone matched among too many loose hits
             # to check: use it.
