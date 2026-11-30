@@ -34,8 +34,8 @@ agents get no Zendesk tools.
   (self-host): everyone.
 - Agent tools run only while the workspace is connected and its plan includes
   integrations. A lapsed plan keeps the connection but turns the tools off.
-- Each agent turns tools on in its `tools` list; `tools: null` does not include
-  them.
+- Each agent turns tools on in its `integration_tools` list (apart from
+  `tools`, which holds built-in tools only).
 
 ## How a connection is saved
 

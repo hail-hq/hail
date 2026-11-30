@@ -1199,7 +1199,7 @@ class IntegrationConnectionResponse(BaseModel):
     tools: list[str] = Field(
         description=(
             "Agent tool names this integration adds. Turn them on per agent "
-            "in the agent's tools list."
+            "in the agent's integration_tools list."
         )
     )
     created_at: datetime = Field(description="When the workspace connected.")

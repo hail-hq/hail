@@ -11,7 +11,7 @@ saved only when Nango says it carries this workspace's tag. A new
 connection needs a plan that includes integrations (Pro, Business,
 Enterprise; hailhq.core.plans.FEATURE_TIERS); an existing one stays visible
 and can be disconnected on any plan. Agents use it through the tools their
-``tools`` list names (hailhq.core.agent_tools.zendesk).
+``integration_tools`` list names (hailhq.core.agent_tools.zendesk).
 """
 
 from __future__ import annotations
@@ -321,7 +321,9 @@ async def disconnect(
 ) -> Response:
     """Disconnect: the stored sign-in is deleted and agents stop using the
     tool's tools."""
-    row = await db.get(IntegrationConnection, connection_id)
+    # Same lock as a save: a reconnect saved meanwhile is read here.
+    await key_lock(db, f"integrations:{principal.organization_id}")
+    row = await db.get(IntegrationConnection, connection_id, populate_existing=True)
     if row is None or row.organization_id != principal.organization_id:
         raise HTTPException(status_code=404, detail="Not Found")
     try:

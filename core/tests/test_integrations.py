@@ -502,21 +502,82 @@ async def test_org_listing_keeps_only_that_orgs_tag(monkeypatch) -> None:
 
 
 async def test_an_unrelated_search_hit_still_gets_a_ticket(fake, connected) -> None:
+    """Only the looser national search finds someone, with another number:
+    not the person, so a new user and ticket are made."""
     connected(Person(phone="+14155550100"))
     f = fake(
         {
-            ("GET", "/api/v2/search.json"): {
-                "results": [{"id": 3, "phone": "+44 20 7946 0018"}]
-            },
             ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 55}},
         }
     )
+    searches = iter(
+        [{"results": []}, {"results": [{"id": 3, "phone": "+44 20 7946 0018"}]}]
+    )
+    inner = nango.proxy
+
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/search.json":
+            f.calls.append((method, path, params, json))
+            return next(searches)
+        return await inner(method, path, params=params, json=json, **kw)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
     assert out == "Ticket 55 is open."
     assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+
+
+async def test_a_user_found_by_another_identity_blocks_a_duplicate(
+    fake, connected
+) -> None:
+    """The exact search returned a user whose main phone differs: Zendesk
+    matched a second phone identity, so no new user is made."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+1 212 555 0100"}]
+            }
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
+    assert not [c for c in f.calls if c[0] == "POST"]
+
+
+async def test_no_answer_on_create_never_invites_a_second_ticket(
+    fake, connected
+) -> None:
+    connected(Person(phone="+14155550100"))
+    fake(
+        {
+            **SEARCH_SAM,
+            ("POST", "/api/v2/tickets.json"): nango.NangoError(0, "ReadTimeout"),
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.MAYBE_OPENED
+
+
+async def test_a_refused_ticket_says_so(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    fake(
+        {
+            **SEARCH_SAM,
+            ("POST", "/api/v2/tickets.json"): nango.NangoError(422, "invalid"),
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.REFUSED_TICKET
 
 
 async def test_unverified_email_sender_gets_a_plain_reason(fake, connected) -> None:

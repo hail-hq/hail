@@ -70,6 +70,11 @@ UNSURE_USER_FIND = (
 )
 CLOSED = "That ticket is closed. Open a new ticket instead."
 REFUSED_NOTE = "Zendesk did not accept the note on that ticket."
+REFUSED_TICKET = "Zendesk did not accept the ticket. Your team can open it by hand."
+MAYBE_OPENED = (
+    "Zendesk did not answer in time, so the ticket may already be open. Do "
+    "not open it again; check the person's tickets first."
+)
 UNSURE_USER = (
     "No ticket was opened: Zendesk has more than one possible account for "
     "this person. Your team can open it by hand."
@@ -200,9 +205,22 @@ async def _create(conn: IntegrationConnection, person: Person, args: dict) -> st
         # Several possible accounts, or one under another address: never
         # guess, and never add a second account for the same person.
         return UNSURE_USER
-    if user is None:
-        user = await zendesk.create_user(conn, person)
-    ticket = await zendesk.create_ticket(conn, user.id, subject, description)
+    try:
+        if user is None:
+            user = await zendesk.create_user(conn, person)
+    except nango.NangoError as exc:
+        if 400 <= exc.status < 500:
+            return REFUSED_TICKET
+        raise
+    try:
+        ticket = await zendesk.create_ticket(conn, user.id, subject, description)
+    except nango.NangoError as exc:
+        if 400 <= exc.status < 500:
+            return REFUSED_TICKET
+        if exc.status == 0:
+            # No answer: Zendesk may have saved it. A retry could file it twice.
+            return MAYBE_OPENED
+        raise
     return f"Ticket {ticket.id} is open."
 
 
@@ -255,7 +273,8 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                 return await _run(args)
         except TimeoutError:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
-            return FAILED
+            # A ticket may be saved even though the answer came too late.
+            return MAYBE_OPENED if spec.name == CREATE else FAILED
 
     async def _run(args: dict[str, Any]) -> str:
         try:

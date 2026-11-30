@@ -11714,7 +11714,7 @@ components:
           title: Tools
           description:
             Agent tool names this integration adds. Turn them on per agent
-            in the agent's tools list.
+            in the agent's integration_tools list.
         created_at:
           type: string
           format: date-time
