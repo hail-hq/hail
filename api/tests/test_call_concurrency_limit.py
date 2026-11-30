@@ -320,3 +320,34 @@ async def test_one_caller_never_takes_every_place(async_session, inbound, billin
         await _ring_from(async_session, other, 10), inbound_calls.Accepted
     )
     assert await live_phone_calls(async_session, org) == CALLS_PER_CALLER + 1
+
+
+async def test_call_in_over_the_limit_is_refused_before_the_price(
+    async_session, inbound, billing_on
+):
+    # Plan minutes only (no credits): a call in is priced first, unless it is
+    # over the limit.
+    org = await _inbound_org(async_session)
+    await _plan(async_session, org, tier="pro", minutes=6000)
+    await _live(async_session, org, CONCURRENT_CALLS["pro"])
+    outcome = await _ring(async_session, 1)
+    assert outcome.reason == "too_many_calls"
+    assert inbound.quotes == 0
+
+
+async def test_unknown_from_number_is_refused_before_the_limit(
+    client, async_session, livekit_mock, add_phone_number, quote, billing_on
+):
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=5000)
+    await _live(async_session, org, PAY_AS_YOU_GO_CONCURRENT_CALLS)
+    r = await client.post(
+        "/calls",
+        json={
+            "to": "+2348100000000",
+            "from": "+14155550999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 422

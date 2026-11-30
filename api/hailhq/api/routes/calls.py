@@ -579,13 +579,6 @@ async def create_call(
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
-    # Calls at once, a quick check before the pool line and the price quote;
-    # the locked check runs again just before the call row.
-    if principal.auth_kind != "shared":
-        limit = await call_limit_reached(db, principal.organization_id, lock=False)
-        if limit is not None:
-            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
-
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
     #    pool. Pool numbers are never explicitly addressable; naming one would
     #    let a caller grab a number that isn't theirs.
@@ -604,16 +597,22 @@ async def create_call(
                 loc=["body", "from"],
             ),
         ) from None
+    if from_number is None and body.from_ is not None:
+        raise await cache_failure(
+            idem,
+            unprocessable(
+                f"phone number {body.from_} is not registered to this "
+                "organization, is not active, or lacks the voice capability",
+                loc=["body", "from"],
+            ),
+        )
+    # Calls at once, a quick check before the pool line and the price quote;
+    # the locked check runs again just before the call row.
+    if principal.auth_kind != "shared":
+        limit = await call_limit_reached(db, principal.organization_id, lock=False)
+        if limit is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
     if from_number is None:
-        if body.from_ is not None:
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"phone number {body.from_} is not registered to this "
-                    "organization, is not active, or lacks the voice capability",
-                    loc=["body", "from"],
-                ),
-            )
         # Only a number that can call: an SMS-only pool number cannot.
         pool_number = await claim_pool_number(db, capability="voice")
         if pool_number is None:
