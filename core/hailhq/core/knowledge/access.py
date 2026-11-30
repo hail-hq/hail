@@ -41,6 +41,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable
+from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 from uuid import UUID
 
@@ -55,7 +56,7 @@ from hailhq.core.models import (
     OrganizationPlan,
 )
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import ColumnElement, delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,18 +66,21 @@ __all__ = [
     "MEMORY_MAX_PIECES",
     "PIECE_ROW_BYTES",
     "PIECE_VECTOR_BYTES",
+    "PLAN_END_GRACE",
+    "PLAN_END_WINDOW",
     "STORAGE_FULL",
     "WORKSPACE_FULL",
     "FolderSweepFailed",
     "agent_uses_knowledge",
+    "delete_ended_plan_knowledge",
     "delete_org_knowledge",
+    "ended_plan_knowledge_due",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
     "knowledge_lock",
     "log_failure",
     "piece_bytes",
-    "plan_ended_without_knowledge",
     "short_cause",
     "storage_full",
     "workspace_full",
@@ -349,40 +353,10 @@ async def _end(db: AsyncSession, work: Awaitable[T]) -> T:
         raise
 
 
-async def plan_ended_without_knowledge(db: AsyncSession, organization_id: UUID) -> bool:
-    """The workspace had a plan, has no open plan (any status: a failed
-    payment keeps its plan open and its files), and has no knowledge base
-    row (a staff row, or a new plan's row, keeps the files)."""
-    ended = select(OrganizationPlan.id).where(
-        OrganizationPlan.organization_id == organization_id,
-        OrganizationPlan.ended_at.is_not(None),
-    )
-    open_plan = select(OrganizationPlan.id).where(
-        OrganizationPlan.organization_id == organization_id,
-        OrganizationPlan.ended_at.is_(None),
-    )
-    row = select(OrganizationKnowledge.organization_id).where(
-        OrganizationKnowledge.organization_id == organization_id
-    )
-    return bool(
-        (
-            await db.execute(
-                select(ended.exists() & ~open_plan.exists() & ~row.exists())
-            )
-        ).scalar_one()
-    )
-
-
-async def _turn_off(
-    db: AsyncSession, organization_id: UUID, *, plan_ended: bool = False
-) -> list[tuple[UUID, str]] | None:
+async def _turn_off(db: AsyncSession, organization_id: UUID) -> list[tuple[UUID, str]]:
     """Off and links stopped, under the workspace's knowledge lock. Returns
-    the knowledge uploads that exist now (id, storage key). With
-    ``plan_ended``: None, changing nothing, unless the plan still ended
-    with no new one (checked under the lock)."""
+    the knowledge uploads that exist now (id, storage key)."""
     await knowledge_lock(db, organization_id)
-    if plan_ended and not await plan_ended_without_knowledge(db, organization_id):
-        return None
     # The upload sweep may hold an upload row during a storage delete: wait
     # a bounded time, then fail (safe to run again) instead of holding the
     # workspace's lock for as long.
@@ -462,19 +436,16 @@ async def delete_org_knowledge(
     db: AsyncSession,
     organization_id: UUID,
     s3: S3MailClient | None,
-    *,
-    plan_ended: bool = False,
-) -> int | None:
+) -> int:
     """Delete a workspace's knowledge base: its files from the bucket, its
     upload rows (their documents and pieces go with them) and its limits
     row, which turns it off. The one function for every such delete: today
-    an account closing (``org_closures`` route and the ingest worker), a
-    paid plan ending (the ingest worker, ``plan_ended``) and Hail by hand
-    (``python -m hailhq.core.knowledge.access delete <org-id>``,
-    docs/operations/knowledge-base.md). Returns the documents deleted. With
-    ``plan_ended``: None, deleting nothing, when under the lock the
-    workspace has an open plan or a knowledge base row again (a new plan, a
-    staff row). Safe to run again after any failure.
+    an account closing (``org_closures`` route and the ingest worker) and
+    Hail by hand (``python -m hailhq.core.knowledge.access delete <org-id>``,
+    docs/operations/knowledge-base.md). A paid plan's end uses
+    ``delete_ended_plan_knowledge`` (the same steps in one locked
+    transaction). Returns the
+    documents deleted. Safe to run again after any failure.
 
     1. Under the workspace's knowledge lock: unused upload links stop
        working, uploads not yet documents can no longer become ones (409),
@@ -501,9 +472,7 @@ async def delete_org_knowledge(
     With no bucket configured (``s3`` None) no file can exist (every upload
     needs the bucket), so only rows go.
     """
-    uploads = await _end(db, _turn_off(db, organization_id, plan_ended=plan_ended))
-    if uploads is None:
-        return None
+    uploads = await _end(db, _turn_off(db, organization_id))
     if s3 is not None:
         for _, key in uploads:
             await delete_upload_objects(s3, key)
@@ -514,6 +483,98 @@ async def delete_org_knowledge(
         except Exception as exc:
             raise FolderSweepFailed(count, exc) from exc
     return count
+
+
+# A paid plan's knowledge files are deleted this long after its end was
+# written (room for a quick new plan, and for a late end webhook, whose
+# ended_at is already old), and only while the end is at most
+# ``PLAN_END_WINDOW`` old: a workspace that staff turn off long after its
+# plan ended keeps its files, as turning off promises.
+PLAN_END_GRACE = timedelta(hours=1)
+PLAN_END_WINDOW = timedelta(days=7)
+
+
+def ended_plan_knowledge_due(organization_id, now: datetime) -> ColumnElement[bool]:
+    """True for a workspace (``organization_id``: a column or a value)
+    whose paid plan ended inside the window, at least ``PLAN_END_GRACE``
+    after the end was written, with no open plan (any status: a failed
+    payment keeps the plan open, and its files) and no knowledge base row
+    (a staff row, or a new plan's row, keeps the files). A checkout never
+    paid (``incomplete_expired``) is not a paid plan."""
+    paid_ends = select(
+        func.max(OrganizationPlan.ended_at).label("ended"),
+        func.max(
+            func.greatest(OrganizationPlan.ended_at, OrganizationPlan.updated_at)
+        ).label("written"),
+    ).where(
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_not(None),
+        OrganizationPlan.status != "incomplete_expired",
+    )
+    open_plan = select(OrganizationPlan.id).where(
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_(None),
+    )
+    row = select(OrganizationKnowledge.organization_id).where(
+        OrganizationKnowledge.organization_id == organization_id
+    )
+    ends = paid_ends.subquery()
+    return (
+        select(1)
+        .select_from(ends)
+        .where(
+            ends.c.ended >= now - PLAN_END_WINDOW,
+            ends.c.written <= now - PLAN_END_GRACE,
+        )
+        .exists()
+        & ~open_plan.exists()
+        & ~row.exists()
+    )
+
+
+async def delete_ended_plan_knowledge(
+    db: AsyncSession,
+    organization_id: UUID,
+    s3: S3MailClient | None,
+    now: datetime | None = None,
+) -> int | None:
+    """Delete a workspace's knowledge base after its paid plan ended
+    (``ended_plan_knowledge_due``), as the cancel notices promise: its
+    files, upload rows, documents and pieces. Returns the documents
+    deleted, or None when it is not due (checked under the lock), deleting
+    nothing.
+
+    One transaction under the workspace's knowledge lock, storage deletes
+    included. The billing site's plan sync takes the same lock before it
+    writes a plan, so a new plan is written either before (this sees it
+    and deletes nothing) or after the whole delete. Any failure rolls the
+    rows back for the next tick; files already gone from storage stay gone,
+    so a failure is logged for Hail to finish by hand if a plan starts
+    before the retry."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        await knowledge_lock(db, organization_id)
+        due = (
+            await db.execute(select(ended_plan_knowledge_due(organization_id, now)))
+        ).scalar_one()
+        if not due:
+            await db.rollback()
+            return None
+        uploads = await _turn_off(db, organization_id)
+        if s3 is not None:
+            for _, key in uploads:
+                await delete_upload_objects(s3, key)
+        count = await _delete_rows(db, organization_id, [i for i, _ in uploads])
+        if s3 is not None:
+            await _sweep_folder(db, organization_id, s3)
+        await db.commit()
+        return count
+    except BaseException:
+        try:
+            await db.rollback()
+        except Exception as exc:
+            logger.warning("knowledge: rollback failed (%s)", type(exc).__name__)
+        raise
 
 
 async def _delete_main(organization_id: UUID) -> None:

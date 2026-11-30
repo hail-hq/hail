@@ -58,9 +58,9 @@ deleted while it is read is simply skipped at step 5.
 Each tick also deletes the knowledge base of closed accounts
 (``access.delete_org_knowledge``): documents, uploads never made into a
 document, and the limits row. It does the same for a workspace whose paid
-plan ended ``PLAN_END_GRACE`` ago with no new plan and no knowledge base
-row (a staff row keeps the files); a failed payment keeps the plan open,
-so its files stay. A failure at close is retried here while the
+plan ended (``access.ended_plan_knowledge_due``: an hour after the end was
+written, within a week of it, no new plan and no knowledge base row); a
+failed payment keeps the plan open, so its files stay. A failure at close is retried here while the
 workspace still has uploads or its limits row; a failed final folder sweep
 (objects no row points to) is logged and needs the delete run by hand.
 
@@ -87,7 +87,9 @@ from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
+    delete_ended_plan_knowledge,
     delete_org_knowledge,
+    ended_plan_knowledge_due,
     knowledge_limits,
     knowledge_lock,
     log_failure,
@@ -114,7 +116,6 @@ from hailhq.core.models import (
     KnowledgeDocument,
     KnowledgePiece,
     OrganizationKnowledge,
-    OrganizationPlan,
     OrgClosure,
 )
 from hailhq.core.retention import closed_org_ids
@@ -126,7 +127,6 @@ __all__ = [
     "DECODE_SECONDS",
     "LEASE",
     "MAX_ATTEMPTS",
-    "PLAN_END_GRACE",
     "STALE_AFTER",
     "KnowledgeIngestWorker",
 ]
@@ -146,10 +146,6 @@ STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be processed; delete it and upload it again"
 _STALE = "Hail could not read the file in time; delete it and add it again"
 LEASE = timedelta(minutes=15)
-# How long after a plan ends (with no new plan) its knowledge files are
-# deleted: room for the end's webhook and a quick new plan to settle. The
-# cancel warnings say the files go on the end date.
-PLAN_END_GRACE = timedelta(hours=1)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
 # Most pieces one file may give, whatever the workspace limit, so one file
@@ -438,18 +434,10 @@ class KnowledgeIngestWorker:
             await self._forget(org_id, "closed org")
 
     async def _forget_ended_plans(self) -> None:
-        """Delete the knowledge base of workspaces whose plan ended at least
-        ``PLAN_END_GRACE`` ago with no new plan and no knowledge base row
-        (the cancel warnings promise it). A failed payment keeps the plan
-        open, so its files stay. Rechecked under the workspace's lock by
-        the delete itself."""
+        """Delete the knowledge base of workspaces whose paid plan ended
+        (``access.ended_plan_knowledge_due``), as the cancel notices
+        promise. Checked again under the workspace's lock by the delete."""
         now = datetime.now(timezone.utc)
-        last_end = (
-            select(OrganizationPlan.organization_id)
-            .where(OrganizationPlan.ended_at.is_not(None))
-            .group_by(OrganizationPlan.organization_id)
-            .having(func.max(OrganizationPlan.ended_at) <= now - PLAN_END_GRACE)
-        )
         async with self._session_factory() as db:
             org_ids = list(
                 (
@@ -458,15 +446,7 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
-                            FileUpload.organization_id.in_(last_end),
-                            ~FileUpload.organization_id.in_(
-                                select(OrganizationPlan.organization_id).where(
-                                    OrganizationPlan.ended_at.is_(None)
-                                )
-                            ),
-                            ~FileUpload.organization_id.in_(
-                                select(OrganizationKnowledge.organization_id)
-                            ),
+                            ended_plan_knowledge_due(FileUpload.organization_id, now),
                         )
                     )
                 ).scalars()
@@ -481,9 +461,12 @@ class KnowledgeIngestWorker:
         raises: a failure is retried on a later tick."""
         try:
             async with self._session_factory() as db:
-                deleted = await delete_org_knowledge(
-                    db, org_id, self._get_s3(), plan_ended=plan_ended
-                )
+                if plan_ended:
+                    deleted = await delete_ended_plan_knowledge(
+                        db, org_id, self._get_s3()
+                    )
+                else:
+                    deleted = await delete_org_knowledge(db, org_id, self._get_s3())
             if deleted is None:
                 logger.info(
                     "knowledge: %s %s has a plan or knowledge base again; kept",
