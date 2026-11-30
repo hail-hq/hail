@@ -84,12 +84,22 @@ def _e164(value: str | None, region: str | None) -> str | None:
 
 def _same_phone(saved: str | None, e164: str) -> bool:
     """Exactly the same number. Never a partial match: two countries can
-    share the same national digits."""
+    share the same national digits. A number saved without a country code
+    counts only when written the way the caller's own country writes it
+    nationally (with its trunk prefix, like the 0 of "020 7946 0018"), or
+    with the country code digits but no "+"."""
     caller = _e164(e164, None)
-    if caller is None:
+    if caller is None or not saved:
         return False
-    region = phonenumbers.region_code_for_number(phonenumbers.parse(caller))
-    return _e164(saved, region) == caller
+    if saved.strip().startswith("+"):
+        return _e164(saved, None) == caller
+    parsed = phonenumbers.parse(caller)
+    nsn = phonenumbers.national_significant_number(parsed)
+    cc = str(parsed.country_code)
+    national = _digits(
+        phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.NATIONAL)
+    )
+    return _digits(saved) in {national, cc + nsn, "00" + cc + nsn, "011" + cc + nsn}
 
 
 def _clip(text: Any, chars: int) -> str:
@@ -241,10 +251,12 @@ async def linked_user(
     for filing a new ticket: never to read tickets, since a contact's phone
     may be a shared line. A user with no email (made from a call) is never
     used: Zendesk could not email the person the replies."""
-    if not person.linked:
+    if not person.linked or "@" not in person.linked:
         return None
     raw = await _by_external_id(conn, _external_id_of(person.linked))
-    if raw is None or not str(raw.get("email") or "").strip():
+    # Still the contact's email: an address changed since then would send
+    # the replies to someone else.
+    if raw is None or not _same_email(raw.get("email"), Person(email=person.linked)):
         return None
     return _user(raw)
 
@@ -275,14 +287,16 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 confirmed.add(uid)
             elif _shared_same(u, person):
                 possible.add(uid)
-            elif kind != "national":
+            else:
                 unchecked.append(uid)
-            # A national-number hit counts only by its main phone: Zendesk
-            # keeps identities in E.164, which the first search covers.
         if kind == "email" and confirmed:
             # A main email matched: Zendesk keeps emails unique across users.
             break
         if len(unchecked) > MAX_IDENTITY_CHECKS:
+            if kind == "national":
+                # The looser national search: hits with the same digits in
+                # other countries. Too many to check never blocks a match.
+                continue
             # Too many to check: each could be the person. Never guess.
             unknown.update(unchecked)
             continue

@@ -92,6 +92,11 @@ def test_zendesk_tools_take_no_address_from_the_model() -> None:
         # Same national digits in another country never match.
         ("+61 2 7946 0018", "+442079460018", False),
         ("5550100", "+14155550100", False),
+        # Saved without a country code the way another country writes it:
+        # a US "207-946-0018" is not a UK caller's 020 7946 0018.
+        ("207-946-0018", "+442079460018", False),
+        ("442079460018", "+442079460018", True),
+        ("1 415 555 0100", "+14155550100", True),
         (None, "+14155550100", False),
     ],
 )
@@ -981,11 +986,54 @@ async def test_an_emailer_is_never_filed_on_a_phone_only_user(fake, connected) -
     assert f.calls[-1][3]["ticket"]["requester_id"] == 10
 
 
+async def test_a_linked_user_whose_email_changed_is_not_used(fake, connected) -> None:
+    """User 9 was made from the contact's email, but its email is now
+    someone else's: the caller gets a user of their own."""
+    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
+    f = _linked_fake(
+        fake, "hail:sam.lee@example.com", {"id": 9, "email": "pat.kim@example.com"}
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 61 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 10
+
+
+async def test_a_second_phone_saved_nationally_is_found(fake) -> None:
+    """User 3's main phone differs; the national search finds it, and its
+    identities hold the caller's number: user 3 is the person."""
+    fake(
+        {
+            ("GET", "/api/v2/users/3/identities.json"): {
+                "identities": [
+                    {
+                        "type": "phone_number",
+                        "value": "(415) 555-0100",
+                        "verified": True,
+                    }
+                ]
+            }
+        }
+    )
+    answers = iter([{"results": []}, {"results": [{"id": 3, "phone": "+12125550100"}]}])
+    inner = nango.proxy
+
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/search.json":
+            return next(answers)
+        return await inner(method, path, params=params, json=json, **kw)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 3
+
+
 async def test_loose_national_hits_never_block_an_exact_match(fake) -> None:
     """The national-number search returns many users with the same digits
     under other country codes: the caller's exact user still counts."""
     f = fake({})
-    others = [{"id": i, "phone": f"+1 207 946 00{i:02d}"} for i in range(10, 18)]
+    others = [{"id": i, "phone": f"+1 415 555 01{i:02d}"} for i in range(10, 18)]
     answers = iter(
         [
             {"results": [{"id": 7, "phone": "+442079460018"}]},
