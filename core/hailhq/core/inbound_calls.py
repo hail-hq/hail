@@ -671,8 +671,6 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
     if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
-    # Calls at once (see below): a quick check without the lock first, so a
-    # call over the limit is refused before the price quote, for that reason.
     caller = (
         attrs.caller
         if number.provider != PBX
@@ -680,7 +678,14 @@ async def _answer_or_refuse(
         and attrs.caller.startswith("+")
         else None
     )
-    if await call_limit_reached(db, org_id, caller=caller, lock=False) is not None:
+    # Only the plan pays (has_funds passed on its minutes): the call is priced
+    # below. Calls at once get a quick check without the lock first, so a
+    # call over the limit is refused before the price quote, for that reason.
+    plan_only = quotes_enabled() and await get_balance_cents(db, org_id) <= 0
+    if (
+        plan_only
+        and await call_limit_reached(db, org_id, caller=caller, lock=False) is not None
+    ):
         return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
@@ -700,10 +705,9 @@ async def _answer_or_refuse(
         self_hosted=org_id == SELF_HOSTED_ORG_ID,
     )
     plan_hold = None
-    if quotes_enabled() and await get_balance_cents(db, org_id) <= 0:
-        # Only the plan pays (has_funds passed on its minutes): the call is
-        # cut at the minutes left, and they are set aside, so calls at the
-        # same time share them.
+    if plan_only:
+        # The call is cut at the plan minutes left, and they are set aside,
+        # so calls at the same time share them.
         capped = await _plan_cap(
             db,
             number,

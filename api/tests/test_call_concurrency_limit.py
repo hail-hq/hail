@@ -336,7 +336,7 @@ async def test_call_in_over_the_limit_is_refused_before_the_price(
 
 
 async def test_unknown_from_number_is_refused_before_the_limit(
-    client, async_session, livekit_mock, add_phone_number, quote, billing_on
+    client, async_session, billing_on
 ):
     org, _, key = await insert_org_and_key(async_session, initial_credit_cents=5000)
     await _live(async_session, org, PAY_AS_YOU_GO_CONCURRENT_CALLS)
@@ -351,3 +351,4 @@ async def test_unknown_from_number_is_refused_before_the_limit(
         headers={"Authorization": f"Bearer {key}"},
     )
     assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "from"]
