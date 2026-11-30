@@ -163,7 +163,7 @@ def _queries(person: Person) -> list[tuple[str, str]]:
     except phonenumbers.NumberParseException:
         national = ""
     if national and national != _digits(person.phone):
-        queries.append(("phone", f"type:user phone:{national}"))
+        queries.append(("national", f"type:user phone:{national}"))
     return queries
 
 
@@ -236,13 +236,17 @@ async def _created_by_hail(
 async def linked_user(
     conn: IntegrationConnection, person: Person
 ) -> ZendeskUser | None:
-    """The user Hail made from the other detail of the workspace's contact
-    for the person (a call, then an email). Only for filing a new ticket:
-    never to read tickets, since a contact's phone may be a shared line."""
+    """The user Hail made from the email of the workspace's contact for a
+    caller (an email, then a call), so replies reach that email inbox. Only
+    for filing a new ticket: never to read tickets, since a contact's phone
+    may be a shared line. A user with no email (made from a call) is never
+    used: Zendesk could not email the person the replies."""
     if not person.linked:
         return None
     raw = await _by_external_id(conn, _external_id_of(person.linked))
-    return _user(raw) if raw is not None else None
+    if raw is None or not str(raw.get("email") or "").strip():
+        return None
+    return _user(raw)
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
@@ -271,8 +275,10 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 confirmed.add(uid)
             elif _shared_same(u, person):
                 possible.add(uid)
-            else:
+            elif kind != "national":
                 unchecked.append(uid)
+            # A national-number hit counts only by its main phone: Zendesk
+            # keeps identities in E.164, which the first search covers.
         if kind == "email" and confirmed:
             # A main email matched: Zendesk keeps emails unique across users.
             break

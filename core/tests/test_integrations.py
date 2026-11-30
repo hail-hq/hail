@@ -928,17 +928,11 @@ async def test_an_unreadable_identity_is_try_again_later(fake, connected) -> Non
     assert out == zendesk_tools.FAILED
 
 
-async def test_a_contact_files_on_the_user_hail_made_but_never_reads_it(
-    fake, connected
-) -> None:
-    """A call made user 9 by phone; the same person now emails (the
-    workspace contact links the two). A new ticket goes to user 9, but the
-    email sender never reads user 9's tickets: the contact's phone may be a
-    shared line."""
-    connected(Person(email="sam.lee@example.com", linked="+14155550100"))
+def _linked_fake(fake, ext: str, user: dict[str, Any]):
     f = fake(
         {
             ("GET", "/api/v2/search.json"): {"results": []},
+            ("POST", "/api/v2/users.json"): {"user": {"id": 10}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 61}},
         }
     )
@@ -947,12 +941,24 @@ async def test_a_contact_files_on_the_user_hail_made_but_never_reads_it(
     async def proxy(method, path, *, params=None, json=None, **kw):
         if path == "/api/v2/users/search.json":
             f.calls.append((method, path, params, json))
-            if params == {"external_id": "hail:+14155550100"}:
-                return {"users": [{"id": 9, "name": "Sam Lee"}]}
-            return None
+            return {"users": [user]} if params == {"external_id": ext} else None
         return await inner(method, path, params=params, json=json, **kw)
 
     nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    return f
+
+
+async def test_a_caller_files_on_the_email_user_of_their_contact(
+    fake, connected
+) -> None:
+    """Sam emailed first (user 9, with email); now Sam calls, and the
+    workspace contact links the two. The ticket goes to user 9, so replies
+    reach Sam's email inbox. The caller never reads user 9's tickets: the
+    contact's phone may be a shared line."""
+    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
+    f = _linked_fake(
+        fake, "hail:sam.lee@example.com", {"id": 9, "email": "sam.lee@example.com"}
+    )
     assert await _tool("zendesk_find_tickets")(None, {}) == zendesk_tools.NO_USER
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
@@ -960,6 +966,40 @@ async def test_a_contact_files_on_the_user_hail_made_but_never_reads_it(
     assert out == "Ticket 61 is open."
     assert f.calls[-1][3]["ticket"]["requester_id"] == 9
     assert not [c for c in f.calls if c[1] == "/api/v2/users.json"]
+
+
+async def test_an_emailer_is_never_filed_on_a_phone_only_user(fake, connected) -> None:
+    """Sam called first (user 9, phone only); now Sam emails. User 9 has no
+    email, so Zendesk could not email Sam the replies: Sam gets an email
+    user of their own."""
+    connected(Person(email="sam.lee@example.com", linked="+14155550100"))
+    f = _linked_fake(fake, "hail:+14155550100", {"id": 9, "phone": "+14155550100"})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 61 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 10
+
+
+async def test_loose_national_hits_never_block_an_exact_match(fake) -> None:
+    """The national-number search returns many users with the same digits
+    under other country codes: the caller's exact user still counts."""
+    f = fake({})
+    others = [{"id": i, "phone": f"+1 207 946 00{i:02d}"} for i in range(10, 18)]
+    answers = iter(
+        [
+            {"results": [{"id": 7, "phone": "+442079460018"}]},
+            {"results": others},
+        ]
+    )
+
+    async def proxy(method, path, *, params=None, json=None, **_):
+        f.calls.append((method, path, params, json))
+        return next(answers)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(_conn(), Person(phone="+442079460018"))
+    assert found.user is not None and found.user.id == 7
 
 
 async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> None:
