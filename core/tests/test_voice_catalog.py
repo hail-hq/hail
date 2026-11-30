@@ -444,3 +444,58 @@ async def test_foreign_voice_language_rejects_odd_input_and_retries_later(
         now[0] += catalog._FOREIGN_RETRY_SECONDS + 1
         await catalog.foreign_voice_language("flaky", "de", key="k", timeout=1)
         assert route.call_count == 2
+
+
+UNSAFE_VOICE_IDS = ["../voices", "a/b", "x?y=1", "%2e%2e", "", "a" * 129]
+
+
+@pytest.fixture
+def requests_sent(monkeypatch):
+    """Every HTTP request an httpx client tries to send. The lookups catch
+    errors, so a refused request alone would not fail a test."""
+    sent = []
+
+    async def record(self, request, **kwargs):
+        sent.append(str(request.url))
+        raise httpx.ConnectError("blocked in test", request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", record)
+    return sent
+
+
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS)
+async def test_foreign_voice_language_sends_no_request_for_a_non_plain_id(
+    voice_id, no_foreign_cache, requests_sent
+):
+    assert (
+        await catalog.foreign_voice_language(voice_id, "de", key="k", timeout=1) is None
+    )
+    assert requests_sent == []
+
+
+@pytest.mark.parametrize("provider", ["cartesia", "elevenlabs"])
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS)
+async def test_validate_voice_language_sends_no_request_for_a_non_plain_id(
+    provider, voice_id, requests_sent
+):
+    with pytest.raises(ValueError):
+        await catalog.validate_voice_language(provider, voice_id, "model-a", "k", "de")
+    assert requests_sent == []
+
+
+async def test_the_request_recorder_sees_a_plain_lookup(
+    no_foreign_cache, requests_sent
+):
+    """Guards the guard: a plain id does reach the recorder."""
+    await catalog.foreign_voice_language("plain-id", "de", key="k", timeout=1)
+    assert requests_sent == ["https://api.cartesia.ai/voices/plain-id"]
+
+
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS + [None, 7])
+def test_voice_url_segment_rejects_anything_but_a_plain_id(voice_id):
+    assert catalog.voice_url_segment(voice_id) is None
+    assert catalog.plain_voice_id(voice_id) is None
+
+
+def test_voice_url_segment_keeps_a_plain_id():
+    assert catalog.voice_url_segment("a1-B_2") == "a1-B_2"

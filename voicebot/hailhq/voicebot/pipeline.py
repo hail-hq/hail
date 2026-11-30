@@ -77,6 +77,7 @@ from hailhq.core.provider_config import load_org_provider_configs, provider_ciph
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import plain_voice_id
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -581,7 +582,7 @@ def _house_tts(
 def _org_tts(
     org: ResolvedLayer, voice_id_override: str | None, language: str | None
 ) -> agents_tts.TTS:
-    voice = voice_id_override or org.params.get("voice_id")
+    voice = voice_id_override or plain_voice_id(org.params.get("voice_id"))
     if org.provider == "cartesia":
         # A workspace Cartesia key with no voice: the house voice for the
         # language (public voices work on any key), not the plugin default.
@@ -642,6 +643,10 @@ def build_tts(
     voicebot ever sees it; this is defense-in-depth for direct LiveKit
     dispatches that bypass the API.
     """
+    if voice_id_override is not None and plain_voice_id(voice_id_override) is None:
+        # Never pass a value that is not a plain voice id to a provider.
+        logger.warning("ignoring a voice id that is not a plain id")
+        voice_id_override = None
     if org is not None:
         if language is not None and org.provider not in tts_providers_for(language):
             if not org.fallback_enabled:

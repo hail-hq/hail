@@ -27,7 +27,11 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES, Language, elevenlabs_language
-from hailhq.core.voice_catalog import HEADERS_VERSION, voice_catalogue
+from hailhq.core.voice_catalog import (
+    HEADERS_VERSION,
+    voice_catalogue,
+    voice_url_segment,
+)
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 router = APIRouter(
@@ -210,8 +214,11 @@ async def _synthesize(body: PreviewIn, model: str, text: str) -> bytes:
             )
             response.raise_for_status()
             return response.content
+        segment = voice_url_segment(body.voice_id)
+        if segment is None:
+            raise ValueError("not a plain voice id")
         response = await client.post(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{body.voice_id}",
+            f"https://api.elevenlabs.io/v1/text-to-speech/{segment}",
             headers={"xi-api-key": settings.eleven_api_key},
             params={"output_format": "pcm_24000"},
             json={

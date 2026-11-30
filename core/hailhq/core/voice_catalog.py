@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from collections import defaultdict
+from urllib.parse import quote
 
 import httpx
 from hailhq.core.config import settings
@@ -353,6 +355,25 @@ async def voice_catalogue(language: str) -> dict:
     }
 
 
+# A provider voice id is a plain token. Anything else (a path, a query) never
+# reaches a provider URL built with a Hail key.
+_PLAIN_VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def plain_voice_id(voice_id: object) -> str | None:
+    """``voice_id`` when it is a plain provider voice id, else None."""
+    if isinstance(voice_id, str) and _PLAIN_VOICE_ID.fullmatch(voice_id):
+        return voice_id
+    return None
+
+
+def voice_url_segment(voice_id: object) -> str | None:
+    """``voice_id`` ready for a provider URL path, or None when it is not a
+    plain voice id. Validate before provider lookups, then encode."""
+    plain = plain_voice_id(voice_id)
+    return None if plain is None else quote(plain, safe="")
+
+
 async def validate_voice_language(
     provider: str, voice_id: str, model: str, key: str, language: str
 ) -> None:
@@ -361,9 +382,8 @@ async def validate_voice_language(
     Private BYO voices can be retained if their metadata confirms support.
     Advanced provider editing remains available without this picker check.
     """
-    import re
-
-    if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", voice_id):
+    segment = voice_url_segment(voice_id)
+    if not key or segment is None:
         raise ValueError(
             "Voice support could not be verified. Choose a suggested voice or update Advanced."
         )
@@ -374,14 +394,14 @@ async def validate_voice_language(
     )
     async with httpx.AsyncClient(timeout=15, headers=headers) as client:
         if provider == "cartesia":
-            response = await client.get(f"https://api.cartesia.ai/voices/{voice_id}")
+            response = await client.get(f"https://api.cartesia.ai/voices/{segment}")
             response.raise_for_status()
             choices = cartesia_choices(
                 [response.json()], language, model, allow_private=True
             )
         elif provider == "elevenlabs":
             response = await client.get(
-                f"https://api.elevenlabs.io/v1/voices/{voice_id}"
+                f"https://api.elevenlabs.io/v1/voices/{segment}"
             )
             response.raise_for_status()
             models = await client.get("https://api.elevenlabs.io/v1/models")
@@ -414,7 +434,10 @@ async def foreign_voice_language(
     ``language`` (see :func:`cartesia_voice_speaks`). None when it supports
     it, or when that is unknown: a missing key, an unknown voice id, a
     timeout or a provider error. Never raises."""
-    if not isinstance(voice_id, str) or not isinstance(language, str):
+    if (
+        not isinstance(language, str)
+        or (segment := voice_url_segment(voice_id)) is None
+    ):
         return None
     if language in SUPPORTED_LANGUAGES and voice_id == house_cartesia_voice(language):
         return None
@@ -432,7 +455,7 @@ async def foreign_voice_language(
     try:
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             response = await asyncio.wait_for(
-                client.get(f"https://api.cartesia.ai/voices/{voice_id}"), timeout
+                client.get(f"https://api.cartesia.ai/voices/{segment}"), timeout
             )
         response.raise_for_status()
         row = response.json()
