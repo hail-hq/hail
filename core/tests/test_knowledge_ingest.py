@@ -18,6 +18,7 @@ from hailhq.core.knowledge import access as access_module
 from hailhq.core.knowledge import ingest as ingest_module
 from hailhq.core.knowledge.access import (
     PLAN_END_GRACE,
+    PLAN_END_PAYMENT_HOLD,
     PLAN_END_WINDOW,
     STORAGE_FULL,
     FolderSweepFailed,
@@ -327,6 +328,7 @@ def plan_row(
     ended_ago: timedelta | None,
     written_ago: timedelta | None = None,
     status: str | None = None,
+    end_reason: str | None = None,
 ) -> OrganizationPlan:
     """A Pro plan: ended ``ended_ago`` before now (the end written
     ``written_ago`` ago, the same by default), or open (None)."""
@@ -343,6 +345,7 @@ def plan_row(
         started_at=now - timedelta(days=40),
         current_period_end=now - ended_ago if ended else now + timedelta(days=20),
         ended_at=now - ended_ago if ended else None,
+        end_reason=end_reason,
         updated_at=(
             now - (written_ago if written_ago is not None else ended_ago)
             if ended
@@ -400,6 +403,12 @@ async def test_ended_plan_knowledge_is_deleted_after_the_grace(
         {"ended_ago": PLAN_END_WINDOW + timedelta(days=1)},
         # A checkout never paid is not a paid plan.
         {"ended_ago": DUE, "status": "incomplete_expired"},
+        # Stripe ended it after every card retry failed: kept for the hold.
+        {"ended_ago": timedelta(days=2), "end_reason": "payment_failed"},
+        {
+            "ended_ago": PLAN_END_PAYMENT_HOLD - timedelta(hours=1),
+            "end_reason": "payment_failed",
+        },
     ],
 )
 async def test_ended_plan_knowledge_is_not_due(async_session, worker, s3, plan) -> None:
@@ -464,6 +473,40 @@ async def test_plan_bought_after_the_list_keeps_the_files(
     await worker.tick()
     assert calls == [None]
     assert s3.objects
+    assert await documents_of(async_session, org) == 1
+
+
+@pytest.mark.parametrize(
+    ("end_reason", "ended_ago"),
+    [
+        ("cancellation_requested", DUE),
+        (None, DUE),
+        ("payment_failed", PLAN_END_PAYMENT_HOLD + DUE),
+    ],
+)
+async def test_files_are_deleted_when_due_for_each_end_reason(
+    async_session, worker, s3, end_reason, ended_ago
+) -> None:
+    """A customer's own cancel: at the end. Failed payments: after the hold."""
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=ended_ago, end_reason=end_reason
+    )
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+
+
+async def test_paying_during_the_hold_keeps_the_files(
+    async_session, worker, s3
+) -> None:
+    """A failed-payment end, then a new paid plan inside the hold: the
+    files stay for the new plan."""
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=timedelta(days=10), end_reason="payment_failed"
+    )
+    async_session.add(plan_row(org, ended_ago=None))
+    async_session.add(OrganizationKnowledge(organization_id=org, source="plan"))
+    await async_session.commit()
+    await worker.tick()
     assert await documents_of(async_session, org) == 1
 
 

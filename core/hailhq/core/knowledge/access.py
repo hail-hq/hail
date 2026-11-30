@@ -56,7 +56,7 @@ from hailhq.core.models import (
     OrganizationPlan,
 )
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import ColumnElement, delete, func, select, text, update
+from sqlalchemy import ColumnElement, case, delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,6 +67,7 @@ __all__ = [
     "PIECE_ROW_BYTES",
     "PIECE_VECTOR_BYTES",
     "PLAN_END_GRACE",
+    "PLAN_END_PAYMENT_HOLD",
     "PLAN_END_WINDOW",
     "STORAGE_FULL",
     "WORKSPACE_FULL",
@@ -506,18 +507,24 @@ async def delete_org_knowledge(
 # plan ended keeps its files, as turning off promises.
 PLAN_END_GRACE = timedelta(hours=1)
 PLAN_END_WINDOW = timedelta(days=7)
+# A plan Stripe ended because every card retry failed (``end_reason =
+# 'payment_failed'``) keeps its knowledge files this much longer, so a
+# customer who pays (a new plan) gets them back. Owner decision 2026-11-30.
+PLAN_END_PAYMENT_HOLD = timedelta(days=30)
 
 
 def ended_plan_knowledge_due(
     organization_id, now: datetime, *, overdue: bool = False
 ) -> ColumnElement[bool]:
     """True for a workspace (``organization_id``: a column or a value)
-    whose paid plan ended inside the window, at least ``PLAN_END_GRACE``
+    whose paid plan is due for its files' delete: from its end, or
+    ``PLAN_END_PAYMENT_HOLD`` after it when Stripe ended it for failed
+    payments, inside the window from then, at least ``PLAN_END_GRACE``
     after the end was written, with no open plan (any status: a failed
     payment keeps the plan open, and its files) and no knowledge base row
     (a staff row, or a new plan's row, keeps the files). A checkout never
     paid (``incomplete_expired``) is not a paid plan. ``overdue``: the same
-    workspaces, but whose end left the window in the last 3 days: a delete
+    workspaces, but whose due date left the window in the last 3 days: a delete
     that never finished, or a workspace staff kept and then turned off
     (Hail checks which)."""
     paid_end = (
@@ -525,8 +532,13 @@ def ended_plan_knowledge_due(
         OrganizationPlan.ended_at.is_not(None),
         OrganizationPlan.status != "incomplete_expired",
     )
-    # Correlated per workspace (scalar subqueries, never a FROM item).
-    ended = select(func.max(OrganizationPlan.ended_at)).where(*paid_end)
+    # Correlated per workspace (scalar subqueries, never a FROM item). The
+    # files are due at the end, or after the hold for a failed payment.
+    due_at = OrganizationPlan.ended_at + case(
+        (OrganizationPlan.end_reason == "payment_failed", PLAN_END_PAYMENT_HOLD),
+        else_=timedelta(0),
+    )
+    ended = select(func.max(due_at)).where(*paid_end)
     written = select(
         func.max(func.greatest(OrganizationPlan.ended_at, OrganizationPlan.updated_at))
     ).where(*paid_end)
@@ -543,8 +555,10 @@ def ended_plan_knowledge_due(
             ended.scalar_subquery() >= now - PLAN_END_WINDOW - timedelta(days=3)
         )
     else:
-        when = (ended.scalar_subquery() >= now - PLAN_END_WINDOW) & (
-            written.scalar_subquery() <= now - PLAN_END_GRACE
+        when = (
+            (ended.scalar_subquery() >= now - PLAN_END_WINDOW)
+            & (ended.scalar_subquery() <= now)
+            & (written.scalar_subquery() <= now - PLAN_END_GRACE)
         )
     return when & ~open_plan.exists() & ~row.exists()
 

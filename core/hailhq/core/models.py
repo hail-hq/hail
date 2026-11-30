@@ -2490,6 +2490,12 @@ class OrganizationPlan(Base):
         Boolean, server_default=text("false"), nullable=False
     )
     ended_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # Why Stripe ended the subscription (its cancellation_details.reason),
+    # written by the billing site with ended_at. NULL: not ended, or a
+    # reason Stripe did not give. 'payment_failed' (every card retry failed)
+    # keeps the knowledge files longer, so a customer who pays gets them
+    # back (hailhq.core.knowledge.access.PLAN_END_PAYMENT_HOLD).
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -2498,6 +2504,11 @@ class OrganizationPlan(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "end_reason IS NULL OR end_reason IN ('cancellation_requested',"
+            " 'payment_failed', 'payment_disputed', 'canceled_by_retention_policy')",
+            name="organization_plans_end_reason_check",
+        ),
         CheckConstraint(
             "tier IN ('pro', 'business', 'enterprise')",
             name="organization_plans_tier_check",
