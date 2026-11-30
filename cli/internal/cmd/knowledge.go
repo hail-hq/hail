@@ -21,7 +21,7 @@ import (
 
 // newKnowledgeCmd builds `hail knowledge`: the documents saved agents
 // answer calls, texts and email from (agents need --knowledge). The
-// knowledge base comes with a Pro or Business plan on Hail's cloud (the
+// knowledge base comes with a Pro, Business or Enterprise plan on Hail's cloud (the
 // operator turns it on when self-hosted); without it every command returns
 // the API's 403 message.
 func newKnowledgeCmd(opts *Options) *cobra.Command {

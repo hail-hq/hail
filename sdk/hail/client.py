@@ -988,8 +988,8 @@ class _AgentsResource:
 
 class _KnowledgeResource:
     """``client.knowledge.*`` — documents your agents answer calls, texts
-    and email from. Comes with the Pro and Business plans on Hail's cloud
-    (403 without one)."""
+    and email from. Comes with the Pro, Business and Enterprise plans on
+    Hail's cloud; a self-hosted Hail's operator turns it on (403 without)."""
 
     def __init__(self, http: _HailHTTP) -> None:
         self._http = http

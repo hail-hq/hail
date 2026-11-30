@@ -2,12 +2,12 @@
 
 Nothing is free: the knowledge base is off for every workspace until its
 ``organization_knowledge`` row exists. On Hail's cloud the billing site's
-plan sync writes it while a Pro or Business plan is on; staff can also add
-it, and a self-hosted Hail's operator adds it
+plan sync writes it while a Pro, Business or Enterprise plan is on; staff
+can also add it, and a self-hosted Hail's operator adds it
 (docs/operations/knowledge-base.md). A workspace with no row gets 403
-(``knowledge_off_detail``) from every knowledge route, its uploads of ``knowledge_document`` files are refused,
-and its agents answer without the knowledge base even when
-``agents.knowledge`` is on.
+(``knowledge_off_detail``) from every knowledge route, its uploads of
+``knowledge_document`` files are refused, and its agents answer without
+the knowledge base even when ``agents.knowledge`` is on.
 
 On top of every workspace's own limits, ``GLOBAL_MAX_BYTES`` caps all
 knowledge data together, counted from the live rows (``knowledge_bytes``):
@@ -102,8 +102,8 @@ MEMORY_MAX_PIECES = 5000
 # sells it with plans; a self-hosted Hail turns it on by hand.
 KNOWLEDGE_OFF = (
     "the knowledge base is not turned on for this workspace; it comes with "
-    "the Pro and Business plans, which an owner or admin can choose in the "
-    "console under Usage & billing"
+    "the Pro, Business and Enterprise plans, which an owner or admin can "
+    "choose in the console under Usage & billing"
 )
 KNOWLEDGE_OFF_SELF_HOST = (
     "the knowledge base is not turned on for this workspace; your Hail "

@@ -162,8 +162,10 @@ example to look up an order. These are set through the Hail API, CLI or a \
 connected assistant, not in the console. Do not invent a console menu for \
 them.
 - A saved agent can answer from the business's own documents (the \
-knowledge base). It comes with the Pro and Business plans: an owner or admin \
-chooses a plan in the console under Usage & billing. Documents are added \
+knowledge base). On Hail's cloud it comes with the Pro, Business and \
+Enterprise plans: an owner or admin chooses a plan in the console under \
+Usage & billing. On a self-hosted Hail, its operator turns it on. Documents \
+are added \
 through the Hail API, CLI or a connected assistant, not in the console, and \
 each saved agent's knowledge setting is turned on the same way.
 - Saved changes apply to future calls, not the call already in progress. \

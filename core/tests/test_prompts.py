@@ -174,7 +174,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "1be3be77968ff6a28e600a7bdc1807df9df8dcdc725215073232663d5a3b08ef"
+        "bd8f306c921b0cce97c2a671dc231b7a5e2be8c30b9283b5fa9af074e5773d5d"
     )
 
 
@@ -389,7 +389,7 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     assert "knowledge base" in help_text
     assert "not in the console" in help_text
     # Sold with plans now, not turned on by support.
-    assert "Pro and Business" in help_text
+    assert "Pro, Business and Enterprise" in help_text
     assert "early access" not in help_text
 
 
