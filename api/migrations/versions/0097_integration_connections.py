@@ -26,16 +26,16 @@ fixed list that misses built-in tools added later.
 No FK to ``organizations``: it lives in the billing site's schema, and hail
 tables never reference it (see the contacts migration).
 
-Revision ID: 0096
-Revises: 0095
+Revision ID: 0097
+Revises: 0096
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0096"
-down_revision: str | None = "0095"
+revision: str = "0097"
+down_revision: str | None = "0096"
 branch_labels = None
 depends_on = None
 

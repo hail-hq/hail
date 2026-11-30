@@ -27,7 +27,13 @@ keywords alone.
 
 Fails open: any error in the load, the embedding API or a search logs a
 warning (no text, no names) and the call goes on, with keyword search or
-without the knowledge base.
+without passages.
+
+Once the access check passes, a caller turn with no passage (nothing
+found, nothing worth searching, the pieces still loading, a failed load or
+a failed search) gets ``prompts.KNOWLEDGE_NO_MATCH`` instead, so the model
+never fills the gap with made-up facts. Texts and email replies do the
+same. A turn with no caller text (the greeting) gets nothing.
 """
 
 from __future__ import annotations
@@ -52,7 +58,7 @@ from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import search_pieces
 from hailhq.core.knowledge.text import query_terms, terms
 from hailhq.core.models import KnowledgeDocument, KnowledgePiece
-from hailhq.core.prompts import knowledge_section
+from hailhq.core.prompts import KNOWLEDGE_NO_MATCH, knowledge_section
 from sqlalchemy import Text, case, cast, func, select
 
 __all__ = [
@@ -122,19 +128,21 @@ def _asks(text: str) -> bool:
 def worth_searching(text: str, *, call: bool = False) -> bool:
     """Whether a message is worth a search. Any ID (a word with a digit) is;
     a message of only filler and hold words ("okay, thank you", "I'm fine",
-    "Wait, what?", "One second") is not. Otherwise a text or email needs two
-    search words. A call turn needs two non-filler words, or three spoken
-    words, or one word with a question mark ("Price?", "价格？")."""
+    "Wait, what?", "One second") is not. Any message with a question mark
+    is ("Price?", "价格？"). Otherwise a text or email needs two search
+    words, and a call turn two non-filler words or three spoken words."""
     words = query_terms(text)
     if any(any(c.isdigit() for c in w) for w in words):
         return True
     meaning = [w for w in words if w not in _FILLER]
     if all(w in _HOLD for w in meaning):
         return False
+    if _asks(text):
+        return True
     if not call:
         return len(words) >= 2
     spoken = [w for w in text.split() if any(c.isalnum() for c in w)]
-    return len(meaning) >= 2 or len(spoken) >= 3 or _asks(text)
+    return len(meaning) >= 2 or len(spoken) >= 3
 
 
 def last_user_text(chat_ctx: Any) -> str:
@@ -165,6 +173,10 @@ class CallKnowledge:
         self._embedder: Embedder | None = None
         self._index: MemoryIndex | None = None
         self._in_sql = False
+        # True once the database says the agent and workspace use the
+        # knowledge base: from then on every turn gets passages or the
+        # no-match rule.
+        self._uses = False
         self._last: tuple[str, str | None] | None = None
         self._vectors: dict[str, asyncio.Task] = {}
 
@@ -186,6 +198,7 @@ class CallKnowledge:
                     db, self.organization_id, self.agent_id
                 ):
                     return
+                self._uses = True
                 embedder = get_embedder()
                 model = embedder.model if embedder is not None else None
                 count = (
@@ -244,13 +257,25 @@ class CallKnowledge:
         except Exception as exc:
             self._index, self._in_sql = None, False
             logger.warning(
-                "knowledge base not loaded (%s); the call goes on without it",
+                "knowledge base not loaded (%s); the call goes on without passages",
                 type(exc).__name__,
             )
 
     async def context_for(self, text: str) -> str | None:
-        """The reference block for the caller's ``text``, or None: not
-        loaded yet, nothing worth searching, nothing found, or an error."""
+        """The reference block for the caller's ``text``. When the agent
+        uses the knowledge base but no passage answers (not loaded yet,
+        nothing worth searching, nothing found, or an error): the no-match
+        rule. None when there is no caller text (a turn the agent leads,
+        such as the greeting), or the agent does not use the knowledge base
+        (or that is not known yet)."""
+        if not text:
+            return None
+        section = await self._passages_for(text)
+        if section is None and self._uses:
+            return KNOWLEDGE_NO_MATCH
+        return section
+
+    async def _passages_for(self, text: str) -> str | None:
         if not self.ready or not text or not worth_searching(text, call=True):
             return None
         if self._last is not None and self._last[0] == text:
@@ -352,19 +377,33 @@ def _build_index(rows) -> MemoryIndex:
 
 
 async def reply_knowledge(
-    organization_id: UUID, agent_id: UUID, message: str
+    organization_id: UUID,
+    agent_id: UUID,
+    message: str,
+    *,
+    agent_knowledge: bool | None = None,
 ) -> str | None:
     """The reference block for a text or email reply to ``message``: SQL
     hybrid search. Keyword search alone when the embedding API fails
-    (logged). None when the agent or workspace does not use the knowledge
-    base, nothing matches, or anything else fails (logged)."""
-    query = message.strip()[:_QUERY_CHARS]
-    if not worth_searching(query):
+    (logged). When the agent uses the knowledge base but no passage answers
+    (nothing worth searching, nothing found, or a failed search, logged):
+    the no-match rule. None when the agent or workspace does not use the
+    knowledge base (``agent_knowledge`` False: no query at all), or the
+    access check fails (logged; fails open like the rest of the knowledge
+    base, so a database error never stops a reply)."""
+    if agent_knowledge is False:
         return None
+    query = message.strip()[:_QUERY_CHARS]
     try:
         async with session_scope() as db:
             if not await agent_uses_knowledge(db, organization_id, agent_id):
                 return None
+    except Exception as exc:
+        logger.warning("knowledge access check failed (%s)", type(exc).__name__)
+        return None
+    if not worth_searching(query):
+        return KNOWLEDGE_NO_MATCH
+    try:
         embedder = get_embedder()
         vector = None
         if embedder is not None:
@@ -388,10 +427,10 @@ async def reply_knowledge(
                 REPLY_PIECES,
                 model=embedder.model if embedder else None,
             )
-        return pieces_section(hits)
+        return pieces_section(hits) or KNOWLEDGE_NO_MATCH
     except Exception as exc:
         logger.warning("knowledge search for a reply failed (%s)", type(exc).__name__)
-        return None
+        return KNOWLEDGE_NO_MATCH
 
 
 def with_knowledge(messages: list[dict[str, Any]], section: str | None) -> list[dict]:

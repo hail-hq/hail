@@ -70,9 +70,9 @@ from hailhq.core.file_uploads import (
     object_prefix,
 )
 from hailhq.core.knowledge.access import (
-    KNOWLEDGE_OFF,
     knowledge_limits,
     knowledge_lock,
+    knowledge_off_detail,
 )
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
@@ -126,8 +126,9 @@ _OPERATIONS: dict[tuple[str, bool, bool], tuple[str, bool]] = {
 _OFF = {
     403: {
         "description": (
-            "The knowledge base is not turned on for this workspace. Contact "
-            "Hail support."
+            "The knowledge base is not turned on for this workspace. On Hail's "
+            "cloud it comes with the Pro, Business and Enterprise plans; on a "
+            "self-hosted Hail, the operator turns it on."
         )
     }
 }
@@ -156,7 +157,7 @@ def _expired() -> HTTPException:
 
 def _off() -> HTTPException:
     return HTTPException(
-        status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+        status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
     )
 
 

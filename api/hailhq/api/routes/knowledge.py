@@ -8,8 +8,8 @@ in the background: the document goes ``pending``, ``processing``, then
 ``POST /knowledge/search`` runs the same hybrid search the text and email
 agents use.
 
-Off until Hail turns it on for the workspace: every route answers 403 with
-``KNOWLEDGE_OFF`` until then (``hailhq.core.knowledge.access``). The
+Off until the workspace has a knowledge base (a plan on Hail's cloud): every
+route answers 403 (``knowledge_off_detail``) until then. The
 workspace's document limit and Hail's global storage cap are checked under
 the workspace's knowledge lock, so two requests never both take the last
 slot. Every query filters on the caller's organization.
@@ -30,11 +30,12 @@ from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.db import get_session
 from hailhq.core.file_uploads import KNOWLEDGE_MAX_FILE_BYTES, delete_upload_objects
 from hailhq.core.knowledge.access import (
-    KNOWLEDGE_OFF,
     STORAGE_FULL,
     WORKSPACE_FULL,
+    documents_full_detail,
     knowledge_limits,
     knowledge_lock,
+    knowledge_off_detail,
     storage_full,
     workspace_full,
 )
@@ -67,8 +68,9 @@ router = APIRouter(
 _OFF = {
     403: {
         "description": (
-            "The knowledge base is not turned on for this workspace. Contact "
-            "Hail support."
+            "The knowledge base is not turned on for this workspace. On Hail's "
+            "cloud it comes with the Pro, Business and Enterprise plans; on a "
+            "self-hosted Hail, the operator turns it on."
         )
     }
 }
@@ -83,7 +85,7 @@ async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
     limits = await knowledge_limits(db, org)
     if limits is None:
         raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
         )
     return limits
 
@@ -152,10 +154,7 @@ async def ensure_room(
     if held >= limits.max_documents:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail=(
-                f"the workspace holds its limit of {limits.max_documents} "
-                "documents; delete one or ask Hail support for more"
-            ),
+            detail=documents_full_detail(limits),
         )
     if await storage_full(db):
         raise HTTPException(

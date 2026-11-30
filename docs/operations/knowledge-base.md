@@ -4,7 +4,7 @@ Customers upload documents; agents answer calls, texts and email from them. Publ
 
 ## Turn it on for a paying workspace
 
-Nothing is free: every workspace is off until it has an `organization_knowledge` row. Run from the repo root of the main checkout, with the production `DATABASE_URL` from its `.env`:
+Nothing is free: every workspace is off until it has an `organization_knowledge` row. On Hail's cloud the billing site's plan sync writes it (`source = 'plan'`) while a Pro, Business or Enterprise plan is active, with the plan's total size (`max_total_bytes`), and deletes it when the plan stops (a failed payment or an end). Staff rows (`source = 'staff'`, the default) are never touched by the sync: use one for a workspace without a plan, or for a contract's own size. Run from the repo root of the main checkout, with the production `DATABASE_URL` from its `.env`:
 
 ```bash
 set -a; . ./.env; set +a
@@ -12,22 +12,20 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "INSERT INTO organization_knowledge (organization_id) VALUES ('<org-uuid>');"
 ```
 
-The defaults are the early-access limits: 10 documents, 20 MB per file (`20971520`), 1,000 pieces. Raise one:
+A staff row's defaults: 10 documents, 20 MB per file (`20971520`), 1,000 pieces, no total size. Raise one:
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "UPDATE organization_knowledge SET max_documents = 50, updated_at = now() WHERE organization_id = '<org-uuid>';"
 ```
 
-Planned: when paid plans ship, the limits move from a document count to total size (Pro 100 MB, Business 1 GB, 20 MB per file). The table holds no total size yet; the per-file default is already 20 MB.
-
 Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
-Turn it off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work):
+Turn a staff row off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
-  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>';"
+  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>' AND source = 'staff';"
 ```
 
 Delete everything (files, pieces and the limits row), for example when a plan ends. One function does every full delete (`delete_org_knowledge`; account closure already runs it). By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):

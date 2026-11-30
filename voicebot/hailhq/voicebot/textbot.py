@@ -166,7 +166,10 @@ async def _prepare(claimed: ClaimedReply) -> list[dict[str, Any]]:
         claimed.agent, history, clock=reply_clock(claimed.sms)
     )
     section = await reply_knowledge(
-        claimed.agent.organization_id, claimed.agent.id, claimed.sms.body or ""
+        claimed.agent.organization_id,
+        claimed.agent.id,
+        claimed.sms.body or "",
+        agent_knowledge=claimed.agent.knowledge,
     )
     return with_knowledge(messages, section)
 
