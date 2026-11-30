@@ -16,6 +16,7 @@ from hailhq.core.models import (
     KnowledgeDocument,
     OrganizationKnowledge,
 )
+from hailhq.core.prompts import KNOWLEDGE_NO_MATCH
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
 from hailhq.voicebot.agent import SpeechSanitizingAgent
@@ -154,7 +155,10 @@ async def test_load_failure_fails_open(async_session, monkeypatch) -> None:
     monkeypatch.setattr(module, "_build_index", broken)
     knowledge = await loaded(org, agent_id)
     assert not knowledge.ready
-    assert await knowledge.context_for("what does error E 204 mean") is None
+    # The agent uses the knowledge base: no passage, but never a guess.
+    assert await knowledge.context_for("what does error E 204 mean") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 async def test_large_workspace_is_searched_in_sql(async_session, monkeypatch):
@@ -164,6 +168,30 @@ async def test_large_workspace_is_searched_in_sql(async_session, monkeypatch):
     assert knowledge.ready and knowledge._index is None
     section = await knowledge.context_for("what does error E 204 mean")
     assert section and "E-204" in section
+
+
+async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    # Found: passages. Not found, or a filler turn: the no-guess rule.
+    assert "E-204" in await knowledge.context_for("what does error E 204 mean")
+    assert await knowledge.context_for("do you sell garden furniture") == (
+        KNOWLEDGE_NO_MATCH
+    )
+    assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
+
+
+async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
+    org, agent_id = await seed(async_session)
+    await async_session.execute(
+        text("DELETE FROM knowledge_pieces WHERE organization_id = :o"), {"o": org}
+    )
+    await async_session.commit()
+    knowledge = await loaded(org, agent_id)
+    assert not knowledge.ready
+    assert await knowledge.context_for("what are your opening hours") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 async def test_turn_before_load_ends_goes_without(async_session) -> None:
@@ -267,6 +295,12 @@ async def test_reply_knowledge_for_texts_and_email(async_session) -> None:
     section = await reply_knowledge(org, agent_id, "What does error E-204 mean?")
     assert section and "E-204" in section
     assert await reply_knowledge(uuid.uuid4(), agent_id, "error E-204 meaning") is None
+    # The agent uses the knowledge base, but nothing answers: never a guess.
+    assert (
+        await reply_knowledge(org, agent_id, "Do you sell garden furniture?")
+        == KNOWLEDGE_NO_MATCH
+    )
+    assert await reply_knowledge(org, agent_id, "thanks") == KNOWLEDGE_NO_MATCH
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     out = with_knowledge(messages, section)
     assert [m["role"] for m in out] == ["system", "system", "user"]

@@ -48,6 +48,7 @@ __all__ = [
     "EMAIL_PREAMBLE",
     "EMAIL_SENDS_TRIED_LINE",
     "KNOWLEDGE_HEADING",
+    "KNOWLEDGE_NO_MATCH",
     "PRIVACY_REMINDER",
     "SETTINGS_HELP_STUB",
     "TEAM_EMAIL_LABEL",
@@ -788,6 +789,20 @@ KNOWLEDGE_RULES = (
     "they do not cover it, say you are not sure instead of guessing. Answer "
     "in the conversation's language, in your own words; do not read out "
     "file names or page numbers unless asked."
+)
+
+
+# Sent instead of passages when an agent answers from the business's
+# documents but none covers the latest message (nothing found, the
+# documents still loading, or the search failed): the model must not fill
+# the gap with made-up facts.
+KNOWLEDGE_NO_MATCH = (
+    "# Facts about the business\n\n"
+    "This agent answers from the business's documents, and none of them "
+    "covers the latest message. Never make up facts about the business, "
+    "such as prices, opening hours, policies, products or availability. If "
+    "the instructions above do not cover it either, say you are not sure "
+    "instead of guessing."
 )
 
 
