@@ -577,7 +577,11 @@ async def test_a_user_found_by_a_second_phone_gets_the_ticket(fake, connected) -
             ("GET", "/api/v2/users/3/identities.json"): {
                 "identities": [
                     {"type": "phone_number", "value": "+1 212 555 0100"},
-                    {"type": "phone_number", "value": "+1 415-555-0100"},
+                    {
+                        "type": "phone_number",
+                        "value": "+1 415-555-0100",
+                        "verified": True,
+                    },
                 ]
             },
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 56}},
@@ -589,6 +593,38 @@ async def test_a_user_found_by_a_second_phone_gets_the_ticket(fake, connected) -
     assert out == "Ticket 56 is open."
     assert f.calls[-1][3]["ticket"]["requester_id"] == 3
     assert not [c for c in f.calls if "create_or_update" in c[1]]
+
+
+async def test_an_unverified_second_phone_blocks_but_never_matches(
+    fake, connected
+) -> None:
+    """Anyone could add an unverified identity: it never makes a user the
+    caller, but no second account is made either."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+1 212 555 0100"}]
+            },
+            ("GET", "/api/v2/users/3/identities.json"): {
+                "identities": [
+                    {
+                        "type": "phone_number",
+                        "value": "+14155550100",
+                        "verified": False,
+                    }
+                ]
+            },
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
+    assert not [c for c in f.calls if c[0] == "POST"]
+    assert await _tool("zendesk_find_tickets")(None, {}) == (
+        zendesk_tools.UNSURE_USER_FIND
+    )
 
 
 async def test_a_loose_hit_of_the_first_search_is_not_the_person(

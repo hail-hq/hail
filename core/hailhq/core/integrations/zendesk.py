@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import phonenumbers
 from hailhq.core.integrations import nango
@@ -164,20 +164,29 @@ def _queries(person: Person) -> list[str]:
     return queries
 
 
-async def _identity_matches(
+async def _identity_match(
     conn: IntegrationConnection, user_id: int, person: Person
-) -> bool:
-    """One of the user's identities is the person's phone or email."""
+) -> Literal["yes", "maybe", "no"]:
+    """Whether one of the user's identities is the person's phone or email.
+    "maybe" for an identity nobody verified: anyone could have added it, so
+    it never makes the user the person, but it does block a new account."""
     body = await _call(conn, "GET", f"/api/v2/users/{int(user_id)}/identities.json")
+    answer: Literal["yes", "maybe", "no"] = "no"
     for ident in (body or {}).get("identities", []) or []:
         if not isinstance(ident, dict):
             continue
         kind, value = ident.get("type"), ident.get("value")
-        if kind == "email" and _same_email(value, person):
-            return True
-        if kind == "phone_number" and person.phone and _same_phone(value, person.phone):
-            return True
-    return False
+        same = (kind == "email" and _same_email(value, person)) or (
+            kind == "phone_number"
+            and bool(person.phone)
+            and _same_phone(value, person.phone)
+        )
+        if not same:
+            continue
+        if ident.get("verified") is True or ident.get("primary") is True:
+            return "yes"
+        answer = "maybe"
+    return answer
 
 
 def external_id(person: Person) -> str | None:
@@ -210,7 +219,9 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     ``candidates`` counts the users that could be the person."""
     seen: dict[int, dict[str, Any]] = {}
     confirmed: set[int] = set()
-    shared: set[int] = set()
+    # Could be the person, never treated as them: a shared number, or an
+    # identity nobody verified.
+    possible: set[int] = set()
     for query in _queries(person):
         body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
         unchecked: list[int] = []
@@ -224,24 +235,28 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
             if _matches(u, person):
                 confirmed.add(uid)
             elif _shared_same(u, person):
-                shared.add(uid)
+                possible.add(uid)
             else:
                 unchecked.append(uid)
         if len(unchecked) > MAX_IDENTITY_CHECKS:
             # Too many to check: never guess, never add another account.
-            return Lookup(None, len(confirmed) + len(shared) + len(unchecked))
+            return Lookup(None, len(confirmed) + len(possible) + len(unchecked))
         checks = await asyncio.gather(
-            *(_identity_matches(conn, uid, person) for uid in unchecked)
+            *(_identity_match(conn, uid, person) for uid in unchecked)
         )
-        confirmed.update(uid for uid, ok in zip(unchecked, checks, strict=True) if ok)
+        for uid, check in zip(unchecked, checks, strict=True):
+            if check == "yes":
+                confirmed.add(uid)
+            elif check == "maybe":
+                possible.add(uid)
         if confirmed:
             break
-    if not confirmed and not shared:
+    if not confirmed and not possible:
         made = await _created_by_hail(conn, person)
         if made is not None:
             seen[int(made["id"])] = made
             confirmed.add(int(made["id"]))
-    candidates = len(confirmed) + len(shared)
+    candidates = len(confirmed) + len(possible)
     if len(confirmed) != 1:
         return Lookup(None, candidates)
     raw = seen[next(iter(confirmed))]
