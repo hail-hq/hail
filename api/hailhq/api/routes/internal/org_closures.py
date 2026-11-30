@@ -44,6 +44,7 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.api.routes.verifications import forget_kept_registrations
 from hailhq.core.config import settings
 from hailhq.core.db import background_context, get_session, session_scope
+from hailhq.core.integrations import nango
 from hailhq.core.integrations.store import delete_org_connections
 from hailhq.core.knowledge.access import (
     FolderSweepFailed,
@@ -134,8 +135,15 @@ async def close_org(organization_id: UUID, lk: LiveKitClient | None) -> None:
                 exc,
             )
         try:
-            deleted = await delete_org_connections(db, organization_id)
-            logger.info("org closure: %d integration connection(s) deleted", deleted)
+            # Same rule as the knowledge step: closed by now, never the
+            # self-hosted org. Nothing to delete while Nango is not set up.
+            if nango.configured() and await db.scalar(
+                closed_org_ids(now, organization_id).exists().select()
+            ):
+                deleted = await delete_org_connections(db, organization_id)
+                logger.info(
+                    "org closure: %d integration connection(s) deleted", deleted
+                )
         except Exception as exc:
             await db.rollback()
             logger.error(
