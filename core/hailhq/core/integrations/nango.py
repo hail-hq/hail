@@ -15,7 +15,9 @@ Settings: ``NANGO_SECRET_KEY`` (unset: integrations are off) and
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -87,22 +89,36 @@ def configured() -> bool:
     return bool(settings.nango_secret_key)
 
 
+# One client per event loop, kept open: a new connection (TLS) for every
+# request made each one take about a second, and a tool run makes several.
+_clients: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, tuple[str, httpx.AsyncClient]
+] = weakref.WeakKeyDictionary()
+
+
 def _client() -> httpx.AsyncClient:
     if not configured():
         raise NangoNotConfigured("NANGO_SECRET_KEY is not set")
-    return httpx.AsyncClient(
+    loop = asyncio.get_running_loop()
+    secret = settings.nango_secret_key
+    kept = _clients.get(loop)
+    if kept is not None and kept[0] == secret and not kept[1].is_closed:
+        return kept[1]
+    client = httpx.AsyncClient(
         timeout=TIMEOUT_SECONDS,
-        headers={"Authorization": f"Bearer {settings.nango_secret_key}"},
+        headers={"Authorization": f"Bearer {secret}"},
         follow_redirects=False,
     )
+    _clients[loop] = (secret, client)
+    return client
 
 
 async def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     """One request to Nango. A network failure or timeout raises
     ``NangoError`` with status 0."""
     try:
-        async with _client() as client:
-            return await client.request(method, _url(path), **kwargs)
+        client = _client()
+        return await client.request(method, _url(path), **kwargs)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise NangoError(0, type(exc).__name__, sent=False) from exc
     except httpx.HTTPError as exc:
