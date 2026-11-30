@@ -17,7 +17,9 @@ from hailhq.core.urls import join_url
 router = APIRouter(include_in_schema=False)
 
 
-@router.get("/oauth/callback")
+# GET, and POST for a provider that returns with a form (form_post): the
+# 308 keeps the method and the body.
+@router.api_route("/oauth/callback", methods=["GET", "POST"])
 async def oauth_callback(request: Request) -> RedirectResponse:
     target = join_url(settings.nango_base_url, "/oauth/callback")
     query = request.url.query
