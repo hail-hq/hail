@@ -290,3 +290,212 @@ def test_elevenlabs_tagalog_uses_the_filipino_provider_code():
     ]
     choices = catalog.elevenlabs_choices(rows, models, "tl", "model-a")
     assert [c["language"] for c in choices] == ["tl"]
+
+
+@pytest.fixture
+def no_foreign_cache():
+    catalog._foreign_cache.clear()
+    yield
+    catalog._foreign_cache.clear()
+
+
+async def test_foreign_voice_language_reports_a_voice_made_for_another_language(
+    no_foreign_cache,
+):
+    with respx.mock as mock:
+        route = mock.get("https://api.cartesia.ai/voices/custom").mock(
+            return_value=httpx.Response(200, json=cart_row("custom", "en"))
+        )
+        assert (
+            await catalog.foreign_voice_language("custom", "de", key="k", timeout=1)
+            == "en"
+        )
+        # Cached: the same call does not ask again.
+        assert (
+            await catalog.foreign_voice_language("custom", "de", key="k", timeout=1)
+            == "en"
+        )
+        assert route.call_count == 1
+        assert (
+            await catalog.foreign_voice_language("custom", "en", key="k", timeout=1)
+            is None
+        )
+
+
+async def test_foreign_voice_language_counts_multilingual_accents_as_support(
+    no_foreign_cache,
+):
+    row = cart_row(
+        "multi",
+        "en",
+        accents=[
+            {"accent": "general-american", "locale": "en-US", "is_native": True},
+            {"accent": "standard-german", "locale": "de-DE", "is_native": False},
+        ],
+    )
+    with respx.mock as mock:
+        mock.get("https://api.cartesia.ai/voices/multi").mock(
+            return_value=httpx.Response(200, json=row)
+        )
+        assert (
+            await catalog.foreign_voice_language("multi", "de", key="k", timeout=1)
+            is None
+        )
+        assert (
+            await catalog.foreign_voice_language("multi", "fr", key="k", timeout=1)
+            == "en"
+        )
+
+
+async def test_foreign_voice_language_knows_house_voices_without_asking(
+    no_foreign_cache,
+):
+    from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
+
+    with respx.mock(assert_all_called=False) as mock:
+        any_request = mock.route().mock(return_value=httpx.Response(500))
+        german = CARTESIA_LANGUAGE_VOICES["de"]
+        assert (
+            await catalog.foreign_voice_language(german, "de", key="k", timeout=1)
+            is None
+        )
+        assert (
+            await catalog.foreign_voice_language(german, "fr", key="k", timeout=1)
+            == "de"
+        )
+        assert not any_request.called
+
+
+async def test_foreign_voice_language_fails_open(no_foreign_cache):
+    with respx.mock as mock:
+        mock.get("https://api.cartesia.ai/voices/missing").mock(
+            return_value=httpx.Response(404, json={"error": "not found"})
+        )
+        mock.get("https://api.cartesia.ai/voices/slow").mock(
+            side_effect=httpx.ConnectTimeout("slow")
+        )
+        for voice in ("missing", "slow"):
+            assert (
+                await catalog.foreign_voice_language(voice, "de", key="k", timeout=1)
+                is None
+            )
+    # No key: nothing to ask with.
+    assert (
+        await catalog.foreign_voice_language("custom", "de", key="", timeout=1) is None
+    )
+
+
+async def test_catalogue_default_is_the_house_voice_for_the_language():
+    from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
+
+    german = CARTESIA_LANGUAGE_VOICES["de"]
+    with respx.mock as mock:
+        mock.get("https://api.cartesia.ai/voices").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": [cart_row("other", "de"), cart_row(german, "de")],
+                    "has_more": False,
+                },
+            )
+        )
+        result = await catalog.voice_catalogue("de")
+    assert result["default_voice"] == {"provider": "cartesia", "id": german}
+    assert result["voices"][0]["id"] == german
+
+
+async def test_a_voice_that_fits_is_never_asked_about_again(
+    no_foreign_cache, monkeypatch
+):
+    now = [1000.0]
+    monkeypatch.setattr(catalog.time, "monotonic", lambda: now[0])
+    with respx.mock as mock:
+        route = mock.get("https://api.cartesia.ai/voices/fits").mock(
+            return_value=httpx.Response(200, json=cart_row("fits", "de"))
+        )
+        for _ in range(2):
+            assert (
+                await catalog.foreign_voice_language("fits", "de", key="k", timeout=1)
+                is None
+            )
+            now[0] += catalog._FOREIGN_RETRY_SECONDS + 1
+        assert route.call_count == 1
+
+
+async def test_foreign_voice_language_rejects_odd_input_and_retries_later(
+    no_foreign_cache, monkeypatch
+):
+    assert (
+        await catalog.foreign_voice_language([0.1, 0.2], "de", key="k", timeout=1)
+        is None
+    )
+    now = [1000.0]
+    monkeypatch.setattr(catalog.time, "monotonic", lambda: now[0])
+    with respx.mock as mock:
+        route = mock.get("https://api.cartesia.ai/voices/flaky").mock(
+            side_effect=httpx.ConnectTimeout("slow")
+        )
+        for _ in range(2):
+            assert (
+                await catalog.foreign_voice_language("flaky", "de", key="k", timeout=1)
+                is None
+            )
+        assert route.call_count == 1  # a failure is not retried at once
+        now[0] += catalog._FOREIGN_RETRY_SECONDS + 1
+        await catalog.foreign_voice_language("flaky", "de", key="k", timeout=1)
+        assert route.call_count == 2
+
+
+UNSAFE_VOICE_IDS = ["../voices", "a/b", "x?y=1", "%2e%2e", "", "a" * 129]
+
+
+@pytest.fixture
+def requests_sent(monkeypatch):
+    """Every HTTP request an httpx client tries to send. The lookups catch
+    errors, so a refused request alone would not fail a test."""
+    sent = []
+
+    async def record(self, request, **kwargs):
+        sent.append(str(request.url))
+        raise httpx.ConnectError("blocked in test", request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", record)
+    return sent
+
+
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS)
+async def test_foreign_voice_language_sends_no_request_for_a_non_plain_id(
+    voice_id, no_foreign_cache, requests_sent
+):
+    assert (
+        await catalog.foreign_voice_language(voice_id, "de", key="k", timeout=1) is None
+    )
+    assert requests_sent == []
+
+
+@pytest.mark.parametrize("provider", ["cartesia", "elevenlabs"])
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS)
+async def test_validate_voice_language_sends_no_request_for_a_non_plain_id(
+    provider, voice_id, requests_sent
+):
+    with pytest.raises(ValueError):
+        await catalog.validate_voice_language(provider, voice_id, "model-a", "k", "de")
+    assert requests_sent == []
+
+
+async def test_the_request_recorder_sees_a_plain_lookup(
+    no_foreign_cache, requests_sent
+):
+    """Guards the guard: a plain id does reach the recorder."""
+    await catalog.foreign_voice_language("plain-id", "de", key="k", timeout=1)
+    assert requests_sent == ["https://api.cartesia.ai/voices/plain-id"]
+
+
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS + [None, 7])
+def test_voice_url_segment_rejects_anything_but_a_plain_id(voice_id):
+    assert catalog.voice_url_segment(voice_id) is None
+    assert catalog.plain_voice_id(voice_id) is None
+
+
+def test_voice_url_segment_keeps_a_plain_id():
+    assert catalog.voice_url_segment("a1-B_2") == "a1-B_2"

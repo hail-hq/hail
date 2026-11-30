@@ -49,8 +49,65 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "optional tools" in guide
-    assert "Every call keeps the ability to hang up, press keypad digits," in guide
-    assert "and explain where to change Hail settings." in guide
+    assert "Every call keeps the ability to hang up and press keypad digits." in guide
+    assert "only when a workspace member" in guide
+    assert "voice was made for another language" in guide
+    assert "voice_id for a saved agent or a one-off call" in guide
+
+
+def test_callers_who_are_not_members_hear_no_setup_steps() -> None:
+    """Without the settings help tool (only a workspace member on the line
+    gets it), the settings section becomes a short apology rule that keeps
+    Hail and its menus out of the call."""
+    have = ["end_call", "send_dtmf"]
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions("Be kind.", direction, tool_names=have)
+        assert prompts.SETTINGS_HELP_STUB not in text
+        assert prompts.SETTINGS_HELP_OUTSIDER in text
+        assert "hail_settings_help" not in text
+        assert "Call settings" not in text
+        # The privacy rule keeps its private-details refusal, without the
+        # offer to explain settings.
+        assert "explain supported settings" not in text
+        assert "offer help with the setting" not in text
+        assert "briefly decline that part." in text
+        member = prompts.build_voice_instructions(
+            "Be kind.", direction, tool_names=[*have, "hail_settings_help"]
+        )
+        assert prompts.SETTINGS_HELP_STUB in member
+        assert prompts.SETTINGS_HELP_OUTSIDER not in member
+    assert "Always identify honestly as AI if asked." in prompts.SETTINGS_HELP_OUTSIDER
+    assert "Never mention Hail" in prompts.SETTINGS_HELP_OUTSIDER
+
+
+def test_call_language_section_keeps_the_call_in_its_language() -> None:
+    text = prompts.call_language_section("German")
+    assert text.startswith(prompts.CALL_LANGUAGE_HEADING)
+    assert "Speak in German for this call." in text
+    assert "can't switch languages on this call" in text
+    assert "then continue in German" in text
+    assert "Hail" not in text
+
+
+def test_members_get_steps_to_set_the_call_language() -> None:
+    """Only the member version of the settings section (with the help tool)
+    offers the steps; the guide has them."""
+    assert "language this call is not set up for" in prompts.SETTINGS_HELP_STUB
+    assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
+    assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "you cannot switch during the call" in guide
+    assert "voice_config.language" in guide
+    assert "Language, then Save" in guide
+
+
+def test_voice_language_section_names_the_voice_language_only() -> None:
+    text = prompts.voice_language_section("English")
+    assert text.startswith(prompts.VOICE_LANGUAGE_HEADING)
+    assert "made for English" in text
+    assert "one sentence" in text
+    for vendor in ("Cartesia", "ElevenLabs", "Hail"):
+        assert vendor not in text
 
 
 def test_text_instructions_keep_the_same_private_boundary() -> None:
@@ -152,15 +209,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "5f36dbffcca6610c7d2cd4b2944e10a3d588baabc175c113aad0022e7c6f5afe",
+    (None, None): "aa198114026e68a2fe01c2a5a9e66f39606d93bb58beff7de87db23b91e5ef3b",
     (None, "inbound"): (
-        "0f78e86dce3310676fbe8c8002407245e3dd5708579eb4e9abe50275a5171213"
+        "adaea44858f64a6467f4d61c69ef9cab2cbd9665a7ca461b8e22f89f4277f58d"
     ),
     ("Be kind.", None): (
-        "512075bdd08cbfcea4011c2746a9297d9979bf91e578c6304bddb9ae26f2ee22"
+        "6bd3cd541795507319a43a0cffd05fb385c235d4610f8a1e871fc467a2ef774d"
     ),
     ("Be kind.", "inbound"): (
-        "00e928685d19ad86e5a5b4f2f21eb5f57f499032504ac05b0f40bac2a4e0a4c4"
+        "0e133b3d24470df3366e0c427db7024a8e5cf125bb316ac08299fd87ec0375a9"
     ),
 }
 
@@ -174,7 +231,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "bc88d1a24fb6b25d598ce4d9e4e4e5c312194852c50d9a3290b095199990066a"
+        "965c2576c65828e212ecd6d8685d6e33bfb5c185422e024a4e9b2e244f41ce85"
     )
 
 

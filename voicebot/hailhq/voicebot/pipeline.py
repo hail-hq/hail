@@ -64,6 +64,7 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
+from hailhq.core.house_voices import house_cartesia_voice
 from hailhq.core.languages import (
     SUPPORTED_LANGUAGES,
     default_stt_for,
@@ -76,6 +77,7 @@ from hailhq.core.provider_config import load_org_provider_configs, provider_ciph
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import plain_voice_id
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -541,32 +543,51 @@ def build_llm(
 def _house_tts(
     voice_id_override: str | None, language: str | None
 ) -> list[agents_tts.TTS]:
+    """Cartesia, then ElevenLabs, then (with no chosen voice) Cartesia's
+    configured voice. A voice made for the call's language comes first (one
+    voice for every language gives a foreign accent). The configured voice
+    covers a retired language voice, after ElevenLabs, so a Cartesia outage
+    fails over to another provider first."""
     allowed = tts_providers_for(language)
     instances: list[agents_tts.TTS] = []
+    spare: str | None = None
     if settings.cartesia_api_key and "cartesia" in allowed:
-        kwargs: dict[str, Any] = {
-            "model": settings.cartesia_model,
-            "voice": voice_id_override or settings.cartesia_voice_id,
-        }
-        if language:
-            kwargs["language"] = language
-        instances.append(cartesia_plugin.TTS(**kwargs))
+        voice = (
+            voice_id_override
+            or house_cartesia_voice(language)
+            or settings.cartesia_voice_id
+        )
+        if not voice_id_override and voice != settings.cartesia_voice_id:
+            spare = settings.cartesia_voice_id or None
+        instances.append(_house_cartesia(voice, language))
     if settings.eleven_api_key and "elevenlabs" in allowed:
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "voice_id": voice_id_override or settings.elevenlabs_voice_id,
             "model": settings.elevenlabs_model,
         }
         if language:
             kwargs["language"] = elevenlabs_language(language)
         instances.append(elevenlabs_plugin.TTS(**kwargs))
+    if spare is not None:
+        instances.append(_house_cartesia(spare, language))
     return instances
+
+
+def _house_cartesia(voice: str | None, language: str | None) -> agents_tts.TTS:
+    kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
+    if language:
+        kwargs["language"] = language
+    return cartesia_plugin.TTS(**kwargs)
 
 
 def _org_tts(
     org: ResolvedLayer, voice_id_override: str | None, language: str | None
 ) -> agents_tts.TTS:
-    voice = voice_id_override or org.params.get("voice_id")
+    voice = voice_id_override or plain_voice_id(org.params.get("voice_id"))
     if org.provider == "cartesia":
+        # A workspace Cartesia key with no voice: the house voice for the
+        # language (public voices work on any key), not the plugin default.
+        voice = voice or house_cartesia_voice(language)
         kwargs: dict[str, Any] = {
             "model": org.params.get("model") or settings.cartesia_model
         }
@@ -604,9 +625,11 @@ def build_tts(
     TTS instances appended as a fallback only if ``org.fallback_enabled``.
     ``org`` absent (mode A): Cartesia primary, ElevenLabs fallback, a
     provider is included only when its API key is configured, so a
-    single-key self-host still works (tenet 4). With both keys set the two
-    are wrapped in a ``FallbackAdapter`` with Cartesia first. With one key
-    set that provider is used directly with no adapter.
+    single-key self-host still works (tenet 4). Several instances are
+    wrapped in a ``FallbackAdapter`` in :func:`_house_tts` order; a single
+    instance is used directly with no adapter. A non-English call with no
+    chosen voice adds Cartesia's configured voice last, so a Cartesia-only
+    setup also gets an adapter.
 
     ``language`` is the per-call ``voice_config.language`` (ISO 639-1); it is
     applied to every instance built here, BYO and house fallbacks alike,
@@ -623,6 +646,10 @@ def build_tts(
     voicebot ever sees it; this is defense-in-depth for direct LiveKit
     dispatches that bypass the API.
     """
+    if voice_id_override is not None and plain_voice_id(voice_id_override) is None:
+        # Never pass a value that is not a plain voice id to a provider.
+        logger.warning("ignoring a voice id that is not a plain id")
+        voice_id_override = None
     if org is not None:
         if language is not None and org.provider not in tts_providers_for(language):
             if not org.fallback_enabled:

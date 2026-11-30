@@ -235,8 +235,9 @@ def test_build_tts_org_incapable_with_fallback_uses_house_only(
     )
     tts = build_tts(org, language="th")
     assert "elevenlabs" not in captured_plugins
-    assert len(captured_plugins["cartesia"]) == 1
-    assert "api_key" not in captured_plugins["cartesia"][0].kwargs
+    # House Cartesia only: the Thai voice, then the configured voice.
+    assert len(captured_plugins["cartesia"]) == 2
+    assert all("api_key" not in c.kwargs for c in captured_plugins["cartesia"])
     assert tts is not None
 
 
@@ -319,3 +320,21 @@ def test_decrypt_llm_metadata_roundtrip(monkeypatch) -> None:
     legacy = {"base_url": "https://x.example/v1", "api_key": "pk", "model": "m"}
     assert decrypt_llm_metadata(dict(legacy)) == legacy
     assert decrypt_llm_metadata(None) is None
+
+
+@pytest.mark.parametrize("bad", ["../voices", "a/b", "x?y=1", "%2e%2e"])
+def test_a_voice_id_that_is_not_plain_never_reaches_a_provider(
+    captured_plugins, bad
+) -> None:
+    """A per-call or workspace voice id that is not a plain id is ignored:
+    the configured voice speaks instead."""
+    build_tts(None, voice_id_override=bad)
+    assert captured_plugins["cartesia"][0].kwargs["voice"] == "house-voice"
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": bad},
+        fallback_enabled=False,
+    )
+    build_tts(org, voice_id_override=None)
+    assert "voice" not in captured_plugins["cartesia"][-1].kwargs
