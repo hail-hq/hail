@@ -177,7 +177,8 @@ async def _identity_match(
         if exc.status == 404:
             # Deleted or merged since search indexed it: not the person.
             return "no"
-        raise
+        # Could not tell: block a new account, but keep the lookup going.
+        return "maybe"
     answer: Literal["yes", "maybe", "no"] = "no"
     for ident in (body or {}).get("identities", []) or []:
         if not isinstance(ident, dict):
@@ -252,7 +253,8 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
             break
         if len(unchecked) > MAX_IDENTITY_CHECKS:
             # Too many to check: never guess, never add another account.
-            return Lookup(None, len(confirmed) + len(possible) + len(unchecked))
+            possible.update(unchecked)
+            break
         checks = await asyncio.gather(
             *(_identity_match(conn, uid, person) for uid in unchecked)
         )
@@ -263,7 +265,9 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 possible.add(uid)
         if confirmed:
             break
-    if not confirmed and not possible:
+    if not confirmed:
+        # The user Hail made for exactly this phone or email is the person,
+        # whatever else search returned.
         made = await _created_by_hail(conn, person)
         if made is not None:
             seen[int(made["id"])] = made
@@ -342,7 +346,9 @@ async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUse
     try:
         body = await _call(conn, "POST", "/api/v2/users.json", json={"user": user})
     except nango.NangoError as exc:
-        if exc.status != 422:
+        # 422 is also a plain validation error: only "already taken" means
+        # the user exists.
+        if exc.status != 422 or "DuplicateValue" not in str(exc.body):
             raise
         made = await _created_by_hail(conn, person)
         if made is None:

@@ -783,7 +783,14 @@ async def test_creating_a_user_never_changes_an_existing_one(fake, connected) ->
     """Zendesk says the user exists (422): the one Hail made is read back by
     external id; anyone else means the person is unsure."""
     connected(Person(email="sam@example.com"))
-    taken = nango.NangoError(422, "Email already being used")
+    taken = nango.NangoError(
+        422,
+        "RecordInvalid",
+        body={
+            "error": "RecordInvalid",
+            "details": {"email": [{"error": "DuplicateValue"}]},
+        },
+    )
     f = fake(
         {
             ("GET", "/api/v2/search.json"): {"results": []},
@@ -822,6 +829,7 @@ async def test_creating_a_user_never_changes_an_existing_one(fake, connected) ->
         (nango.NangoError(422, "invalid"), "REFUSED_NOTE"),
         (nango.NangoError(401, "revoked"), "SIGN_IN_REFUSED"),
         (nango.NangoError(429, "slow down"), "FAILED"),
+        (nango.NangoError(409, "conflict"), "FAILED"),
     ],
 )
 async def test_a_failed_note_never_invites_a_second_note(
@@ -839,6 +847,72 @@ async def test_a_failed_note_never_invites_a_second_note(
     )
     out = await _tool("zendesk_update_ticket")(None, {"ticket_id": 41, "note": "Hi"})
     assert out == getattr(zendesk_tools, expected)
+
+
+async def test_an_invalid_user_is_a_refusal_not_a_duplicate(fake, connected) -> None:
+    connected(Person(email="sam@example.com"))
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("POST", "/api/v2/users.json"): nango.NangoError(
+                422,
+                "RecordInvalid",
+                body={"details": {"name": [{"error": "TooLong"}]}},
+            ),
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.REFUSED_TICKET
+
+
+async def test_a_refused_sign_in_on_search_says_so(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    fake({("GET", "/api/v2/search.json"): nango.NangoError(401, "revoked")})
+    out = await _tool("zendesk_find_tickets")(None, {})
+    assert out == zendesk_tools.SIGN_IN_REFUSED
+
+
+async def test_no_write_starts_without_time_to_reach_zendesk(
+    fake, connected, monkeypatch
+) -> None:
+    connected(Person(phone="+14155550100"))
+    monkeypatch.setattr(zendesk_tools, "WRITE_SECONDS", 60.0)
+    f = fake({**SEARCH_SAM, ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 1}}})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.FAILED
+    assert not [c for c in f.calls if c[0] == "POST"]
+
+
+async def test_hails_own_user_is_found_among_many_loose_hits(fake) -> None:
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 6)]
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": hits},
+            ("GET", "/api/v2/users/search.json"): {"users": [{"id": 9}]},
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 9
+
+
+async def test_an_unreadable_identity_blocks_but_does_not_fail(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+1 212 555 0100"}]
+            },
+            ("GET", "/api/v2/users/3/identities.json"): nango.NangoError(429, "slow"),
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
 
 
 async def test_a_connection_that_never_opened_is_not_sent(monkeypatch) -> None:

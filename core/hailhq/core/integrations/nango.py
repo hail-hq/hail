@@ -59,10 +59,14 @@ class NangoError(RuntimeError):
     not be reached (``status`` 0). ``sent`` is False only when the request
     surely never left (no connection was made)."""
 
-    def __init__(self, status: int, message: str, *, sent: bool = True) -> None:
+    def __init__(
+        self, status: int, message: str, *, sent: bool = True, body: Any = None
+    ) -> None:
         super().__init__(f"Nango answered {status}: {message}")
         self.status = status
         self.sent = sent
+        # The parsed error answer (the tool's own, through the proxy).
+        self.body = body
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,7 @@ def _url(path: str) -> str:
 def _raise_for(resp: httpx.Response) -> None:
     if resp.is_success:
         return
+    body: Any = None
     try:
         body = resp.json()
         error = body.get("error") if isinstance(body, dict) else None
@@ -120,7 +125,7 @@ def _raise_for(resp: httpx.Response) -> None:
         )
     except ValueError:
         message = resp.text
-    raise NangoError(resp.status_code, str(message)[:300])
+    raise NangoError(resp.status_code, str(message)[:300], body=body)
 
 
 async def create_connect_session(
@@ -223,7 +228,7 @@ def _gone(resp: httpx.Response, connection_id: str, integration_key: str) -> boo
     if isinstance(error, dict) and error.get("code") == "unknown_connection":
         # Also what a renamed integration key answers: say so, in case the
         # sign-in is still stored under the new key.
-        logger.info(
+        logger.warning(
             "Nango has no connection %s under %s", connection_id, integration_key
         )
         return True

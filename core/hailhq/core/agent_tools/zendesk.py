@@ -195,9 +195,10 @@ SIGN_IN_STATUSES: Final = frozenset({401, 403})
 
 
 def _refused(exc: nango.NangoError) -> bool:
-    """Zendesk refused this request for good. A rate limit (429) is not:
-    it comes back as "try again later"."""
-    return 400 <= exc.status < 500 and exc.status != 429
+    """Zendesk refused this request for good. A conflict with another
+    update (409) or a rate limit (429) is not: nothing was saved, and it
+    comes back as "try again later"."""
+    return 400 <= exc.status < 500 and exc.status not in (409, 429)
 
 
 def _unclear(exc: nango.NangoError) -> bool:
@@ -211,14 +212,27 @@ class _Progress:
     saved it."""
 
     where: str = ""
+    deadline: float = 0.0
     ticket_sent: bool = False
     note_sent: bool = False
 
+    def time_to_write(self) -> bool:
+        """Enough of the run's time is left for a write to reach Zendesk."""
+        return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
 
-def _refusal(exc: nango.NangoError, message: str) -> str:
+
+# Time a write needs at least: less, and it could be cut off before it is
+# sent while the agent is told it may be saved.
+WRITE_SECONDS: Final = 2.0
+
+
+def _refusal(exc: nango.NangoError, message: str, where: str) -> str:
     if exc.status in SIGN_IN_STATUSES:
-        logger.warning("Zendesk refused the sign-in (%s): reconnect", exc.status)
+        logger.warning(
+            "%s: Zendesk refused the sign-in (%s): reconnect", where, exc.status
+        )
         return SIGN_IN_REFUSED
+    logger.warning("%s: Zendesk refused the request (%s)", where, exc.status)
     return message
 
 
@@ -257,17 +271,20 @@ async def _create(
             # external id, never made twice.
             user = await zendesk.create_user(conn, person)
     except zendesk.UserExists:
+        logger.warning("%s: a Zendesk user exists that search missed", progress.where)
         return UNSURE_USER
     except nango.NangoError as exc:
         if _refused(exc):
-            return _refusal(exc, REFUSED_TICKET)
+            return _refusal(exc, REFUSED_TICKET, progress.where)
         raise
+    if not progress.time_to_write():
+        return FAILED
     progress.ticket_sent = True
     try:
         ticket = await zendesk.create_ticket(conn, user.id, subject, description)
     except nango.NangoError as exc:
         if _refused(exc):
-            return _refusal(exc, REFUSED_TICKET)
+            return _refusal(exc, REFUSED_TICKET, progress.where)
         if _unclear(exc):
             # Zendesk may have saved it. A retry could file it twice.
             logger.warning(
@@ -299,13 +316,21 @@ async def _update(
         return NOT_THEIRS
     if ticket.status == "closed":
         return CLOSED
+    if not progress.time_to_write():
+        return FAILED
     progress.note_sent = True
     try:
         await zendesk.add_note(conn, ticket_id, note)
     except nango.NangoError as exc:
         if _refused(exc):
-            return _refusal(exc, REFUSED_NOTE)
+            return _refusal(exc, REFUSED_NOTE, progress.where)
         if _unclear(exc):
+            logger.warning(
+                "%s: note on ticket %s got no clear answer (%s)",
+                progress.where,
+                ticket_id,
+                exc.status,
+            )
             return MAYBE_NOTED
         raise
     return f"The note is on ticket {ticket_id}."
@@ -329,7 +354,10 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
     run = _RUNS[spec.name]
 
     async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
-        progress = _Progress(where=f"{conv.channel} {conv.id}")
+        progress = _Progress(
+            where=f"{conv.channel} {conv.id}",
+            deadline=asyncio.get_running_loop().time() + RUN_SECONDS,
+        )
         try:
             async with asyncio.timeout(RUN_SECONDS):
                 return await _run(args, progress)
@@ -358,6 +386,8 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                 return UNKNOWN_PERSON
             return await run(conn, person, args, progress)
         except nango.NangoError as exc:
+            if exc.status in SIGN_IN_STATUSES:
+                return _refusal(exc, FAILED, progress.where)
             logger.warning(
                 "%s %s: %s failed (Nango %s)",
                 conv.channel,
