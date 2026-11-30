@@ -52,6 +52,7 @@ from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
     OrganizationKnowledge,
+    OrganizationPlan,
 )
 from hailhq.core.s3_mail import S3MailClient
 from sqlalchemy import delete, func, select, text, update
@@ -75,6 +76,7 @@ __all__ = [
     "knowledge_lock",
     "log_failure",
     "piece_bytes",
+    "plan_ended_without_knowledge",
     "short_cause",
     "storage_full",
     "workspace_full",
@@ -347,10 +349,40 @@ async def _end(db: AsyncSession, work: Awaitable[T]) -> T:
         raise
 
 
-async def _turn_off(db: AsyncSession, organization_id: UUID) -> list[tuple[UUID, str]]:
+async def plan_ended_without_knowledge(db: AsyncSession, organization_id: UUID) -> bool:
+    """The workspace had a plan, has no open plan (any status: a failed
+    payment keeps its plan open and its files), and has no knowledge base
+    row (a staff row, or a new plan's row, keeps the files)."""
+    ended = select(OrganizationPlan.id).where(
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_not(None),
+    )
+    open_plan = select(OrganizationPlan.id).where(
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_(None),
+    )
+    row = select(OrganizationKnowledge.organization_id).where(
+        OrganizationKnowledge.organization_id == organization_id
+    )
+    return bool(
+        (
+            await db.execute(
+                select(ended.exists() & ~open_plan.exists() & ~row.exists())
+            )
+        ).scalar_one()
+    )
+
+
+async def _turn_off(
+    db: AsyncSession, organization_id: UUID, *, plan_ended: bool = False
+) -> list[tuple[UUID, str]] | None:
     """Off and links stopped, under the workspace's knowledge lock. Returns
-    the knowledge uploads that exist now (id, storage key)."""
+    the knowledge uploads that exist now (id, storage key). With
+    ``plan_ended``: None, changing nothing, unless the plan still ended
+    with no new one (checked under the lock)."""
     await knowledge_lock(db, organization_id)
+    if plan_ended and not await plan_ended_without_knowledge(db, organization_id):
+        return None
     # The upload sweep may hold an upload row during a storage delete: wait
     # a bounded time, then fail (safe to run again) instead of holding the
     # workspace's lock for as long.
@@ -430,14 +462,19 @@ async def delete_org_knowledge(
     db: AsyncSession,
     organization_id: UUID,
     s3: S3MailClient | None,
-) -> int:
+    *,
+    plan_ended: bool = False,
+) -> int | None:
     """Delete a workspace's knowledge base: its files from the bucket, its
     upload rows (their documents and pieces go with them) and its limits
     row, which turns it off. The one function for every such delete: today
-    an account closing (``org_closures`` route and the ingest worker) and
-    Hail by hand (``python -m hailhq.core.knowledge.access delete <org-id>``,
-    docs/operations/knowledge-base.md); later a paid plan ending. Returns the
-    documents deleted. Safe to run again after any failure.
+    an account closing (``org_closures`` route and the ingest worker), a
+    paid plan ending (the ingest worker, ``plan_ended``) and Hail by hand
+    (``python -m hailhq.core.knowledge.access delete <org-id>``,
+    docs/operations/knowledge-base.md). Returns the documents deleted. With
+    ``plan_ended``: None, deleting nothing, when under the lock the
+    workspace has an open plan or a knowledge base row again (a new plan, a
+    staff row). Safe to run again after any failure.
 
     1. Under the workspace's knowledge lock: unused upload links stop
        working, uploads not yet documents can no longer become ones (409),
@@ -464,7 +501,9 @@ async def delete_org_knowledge(
     With no bucket configured (``s3`` None) no file can exist (every upload
     needs the bucket), so only rows go.
     """
-    uploads = await _end(db, _turn_off(db, organization_id))
+    uploads = await _end(db, _turn_off(db, organization_id, plan_ended=plan_ended))
+    if uploads is None:
+        return None
     if s3 is not None:
         for _, key in uploads:
             await delete_upload_objects(s3, key)

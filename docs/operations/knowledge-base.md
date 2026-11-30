@@ -30,7 +30,7 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>';"
 ```
 
-Delete everything (files, pieces and the limits row), for example when a plan ends. One function does every full delete (`delete_org_knowledge`; account closure already runs it). By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):
+Delete everything (files, pieces and the limits row). One function does every full delete (`delete_org_knowledge`). The ingest worker runs it by itself for a closed account, and for a workspace whose plan ended at least an hour ago with no new plan and no `organization_knowledge` row (`PLAN_END_GRACE`). A failed payment keeps the plan open, so its files stay; a staff row keeps them too. By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \

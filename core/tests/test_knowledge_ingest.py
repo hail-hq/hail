@@ -28,7 +28,11 @@ from hailhq.core.knowledge.access import (
 )
 from hailhq.core.knowledge.embed import EmbeddingUnavailable
 from hailhq.core.knowledge.index import MemoryIndex, Piece
-from hailhq.core.knowledge.ingest import MAX_ATTEMPTS, KnowledgeIngestWorker
+from hailhq.core.knowledge.ingest import (
+    MAX_ATTEMPTS,
+    PLAN_END_GRACE,
+    KnowledgeIngestWorker,
+)
 from hailhq.core.knowledge.search import search_pieces, vector_literal
 from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
@@ -37,6 +41,7 @@ from hailhq.core.models import (
     KnowledgeDocument,
     KnowledgePiece,
     OrganizationKnowledge,
+    OrganizationPlan,
     OrgClosure,
 )
 from hailhq.core.testing.knowledge import NORTHGATE_MANUAL, FakeEmbedder
@@ -311,6 +316,121 @@ async def test_closed_workspace_knowledge_is_deleted(async_session, worker, s3) 
     assert not s3.objects
     for model in (KnowledgeDocument, KnowledgePiece, OrganizationKnowledge):
         assert not await async_session.scalar(select(func.count()).select_from(model))
+
+
+def plan_row(org: uuid.UUID, *, ended_ago: timedelta | None) -> OrganizationPlan:
+    """A Pro plan; ended ``ended_ago`` before now, or open (None)."""
+    now = datetime.now(timezone.utc)
+    ended = ended_ago is not None
+    return OrganizationPlan(
+        organization_id=org,
+        tier="pro",
+        step_hours=10,
+        billing_interval="month",
+        status="canceled" if ended else "active",
+        stripe_customer_id="cus_test",
+        stripe_subscription_id=f"sub_{uuid.uuid4().hex}",
+        started_at=now - timedelta(days=40),
+        current_period_end=now - ended_ago if ended else now + timedelta(days=20),
+        ended_at=now - ended_ago if ended else None,
+    )
+
+
+async def ended_plan_workspace(session, s3, *, ended_ago: timedelta) -> uuid.UUID:
+    """A workspace with a ready document whose plan ended: the billing site
+    deleted its plan knowledge base row."""
+    org = uuid.uuid4()
+    await add_document(session, s3, org, NORTHGATE_MANUAL.encode())
+    session.add(plan_row(org, ended_ago=ended_ago))
+    await session.commit()
+    row = await session.get(OrganizationKnowledge, org)
+    await session.delete(row)
+    await session.commit()
+    return org
+
+
+async def documents_of(session, org: uuid.UUID) -> int:
+    session.expire_all()
+    return await session.scalar(
+        select(func.count())
+        .select_from(KnowledgeDocument)
+        .where(KnowledgeDocument.organization_id == org)
+    )
+
+
+async def test_ended_plan_knowledge_is_deleted_after_the_grace(
+    async_session, worker, s3
+) -> None:
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=PLAN_END_GRACE + timedelta(minutes=1)
+    )
+    await worker.tick()
+    assert not s3.objects
+    assert await documents_of(async_session, org) == 0
+    assert not await async_session.scalar(
+        select(func.count())
+        .select_from(FileUpload)
+        .where(FileUpload.organization_id == org)
+    )
+
+
+async def test_ended_plan_knowledge_waits_for_the_grace(
+    async_session, worker, s3
+) -> None:
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=PLAN_END_GRACE - timedelta(minutes=5)
+    )
+    await worker.tick()
+    assert s3.objects
+    assert await documents_of(async_session, org) == 1
+
+
+@pytest.mark.parametrize("keeps", ["open_plan", "staff_row", "plan_row"])
+async def test_ended_plan_knowledge_is_kept(async_session, worker, s3, keeps) -> None:
+    """A new plan (any status, a failed payment too), a staff row or a new
+    plan's knowledge base row keeps the files."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=timedelta(days=2))
+    if keeps == "open_plan":
+        plan = plan_row(org, ended_ago=None)
+        plan.status = "past_due"
+        async_session.add(plan)
+    else:
+        async_session.add(
+            OrganizationKnowledge(
+                organization_id=org, source="staff" if keeps == "staff_row" else "plan"
+            )
+        )
+    await async_session.commit()
+    await worker.tick()
+    assert s3.objects
+    assert await documents_of(async_session, org) == 1
+
+
+async def test_failed_payment_keeps_the_files(async_session, worker, s3) -> None:
+    """An open plan with a failed payment (no ended plan) is never swept,
+    even with its knowledge base row deleted."""
+    org = uuid.uuid4()
+    await add_document(async_session, s3, org, NORTHGATE_MANUAL.encode())
+    plan = plan_row(org, ended_ago=None)
+    plan.status = "past_due"
+    async_session.add(plan)
+    await async_session.commit()
+    await async_session.delete(await async_session.get(OrganizationKnowledge, org))
+    await async_session.commit()
+    await worker.tick()
+    assert s3.objects
+    assert await documents_of(async_session, org) == 1
+
+
+async def test_ended_plan_delete_rechecks_under_the_lock(async_session, s3) -> None:
+    """A new plan between the sweep's list and the delete: nothing is
+    deleted."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=timedelta(days=2))
+    async_session.add(plan_row(org, ended_ago=None))
+    await async_session.commit()
+    assert await delete_org_knowledge(async_session, org, s3, plan_ended=True) is None
+    assert s3.objects
+    assert await documents_of(async_session, org) == 1
 
 
 async def test_delete_org_knowledge_keeps_other_workspaces(

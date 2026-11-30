@@ -57,7 +57,10 @@ deleted while it is read is simply skipped at step 5.
 
 Each tick also deletes the knowledge base of closed accounts
 (``access.delete_org_knowledge``): documents, uploads never made into a
-document, and the limits row. A failure at close is retried here while the
+document, and the limits row. It does the same for a workspace whose paid
+plan ended ``PLAN_END_GRACE`` ago with no new plan and no knowledge base
+row (a staff row keeps the files); a failed payment keeps the plan open,
+so its files stay. A failure at close is retried here while the
 workspace still has uploads or its limits row; a failed final folder sweep
 (objects no row points to) is logged and needs the delete run by hand.
 
@@ -111,6 +114,7 @@ from hailhq.core.models import (
     KnowledgeDocument,
     KnowledgePiece,
     OrganizationKnowledge,
+    OrganizationPlan,
     OrgClosure,
 )
 from hailhq.core.retention import closed_org_ids
@@ -122,6 +126,7 @@ __all__ = [
     "DECODE_SECONDS",
     "LEASE",
     "MAX_ATTEMPTS",
+    "PLAN_END_GRACE",
     "STALE_AFTER",
     "KnowledgeIngestWorker",
 ]
@@ -141,6 +146,10 @@ STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be processed; delete it and upload it again"
 _STALE = "Hail could not read the file in time; delete it and add it again"
 LEASE = timedelta(minutes=15)
+# How long after a plan ends (with no new plan) its knowledge files are
+# deleted: room for the end's webhook and a quick new plan to settle. The
+# cancel warnings say the files go on the end date.
+PLAN_END_GRACE = timedelta(hours=1)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
 # Most pieces one file may give, whatever the workspace limit, so one file
@@ -237,6 +246,7 @@ class KnowledgeIngestWorker:
         waiting, then embed pieces. Returns how many documents were
         finished."""
         await self._forget_closed_orgs()
+        await self._forget_ended_plans()
         await self._fail_spent()
         done = 0
         while not self._stop.is_set():
@@ -425,42 +435,94 @@ class KnowledgeIngestWorker:
                 ).scalars()
             )
         for org_id in org_ids:
-            try:
-                async with self._session_factory() as db:
-                    deleted = await delete_org_knowledge(db, org_id, self._get_s3())
-                logger.info(
-                    "knowledge: deleted %d document(s) of closed org %s",
-                    deleted,
-                    org_id,
-                )
-            except FolderSweepFailed as exc:
-                # Rows are gone, so nothing here retries it. No traceback:
-                # its cause may be a database error carrying parameters.
-                logger.error(
-                    "knowledge: closed org %s: %s. Action: run the knowledge "
-                    "delete for it by hand",
-                    org_id,
-                    exc,
-                )
-            except Exception as exc:
-                code = getattr(getattr(exc, "orig", None), "sqlstate", None)
-                if code == "55P03":
-                    logger.warning(
-                        "knowledge: closed org %s: a knowledge row is busy; "
-                        "retrying",
-                        org_id,
+            await self._forget(org_id, "closed org")
+
+    async def _forget_ended_plans(self) -> None:
+        """Delete the knowledge base of workspaces whose plan ended at least
+        ``PLAN_END_GRACE`` ago with no new plan and no knowledge base row
+        (the cancel warnings promise it). A failed payment keeps the plan
+        open, so its files stay. Rechecked under the workspace's lock by
+        the delete itself."""
+        now = datetime.now(timezone.utc)
+        last_end = (
+            select(OrganizationPlan.organization_id)
+            .where(OrganizationPlan.ended_at.is_not(None))
+            .group_by(OrganizationPlan.organization_id)
+            .having(func.max(OrganizationPlan.ended_at) <= now - PLAN_END_GRACE)
+        )
+        async with self._session_factory() as db:
+            org_ids = list(
+                (
+                    await db.execute(
+                        select(FileUpload.organization_id)
+                        .distinct()
+                        .where(
+                            FileUpload.purpose == "knowledge_document",
+                            FileUpload.organization_id.in_(last_end),
+                            ~FileUpload.organization_id.in_(
+                                select(OrganizationPlan.organization_id).where(
+                                    OrganizationPlan.ended_at.is_(None)
+                                )
+                            ),
+                            ~FileUpload.organization_id.in_(
+                                select(OrganizationKnowledge.organization_id)
+                            ),
+                        )
                     )
-                    continue
-                # Error level the first time, a warning on later ticks; the
-                # chain's shape only (types and where they were raised).
-                first = org_id not in self._reported
-                self._reported.add(org_id)
-                log_failure(
-                    logger,
-                    f"knowledge: could not delete closed org {org_id}; retrying",
-                    exc,
-                    level=logging.ERROR if first else logging.WARNING,
+                ).scalars()
+            )
+        for org_id in org_ids:
+            await self._forget(org_id, "ended plan", plan_ended=True)
+
+    async def _forget(
+        self, org_id: UUID, why: str, *, plan_ended: bool = False
+    ) -> None:
+        """Delete one workspace's knowledge base, logging the outcome. Never
+        raises: a failure is retried on a later tick."""
+        try:
+            async with self._session_factory() as db:
+                deleted = await delete_org_knowledge(
+                    db, org_id, self._get_s3(), plan_ended=plan_ended
                 )
+            if deleted is None:
+                logger.info(
+                    "knowledge: %s %s has a plan or knowledge base again; kept",
+                    why,
+                    org_id,
+                )
+                return
+            logger.info(
+                "knowledge: deleted %d document(s) of %s %s", deleted, why, org_id
+            )
+        except FolderSweepFailed as exc:
+            # Rows are gone, so nothing here retries it. No traceback:
+            # its cause may be a database error carrying parameters.
+            logger.error(
+                "knowledge: %s %s: %s. Action: run the knowledge delete for it "
+                "by hand",
+                why,
+                org_id,
+                exc,
+            )
+        except Exception as exc:
+            code = getattr(getattr(exc, "orig", None), "sqlstate", None)
+            if code == "55P03":
+                logger.warning(
+                    "knowledge: %s %s: a knowledge row is busy; retrying",
+                    why,
+                    org_id,
+                )
+                return
+            # Error level the first time, a warning on later ticks; the
+            # chain's shape only (types and where they were raised).
+            first = org_id not in self._reported
+            self._reported.add(org_id)
+            log_failure(
+                logger,
+                f"knowledge: could not delete {why} {org_id}; retrying",
+                exc,
+                level=logging.ERROR if first else logging.WARNING,
+            )
 
     async def _fail_spent(self) -> None:
         """Rows that used every try (a crashed worker's lease) or waited past

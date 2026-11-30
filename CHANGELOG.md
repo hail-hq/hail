@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- Knowledge base: when a paid plan ends with no new plan, its knowledge files are deleted, as the cancel notice says. A failed payment keeps them.
 - Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
