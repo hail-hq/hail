@@ -802,11 +802,11 @@ KNOWLEDGE_RULES = (
 KNOWLEDGE_NO_MATCH = (
     "# No passage found in the business's documents\n\n"
     "This agent answers from the business's documents, and no passage was "
-    "found for the latest message. Use only facts from the instructions "
-    "above, from tool results, or from earlier in this conversation. Never "
-    "make up other facts about the business, such as prices, opening hours, "
-    "policies, products or availability: say you are not sure instead of "
-    "guessing."
+    "found for the latest message. For facts about the business, such as "
+    "prices, opening hours, policies, products or availability, use only "
+    "the instructions above, tool results, or what was said earlier in "
+    "this conversation. Never make up such facts: say you are not sure "
+    "instead of guessing."
 )
 
 
