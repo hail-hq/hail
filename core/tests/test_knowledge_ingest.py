@@ -21,6 +21,7 @@ from hailhq.core.knowledge.access import (
     PLAN_END_WINDOW,
     STORAGE_FULL,
     FolderSweepFailed,
+    PlanEndDeleteFailed,
     agent_uses_knowledge,
     delete_ended_plan_knowledge,
     delete_org_knowledge,
@@ -466,10 +467,33 @@ async def test_plan_bought_after_the_list_keeps_the_files(
     assert await documents_of(async_session, org) == 1
 
 
+async def test_each_workspace_is_due_on_its_own_end(async_session, worker, s3) -> None:
+    """A fresh end in one workspace never holds back another's delete."""
+    due = await ended_plan_workspace(async_session, s3, ended_ago=timedelta(days=2))
+    fresh = await ended_plan_workspace(
+        async_session, s3, ended_ago=timedelta(minutes=5)
+    )
+    await worker.tick()
+    assert await documents_of(async_session, due) == 0
+    assert await documents_of(async_session, fresh) == 1
+
+
+async def test_overdue_files_are_logged_once(async_session, worker, s3, caplog) -> None:
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=PLAN_END_WINDOW + timedelta(hours=2)
+    )
+    with caplog.at_level(logging.ERROR, logger="hailhq.core.knowledge.ingest"):
+        await worker.tick()
+        await worker.tick()
+    lines = [r for r in caplog.records if "a week after its end" in r.getMessage()]
+    assert len(lines) == 1 and str(org) in lines[0].getMessage()
+    assert await documents_of(async_session, org) == 1
+
+
 async def test_failed_storage_delete_rolls_back_the_rows(async_session, s3) -> None:
     org = await ended_plan_workspace(async_session, s3, ended_ago=timedelta(days=2))
     s3.delete_fails = True
-    with pytest.raises(ConnectionError):
+    with pytest.raises(PlanEndDeleteFailed):
         await delete_ended_plan_knowledge(async_session, org, s3)
     assert await documents_of(async_session, org) == 1
     s3.delete_fails = False

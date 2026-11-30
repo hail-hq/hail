@@ -87,6 +87,7 @@ from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
+    PlanEndDeleteFailed,
     delete_ended_plan_knowledge,
     delete_org_knowledge,
     ended_plan_knowledge_due,
@@ -211,6 +212,8 @@ class KnowledgeIngestWorker:
         # Closed orgs whose delete failed already: logged at error level
         # once, then as a warning on each retry.
         self._reported: set[UUID] = set()
+        # Ended plans past the window with files left: logged once each.
+        self._overdue_reported: set[UUID] = set()
         # The embedding pass waits until this ``time.monotonic()`` after a
         # failure; ``_embed_failures`` failures in a row so far.
         self._embed_after = 0.0
@@ -451,6 +454,29 @@ class KnowledgeIngestWorker:
                     )
                 ).scalars()
             )
+            overdue = list(
+                (
+                    await db.execute(
+                        select(FileUpload.organization_id)
+                        .distinct()
+                        .where(
+                            FileUpload.purpose == "knowledge_document",
+                            ended_plan_knowledge_due(
+                                FileUpload.organization_id, now, overdue=True
+                            ),
+                        )
+                    )
+                ).scalars()
+            )
+        for org_id in overdue:
+            if org_id not in self._overdue_reported:
+                self._overdue_reported.add(org_id)
+                logger.error(
+                    "knowledge: ended plan %s still has knowledge files a week "
+                    "after its end. Action: run the knowledge delete for it "
+                    "by hand",
+                    org_id,
+                )
         for org_id in org_ids:
             await self._forget(org_id, "ended plan", plan_ended=True)
 
@@ -468,14 +494,21 @@ class KnowledgeIngestWorker:
                 else:
                     deleted = await delete_org_knowledge(db, org_id, self._get_s3())
             if deleted is None:
-                logger.info(
-                    "knowledge: %s %s has a plan or knowledge base again; kept",
-                    why,
-                    org_id,
-                )
+                logger.info("knowledge: %s %s is not due; kept", why, org_id)
                 return
             logger.info(
                 "knowledge: deleted %d document(s) of %s %s", deleted, why, org_id
+            )
+        except PlanEndDeleteFailed as exc:
+            # Some files may be gone while the rows came back. The next tick
+            # retries while the workspace is still due.
+            logger.error(
+                "knowledge: %s %s: %s. Retrying; if it is no longer due "
+                "(a new plan, or a week passed), run the knowledge delete for "
+                "it by hand",
+                why,
+                org_id,
+                exc,
             )
         except FolderSweepFailed as exc:
             # Rows are gone, so nothing here retries it. No traceback:
