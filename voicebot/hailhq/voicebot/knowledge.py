@@ -27,12 +27,13 @@ keywords alone.
 
 Fails open: any error in the load, the embedding API or a search logs a
 warning (no text, no names) and the call goes on, with keyword search or
-without the knowledge base.
+without passages.
 
-Once the access check passes, a turn with no passage (nothing found,
-nothing worth searching, the pieces still loading, or a failed search)
-gets ``prompts.KNOWLEDGE_NO_MATCH`` instead, so the model never fills the
-gap with made-up facts. Texts and email replies do the same.
+Once the access check passes, a caller turn with no passage (nothing
+found, nothing worth searching, the pieces still loading, a failed load or
+a failed search) gets ``prompts.KNOWLEDGE_NO_MATCH`` instead, so the model
+never fills the gap with made-up facts. Texts and email replies do the
+same. A turn with no caller text (the greeting) gets nothing.
 """
 
 from __future__ import annotations
@@ -127,19 +128,21 @@ def _asks(text: str) -> bool:
 def worth_searching(text: str, *, call: bool = False) -> bool:
     """Whether a message is worth a search. Any ID (a word with a digit) is;
     a message of only filler and hold words ("okay, thank you", "I'm fine",
-    "Wait, what?", "One second") is not. Otherwise a text or email needs two
-    search words. A call turn needs two non-filler words, or three spoken
-    words, or one word with a question mark ("Price?", "价格？")."""
+    "Wait, what?", "One second") is not. Any message with a question mark
+    is ("Price?", "价格？"). Otherwise a text or email needs two search
+    words, and a call turn two non-filler words or three spoken words."""
     words = query_terms(text)
     if any(any(c.isdigit() for c in w) for w in words):
         return True
     meaning = [w for w in words if w not in _FILLER]
     if all(w in _HOLD for w in meaning):
         return False
+    if _asks(text):
+        return True
     if not call:
         return len(words) >= 2
     spoken = [w for w in text.split() if any(c.isalnum() for c in w)]
-    return len(meaning) >= 2 or len(spoken) >= 3 or _asks(text)
+    return len(meaning) >= 2 or len(spoken) >= 3
 
 
 def last_user_text(chat_ctx: Any) -> str:
@@ -254,7 +257,7 @@ class CallKnowledge:
         except Exception as exc:
             self._index, self._in_sql = None, False
             logger.warning(
-                "knowledge base not loaded (%s); the call goes on without it",
+                "knowledge base not loaded (%s); the call goes on without passages",
                 type(exc).__name__,
             )
 
@@ -262,7 +265,11 @@ class CallKnowledge:
         """The reference block for the caller's ``text``. When the agent
         uses the knowledge base but no passage answers (not loaded yet,
         nothing worth searching, nothing found, or an error): the no-match
-        rule. None when the agent does not use it (or that is not known yet)."""
+        rule. None when there is no caller text (a turn the agent leads,
+        such as the greeting), or the agent does not use the knowledge base
+        (or that is not known yet)."""
+        if not text:
+            return None
         section = await self._passages_for(text)
         if section is None and self._uses:
             return KNOWLEDGE_NO_MATCH

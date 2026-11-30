@@ -179,6 +179,8 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
         KNOWLEDGE_NO_MATCH
     )
     assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
+    # No caller text (a turn the agent leads, such as the greeting): nothing.
+    assert await knowledge.context_for("") is None
 
 
 async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
@@ -306,6 +308,11 @@ def test_texts_and_email_search_two_words() -> None:
     assert not worth_searching("hours")
     assert not worth_searching("thank you")
     assert not worth_searching("Vielen Dank!")
+    # One word with a question mark, as on a call; filler still is not.
+    assert worth_searching("Hours?")
+    assert worth_searching("价格？")
+    assert not worth_searching("What?")
+    assert not worth_searching("Thanks?")
 
 
 def test_last_user_text() -> None:
