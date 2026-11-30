@@ -2086,6 +2086,7 @@ async def test_sweeper_submits_waiting_drafts_and_pulls_decisions(
         "closed": 0,
         "kept_answers_deleted": 0,
         "kept_files_deleted": 0,
+        "integration_connections_deleted": 0,
     }
     assert carrier.submitted == []
     await _set_state(async_session, waiting, "awaiting_review", age_s=3 * 60)
@@ -2187,6 +2188,7 @@ async def test_sweeper_keeps_a_refused_draft_when_the_discard_fails(
         "closed": 0,
         "kept_answers_deleted": 0,
         "kept_files_deleted": 0,
+        "integration_connections_deleted": 0,
     }
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)

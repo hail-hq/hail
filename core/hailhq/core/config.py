@@ -230,6 +230,12 @@ class Settings(BaseSettings):
     # other. Generate like the webhook key (see secret_cipher.generate_key).
     hail_provider_secret_key: str = ""
 
+    # Integrations (help desk, CRM) through Nango (hailhq.core.integrations).
+    # Unset secret key: integrations are off. The base URL defaults to Nango
+    # Cloud; set NANGO_BASE_URL only for a self-hosted Nango.
+    nango_secret_key: str = ""
+    nango_base_url: str = "https://api.nango.dev"
+
     # Media
     livekit_url: str = ""
     livekit_api_key: str = ""
