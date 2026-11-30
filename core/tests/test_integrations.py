@@ -976,6 +976,26 @@ async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> No
     assert queries == ["type:user email:sam.lee@example.com"]
 
 
+async def test_a_number_saved_both_ways_by_two_users_is_unsure(fake) -> None:
+    """User 7 has the number with its country code, user 8 without: the
+    national search runs too, and both count."""
+    f = fake({})
+    answers = iter(
+        [
+            {"results": [{"id": 7, "phone": "+14155550100"}]},
+            {"results": [{"id": 8, "phone": "(415) 555-0100"}]},
+        ]
+    )
+
+    async def proxy(method, path, *, params=None, json=None, **_):
+        f.calls.append((method, path, params, json))
+        return next(answers)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is None and found.candidates == 2
+
+
 async def test_a_main_phone_among_too_many_loose_hits_is_no_guess(fake) -> None:
     hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
     fake(

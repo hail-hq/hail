@@ -279,8 +279,11 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 confirmed.add(uid)
             elif check == "maybe":
                 possible.add(uid)
-        if confirmed:
+        if kind == "email" and confirmed:
             break
+        # A phone runs every search (with and without the country code)
+        # before deciding: another user may have the number saved the
+        # other way, and then no account is guessed.
     candidates = len(confirmed) + len(possible) + len(unknown)
     if confirmed and not unknown:
         return Lookup(
