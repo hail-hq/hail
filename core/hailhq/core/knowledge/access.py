@@ -5,7 +5,8 @@ Nothing is free: the knowledge base is off for every workspace until its
 plan sync writes it while a Pro, Business or Enterprise plan is on; staff
 can also add it, and a self-hosted Hail's operator adds it
 (docs/operations/knowledge-base.md). A workspace with no row gets 403
-(``knowledge_off_detail``) from every knowledge route, its uploads of
+(``knowledge_off_detail``) when it adds or searches documents (its existing
+documents can still be listed, opened, tagged and deleted), its uploads of
 ``knowledge_document`` files are refused, and its agents answer without
 the knowledge base even when ``agents.knowledge`` is on.
 

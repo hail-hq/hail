@@ -171,10 +171,11 @@ through the Hail API, CLI or a connected assistant. Then open Agents, choose \
 the agent, turn on Answer from your documents, and press Save. If the caller \
 is a member, tell them to ask an owner or admin to help upload files and \
 update the agent. If the Documents page reports that files could not be read, \
-tell them to press Reload on that page first. If the page says documents are \
-off, an owner or admin chooses a plan, or updates the card after a failed \
-payment, under Usage & billing. If it says the storage is full, they can \
-delete files or move to a bigger plan there. If the read error persists after \
+tell them to press Reload on that page first. On Hail's cloud, if the page \
+says documents are off after a failed payment, an owner or admin updates the \
+card under Usage & billing; if it says the storage is full, they can delete \
+files or move to a bigger plan there. On a self-hosted Hail, the operator \
+turns documents on and sets their size. If the read error persists after \
 Reload, or Documents or its controls are missing, an owner or admin can \
 contact Hail support to check access. Ask the caller's role if it changes the \
 steps.

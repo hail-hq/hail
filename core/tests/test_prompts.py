@@ -174,7 +174,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "063b528029340eeb4a0c13ed891e44f0a2192cccc025348fdd618268c9d9d69e"
+        "4abf55045ba1cd3f37d966d129ae5cb2f4bb011d3bb6234aa9d4094de380a07f"
     )
 
 
@@ -399,7 +399,10 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     # under the plan.
     assert "Pro, Business and Enterprise" in help_text
     assert "early access" not in help_text
-    assert "updates the card after a failed payment, under Usage & billing" in help_text
+    assert "updates the card under Usage & billing" in help_text
+    assert "the operator turns documents on" in help_text
+    # The plan step is said once.
+    assert help_text.count("chooses a plan") == 1
     assert "delete files or move to a bigger plan" in help_text
     assert "For other settings, if a control is missing or disabled" in help_text
     assert "turn on Answer from your documents, and press Save" in help_text
