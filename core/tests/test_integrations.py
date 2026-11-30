@@ -928,30 +928,38 @@ async def test_an_unreadable_identity_is_try_again_later(fake, connected) -> Non
     assert out == zendesk_tools.FAILED
 
 
-async def test_a_contact_finds_the_user_hail_made_by_phone(fake) -> None:
-    """A call made the user by phone; the same person now emails (the
-    workspace contact links the two): Hail's phone user is found by its
-    external id. The contact's phone is never searched."""
-    f = fake({("GET", "/api/v2/search.json"): {"results": []}})
-    answers = iter([None, {"users": [{"id": 9, "name": "Sam Lee"}]}])
+async def test_a_contact_files_on_the_user_hail_made_but_never_reads_it(
+    fake, connected
+) -> None:
+    """A call made user 9 by phone; the same person now emails (the
+    workspace contact links the two). A new ticket goes to user 9, but the
+    email sender never reads user 9's tickets: the contact's phone may be a
+    shared line."""
+    connected(Person(email="sam.lee@example.com", linked="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 61}},
+        }
+    )
     inner = nango.proxy
 
     async def proxy(method, path, *, params=None, json=None, **kw):
         if path == "/api/v2/users/search.json":
             f.calls.append((method, path, params, json))
-            return next(answers)
+            if params == {"external_id": "hail:+14155550100"}:
+                return {"users": [{"id": 9, "name": "Sam Lee"}]}
+            return None
         return await inner(method, path, params=params, json=json, **kw)
 
     nango.proxy = proxy  # restored by the fake fixture's monkeypatch
-    found = await zendesk.lookup_user(
-        _conn(), Person(email="sam.lee@example.com", linked="+14155550100")
+    assert await _tool("zendesk_find_tickets")(None, {}) == zendesk_tools.NO_USER
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
     )
-    assert found.user is not None and found.user.id == 9
-    assert [c[2] for c in f.calls] == [
-        {"query": "type:user email:sam.lee@example.com"},
-        {"external_id": "hail:sam.lee@example.com"},
-        {"external_id": "hail:+14155550100"},
-    ]
+    assert out == "Ticket 61 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+    assert not [c for c in f.calls if c[1] == "/api/v2/users.json"]
 
 
 async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> None:

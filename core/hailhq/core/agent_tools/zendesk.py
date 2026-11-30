@@ -228,7 +228,7 @@ class _Progress:
 # Time a write needs at least (a new connection to Nango, then the
 # request): less, and it could be cut off before it is sent while the agent
 # is told it may be saved.
-WRITE_SECONDS: Final = 3.0
+WRITE_SECONDS: Final = 4.0
 
 
 # Nango's own answers to Hail's key (not the workspace's sign-in).
@@ -292,6 +292,10 @@ async def _create(
         # Several possible accounts, or one under another address: never
         # guess, and never add a second account for the same person.
         return UNSURE_USER
+    if user is None:
+        # The same person by another channel (the workspace's contact links
+        # the two): file the ticket on the user Hail made for them then.
+        user = await zendesk.linked_user(conn, person)
     try:
         if user is None:
             # Safe to retry: a user made before is read back by Hail's

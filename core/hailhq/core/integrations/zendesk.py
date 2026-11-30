@@ -33,6 +33,7 @@ __all__ = [
     "external_id",
     "find_user",
     "get_ticket",
+    "linked_user",
     "lookup_user",
     "recent_tickets",
 ]
@@ -210,26 +211,38 @@ def external_id(person: Person) -> str | None:
     return _external_id_of(own) if own else None
 
 
+async def _by_external_id(
+    conn: IntegrationConnection, ext: str | None
+) -> dict[str, Any] | None:
+    """The one user with that external id. Read directly, without waiting
+    for the search index."""
+    if not ext:
+        return None
+    body = await _call(
+        conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
+    )
+    users = [u for u in (body or {}).get("users", []) or [] if isinstance(u, dict)]
+    return users[0] if len(users) == 1 and users[0].get("id") is not None else None
+
+
 async def _created_by_hail(
     conn: IntegrationConnection, person: Person
 ) -> dict[str, Any] | None:
-    """The user Hail made for the person earlier: from this conversation's
-    phone or email, else from the other detail of the workspace's contact
-    for them (a call, then an email). Read by external id, which does not
-    wait for the search index."""
-    ids = [external_id(person)]
-    if person.linked:
-        ids.append(_external_id_of(person.linked))
-    for ext in ids:
-        if not ext:
-            continue
-        body = await _call(
-            conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
-        )
-        users = [u for u in (body or {}).get("users", []) or [] if isinstance(u, dict)]
-        if len(users) == 1 and users[0].get("id") is not None:
-            return users[0]
-    return None
+    """The user Hail made earlier from this conversation's own phone or
+    email."""
+    return await _by_external_id(conn, external_id(person))
+
+
+async def linked_user(
+    conn: IntegrationConnection, person: Person
+) -> ZendeskUser | None:
+    """The user Hail made from the other detail of the workspace's contact
+    for the person (a call, then an email). Only for filing a new ticket:
+    never to read tickets, since a contact's phone may be a shared line."""
+    if not person.linked:
+        return None
+    raw = await _by_external_id(conn, _external_id_of(person.linked))
+    return _user(raw) if raw is not None else None
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:

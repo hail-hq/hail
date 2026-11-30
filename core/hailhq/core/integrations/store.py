@@ -51,8 +51,9 @@ class Person:
     # An email whose sender could not be confirmed (no DMARC pass).
     unverified_email: bool = False
     # The other detail (phone or email) of the workspace's contact for this
-    # person. Used only to find the help desk user Hail itself made from
-    # it, never to match anyone else.
+    # person. Used only to file a new ticket on the help desk user Hail
+    # made from it; never to read tickets (a contact's phone may be a
+    # shared line).
     linked: str | None = None
 
     @property
