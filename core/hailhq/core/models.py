@@ -575,6 +575,12 @@ class Agent(Base):
     knowledge: Mapped[bool] = mapped_column(
         Boolean, server_default=text("FALSE"), nullable=False
     )
+    # Tools of the workspace's connected tools (agent_tools.registry.
+    # integration_tools()) this agent uses. Apart from ``tools`` so an agent
+    # with every built-in tool (NULL) keeps getting new ones.
+    integration_tools: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.
     http_tool_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -886,6 +892,57 @@ class PhoneNumber(Base):
         purchase used, from the stored offer."""
         offer = (self.provisioning_metadata or {}).get("offer") or {}
         return offer.get("subject_name")
+
+
+class IntegrationConnection(Base):
+    """A workspace's sign-in to one of its own tools (Zendesk today), kept in
+    Nango (``hailhq.core.integrations``). Hail stores only Nango's ids and
+    the account name; the credentials stay in Nango. At most one per
+    workspace and tool. ``organization_id`` carries no FK: organizations
+    lives in the website DB.
+    """
+
+    __tablename__ = "integration_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    auth_method: Mapped[str] = mapped_column(Text, nullable=False)
+    # Nango's integration id (unique key) and connection id.
+    nango_integration: Mapped[str] = mapped_column(Text, nullable=False)
+    nango_connection_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # The tool's account, as the customer knows it (the Zendesk subdomain).
+    account: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "provider",
+            name="integration_connections_org_provider_uq",
+        ),
+        UniqueConstraint(
+            "nango_integration",
+            "nango_connection_id",
+            name="integration_connections_nango_uq",
+        ),
+        CheckConstraint(
+            "provider IN ('zendesk')", name="integration_connections_provider_check"
+        ),
+        CheckConstraint(
+            "auth_method IN ('oauth', 'api_token')",
+            name="integration_connections_auth_method_check",
+        ),
+    )
 
 
 class SipConnection(Base):

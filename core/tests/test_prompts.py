@@ -44,6 +44,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "Do not invent a console menu for" in guide  # HTTP tools
+    assert "opens Integrations in the" in guide  # Zendesk
+    assert "turn on the Zendesk tools under Tools" in guide
 
 
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
@@ -174,7 +176,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "518bd0b7a21cc7a1941d79fe81e4be5d58c3e7927a1cc2900577f1069b19b986"
+        "1dda5e77e18e69fd6dc3bae1fc1a5f753ddaed6666f7959dacc39616e1a515c3"
     )
 
 

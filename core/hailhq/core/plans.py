@@ -69,13 +69,14 @@ __all__ = [
     "plan_number_cents",
 ]
 
-Feature = Literal["porting", "connected_phone_systems"]
+Feature = Literal["porting", "connected_phone_systems", "integrations"]
 PlanUse = Literal["call", "text", "email"]
 
 # The tiers that include each paid feature. A new feature is one entry here.
 FEATURE_TIERS: Final[dict[str, frozenset[str]]] = {
     "porting": frozenset({"pro", "business", "enterprise"}),
     "connected_phone_systems": frozenset({"business", "enterprise"}),
+    "integrations": frozenset({"pro", "business", "enterprise"}),
 }
 
 # The most live phone calls (in and out) a workspace can have at once, by
