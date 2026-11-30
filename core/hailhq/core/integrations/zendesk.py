@@ -25,6 +25,7 @@ from hailhq.core.models import IntegrationConnection
 __all__ = [
     "Lookup",
     "Ticket",
+    "UserExists",
     "ZendeskUser",
     "add_note",
     "create_ticket",
@@ -43,7 +44,7 @@ SUBJECT_CHARS: Final = 150
 DESCRIPTION_CHARS: Final = 300
 # Search hits whose identities are checked, at most, per search. More
 # unconfirmed hits than this: the person cannot be told apart.
-MAX_IDENTITY_CHECKS: Final = 5
+MAX_IDENTITY_CHECKS: Final = 3
 
 
 @dataclass(frozen=True)
@@ -170,7 +171,13 @@ async def _identity_match(
     """Whether one of the user's identities is the person's phone or email.
     "maybe" for an identity nobody verified: anyone could have added it, so
     it never makes the user the person, but it does block a new account."""
-    body = await _call(conn, "GET", f"/api/v2/users/{int(user_id)}/identities.json")
+    try:
+        body = await _call(conn, "GET", f"/api/v2/users/{int(user_id)}/identities.json")
+    except nango.NangoError as exc:
+        if exc.status == 404:
+            # Deleted or merged since search indexed it: not the person.
+            return "no"
+        raise
     answer: Literal["yes", "maybe", "no"] = "no"
     for ident in (body or {}).get("identities", []) or []:
         if not isinstance(ident, dict):
@@ -238,6 +245,9 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 possible.add(uid)
             else:
                 unchecked.append(uid)
+        if confirmed:
+            # A main phone or email matched: no identity checks needed.
+            break
         if len(unchecked) > MAX_IDENTITY_CHECKS:
             # Too many to check: never guess, never add another account.
             return Lookup(None, len(confirmed) + len(possible) + len(unchecked))
@@ -309,22 +319,33 @@ async def get_ticket(conn: IntegrationConnection, ticket_id: int) -> Ticket | No
     return _ticket(raw) if isinstance(raw, dict) else None
 
 
+class UserExists(Exception):
+    """Zendesk already has a user with the person's email address or Hail's
+    external id, and it could not be read back."""
+
+
 async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUser:
-    """A new end user with the person's email address or phone number.
-    Create-or-update by Hail's external id: a retry after a lost answer
-    returns the same user, never a second one."""
+    """A new end user with the person's email address or phone number, and
+    Hail's external id. Never changes an existing user: when Zendesk says
+    one exists (422), the one Hail made earlier is read back by external id
+    (a retry after a lost answer); any other raises ``UserExists``."""
     user: dict[str, Any] = {
         "name": person.name or person.email or person.phone or "Customer",
-        "role": "end-user",
         "external_id": external_id(person),
     }
     if person.email:
         user["email"] = person.email.strip()
     if person.phone:
         user["phone"] = person.phone
-    body = await _call(
-        conn, "POST", "/api/v2/users/create_or_update.json", json={"user": user}
-    )
+    try:
+        body = await _call(conn, "POST", "/api/v2/users.json", json={"user": user})
+    except nango.NangoError as exc:
+        if exc.status != 422:
+            raise
+        made = await _created_by_hail(conn, person)
+        if made is None:
+            raise UserExists from exc
+        body = {"user": made}
     raw = body["user"]
     return ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or ""))
 

@@ -73,7 +73,16 @@ REFUSED_NOTE = "Zendesk did not accept the note on that ticket."
 REFUSED_TICKET = "Zendesk did not accept the ticket. Your team can open it by hand."
 MAYBE_OPENED = (
     "Zendesk did not answer in time, so the ticket may already be open. Do "
-    "not open it again. Tell the person your team will confirm it."
+    "not open it again. Tell the person to get in touch again if they hear "
+    "nothing."
+)
+MAYBE_NOTED = (
+    "Zendesk did not answer in time, so the note may already be on the "
+    "ticket. Do not add it again."
+)
+SIGN_IN_REFUSED = (
+    "Zendesk refused the workspace's sign-in, so nothing was saved. Your "
+    "team can do it by hand."
 )
 UNSURE_USER = (
     "No ticket was opened: Zendesk has more than one possible account for "
@@ -180,21 +189,37 @@ def _ticket_lines(tickets: list[zendesk.Ticket]) -> str:
     return "\n".join([DATA_NOTE, *lines])
 
 
-# Zendesk answers that mean "try again later", not "this ticket is wrong":
-# a revoked sign-in or a rate limit.
-RETRYABLE: Final = frozenset({401, 403, 429})
+# Zendesk refused the sign-in itself (revoked, or missing permission):
+# a retry never works, so the team takes over.
+SIGN_IN_STATUSES: Final = frozenset({401, 403})
 
 
 def _refused(exc: nango.NangoError) -> bool:
-    return 400 <= exc.status < 500 and exc.status not in RETRYABLE
+    """Zendesk refused this request for good. A rate limit (429) is not:
+    it comes back as "try again later"."""
+    return 400 <= exc.status < 500 and exc.status != 429
+
+
+def _unclear(exc: nango.NangoError) -> bool:
+    """No clear answer, after the request may have reached Zendesk."""
+    return (exc.status == 0 and exc.sent) or exc.status >= 500
 
 
 @dataclasses.dataclass
 class _Progress:
-    """How far a run got: a timeout after the ticket request was sent may
-    have opened it."""
+    """How far a run got: after a write was sent, a timeout may still have
+    saved it."""
 
+    where: str = ""
     ticket_sent: bool = False
+    note_sent: bool = False
+
+
+def _refusal(exc: nango.NangoError, message: str) -> str:
+    if exc.status in SIGN_IN_STATUSES:
+        logger.warning("Zendesk refused the sign-in (%s): reconnect", exc.status)
+        return SIGN_IN_REFUSED
+    return message
 
 
 async def _find(
@@ -228,28 +253,35 @@ async def _create(
         return UNSURE_USER
     try:
         if user is None:
-            # Safe to retry: create-or-update by Hail's external id.
+            # Safe to retry: a user made before is read back by Hail's
+            # external id, never made twice.
             user = await zendesk.create_user(conn, person)
+    except zendesk.UserExists:
+        return UNSURE_USER
     except nango.NangoError as exc:
         if _refused(exc):
-            return REFUSED_TICKET
+            return _refusal(exc, REFUSED_TICKET)
         raise
     progress.ticket_sent = True
     try:
         ticket = await zendesk.create_ticket(conn, user.id, subject, description)
     except nango.NangoError as exc:
         if _refused(exc):
-            return REFUSED_TICKET
-        if (exc.status == 0 and exc.sent) or exc.status >= 500:
-            # No clear answer: Zendesk may have saved it. A retry could
-            # file it twice.
+            return _refusal(exc, REFUSED_TICKET)
+        if _unclear(exc):
+            # Zendesk may have saved it. A retry could file it twice.
+            logger.warning(
+                "%s: ticket request got no clear answer (%s)",
+                progress.where,
+                exc.status,
+            )
             return MAYBE_OPENED
         raise
     return f"Ticket {ticket.id} is open."
 
 
 async def _update(
-    conn: IntegrationConnection, person: Person, args: dict, _p: _Progress
+    conn: IntegrationConnection, person: Person, args: dict, progress: _Progress
 ) -> str:
     try:
         ticket_id = int(args.get("ticket_id"))
@@ -267,11 +299,14 @@ async def _update(
         return NOT_THEIRS
     if ticket.status == "closed":
         return CLOSED
+    progress.note_sent = True
     try:
         await zendesk.add_note(conn, ticket_id, note)
     except nango.NangoError as exc:
         if _refused(exc):
-            return REFUSED_NOTE
+            return _refusal(exc, REFUSED_NOTE)
+        if _unclear(exc):
+            return MAYBE_NOTED
         raise
     return f"The note is on ticket {ticket_id}."
 
@@ -294,15 +329,19 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
     run = _RUNS[spec.name]
 
     async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
-        progress = _Progress()
+        progress = _Progress(where=f"{conv.channel} {conv.id}")
         try:
             async with asyncio.timeout(RUN_SECONDS):
                 return await _run(args, progress)
         except TimeoutError:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
-            # Once the ticket request was sent, Zendesk may have saved it
-            # even though the answer came too late.
-            return MAYBE_OPENED if progress.ticket_sent else FAILED
+            # Once a write was sent, Zendesk may have saved it even though
+            # the answer came too late.
+            if progress.ticket_sent:
+                return MAYBE_OPENED
+            if progress.note_sent:
+                return MAYBE_NOTED
+            return FAILED
 
     async def _run(args: dict[str, Any], progress: _Progress) -> str:
         try:

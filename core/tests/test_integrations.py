@@ -3,6 +3,7 @@ Zendesk agent tools. Nango is faked; no network."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -248,9 +249,7 @@ async def test_create_ticket_creates_the_user_when_missing(fake, connected) -> N
     f = fake(
         {
             ("GET", "/api/v2/search.json"): {"results": []},
-            ("POST", "/api/v2/users/create_or_update.json"): {
-                "user": {"id": 9, "name": "+1415"}
-            },
+            ("POST", "/api/v2/users.json"): {"user": {"id": 9, "name": "+1415"}},
             ("POST", "/api/v2/tickets.json"): {
                 "ticket": {"id": 55, "subject": "Late order", "requester_id": 9}
             },
@@ -260,7 +259,7 @@ async def test_create_ticket_creates_the_user_when_missing(fake, connected) -> N
         None, {"subject": "Late order", "description": "My order is late."}
     )
     assert out == "Ticket 55 is open."
-    made = next(c for c in f.calls if c[1] == "/api/v2/users/create_or_update.json")
+    made = next(c for c in f.calls if c[1] == "/api/v2/users.json")
     assert made[3]["user"]["external_id"] == "hail:+14155550100"
     ticket = f.calls[-1][3]["ticket"]
     assert ticket["requester_id"] == 9
@@ -488,8 +487,6 @@ async def test_note_on_a_closed_ticket_says_so(fake, connected) -> None:
 async def test_a_slow_zendesk_ends_within_the_tool_budget(
     connected, monkeypatch
 ) -> None:
-    import asyncio
-
     connected(Person(phone="+14155550100"))
     monkeypatch.setattr(zendesk_tools, "RUN_SECONDS", 0.05)
 
@@ -542,7 +539,7 @@ async def test_an_unrelated_search_hit_still_gets_a_ticket(fake, connected) -> N
     connected(Person(phone="+14155550100"))
     f = fake(
         {
-            ("POST", "/api/v2/users/create_or_update.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 55}},
         }
     )
@@ -592,7 +589,7 @@ async def test_a_user_found_by_a_second_phone_gets_the_ticket(fake, connected) -
     )
     assert out == "Ticket 56 is open."
     assert f.calls[-1][3]["ticket"]["requester_id"] == 3
-    assert not [c for c in f.calls if "create_or_update" in c[1]]
+    assert not [c for c in f.calls if c[1] == "/api/v2/users.json"]
 
 
 async def test_an_unverified_second_phone_blocks_but_never_matches(
@@ -641,7 +638,7 @@ async def test_a_loose_hit_of_the_first_search_is_not_the_person(
             ("GET", "/api/v2/users/3/identities.json"): {
                 "identities": [{"type": "phone_number", "value": "+44 20 7946 0018"}]
             },
-            ("POST", "/api/v2/users/create_or_update.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 57}},
         }
     )
@@ -654,7 +651,7 @@ async def test_a_loose_hit_of_the_first_search_is_not_the_person(
 
 async def test_too_many_unconfirmed_hits_never_add_an_account(fake, connected) -> None:
     connected(Person(phone="+14155550100"))
-    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 6)]
     f = fake({("GET", "/api/v2/search.json"): {"results": hits}})
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
@@ -682,8 +679,6 @@ async def test_a_timeout_before_the_ticket_request_loses_nothing(
 ) -> None:
     """Slow searches use up the time: no ticket was sent, so the agent may
     try again."""
-    import asyncio
-
     connected(Person(phone="+14155550100"))
     monkeypatch.setattr(zendesk_tools, "RUN_SECONDS", 0.05)
 
@@ -705,7 +700,8 @@ async def test_a_timeout_before_the_ticket_request_loses_nothing(
         (nango.NangoError(500, "boom"), "MAYBE_OPENED"),
         (nango.NangoError(0, "ConnectError", sent=False), "FAILED"),
         (nango.NangoError(429, "slow down"), "FAILED"),
-        (nango.NangoError(401, "revoked"), "FAILED"),
+        (nango.NangoError(401, "revoked"), "SIGN_IN_REFUSED"),
+        (nango.NangoError(403, "no permission"), "SIGN_IN_REFUSED"),
         (nango.NangoError(422, "invalid"), "REFUSED_TICKET"),
     ],
 )
@@ -717,6 +713,103 @@ async def test_a_failed_ticket_request_answers_by_what_may_have_happened(
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
+    assert out == getattr(zendesk_tools, expected)
+
+
+async def test_an_exact_match_wins_over_many_loose_hits(fake) -> None:
+    hits = [{"id": i, "email": f"x{i}@example.com"} for i in range(1, 8)]
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [*hits, {"id": 9, "email": "sam@example.com"}]
+            }
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(email="sam@example.com"))
+    assert found.user is not None and found.user.id == 9
+    assert not [c for c in f.calls if "identities" in c[1]]
+
+
+async def test_a_user_merged_away_is_not_the_person(fake, connected) -> None:
+    """Search still lists a deleted or merged user; its identities answer
+    404. That user is skipped, not the whole lookup."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+1 212 555 0100"}]
+            },
+            ("GET", "/api/v2/users/3/identities.json"): nango.NangoError(404, "gone"),
+            ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 58}},
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 58 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+
+
+async def test_creating_a_user_never_changes_an_existing_one(fake, connected) -> None:
+    """Zendesk says the user exists (422): the one Hail made is read back by
+    external id; anyone else means the person is unsure."""
+    connected(Person(email="sam@example.com"))
+    taken = nango.NangoError(422, "Email already being used")
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("POST", "/api/v2/users.json"): taken,
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
+    assert not [c for c in f.calls if c[1] == "/api/v2/tickets.json"]
+    assert not [c for c in f.calls if c[0] == "PUT"]
+
+    calls = iter([None, {"users": [{"id": 9, "name": "Sam"}]}])
+    inner = nango.proxy
+
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/users/search.json":
+            return next(calls)
+        return await inner(method, path, params=params, json=json, **kw)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    f.answers[("POST", "/api/v2/tickets.json")] = {"ticket": {"id": 59}}
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 59 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (nango.NangoError(0, "ReadTimeout"), "MAYBE_NOTED"),
+        (nango.NangoError(502, "gateway"), "MAYBE_NOTED"),
+        (nango.NangoError(422, "invalid"), "REFUSED_NOTE"),
+        (nango.NangoError(401, "revoked"), "SIGN_IN_REFUSED"),
+        (nango.NangoError(429, "slow down"), "FAILED"),
+    ],
+)
+async def test_a_failed_note_never_invites_a_second_note(
+    fake, connected, error, expected
+) -> None:
+    connected(Person(phone="+14155550100"))
+    fake(
+        {
+            **SEARCH_SAM,
+            ("GET", "/api/v2/tickets/41.json"): {
+                "ticket": {"id": 41, "requester_id": 7}
+            },
+            ("PUT", "/api/v2/tickets/41.json"): error,
+        }
+    )
+    out = await _tool("zendesk_update_ticket")(None, {"ticket_id": 41, "note": "Hi"})
     assert out == getattr(zendesk_tools, expected)
 
 

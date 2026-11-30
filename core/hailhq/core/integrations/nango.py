@@ -204,12 +204,12 @@ async def delete_connection(connection_id: str, integration_key: str) -> None:
         f"/connections/{quote(connection_id, safe='')}",
         params={"provider_config_key": integration_key},
     )
-    if _gone(resp):
+    if _gone(resp, connection_id, integration_key):
         return
     _raise_for(resp)
 
 
-def _gone(resp: httpx.Response) -> bool:
+def _gone(resp: httpx.Response, connection_id: str, integration_key: str) -> bool:
     """Nango no longer has the connection. Its delete answers 400 with
     the code ``unknown_connection`` for that, not 404."""
     if resp.status_code == 404:
@@ -223,7 +223,9 @@ def _gone(resp: httpx.Response) -> bool:
     if isinstance(error, dict) and error.get("code") == "unknown_connection":
         # Also what a renamed integration key answers: say so, in case the
         # sign-in is still stored under the new key.
-        logger.warning("Nango has no connection with that id and integration key")
+        logger.info(
+            "Nango has no connection %s under %s", connection_id, integration_key
+        )
         return True
     return False
 
