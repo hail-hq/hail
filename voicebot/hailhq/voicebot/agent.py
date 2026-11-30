@@ -497,31 +497,27 @@ async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
     """Who is on the line, in one database session: their directory entry
     when their number is in the org's directory, and whether they are a
     workspace member (their number is a member's profile number, which
-    decides who hears setup steps). A lookup failure or timeout gives
-    ``(None, False)``: a customer must never hear the workspace's setup,
-    and a member can retry the call."""
+    decides who hears setup steps).
+
+    One time budget covers the whole session, its close included, so a
+    stalled database never holds up the call. A failure gives no setup
+    steps (a customer must never hear them; a member can retry the call),
+    but keeps an entry already found (the name section and STT keyterms)."""
+    entry: DirectoryEntry | None = None
     try:
-        async with session_scope() as session:
-            async with asyncio.timeout(_OTHER_PARTY_TIMEOUT_SECONDS):
+        async with asyncio.timeout(_OTHER_PARTY_TIMEOUT_SECONDS):
+            async with session_scope() as session:
                 line = await _line_number(session, call_id)
                 if line is None:
                     return None, False
                 entry = await find_by_phone(session, *line)
-            if entry is not None and entry.source == "member":
-                return entry, True
-            # Its own budget and failure: a slow member check never costs
-            # the entry (the name section and STT keyterms).
-            try:
-                async with asyncio.timeout(_OTHER_PARTY_TIMEOUT_SECONDS):
-                    return entry, await has_member_phone(session, *line)
-            except Exception:
-                logger.warning(
-                    "call_id=%s member lookup failed", call_id, exc_info=True
-                )
-                return entry, False
+                if entry is not None and entry.source == "member":
+                    return entry, True
+                member = await has_member_phone(session, *line)
     except Exception:
         logger.warning("call_id=%s other-party lookup failed", call_id, exc_info=True)
-        return None, False
+        return entry, False
+    return entry, member
 
 
 # Proactive AI disclosure, spoken by default as the first thing on every
@@ -2871,26 +2867,32 @@ async def _run_call(
     voice_task = asyncio.create_task(
         foreign_voice(voice_id_override, org_tts, language)
     )
-    agent_tools, agent_api = await build_tools_safely(
-        metadata,
-        call_id,
-        agent_hangup,
-        make_agent_send_dtmf(ctx),
-        make_agent_bridge(
-            ctx,
-            session,
+    try:
+        agent_tools, agent_api = await build_tools_safely(
+            metadata,
             call_id,
-            bridge_state,
-            handover_seconds=metadata.get("handover_max_duration_seconds")
-            or HANDOVER_DEFAULT_MAX_SECONDS,
-            on_cap_fired=_on_soft_cap_fired,
-            language=language,
-            watch=lambda identity: _contact_spoke(ctx, session, identity),
-        ),
-        spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
-        cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
-        prompt=lambda text: _prompt_agent(session, bridge_state, text),
-    )
+            agent_hangup,
+            make_agent_send_dtmf(ctx),
+            make_agent_bridge(
+                ctx,
+                session,
+                call_id,
+                bridge_state,
+                handover_seconds=metadata.get("handover_max_duration_seconds")
+                or HANDOVER_DEFAULT_MAX_SECONDS,
+                on_cap_fired=_on_soft_cap_fired,
+                language=language,
+                watch=lambda identity: _contact_spoke(ctx, session, identity),
+            ),
+            spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
+            cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
+            prompt=lambda text: _prompt_agent(session, bridge_state, text),
+        )
+    except BaseException:
+        # The lookups started above must not outlive a failed setup.
+        party_task.cancel()
+        voice_task.cancel()
+        raise
     known, member = await party_task
     # Setup help is for the workspace's own members, not its customers.
     agent_tools = for_other_party(agent_tools, member=member)

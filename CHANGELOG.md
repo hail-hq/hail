@@ -10,9 +10,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
-- Calls in a language other than English speak with a voice made for that language when no voice is chosen.
-- A call with `agent_id` merges `voice_config` key by key: sending only `language` keeps the agent's `voice_id`.
-- Setup help on a call is for workspace members; other callers get a short apology. The agent no longer offers to switch to a language the call is not set up for.
+- Calls: a call in a language other than English speaks with a voice made for that language when no voice is chosen.
+- Calls: a call with `agent_id` that sends only part of `voice_config` keeps the agent's other voice settings.
+- Calls: only workspace members on the line hear how to change the agent's setup.
+- Calls: the agent stays in the call's language instead of offering to switch.
 
 ## [0.43.0] (2026-11-28)
 

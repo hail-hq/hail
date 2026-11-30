@@ -543,40 +543,41 @@ def build_llm(
 def _house_tts(
     voice_id_override: str | None, language: str | None
 ) -> list[agents_tts.TTS]:
+    """Cartesia, then ElevenLabs, then (with no chosen voice) Cartesia's
+    configured voice. A voice made for the call's language comes first (one
+    voice for every language gives a foreign accent). The configured voice
+    covers a retired language voice, after ElevenLabs, so a Cartesia outage
+    fails over to another provider first."""
     allowed = tts_providers_for(language)
     instances: list[agents_tts.TTS] = []
+    spare: str | None = None
     if settings.cartesia_api_key and "cartesia" in allowed:
-        # With no chosen voice, a voice made for the call's language (one
-        # voice for every language gives a foreign accent), then the
-        # configured voice in case the provider retires the language's.
-        voices = (
-            [voice_id_override]
-            if voice_id_override
-            else list(
-                dict.fromkeys(
-                    v
-                    for v in (
-                        house_cartesia_voice(language),
-                        settings.cartesia_voice_id,
-                    )
-                    if v
-                )
-            )
+        voice = (
+            voice_id_override
+            or house_cartesia_voice(language)
+            or settings.cartesia_voice_id
         )
-        for voice in voices or [settings.cartesia_voice_id]:
-            kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
-            if language:
-                kwargs["language"] = language
-            instances.append(cartesia_plugin.TTS(**kwargs))
+        if not voice_id_override and voice != settings.cartesia_voice_id:
+            spare = settings.cartesia_voice_id or None
+        instances.append(_house_cartesia(voice, language))
     if settings.eleven_api_key and "elevenlabs" in allowed:
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "voice_id": voice_id_override or settings.elevenlabs_voice_id,
             "model": settings.elevenlabs_model,
         }
         if language:
             kwargs["language"] = elevenlabs_language(language)
         instances.append(elevenlabs_plugin.TTS(**kwargs))
+    if spare is not None:
+        instances.append(_house_cartesia(spare, language))
     return instances
+
+
+def _house_cartesia(voice: str | None, language: str | None) -> agents_tts.TTS:
+    kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
+    if language:
+        kwargs["language"] = language
+    return cartesia_plugin.TTS(**kwargs)
 
 
 def _org_tts(
@@ -624,9 +625,11 @@ def build_tts(
     TTS instances appended as a fallback only if ``org.fallback_enabled``.
     ``org`` absent (mode A): Cartesia primary, ElevenLabs fallback, a
     provider is included only when its API key is configured, so a
-    single-key self-host still works (tenet 4). With both keys set the two
-    are wrapped in a ``FallbackAdapter`` with Cartesia first. With one key
-    set that provider is used directly with no adapter.
+    single-key self-host still works (tenet 4). Several instances are
+    wrapped in a ``FallbackAdapter`` in :func:`_house_tts` order; a single
+    instance is used directly with no adapter. A non-English call with no
+    chosen voice adds Cartesia's configured voice last, so a Cartesia-only
+    setup also gets an adapter.
 
     ``language`` is the per-call ``voice_config.language`` (ISO 639-1); it is
     applied to every instance built here, BYO and house fallbacks alike,

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.config import settings
 from hailhq.core.models import (
     ApiKey,
@@ -28,6 +30,7 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.schemas import CallCreate
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1977,10 +1980,6 @@ async def test_post_calls_with_agent_id_fills_defaults(
 def test_agent_voice_config_merges_key_by_key() -> None:
     """A request voice_config sets only the keys it sends; with no agent
     voice_config the request's stays as it is."""
-    from types import SimpleNamespace
-
-    from hailhq.api.routes.calls import apply_agent_defaults
-    from hailhq.core.schemas import CallCreate
 
     def agent(voice_config):
         return SimpleNamespace(

@@ -18,6 +18,7 @@ from hailhq.core.inbound_calls import (
     SipAttributes,
 )
 from hailhq.core.models import Agent, Call, PhoneNumber, Sms
+from hailhq.core.prompts import PRIVACY_REMINDER, call_language_section
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     collect_check_digits,
@@ -381,7 +382,6 @@ async def test_caller_who_left_before_the_agent_joined_closes_the_row(
 def test_inbound_instructions_say_the_agent_answers_the_call() -> None:
     """The outbound preamble tells the model it placed the call and must say it
     is "calling on someone's behalf"; an inbound caller must not hear that."""
-    from hailhq.core.prompts import PRIVACY_REMINDER, call_language_section
     from hailhq.voicebot.agent import (
         VOICE_PREAMBLE,
         VOICE_PREAMBLE_INBOUND,

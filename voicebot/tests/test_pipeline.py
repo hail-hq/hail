@@ -12,10 +12,18 @@ made because we never invoke ``.chat()``.
 from __future__ import annotations
 
 import pytest
-from hailhq.voicebot.pipeline import ResolvedLayer, build_llm, build_session, build_stt
+from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
+from hailhq.voicebot.pipeline import (
+    ResolvedLayer,
+    build_llm,
+    build_session,
+    build_stt,
+    build_tts,
+)
 from livekit.agents import AgentSession
 from livekit.agents.llm import FallbackAdapter
 from livekit.agents.stt import FallbackAdapter as stt_fallback
+from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
 
@@ -257,9 +265,7 @@ def test_build_tts_both_keys_returns_fallback_adapter() -> None:
     livekit/agents/tts/fallback_adapter.py (self._tts_instances) on
     2026-06-17; revisit if it changes.
     """
-    from hailhq.voicebot.pipeline import build_tts
     from livekit.agents.tts import FallbackAdapter
-    from livekit.plugins import cartesia as cartesia_plugin
 
     adapter = build_tts()
     assert isinstance(adapter, FallbackAdapter)
@@ -273,9 +279,7 @@ def test_build_tts_cartesia_only_returns_single_instance(
 ) -> None:
     """Only Cartesia configured -> the Cartesia TTS directly, no adapter."""
     from hailhq.core.config import settings
-    from hailhq.voicebot.pipeline import build_tts
     from livekit.agents.tts import FallbackAdapter
-    from livekit.plugins import cartesia as cartesia_plugin
 
     monkeypatch.setattr(settings, "eleven_api_key", "")
 
@@ -289,7 +293,6 @@ def test_build_tts_elevenlabs_only_returns_single_instance(
 ) -> None:
     """Only ElevenLabs configured -> the ElevenLabs TTS directly, no adapter."""
     from hailhq.core.config import settings
-    from hailhq.voicebot.pipeline import build_tts
     from livekit.plugins import elevenlabs as elevenlabs_plugin
 
     monkeypatch.setattr(settings, "cartesia_api_key", "")
@@ -317,7 +320,6 @@ def test_build_tts_language_applies_to_every_instance() -> None:
     ``_opts.language`` attribute verified against the installed cartesia and
     elevenlabs plugins on 2026-07-23; revisit if it changes.
     """
-    from hailhq.voicebot.pipeline import build_tts
 
     adapter = build_tts(language="fr")
     for inst in adapter._tts_instances:
@@ -326,8 +328,6 @@ def test_build_tts_language_applies_to_every_instance() -> None:
 
 def test_build_tts_no_language_keeps_plugin_default() -> None:
     """language=None -> the Cartesia plugin default ('en'), not None."""
-    from hailhq.voicebot.pipeline import build_tts
-    from livekit.plugins import cartesia as cartesia_plugin
 
     adapter = build_tts()
     cartesia_inst = adapter._tts_instances[0]
@@ -339,9 +339,6 @@ def test_house_cartesia_speaks_with_a_voice_made_for_the_language() -> None:
     """With no chosen voice, a non-English call uses the house voice for its
     language; English and no language keep CARTESIA_VOICE_ID; a chosen voice
     always wins."""
-    from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
-    from hailhq.voicebot.pipeline import build_tts
-    from livekit.plugins import cartesia as cartesia_plugin
 
     def cartesia_voice(tts):
         instances = getattr(tts, "_tts_instances", [tts])
@@ -361,6 +358,13 @@ def test_house_cartesia_speaks_with_a_voice_made_for_the_language() -> None:
         if isinstance(i, cartesia_plugin.TTS)
     ]
     assert voices == [CARTESIA_LANGUAGE_VOICES["de"], "ct-voice-id"]
+    # The spare Cartesia voice comes after ElevenLabs: a Cartesia outage
+    # fails over to another provider first.
+    kinds = [
+        type(i).__module__.split(".")[2]
+        for i in build_tts(language="de")._tts_instances
+    ]
+    assert kinds == ["cartesia", "elevenlabs", "cartesia"]
     single = [
         i
         for i in build_tts(None, "chosen", "de")._tts_instances
@@ -372,8 +376,6 @@ def test_house_cartesia_speaks_with_a_voice_made_for_the_language() -> None:
 def test_org_cartesia_without_a_voice_uses_the_language_voice() -> None:
     """A workspace Cartesia key with no voice set speaks with the house
     voice for the call's language; a workspace voice wins."""
-    from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
-    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
 
     def org(params):
         return ResolvedLayer(
@@ -647,8 +649,6 @@ def test_build_session_raises_typeerror_for_unhashable_language() -> None:
 
 
 def test_house_tts_trims_elevenlabs_for_cartesia_only_language() -> None:
-    from hailhq.voicebot.pipeline import build_tts
-    from livekit.plugins import cartesia as cartesia_plugin
 
     tts = build_tts(language="th")  # th: no elevenlabs support
     # The Thai voice, then the configured voice: Cartesia only.
@@ -657,7 +657,6 @@ def test_house_tts_trims_elevenlabs_for_cartesia_only_language() -> None:
 
 
 def test_house_tts_keeps_fallback_for_dual_provider_language() -> None:
-    from hailhq.voicebot.pipeline import build_tts
     from livekit.agents import tts as agents_tts
 
     tts = build_tts(language="da")
@@ -667,9 +666,7 @@ def test_house_tts_keeps_fallback_for_dual_provider_language() -> None:
 def test_build_tts_byo_cartesia_with_fallback_and_cartesia_only_language() -> None:
     """BYO Cartesia + fallback_enabled + Cartesia-only language (th) should
     return FallbackAdapter(byo_cartesia, house_cartesia) with NO ElevenLabs."""
-    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
     from livekit.agents import tts as agents_tts
-    from livekit.plugins import cartesia as cartesia_plugin
 
     org = ResolvedLayer(
         provider="cartesia",
@@ -841,8 +838,6 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
 ) -> None:
     """A picker save stores no model, so CARTESIA_MODEL changes reach the org."""
     from hailhq.core.config import settings
-    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
-    from livekit.plugins import cartesia as cartesia_plugin
 
     org = ResolvedLayer(
         provider="cartesia",
@@ -858,7 +853,6 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
 
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     """ElevenLabs spells Tagalog "fil", on the org row and on the house chain."""
-    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
     from livekit.agents import tts as agents_tts
     from livekit.plugins import elevenlabs as elevenlabs_plugin
 

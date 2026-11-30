@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID
@@ -29,6 +30,8 @@ from hailhq.core.agent_tools import (
 from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.directory import DirectoryEntry
+from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
@@ -41,6 +44,7 @@ from hailhq.core.prompts import (
     other_party_section,
     voice_language_section,
 )
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -68,6 +72,7 @@ from hailhq.voicebot.agent import (
     speech_text,
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
+from hailhq.voicebot.pipeline import ResolvedLayer
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
@@ -89,7 +94,6 @@ CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
 @pytest.fixture(autouse=True)
 def _short_handover_settle(monkeypatch):
     """The bridge waits HANDOVER_SETTLE_SECONDS after the contact speaks."""
-    from hailhq.voicebot import agent as agent_mod
 
     monkeypatch.setattr(agent_mod, "HANDOVER_SETTLE_SECONDS", 0.05)
 
@@ -167,9 +171,6 @@ async def test_foreign_voice_checks_the_voice_the_call_speaks_with(
     """The same voice the TTS picks: the request's, then the workspace's,
     then the house voice for the language. Other providers are not checked,
     and the answer is a language name."""
-    import hailhq.voicebot.agent as agent_mod
-    from hailhq.core.house_voices import CARTESIA_LANGUAGE_VOICES
-    from hailhq.voicebot.pipeline import ResolvedLayer
 
     asked: list[tuple[str, str, str]] = []
 
@@ -391,7 +392,6 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
     a HAIL_PROVIDER_SECRET_KEY rotation invalidating stored ciphertext) must
     fail fast as provider_key_error (finalizing the Call row via on_call_end)
     and must NOT propagate raw out of entrypoint() and leak the number."""
-    from hailhq.voicebot import agent as agent_mod
 
     org_id = UUID("11111111-2222-3333-4444-555555555555")
     call_id = await _make_call_row(async_session)
@@ -1626,7 +1626,6 @@ async def test_build_tools_safely_degrades_on_failure(
     any exception (e.g. a DB rollback on a dead connection) degrades to
     the tools every call keeps.
     """
-    from hailhq.voicebot import agent as agent_mod
 
     async def _boom(
         _metadata: dict,
@@ -1666,7 +1665,6 @@ async def test_build_tools_safely_passes_through_on_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The happy path is a pure passthrough of `build_agent_tools`' result."""
-    from hailhq.voicebot import agent as agent_mod
 
     sentinel_tools = [object()]
     sentinel_api = object()
@@ -2150,7 +2148,6 @@ async def test_slow_answer_post_does_not_delay_the_mute() -> None:
 
 
 async def test_shutdown_waits_briefly_for_answer_post(monkeypatch) -> None:
-    from hailhq.voicebot import agent as agent_mod
     from hailhq.voicebot.agent import finish_answer_post
 
     monkeypatch.setattr(agent_mod, "ANSWER_POST_SHUTDOWN_WAIT_SECONDS", 0.05)
@@ -2196,10 +2193,6 @@ def test_greeting_with_ai_line(message, spoken):
 
 
 async def test_other_party_finds_the_caller(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from hailhq.core.directory import DirectoryEntry
-    from hailhq.voicebot import agent as agent_mod
 
     class Result:
         def one_or_none(self):
@@ -2234,9 +2227,6 @@ async def test_line_party_member_check_ignores_the_name_and_fails_closed(
 ):
     """Any member with the number gets setup help, named or not; a failed
     lookup counts as a customer."""
-    from contextlib import asynccontextmanager
-
-    from hailhq.voicebot import agent as agent_mod
 
     class Result:
         def one_or_none(self):
@@ -2275,10 +2265,6 @@ async def test_line_party_member_check_ignores_the_name_and_fails_closed(
 
 
 async def test_a_failed_member_check_keeps_the_entry(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from hailhq.core.directory import DirectoryEntry
-    from hailhq.voicebot import agent as agent_mod
 
     class Result:
         def one_or_none(self):
@@ -2309,9 +2295,6 @@ async def test_a_failed_member_check_keeps_the_entry(monkeypatch):
 
 
 async def test_other_party_is_none_on_any_failure(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from hailhq.voicebot import agent as agent_mod
 
     @asynccontextmanager
     async def refused():
@@ -2332,6 +2315,43 @@ async def test_other_party_is_none_on_any_failure(monkeypatch):
     monkeypatch.setattr(agent_mod, "session_scope", stuck)
     monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.01)
     assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+
+
+async def test_one_time_budget_covers_the_session_close(monkeypatch):
+    """A session close that stalls (a reset against a stuck server) is
+    bounded too, and the entry already found is kept."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def stalls_on_close():
+        yield Session()
+        await asyncio.Event().wait()
+
+    contact = DirectoryEntry(
+        name="Sam", has_email=False, has_phone=True, source="contact"
+    )
+
+    async def find(_session, _org, _number):
+        return contact
+
+    async def not_member(_session, _org, _number):
+        return False
+
+    monkeypatch.setattr(agent_mod, "session_scope", stalls_on_close)
+    monkeypatch.setattr(agent_mod, "find_by_phone", find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", not_member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.01)
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        contact,
+        False,
+    )
 
 
 async def test_known_name_reaches_the_stt_as_a_keyterm():
