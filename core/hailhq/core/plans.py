@@ -47,6 +47,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "CALLS_PER_CALLER",
     "CONCURRENT_CALLS",
     "FEATURE_TIERS",
     "OVER_PLAN_REF_SUFFIX",
@@ -84,6 +85,9 @@ CONCURRENT_CALLS: Final[dict[str, int]] = {
     "enterprise": 25,
 }
 PAY_AS_YOU_GO_CONCURRENT_CALLS: Final = 2
+# The most live calls in one workspace from one caller, so one caller alone
+# never takes every place of the workspace's limit.
+CALLS_PER_CALLER: Final = 2
 
 # account_credits.source of a number fee the plan pays (kind = 'plan'). The
 # billing site's raters write usage rows with source 'plan' (spec).
@@ -264,6 +268,8 @@ _LIVE_PHONE_CALLS_SQL = text(f"""
     SELECT count(*) FROM calls c
      WHERE c.organization_id = :org
        AND c.transport = 'phone'
+       AND (CAST(:caller AS text) IS NULL
+            OR (c.direction = 'inbound' AND c.from_e164 = :caller))
        AND c.status NOT IN :terminal_statuses
        AND now() <= COALESCE(c.started_at, c.requested_at)
                     + make_interval(secs => :backstop_s)
@@ -277,14 +283,18 @@ _LIVE_PHONE_CALLS_SQL = text(f"""
     """).bindparams(bindparam("terminal_statuses", expanding=True))
 
 
-async def live_phone_calls(db: AsyncSession, organization_id: uuid.UUID) -> int:
+async def live_phone_calls(
+    db: AsyncSession, organization_id: uuid.UUID, *, caller: str | None = None
+) -> int:
     """The workspace's phone calls in progress, in and out (queued to
-    answered). Browser test calls do not count."""
+    answered), or only the calls in from ``caller``. Browser test calls do
+    not count."""
     return (
         await db.execute(
             _LIVE_PHONE_CALLS_SQL,
             {
                 "org": organization_id,
+                "caller": caller,
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "grace_s": settings.hail_pool_release_grace_seconds,
@@ -306,11 +316,12 @@ async def call_limit(db: AsyncSession, organization_id: uuid.UUID) -> int | None
 
 
 async def call_limit_reached(
-    db: AsyncSession, organization_id: uuid.UUID
+    db: AsyncSession, organization_id: uuid.UUID, *, caller: str | None = None
 ) -> int | None:
-    """The workspace's limit when it already has that many live phone calls
-    (a new call must be refused), else None. Takes ``org_lock`` and keeps it
-    until the transaction ends: commit the new call row in the same
+    """The limit a new call would pass, else None: the workspace's limit
+    when it already has that many live phone calls, or CALLS_PER_CALLER when
+    ``caller`` (a call in) already has that many. Takes ``org_lock`` and
+    keeps it until the transaction ends: commit the new call row in the same
     transaction, so two calls at the same moment cannot both take the last
     place."""
     limit = await call_limit(db, organization_id)
@@ -319,4 +330,10 @@ async def call_limit_reached(
     await org_lock(db, organization_id)
     if await live_phone_calls(db, organization_id) >= limit:
         return limit
+    if (
+        caller is not None
+        and await live_phone_calls(db, organization_id, caller=caller)
+        >= CALLS_PER_CALLER
+    ):
+        return CALLS_PER_CALLER
     return None

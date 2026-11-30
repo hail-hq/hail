@@ -25,9 +25,9 @@ voicebot reads the SIP participant's attributes and calls
 * no live voice agent: ``Call`` failed with ``end_reason = no_agent``;
 * no credits or voice suspended: ``Call`` failed with ``insufficient_funds``
   (or ``user_rejected`` when the channel is suspended);
-* the workspace already has its limit of live calls
-  (``hailhq.core.plans.call_limit_reached``): ``Call`` failed with
-  ``too_many_calls``;
+* the workspace already has its limit of live calls, or the caller already
+  has ``CALLS_PER_CALLER`` of them (``hailhq.core.plans.call_limit_reached``):
+  ``Call`` failed with ``too_many_calls``;
 * otherwise a ``ringing`` ``Call`` plus ``call.received``, and the metadata
   the rest of the voicebot entrypoint already understands.
 
@@ -673,7 +673,17 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
     # Calls at once: under the org lock until the call row is committed, so
     # two calls at the same moment cannot both take the last place.
-    if await call_limit_reached(db, org_id) is not None:
+    # One caller holds at most CALLS_PER_CALLER of them. Only a shown caller
+    # on a carrier number: a phone system can send one number for every
+    # caller.
+    caller = (
+        attrs.caller
+        if number.provider != PBX
+        and attrs.caller_hidden_reason is None
+        and attrs.caller.startswith("+")
+        else None
+    )
+    if await call_limit_reached(db, org_id, caller=caller) is not None:
         return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)

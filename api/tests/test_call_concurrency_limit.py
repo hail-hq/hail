@@ -1,6 +1,9 @@
 """Calls at the same time: the per-workspace limit on live phone calls
 (hailhq.core.plans.call_limit_reached), on calls out and calls in."""
 
+# The fixtures imported from test_subscription_plans are test arguments here.
+# ruff: noqa: F811
+
 from __future__ import annotations
 
 import uuid
@@ -22,6 +25,7 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.plans import (
+    CALLS_PER_CALLER,
     CONCURRENT_CALLS,
     PAY_AS_YOU_GO_CONCURRENT_CALLS,
     call_limit,
@@ -31,9 +35,15 @@ from hailhq.core.plans import (
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
-from .test_subscription_plans import _call, _inbound_org, _plan, _ring
-from .test_subscription_plans import (  # noqa: F401 (fixtures, by their own names)
-    billing_on as _billing_on_fixture,
+from .test_subscription_plans import (  # noqa: F401 (billing_on, inbound, quote: fixtures)
+    INBOUND_DIALED,
+    _call,
+    _inbound_org,
+    _plan,
+    _ring,
+    billing_on,
+    inbound,
+    quote,
 )
 from .test_verifications_api import pinned_catalog  # noqa: F401 (autouse fixture)
 
@@ -271,3 +281,34 @@ async def test_call_in_on_business_takes_more(async_session, inbound, billing_on
     await _live(async_session, org, 24)
     assert isinstance(await _ring(async_session, 1), inbound_calls.Accepted)
     assert (await _ring(async_session, 2)).reason == "too_many_calls"
+
+
+async def _ring_from(s, caller, n):
+    return await inbound_calls.open_inbound_call(
+        s,
+        inbound_calls.SipAttributes(
+            dialed=INBOUND_DIALED,
+            caller=caller,
+            trunk_id="ST_in_tw",
+            room_name=f"hail-in-from-{n}",
+            provider_call_sid=f"sip-call-from-{n}",
+        ),
+    )
+
+
+async def test_one_caller_never_takes_every_place(async_session, inbound, billing_on):
+    org = await _inbound_org(async_session, credits=500)
+    await _plan(async_session, org, tier="business", minutes=6000)
+    caller, other = "+14155550123", "+14155550188"
+    for n in range(CALLS_PER_CALLER):
+        assert isinstance(
+            await _ring_from(async_session, caller, n), inbound_calls.Accepted
+        )
+    refused = await _ring_from(async_session, caller, 9)
+    assert isinstance(refused, inbound_calls.Rejected)
+    assert refused.reason == "too_many_calls"
+    # Another caller still gets through: the workspace has places left.
+    assert isinstance(
+        await _ring_from(async_session, other, 10), inbound_calls.Accepted
+    )
+    assert await live_phone_calls(async_session, org) == CALLS_PER_CALLER + 1
