@@ -25,6 +25,9 @@ voicebot reads the SIP participant's attributes and calls
 * no live voice agent: ``Call`` failed with ``end_reason = no_agent``;
 * no credits or voice suspended: ``Call`` failed with ``insufficient_funds``
   (or ``user_rejected`` when the channel is suspended);
+* the workspace already has its limit of live calls
+  (``hailhq.core.plans.call_limit_reached``): ``Call`` failed with
+  ``too_many_calls``;
 * otherwise a ``ringing`` ``Call`` plus ``call.received``, and the metadata
   the rest of the voicebot entrypoint already understands.
 
@@ -74,6 +77,7 @@ from hailhq.core.models import (
     OrganizationCallSettings,
     PhoneNumber,
 )
+from hailhq.core.plans import call_limit_reached
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
 from hailhq.core.sip_connections import (
@@ -667,6 +671,10 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
     if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
+    # Calls at once: under the org lock until the call row is committed, so
+    # two calls at the same moment cannot both take the last place.
+    if await call_limit_reached(db, org_id) is not None:
+        return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
     max_duration = (

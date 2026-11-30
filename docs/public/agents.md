@@ -313,6 +313,8 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
      recorded as `failed`, `end_reason` `no_agent`, and `call.failed` is sent;
    - no credits, or voice suspended: `failed` with `insufficient_funds`
      (or `user_rejected`), and `call.failed`;
+   - the workspace already has the most calls at once its plan allows:
+     `failed` with `too_many_calls`, and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
    follows `system_prompt` with the agent's tools. With a `first_message`

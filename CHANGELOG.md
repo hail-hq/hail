@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls`.
+
 ### Changed
 
 - Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.

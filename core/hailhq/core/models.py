@@ -2490,6 +2490,10 @@ class OrganizationPlan(Base):
         Boolean, server_default=text("false"), nullable=False
     )
     ended_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # The most live phone calls at once, set by staff on a contract. NULL:
+    # the tier's default (hailhq.core.plans.CONCURRENT_CALLS). The billing
+    # site never writes it.
+    concurrent_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -2501,6 +2505,9 @@ class OrganizationPlan(Base):
         CheckConstraint(
             "tier IN ('pro', 'business', 'enterprise')",
             name="organization_plans_tier_check",
+        ),
+        CheckConstraint(
+            "concurrent_calls > 0", name="organization_plans_concurrent_calls_check"
         ),
         CheckConstraint("step_hours > 0", name="organization_plans_step_hours_check"),
         CheckConstraint(

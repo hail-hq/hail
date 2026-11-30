@@ -63,6 +63,8 @@ class CallEndReason(StrEnum):
     # inbound calls Hail refused before answering
     INSUFFICIENT_FUNDS = "insufficient_funds"  # org balance is zero
     NO_AGENT = "no_agent"  # number has no live voice agent
+    # the workspace already had its limit of live calls (hailhq.core.plans)
+    TOO_MANY_CALLS = "too_many_calls"
 
     # backstop (sweeper force-released the call after max_duration + grace)
     SWEEPER_TIMEOUT = "sweeper_timeout"

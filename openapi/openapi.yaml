@@ -442,7 +442,9 @@ paths:
             Rate limited. The agent-origin workspace exceeded a per-channel
             velocity cap, or the platform kill switch is on. Retry after the Retry-After
             header (seconds). Rate limited. This caller exceeded the general request-rate
-            ceiling. Retry after the Retry-After header (seconds).
+            ceiling. Retry after the Retry-After header (seconds). Also returned when
+            the workspace already has the most calls at once its plan allows; try
+            again when a call ends.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.

@@ -12,7 +12,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -73,6 +73,7 @@ from hailhq.core.models import (
     OrganizationCallSettings,
     PhoneNumber,
 )
+from hailhq.core.plans import call_limit_reached
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
@@ -220,6 +221,54 @@ async def _refuse_unfunded(
     )
 
 
+# Plans page: a bigger plan takes more calls at once.
+_PLANS_URL = f"{BILLING_URL}#plan"
+
+# OpenAPI doc for the calls-at-once 429, merged with the rate limits' 429s.
+TOO_MANY_CALLS_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {
+        "description": (
+            "Also returned when the workspace already has the most calls at "
+            "once its plan allows; try again when a call ends."
+        )
+    },
+}
+
+
+async def _refuse_too_many_calls(
+    db: AsyncSession,
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    to: str,
+    limit: int,
+) -> NoReturn:
+    """429: the workspace already has ``limit`` live phone calls."""
+    await db.rollback()
+    # Not cached under the idempotency key: a retry once a call ends must
+    # place the call.
+    if idem is not None:
+        await idem.release()
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="call.blocked",
+        resource_type="call",
+        resource_id=None,
+        payload={"to": to, "reason": CallEndReason.TOO_MANY_CALLS.value},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise HTTPException(
+        status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=(
+            f"too many calls at once: your workspace has {limit} calls in "
+            "progress, the most your plan allows; try again when one ends, "
+            f"or upgrade your plan at {_PLANS_URL}"
+        ),
+    )
+
+
 async def _cap_to_balance(
     db: AsyncSession,
     principal: Principal,
@@ -311,7 +360,9 @@ async def _cleanup_partial_livekit(
     status_code=http_status.HTTP_201_CREATED,
     responses={
         **merge_rate_limited_responses(
-            RATE_LIMITED_RESPONSES, GENERAL_RATE_LIMITED_RESPONSES
+            RATE_LIMITED_RESPONSES,
+            GENERAL_RATE_LIMITED_RESPONSES,
+            TOO_MANY_CALLS_RESPONSES,
         ),
         402: {
             **FUNDS_RESPONSES[402],
@@ -620,6 +671,12 @@ async def create_call(
                 }
             ],
         )
+    # Calls at once: under the org lock until the call row is committed, so
+    # two calls at the same moment cannot both take the last place.
+    if call_metadata[CALL_META_BILLED]:
+        limit = await call_limit_reached(db, principal.organization_id)
+        if limit is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
     call = Call(
         organization_id=principal.organization_id,
         agent_id=agent.id if agent else None,
