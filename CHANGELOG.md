@@ -4,8 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
 ### Added
 
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
 - Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
 
 ### Changed
