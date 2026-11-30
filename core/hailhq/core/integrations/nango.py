@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 ORG_TAG: Final = "organization_id"
 # Seconds for one Nango request (the proxy includes the tool's own answer).
 TIMEOUT_SECONDS: Final = 8.0
+KEEPALIVE_SECONDS: Final = 2.0
 # Connections listed per page, and the most pages read for one workspace.
 LIST_PAGE: Final = 100
 LIST_MAX_PAGES: Final = 50
@@ -105,10 +106,16 @@ def _client() -> httpx.AsyncClient:
     kept = _clients.get(loop)
     if kept is not None and kept[0] == secret and not kept[1].is_closed:
         return kept[1]
+    if kept is not None:
+        # Hail's key changed: the old client is not used again.
+        loop.create_task(kept[1].aclose())
     client = httpx.AsyncClient(
         timeout=TIMEOUT_SECONDS,
         headers={"Authorization": f"Bearer {secret}"},
         follow_redirects=False,
+        # Drop idle connections before Nango's server does (often 5 s), so
+        # a request never goes out on a socket the server just closed.
+        limits=httpx.Limits(keepalive_expiry=KEEPALIVE_SECONDS),
     )
     # The client is shared by every workspace: a cookie one customer's tool
     # answer sets must never go out with another's request.
@@ -122,8 +129,16 @@ async def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     ``NangoError`` with status 0."""
     try:
         client = _client()
-        return await client.request(method, _url(path), **kwargs)
-    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        try:
+            return await client.request(method, _url(path), **kwargs)
+        except (httpx.RemoteProtocolError, httpx.ReadError):
+            # A kept connection the server closed as it was reused. A read
+            # is safe to send again; a write may have arrived, so never.
+            if method != "GET":
+                raise
+            return await client.request(method, _url(path), **kwargs)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+        # Never left Hail: no connection, or none free in the pool.
         raise NangoError(0, type(exc).__name__, sent=False) from exc
     except httpx.HTTPError as exc:
         raise NangoError(0, type(exc).__name__) from exc

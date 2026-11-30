@@ -83,13 +83,11 @@ def _e164(value: str | None, region: str | None) -> str | None:
 
 
 def _same_phone(saved: str | None, e164: str) -> bool:
-    """Exactly the same number. Never a partial match: two countries can
-    share the same national digits. A number saved without a country code
-    counts only when written the way the caller's own country writes it
-    nationally (with its trunk prefix, like the 0 of "020 7946 0018"), or
-    after an international prefix ("00", "011"). Bare digits that start
-    with the country code are not enough: other countries write their own
-    numbers that way."""
+    """Could be the same number: written with its country ("+", "00",
+    "011"), the way the caller's country writes it nationally, or as the
+    country code and number without "+". Never a partial match. Only the
+    forms with the country (``_international``) prove it is the caller's:
+    the others may be another country's number with the same digits."""
     caller = _e164(e164, None)
     if caller is None or not saved:
         return False
@@ -101,7 +99,7 @@ def _same_phone(saved: str | None, e164: str) -> bool:
     national = _digits(
         phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.NATIONAL)
     )
-    return _digits(saved) in {national, "00" + cc + nsn, "011" + cc + nsn}
+    return _digits(saved) in {national, cc + nsn, "00" + cc + nsn, "011" + cc + nsn}
 
 
 def _international(saved: Any, e164: str) -> bool:
@@ -142,14 +140,11 @@ async def _call(
     )
 
 
-def _shared_same(user: dict[str, Any], person: Person) -> bool:
-    """The person's number, saved as a number several users share: could be
-    the person, but never treated as them."""
-    return (
-        bool(person.phone)
-        and bool(user.get("shared_phone_number"))
-        and _same_phone(user.get("phone"), person.phone)
-    )
+def _could_be(user: dict[str, Any], person: Person) -> bool:
+    """The person's number as the user's main phone, but not proof: shared
+    by several users, or saved without its country. Blocks a new account,
+    never makes the user the person."""
+    return bool(person.phone) and _same_phone(user.get("phone"), person.phone)
 
 
 def _same_email(value: Any, person: Person) -> bool:
@@ -161,7 +156,7 @@ def _matches(user: dict[str, Any], person: Person) -> bool:
     if person.email and _same_email(user.get("email"), person):
         return True
     if person.phone and not user.get("shared_phone_number"):
-        return _same_phone(user.get("phone"), person.phone)
+        return _international(user.get("phone"), person.phone)
     return False
 
 
@@ -307,7 +302,7 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
             seen[uid] = u
             if _matches(u, person):
                 confirmed.add(uid)
-            elif _shared_same(u, person):
+            elif _could_be(u, person):
                 possible.add(uid)
             else:
                 unchecked.append(uid)

@@ -86,7 +86,7 @@ def test_zendesk_tools_take_no_address_from_the_model() -> None:
     ("saved", "e164", "same"),
     [
         ("+1 (415) 555-0100", "+14155550100", True),
-        ("415-555-0100", "+14155550100", True),  # no country code: caller's
+        ("415-555-0100", "+14155550100", True),  # no country code: could be
         ("020 7946 0018", "+442079460018", True),
         ("+44 20 7946 0018", "+14155550100", False),
         # Same national digits in another country never match.
@@ -97,8 +97,7 @@ def test_zendesk_tools_take_no_address_from_the_model() -> None:
         ("207-946-0018", "+442079460018", False),
         ("0044 20 7946 0018", "+442079460018", True),
         # Bare digits with the country code: China writes its mobiles so.
-        ("131 2345 6789", "+13123456789", False),
-        ("1 415 555 0100", "+14155550100", False),
+        ("1 415 555 0100", "+14155550100", True),
         (None, "+14155550100", False),
     ],
 )
@@ -421,6 +420,45 @@ async def test_the_shared_nango_client_keeps_no_cookies(monkeypatch) -> None:
     assert "cookie" not in seen[1].headers
 
 
+async def test_a_closed_kept_connection_retries_reads_only(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.method)
+        if len(calls) % 2 == 1:
+            raise httpx.RemoteProtocolError("Server disconnected", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    assert await nango.proxy("GET", "/a", connection_id="c", integration_key="z")
+    assert calls == ["GET", "GET"]
+    with pytest.raises(nango.NangoError) as info:
+        await nango.proxy("POST", "/b", connection_id="c", integration_key="z")
+    assert info.value.sent is True and calls[-1] == "POST" and len(calls) == 3
+
+
+async def test_a_request_with_no_free_connection_was_never_sent(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.PoolTimeout("busy", request=request)
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    with pytest.raises(nango.NangoError) as info:
+        await nango.proxy("POST", "/b", connection_id="c", integration_key="z")
+    assert info.value.sent is False
+
+
 async def test_nango_off_without_a_secret(monkeypatch) -> None:
     monkeypatch.setattr(settings, "nango_secret_key", "")
     assert nango.configured() is False
@@ -481,6 +519,7 @@ async def test_lookup_tries_the_national_number_next(fake) -> None:
         [
             {"results": []},
             {"results": [{"id": 7, "name": "Sam Lee", "phone": "(415) 555-0100"}]},
+            None,
         ]
     )
 
@@ -492,8 +531,10 @@ async def test_lookup_tries_the_national_number_next(fake) -> None:
 
     nango_mod.proxy = proxy  # restored by the fake fixture's monkeypatch
     found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
-    assert found.user is not None and found.user.id == 7
-    assert [c[2]["query"] for c in f.calls] == [
+    # Saved without its country: could be another country's number with the
+    # same digits, so it blocks a new account but is never the caller.
+    assert found.user is None and found.candidates == 1
+    assert [c[2]["query"] for c in f.calls if "query" in c[2]] == [
         "type:user phone:14155550100",
         "type:user phone:4155550100",
     ]
@@ -1101,9 +1142,9 @@ async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> No
     assert queries == ["type:user email:sam.lee@example.com"]
 
 
-async def test_a_number_saved_both_ways_by_two_users_is_unsure(fake) -> None:
+async def test_only_the_number_with_its_country_proves_the_caller(fake) -> None:
     """User 7 has the number with its country code, user 8 without: the
-    national search runs too, and both count."""
+    national search runs too. Only user 7 proves it is the caller."""
     f = fake({})
     answers = iter(
         [
@@ -1118,7 +1159,7 @@ async def test_a_number_saved_both_ways_by_two_users_is_unsure(fake) -> None:
 
     nango.proxy = proxy  # restored by the fake fixture's monkeypatch
     found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
-    assert found.user is None and found.candidates == 2
+    assert found.user is not None and found.user.id == 7 and found.candidates == 2
 
 
 async def test_a_main_phone_among_too_many_loose_hits_is_no_guess(fake) -> None:
