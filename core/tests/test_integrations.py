@@ -730,6 +730,34 @@ async def test_an_exact_match_wins_over_many_loose_hits(fake) -> None:
     assert not [c for c in f.calls if "identities" in c[1]]
 
 
+async def test_a_second_verified_phone_elsewhere_makes_the_caller_unsure(
+    fake, connected
+) -> None:
+    """User 7 has the number as main phone, user 3 as a verified second
+    phone: two possible people, so no guess."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [
+                    {"id": 7, "phone": "+14155550100"},
+                    {"id": 3, "phone": "+1 212 555 0100"},
+                ]
+            },
+            ("GET", "/api/v2/users/3/identities.json"): {
+                "identities": [
+                    {"type": "phone_number", "value": "+14155550100", "verified": True}
+                ]
+            },
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.UNSURE_USER
+    assert not [c for c in f.calls if c[0] == "POST"]
+
+
 async def test_a_user_merged_away_is_not_the_person(fake, connected) -> None:
     """Search still lists a deleted or merged user; its identities answer
     404. That user is skipped, not the whole lookup."""

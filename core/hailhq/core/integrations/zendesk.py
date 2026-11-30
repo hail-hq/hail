@@ -245,8 +245,10 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 possible.add(uid)
             else:
                 unchecked.append(uid)
-        if confirmed:
-            # A main phone or email matched: no identity checks needed.
+        if confirmed and (person.email or len(unchecked) > MAX_IDENTITY_CHECKS):
+            # A main email matched (Zendesk keeps emails unique across
+            # users), or a main phone matched among too many loose hits
+            # to check: use it.
             break
         if len(unchecked) > MAX_IDENTITY_CHECKS:
             # Too many to check: never guess, never add another account.
