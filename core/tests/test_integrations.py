@@ -651,7 +651,7 @@ async def test_a_loose_hit_of_the_first_search_is_not_the_person(
 
 async def test_too_many_unconfirmed_hits_never_add_an_account(fake, connected) -> None:
     connected(Person(phone="+14155550100"))
-    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 6)]
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
     f = fake({("GET", "/api/v2/search.json"): {"results": hits}})
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
@@ -871,7 +871,20 @@ async def test_a_refused_sign_in_on_search_says_so(fake, connected) -> None:
     connected(Person(phone="+14155550100"))
     fake({("GET", "/api/v2/search.json"): nango.NangoError(401, "revoked")})
     out = await _tool("zendesk_find_tickets")(None, {})
-    assert out == zendesk_tools.SIGN_IN_REFUSED
+    assert out == zendesk_tools.SIGN_IN_REFUSED_READ
+
+
+async def test_nango_refusing_hails_own_key_is_not_the_workspaces_sign_in(
+    fake, connected
+) -> None:
+    connected(Person(phone="+14155550100"))
+    own = nango.NangoError(
+        401, "bad key", body={"error": {"code": "unknown_account", "message": "x"}}
+    )
+    fake({("GET", "/api/v2/search.json"): own})
+    assert await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    ) == (zendesk_tools.FAILED)
 
 
 async def test_no_write_starts_without_time_to_reach_zendesk(
@@ -899,7 +912,7 @@ async def test_hails_own_user_is_found_among_many_loose_hits(fake) -> None:
     assert found.user is not None and found.user.id == 9
 
 
-async def test_an_unreadable_identity_blocks_but_does_not_fail(fake, connected) -> None:
+async def test_an_unreadable_identity_is_try_again_later(fake, connected) -> None:
     connected(Person(phone="+14155550100"))
     fake(
         {
@@ -912,7 +925,7 @@ async def test_an_unreadable_identity_blocks_but_does_not_fail(fake, connected) 
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
-    assert out == zendesk_tools.UNSURE_USER
+    assert out == zendesk_tools.FAILED
 
 
 async def test_a_person_with_both_details_finds_the_phone_user(fake) -> None:
@@ -923,6 +936,7 @@ async def test_a_person_with_both_details_finds_the_phone_user(fake) -> None:
         [
             {"results": []},
             {"results": [{"id": 9, "name": "Sam Lee", "phone": "+14155550100"}]},
+            {"results": []},
         ]
     )
 
@@ -938,7 +952,61 @@ async def test_a_person_with_both_details_finds_the_phone_user(fake) -> None:
     assert [c[2]["query"] for c in f.calls] == [
         "type:user email:sam.lee@example.com",
         "type:user phone:14155550100",
+        "type:user phone:4155550100",
     ]
+
+
+async def test_a_number_saved_both_ways_by_two_users_is_unsure(fake) -> None:
+    """User 7 has the number with its country code, user 8 without: the
+    national search runs too, and both count."""
+    f = fake({})
+    answers = iter(
+        [
+            {"results": [{"id": 7, "phone": "+14155550100"}]},
+            {"results": [{"id": 8, "phone": "(415) 555-0100"}]},
+        ]
+    )
+
+    async def proxy(method, path, *, params=None, json=None, **_):
+        f.calls.append((method, path, params, json))
+        return next(answers)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is None and found.candidates == 2
+
+
+async def test_a_main_phone_among_too_many_loose_hits_is_no_guess(fake) -> None:
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 9, "phone": "+14155550100"}, *hits]
+            }
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is None
+
+
+@pytest.mark.parametrize(
+    ("details", "taken"),
+    [
+        ({"email": [{"error": "DuplicateValue"}]}, True),
+        ({"external_id": [{"error": "DuplicateValue"}]}, True),
+        (
+            {
+                "email": [{"error": "DuplicateValue"}],
+                "phone": [{"error": "InvalidValue"}],
+            },
+            False,
+        ),
+        ({"name": [{"error": "DuplicateValue"}]}, False),
+        ({}, False),
+    ],
+)
+def test_only_an_already_taken_identity_means_the_user_exists(details, taken) -> None:
+    assert zendesk._only_taken({"error": "RecordInvalid", "details": details}) is taken
 
 
 async def test_a_connection_that_never_opened_is_not_sent(monkeypatch) -> None:

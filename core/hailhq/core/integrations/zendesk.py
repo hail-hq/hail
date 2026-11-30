@@ -44,7 +44,7 @@ SUBJECT_CHARS: Final = 150
 DESCRIPTION_CHARS: Final = 300
 # Search hits whose identities are checked, at most, per search. More
 # unconfirmed hits than this: the person cannot be told apart.
-MAX_IDENTITY_CHECKS: Final = 3
+MAX_IDENTITY_CHECKS: Final = 5
 
 
 @dataclass(frozen=True)
@@ -179,8 +179,9 @@ async def _identity_match(
         if exc.status == 404:
             # Deleted or merged since search indexed it: not the person.
             return "no"
-        # Could not tell: block a new account, but keep the lookup going.
-        return "maybe"
+        # Anything else (a rate limit, an outage, a refused sign-in) fails
+        # the lookup: "try again later", never a guess.
+        raise
     answer: Literal["yes", "maybe", "no"] = "no"
     for ident in (body or {}).get("identities", []) or []:
         if not isinstance(ident, dict):
@@ -240,6 +241,9 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Could be the person, never treated as them: a shared number, or an
     # identity nobody verified.
     possible: set[int] = set()
+    # Too many hits to check: any of them could be the person, so no user
+    # is picked at all.
+    unknown: set[int] = set()
     for kind, query in _queries(person):
         body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
         unchecked: list[int] = []
@@ -256,25 +260,31 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
                 possible.add(uid)
             else:
                 unchecked.append(uid)
-        if confirmed and (kind == "email" or len(unchecked) > MAX_IDENTITY_CHECKS):
-            # A main email matched (Zendesk keeps emails unique across
-            # users), or a main phone matched among too many loose hits
-            # to check: use it.
+        if kind == "email" and confirmed:
+            # A main email matched: Zendesk keeps emails unique across users.
             break
         if len(unchecked) > MAX_IDENTITY_CHECKS:
-            # Too many to check: never guess, never add another account.
-            possible.update(unchecked)
-            break
+            # Too many to check: each could be the person. Never guess.
+            unknown.update(unchecked)
+            continue
         checks = await asyncio.gather(
-            *(_identity_match(conn, uid, person) for uid in unchecked)
+            *(_identity_match(conn, uid, person) for uid in unchecked),
+            return_exceptions=True,
         )
+        for check in checks:
+            if isinstance(check, BaseException):
+                raise check
         for uid, check in zip(unchecked, checks, strict=True):
             if check == "yes":
                 confirmed.add(uid)
             elif check == "maybe":
                 possible.add(uid)
-        if confirmed:
+        if kind == "email" and confirmed:
             break
+        # A phone runs every search (with and without the country code)
+        # before deciding: another user may have the number saved the
+        # other way.
+    made_by_hail = False
     if not confirmed:
         # The user Hail made for exactly this phone or email is the person,
         # whatever else search returned.
@@ -282,8 +292,9 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
         if made is not None:
             seen[int(made["id"])] = made
             confirmed.add(int(made["id"]))
-    candidates = len(confirmed) + len(possible)
-    if len(confirmed) != 1:
+            made_by_hail = True
+    candidates = len(confirmed) + len(possible) + len(unknown)
+    if len(confirmed) != 1 or (unknown and not made_by_hail):
         return Lookup(None, candidates)
     raw = seen[next(iter(confirmed))]
     return Lookup(
@@ -335,6 +346,28 @@ async def get_ticket(conn: IntegrationConnection, ticket_id: int) -> Ticket | No
     return _ticket(raw) if isinstance(raw, dict) else None
 
 
+# Fields whose "already taken" error means the person's user exists.
+IDENTITY_FIELDS: Final = frozenset({"email", "phone", "external_id"})
+
+
+def _only_taken(body: Any) -> bool:
+    """Zendesk's 422 lists only "already taken" errors (DuplicateValue) on
+    the person's email, phone or external id: the user exists. Any other
+    error is bad input."""
+    details = body.get("details") if isinstance(body, dict) else None
+    if not isinstance(details, dict) or not details:
+        return False
+    for field, errors in details.items():
+        if field not in IDENTITY_FIELDS or not isinstance(errors, list) or not errors:
+            return False
+        if any(
+            not isinstance(e, dict) or e.get("error") != "DuplicateValue"
+            for e in errors
+        ):
+            return False
+    return True
+
+
 class UserExists(Exception):
     """Zendesk already has a user with the person's email address or Hail's
     external id, and it could not be read back."""
@@ -358,7 +391,7 @@ async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUse
     except nango.NangoError as exc:
         # 422 is also a plain validation error: only "already taken" means
         # the user exists.
-        if exc.status != 422 or "DuplicateValue" not in str(exc.body):
+        if exc.status != 422 or not _only_taken(exc.body):
             raise
         made = await _created_by_hail(conn, person)
         if made is None:

@@ -84,6 +84,10 @@ SIGN_IN_REFUSED = (
     "Zendesk refused the workspace's sign-in, so nothing was saved. Your "
     "team can do it by hand."
 )
+SIGN_IN_REFUSED_READ = (
+    "Zendesk refused the workspace's sign-in, so the tickets cannot be "
+    "shown. Your team can look them up."
+)
 UNSURE_USER = (
     "No ticket was opened: Zendesk has more than one possible account for "
     "this person. Your team can open it by hand."
@@ -221,12 +225,23 @@ class _Progress:
         return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
 
 
-# Time a write needs at least: less, and it could be cut off before it is
-# sent while the agent is told it may be saved.
-WRITE_SECONDS: Final = 2.0
+# Time a write needs at least (a new connection to Nango, then the
+# request): less, and it could be cut off before it is sent while the agent
+# is told it may be saved.
+WRITE_SECONDS: Final = 4.0
+
+
+def _nango_refused_hail(exc: nango.NangoError) -> bool:
+    """Nango itself refused Hail's own key (its errors carry a ``code``);
+    not the workspace's Zendesk sign-in."""
+    error = exc.body.get("error") if isinstance(exc.body, dict) else None
+    return isinstance(error, dict) and "code" in error
 
 
 def _refusal(exc: nango.NangoError, message: str, where: str) -> str:
+    if exc.status in SIGN_IN_STATUSES and _nango_refused_hail(exc):
+        logger.error("%s: Nango refused Hail's key (%s)", where, exc.status)
+        return FAILED
     if exc.status in SIGN_IN_STATUSES:
         logger.warning(
             "%s: Zendesk refused the sign-in (%s): reconnect", where, exc.status
@@ -387,7 +402,11 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
             return await run(conn, person, args, progress)
         except nango.NangoError as exc:
             if exc.status in SIGN_IN_STATUSES:
-                return _refusal(exc, FAILED, progress.where)
+                read_only = spec.name == FIND
+                refused = _refusal(exc, FAILED, progress.where)
+                if read_only and refused == SIGN_IN_REFUSED:
+                    return SIGN_IN_REFUSED_READ
+                return refused
             logger.warning(
                 "%s %s: %s failed (Nango %s)",
                 conv.channel,
