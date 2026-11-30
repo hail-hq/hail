@@ -104,10 +104,19 @@ def _same_phone(saved: str | None, e164: str) -> bool:
     return _digits(saved) in {national, "00" + cc + nsn, "011" + cc + nsn}
 
 
-def _international(saved: Any) -> bool:
-    """Written with its country: "+" or an international prefix."""
+def _international(saved: Any, e164: str) -> bool:
+    """``saved`` is the caller's number written with its country: "+", or
+    an international prefix ("00", "011") then the country code. Never the
+    national form, even when its digits start with 00."""
     text = str(saved or "").strip()
-    return text.startswith("+") or _digits(text).startswith(("00", "011"))
+    if text.startswith("+"):
+        return _e164(text, None) == _e164(e164, None)
+    caller = _e164(e164, None)
+    if caller is None:
+        return False
+    parsed = phonenumbers.parse(caller)
+    full = str(parsed.country_code) + phonenumbers.national_significant_number(parsed)
+    return _digits(text) in {"00" + full, "011" + full}
 
 
 def _clip(text: Any, chars: int) -> str:
@@ -214,7 +223,9 @@ async def _identity_match(
             continue
         # A second phone saved without its country could be the same
         # digits in another country: it blocks a new account, never more.
-        exact = kind == "email" or _international(value)
+        exact = kind == "email" or (
+            bool(person.phone) and _international(value, person.phone or "")
+        )
         if exact and (ident.get("verified") is True or ident.get("primary") is True):
             return "yes"
         answer = "maybe"
