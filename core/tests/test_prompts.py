@@ -351,7 +351,9 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
     assert "owners and admins can use Upload files on the Documents page" in help_text
-    assert "ask an owner or admin to help upload files and update the agent" in help_text
+    assert (
+        "ask an owner or admin to help upload files and update the agent" in help_text
+    )
     assert "press Reload on that page first" in help_text
     assert "If the read error persists after Reload" in help_text
     assert "Documents or its controls are missing" in help_text
