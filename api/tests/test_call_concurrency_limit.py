@@ -335,16 +335,30 @@ async def test_call_in_over_the_limit_is_refused_before_the_price(
     assert inbound.quotes == 0
 
 
-async def test_unknown_from_number_is_refused_before_the_limit(
-    client, async_session, billing_on
+async def test_call_in_paid_from_credits_is_refused_by_the_locked_check(
+    async_session, inbound, billing_on
 ):
+    # Credits pay the call: it is never priced, and the locked check still
+    # refuses it over the limit.
+    org = await _inbound_org(async_session, credits=500)
+    await _live(async_session, org, PAY_AS_YOU_GO_CONCURRENT_CALLS)
+    outcome = await _ring(async_session, 1)
+    assert isinstance(outcome, inbound_calls.Rejected)
+    assert outcome.reason == "too_many_calls"
+    assert inbound.quotes == 0
+
+
+async def test_unknown_from_number_is_refused_before_the_limit(
+    client, async_session, livekit_mock, quote, billing_on
+):
+    # livekit_mock and quote: guards, so a regression fails here, not on the network.
     org, _, key = await insert_org_and_key(async_session, initial_credit_cents=5000)
     await _live(async_session, org, PAY_AS_YOU_GO_CONCURRENT_CALLS)
     r = await client.post(
         "/calls",
         json={
             "to": "+2348100000000",
-            "from": "+14155550999",
+            "from": "+14165550999",  # outside _live's +1415 numbers
             "system_prompt": "hi",
             "recipient_consent": True,
         },
