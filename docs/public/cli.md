@@ -203,7 +203,7 @@ hail contacts clear-phone me
 
 ## Knowledge base
 
-Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Off until Hail support turns it on for the workspace (list, get and delete still work).
+Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Comes with the Pro and Business plans on Hail's cloud; on a self-hosted Hail, the operator turns it on (list, get and delete always work).
 
 ```bash
 hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv

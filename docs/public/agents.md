@@ -245,7 +245,7 @@ hail agents update <agent_id> --knowledge
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base is in early access. It is off until Hail support turns it on for your workspace; until then adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
+The knowledge base comes with the Pro and Business plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
 
 ### Add a document with the API
 

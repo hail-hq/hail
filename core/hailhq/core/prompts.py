@@ -162,9 +162,10 @@ example to look up an order. These are set through the Hail API, CLI or a \
 connected assistant, not in the console. Do not invent a console menu for \
 them.
 - A saved agent can answer from the business's own documents (the \
-knowledge base). It is in early access: Hail support turns it on for a \
-workspace, and documents are added through the Hail API, CLI or a connected \
-assistant, not in the console.
+knowledge base). It comes with the Pro and Business plans: an owner or admin \
+chooses a plan in the console under Usage & billing. Documents are added \
+through the Hail API, CLI or a connected assistant, not in the console, and \
+each saved agent's knowledge setting is turned on the same way.
 - Saved changes apply to future calls, not the call already in progress. \
 Never claim a change was saved or that you can see the selected voice. If a \
 control is missing or disabled, suggest asking a workspace owner or admin.
