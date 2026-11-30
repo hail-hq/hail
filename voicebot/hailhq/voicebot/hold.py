@@ -17,6 +17,8 @@ holding, conversation recovery is paused and nothing prompts the agent:
   quiet voice.
 - After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
   still there, and normal recovery resumes.
+- A prompt that cannot be spoken yet (the agent is talking) is retried on the
+  next check; the hold ends only once it is sent.
 
 Prompts are instructions, so the model speaks them in the call's language
 (like :mod:`hailhq.voicebot.recovery`).
@@ -80,12 +82,21 @@ class Hold:
         *,
         classifier: Callable[[], LLM | None] = lambda: None,
         can_speak: Callable[[], bool] = lambda: True,
+        words_pending: Callable[[], bool] = lambda: False,
         call_id: UUID | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._session = session
         self._classifier = classifier
         self._can_speak = can_speak
+        self._words_pending = words_pending
+        # A prompt waiting for the agent to be free to speak.
+        self._pending: str | None = None
+        # Set while no classification runs, so aclose can wait before the
+        # classifier is closed.
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._checks = 0
         self._call_id = call_id
         self._clock = clock
         self.active = False
@@ -128,6 +139,7 @@ class Hold:
         now = self._clock()
         self.active = True
         self._music = False
+        self._pending = None
         self._last_audio = now
         # Audio before the hold (their "please hold") is not part of it. If
         # they are still talking, that is talk, not a quiet voice; it only
@@ -150,6 +162,7 @@ class Hold:
     def stop(self) -> None:
         """End the hold without a prompt (a person just answered)."""
         self.active = False
+        self._pending = None
 
     async def keep_holding(self, text: str) -> bool:
         """Words arrived while holding. True keeps the hold (a recorded
@@ -157,9 +170,21 @@ class Hold:
         if not self.active:
             return False
         self._last_audio = self._clock()
-        llm = self._classifier()
-        if llm is not None and text.strip():
-            category = await try_classify_remote_speech(llm, text)
+        self._pending = None
+        if text.strip():
+            self._checks += 1
+            self._idle.clear()
+            try:
+                llm = self._classifier()
+                category = (
+                    await try_classify_remote_speech(llm, text)
+                    if llm is not None
+                    else None
+                )
+            finally:
+                self._checks -= 1
+                if self._checks == 0:
+                    self._idle.set()
             if category == AMDCategory.MACHINE_IVR and self.active:
                 self._music = True
                 return True
@@ -237,9 +262,12 @@ class Hold:
             return  # words: the turn itself ends or keeps the hold
         if self._stretch_wordless < QUIET_VOICE_SECONDS:
             return
-        self.active = False
+        if self._words_pending():
+            # Speech-to-text has words it has not finished: the turn itself
+            # ends or keeps the hold.
+            return
         logger.info("call_id=%s hold ended: voice without words", self._call_id)
-        self._say(CANT_HEAR)
+        self._prompt(CANT_HEAR)
 
     async def _run(self) -> None:
         while not self._closed:
@@ -252,23 +280,35 @@ class Hold:
     def check(self) -> None:
         if not self.active:
             return
+        if self._pending is not None:
+            self._prompt(self._pending)
+            return
         if self._burst_started is not None:
             self._last_audio = self._clock()
             return
         if self._clock() - self._last_audio < HOLD_SECONDS:
             return
-        self.active = False
         logger.info("call_id=%s hold timed out; checking in", self._call_id)
-        self._say(CHECK_IN)
+        self._prompt(CHECK_IN)
 
-    def _say(self, instructions: str) -> None:
+    def _prompt(self, instructions: str) -> None:
+        """End the hold with ``instructions`` once they can be spoken;
+        until then keep it, and :meth:`check` tries again."""
+        if self._say(instructions):
+            self.active = False
+            self._pending = None
+        else:
+            self._pending = instructions
+
+    def _say(self, instructions: str) -> bool:
         if self._closed or not self._can_speak():
-            return
+            return False
         if self._session.agent_state == "speaking":
-            return
+            return False
         # Instructions, never a bare reply: a reply request that ends with the
         # agent's own line is refused by Claude models (no prefill).
         self._session.generate_reply(instructions=instructions, tool_choice="none")
+        return True
 
     async def aclose(self) -> None:
         self._closed = True
@@ -277,3 +317,6 @@ class Hold:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # The caller closes the classifier next. A running check ends within
+        # the classifier's own time cap.
+        await self._idle.wait()

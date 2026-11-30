@@ -106,6 +106,8 @@ from hailhq.voicebot.amd import (
     AMDModels,
     amd_end_reason,
     build_amd_models,
+    build_classifier,
+    close_models,
     ivr_navigation_instructions,
     run_amd,
 )
@@ -1257,6 +1259,39 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     end = match.start() + len(match.group(1)) + 1
     head, tail = message[:end], message[match.end() :]
     return f"{head} {ai_line} {tail}"
+
+
+class HoldClassifier:
+    """The hold check's classifier: AMD's when the call ran AMD, else one of
+    its own (inbound calls, skipped AMD), built on first use. ``owned`` are
+    the clients to close at shutdown."""
+
+    def __init__(
+        self,
+        amd: Callable[[], LLM | None],
+        build: Callable[[], tuple[LLM | None, list[LLM]]],
+        *,
+        call_id: UUID | None = None,
+    ) -> None:
+        self._amd = amd
+        self._build = build
+        self._call_id = call_id
+        self._built = False
+        self._llm: LLM | None = None
+        self.owned: list[LLM] = []
+
+    def __call__(self) -> LLM | None:
+        if (llm := self._amd()) is not None:
+            return llm
+        if not self._built:
+            self._built = True
+            try:
+                self._llm, self.owned = self._build()
+            except Exception:
+                logger.exception(
+                    "call_id=%s hold classifier unavailable", self._call_id
+                )
+        return self._llm
 
 
 def _heard_so_far(session: Any) -> str | None:
@@ -3017,10 +3052,18 @@ async def _run_call(
             and not bridge_state.get("connected")
         )
 
+    hold_classifier = HoldClassifier(
+        lambda: amd_models.llm if amd_models is not None else None,
+        lambda: build_classifier(
+            session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
+        ),
+        call_id=call_id,
+    )
     hold = Hold(
         session,
-        classifier=lambda: amd_models.llm if amd_models is not None else None,
+        classifier=hold_classifier,
         can_speak=may_prompt,
+        words_pending=lambda: _heard_so_far(session) is not None,
         call_id=call_id,
     )
 
@@ -3231,6 +3274,7 @@ async def _run_call(
                 await agent.phone_menu.aclose()
             if amd_models is not None:
                 await amd_models.aclose()
+            await close_models(hold_classifier.owned)
             # The bridge swaps in the handover cap once a contact answers.
             cap_task = bridge_state.get("soft_cap_task") or soft_cap_task
             if cap_task is not None and not cap_task.done():

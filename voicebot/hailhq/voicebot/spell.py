@@ -4,14 +4,17 @@ The prompt wraps codes in ``<spell>...</spell>`` (core prompts, Output rules).
 A run of digits in one tag is read as one fast stream, so callers ask to hear
 it again. A digit-only run longer than ``MAX_GROUP`` becomes groups of three,
 the last group two to four digits, one tag each: 2015550134 is read as
-201, 555, 0134. A leading "+" is kept. Codes with letters or separators are
-left as written.
+201, 555, 0134. An international number keeps its country code apart:
++12015550134 is read as +1, 201, 555, 0134. Codes with letters or separators
+are left as written.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterable, AsyncIterator
+
+import phonenumbers
 
 OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
@@ -31,13 +34,26 @@ def digit_groups(digits: str) -> list[str]:
     return groups
 
 
-def group_spelled_digits(text: str) -> str:
-    """A leading "+" stays with the first group: <spell>+12015550134</spell>
-    is read as +120, 155, 501, 34."""
+def _country_code(digits: str) -> str | None:
+    """The country calling code of ``+digits``, or None when it has none."""
+    try:
+        number = phonenumbers.parse("+" + digits, None)
+    except phonenumbers.NumberParseException:
+        return None
+    code = str(number.country_code)
+    return code if digits.startswith(code) and len(digits) > len(code) else None
 
+
+def group_spelled_digits(text: str) -> str:
     def grouped(match: re.Match[str]) -> str:
-        groups = digit_groups(match.group(2))
-        groups[0] = match.group(1) + groups[0]
+        plus, digits = match.group(1), match.group(2)
+        if not plus:
+            groups = digit_groups(digits)
+        elif (code := _country_code(digits)) is not None:
+            groups = ["+" + code, *digit_groups(digits[len(code) :])]
+        else:
+            # No country code to keep apart: read it as written.
+            return match.group(0)
         return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
 
     return _DIGIT_TAG.sub(grouped, text)

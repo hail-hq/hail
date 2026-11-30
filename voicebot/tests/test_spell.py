@@ -26,11 +26,21 @@ def test_groups_of_three_with_a_last_group_of_two_to_four(digits, groups):
     assert "".join(groups) == digits
 
 
-def test_a_leading_plus_stays_with_the_first_group():
-    assert group_spelled_digits("<spell>+12015550134</spell>") == (
-        "<spell>+120</spell>, <spell>155</spell>, <spell>501</spell>, "
-        "<spell>34</spell>"
-    )
+@pytest.mark.parametrize(
+    "number, spoken",
+    [
+        ("+12015550134", ["+1", "201", "555", "0134"]),
+        ("+442079460000", ["+44", "207", "946", "0000"]),
+        ("+4930123456", ["+49", "301", "234", "56"]),
+    ],
+)
+def test_an_international_number_keeps_its_country_code_apart(number, spoken):
+    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    assert group_spelled_digits(f"<spell>{number}</spell>") == expected
+
+
+def test_a_plus_number_without_a_country_code_is_left_as_written():
+    assert group_spelled_digits("<spell>+0012345</spell>") == "<spell>+0012345</spell>"
 
 
 def test_only_digit_runs_change():

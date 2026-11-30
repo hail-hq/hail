@@ -88,6 +88,11 @@ migrations (call limits, integration connections).
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
 - Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
 
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long numbers inside a spelled code are read in groups of three or four digits.
+
 ## [0.43.0] (2026-11-28)
 
 Subscription plans: the call minutes, texts, emails and numbers a plan
@@ -177,8 +182,6 @@ MCP registry **0.3.0**. One database migration (connected phone systems).
 ### Fixed
 
 - Webhooks: a delivery that cannot reach its endpoint shows a short reason, such as a TLS or connection failure.
-- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
-- Calls: long numbers inside a spelled code are read in groups of three or four digits.
 
 ## [0.38.0] (2026-11-24)
 

@@ -493,3 +493,77 @@ def test_hold_note_overrides_the_background_voices_rule():
     )
     assert "background voices" in HOLD_ENDED_NOTE
     assert "do not mention them" in HOLD_ENDED_NOTE
+
+
+async def test_a_check_in_waits_until_the_agent_may_speak(line):
+    """A prompt the agent cannot speak yet keeps the hold, and goes out on a
+    later check: the hold never ends silently."""
+    held, session, now, _ = line
+    await held.start()
+    session.agent_state = "speaking"
+    now[0] = HOLD_SECONDS
+    held.check()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    session.agent_state = "listening"
+    held.check()
+    session.generate_reply.assert_called_once_with(
+        instructions=CHECK_IN, tool_choice="none"
+    )
+    assert not held.active
+    await held.aclose()
+
+
+async def test_no_cant_hear_line_while_words_are_still_being_transcribed(line):
+    held, session, now, _ = line
+    held._words_pending = lambda: True
+    await held.start()
+    speak(session, now, 3)
+    await settle()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    await held.aclose()
+
+
+async def test_close_waits_for_a_running_hold_check(line, monkeypatch):
+    """The classifier is closed after the hold: never under a running check."""
+    held, _, _, _ = line
+    release = asyncio.Event()
+
+    async def slow(_llm, _text):
+        await release.wait()
+        return AMDCategory.HUMAN
+
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", slow)
+    await held.start()
+    check = asyncio.create_task(held.keep_holding("One moment."))
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(held.aclose())
+    await asyncio.sleep(0.01)
+    assert not closing.done()
+    release.set()
+    await asyncio.gather(check, closing)
+
+
+def test_hold_classifier_uses_amds_and_else_builds_its_own_once():
+    from hailhq.voicebot.agent import HoldClassifier
+
+    amd_llm, own_llm = Mock(), Mock()
+    build = Mock(return_value=(own_llm, [own_llm]))
+    with_amd = HoldClassifier(lambda: amd_llm, build)
+    assert with_amd() is amd_llm
+    build.assert_not_called()
+
+    without = HoldClassifier(lambda: None, build)
+    assert without() is own_llm
+    assert without() is own_llm
+    build.assert_called_once()
+    assert without.owned == [own_llm]
+
+
+def test_hold_classifier_build_failure_means_no_classifier():
+    from hailhq.voicebot.agent import HoldClassifier
+
+    failing = HoldClassifier(lambda: None, Mock(side_effect=RuntimeError("no key")))
+    assert failing() is None
+    assert failing.owned == []
