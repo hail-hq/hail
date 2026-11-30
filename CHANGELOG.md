@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Zendesk: the Zendesk sign-in returns to `https://api.<your domain>/oauth/callback` instead of the sign-in service's own address.
+
 ## [0.44.0] (2026-12-01)
 
 Zendesk: your agents find, open and add notes to the caller's tickets, on
