@@ -57,6 +57,11 @@ from hailhq.core.schemas import (
     EventStreamResponse,
     FileUploadCreate,
     FileUploadLinkResponse,
+    KnowledgeDocumentCreate,
+    KnowledgeDocumentListResponse,
+    KnowledgeDocumentResponse,
+    KnowledgeSearchRequest,
+    KnowledgeSearchResponse,
     NumberAcquireRequest,
     NumberQuoteRequest,
     PhoneNumberListResponse,
@@ -275,11 +280,12 @@ class HailClient:
         name: str,
         phone_e164: str | None = None,
         email: str | None = None,
+        extension: str | None = None,
     ) -> dict[str, Any]:
         """POST /contacts — save a manual contact.
 
         Builds the body from :class:`ContactCreate` (which enforces a
-        non-empty name and phone_e164-or-email). Construction raises
+        non-empty name and one of phone_e164, email or extension). Construction raises
         ``pydantic.ValidationError`` before any HTTP on bad input.
         """
         fields: dict[str, Any] = {"name": name}
@@ -287,6 +293,8 @@ class HailClient:
             fields["phone_e164"] = phone_e164
         if email is not None:
             fields["email"] = email
+        if extension is not None:
+            fields["extension"] = extension
         body = ContactCreate.model_validate(fields).model_dump(
             mode="json", exclude_unset=True
         )
@@ -373,6 +381,51 @@ class HailClient:
         """DELETE /agents/{id} — 204; the API clears routing on its numbers."""
         agent_id_ = _path_id(agent_id, name="agent_id")
         _decode_empty(await self._client.delete(f"/agents/{agent_id_}"))
+
+    # ------------------------------------------------------------------ #
+    # /knowledge
+    # ------------------------------------------------------------------ #
+
+    async def add_knowledge_document(
+        self, *, upload_id: str, name: str | None = None
+    ) -> dict[str, Any]:
+        """POST /knowledge/documents — validated by the shared model first."""
+        body = KnowledgeDocumentCreate.model_validate(
+            {"upload_id": upload_id, "name": name}
+        ).model_dump(mode="json", exclude_none=True)
+        resp = await self._client.post("/knowledge/documents", json=body)
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def list_knowledge_documents(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> dict[str, Any]:
+        params = {
+            k: v for k, v in (("cursor", cursor), ("limit", limit)) if v is not None
+        }
+        resp = await self._client.get("/knowledge/documents", params=params)
+        return KnowledgeDocumentListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def get_knowledge_document(self, document_id: str) -> dict[str, Any]:
+        doc_id = _path_id(document_id, name="document_id")
+        resp = await self._client.get(f"/knowledge/documents/{doc_id}")
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def delete_knowledge_document(self, document_id: str) -> None:
+        doc_id = _path_id(document_id, name="document_id")
+        _decode_empty(await self._client.delete(f"/knowledge/documents/{doc_id}"))
+
+    async def search_knowledge(self, *, query: str, limit: int = 5) -> dict[str, Any]:
+        body = KnowledgeSearchRequest(query=query, limit=limit).model_dump(mode="json")
+        resp = await self._client.post("/knowledge/search", json=body)
+        return KnowledgeSearchResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
 
     # ------------------------------------------------------------------ #
     # /numbers
