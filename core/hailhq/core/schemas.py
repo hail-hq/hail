@@ -1724,10 +1724,11 @@ class AgentUpdate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "New opening line; null makes the agent wait for the other side. On "
-            "outbound calls the agent says it as one greeting with the AI line, "
-            "leaving out a hello the AI line already said (not with a custom AI "
-            "line, after a phone menu when a person answers, or on your own model)."
+            "New opening line; null makes the agent wait for the other side. "
+            "The agent says it as one greeting with the AI line, "
+            "leaving out a hello the AI line already said (not on inbound calls "
+            "with the default AI line, after a phone menu when a person "
+            "answers, or on your own model)."
         ),
     )
     recording_enabled: bool | None = Field(
