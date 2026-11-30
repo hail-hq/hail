@@ -65,8 +65,12 @@ NO_USER = "This person has no Zendesk account yet, so they have no tickets."
 NO_TICKETS = "This person has no Zendesk tickets."
 NOT_THEIRS = "That ticket was not found for this person."
 UNSURE_USER_FIND = (
-    "Zendesk has more than one possible account for this person, so their "
-    "tickets cannot be shown. Your team can look them up."
+    "Zendesk cannot tell which account is this person's, so their tickets "
+    "cannot be shown. Your team can look them up."
+)
+UNSURE_USER_NOTE = (
+    "No note was added: Zendesk cannot tell which account is this person's. "
+    "Your team can add it by hand."
 )
 CLOSED = "That ticket is closed. Open a new ticket instead."
 REFUSED_NOTE = "Zendesk did not accept the note on that ticket."
@@ -89,8 +93,8 @@ SIGN_IN_REFUSED_READ = (
     "shown. Your team can look them up."
 )
 UNSURE_USER = (
-    "No ticket was opened: Zendesk has more than one possible account for "
-    "this person. Your team can open it by hand."
+    "No ticket was opened: Zendesk cannot tell which account is this "
+    "person's. Your team can open it by hand."
 )
 FAILED = "Zendesk could not be reached. Try again later."
 # The most one tool run takes, all its Zendesk requests together: the
@@ -340,7 +344,7 @@ async def _update(
         return "A note needs some text."
     found = await zendesk.lookup_user(conn, person)
     if found.user is None and found.candidates:
-        return UNSURE_USER_FIND
+        return UNSURE_USER_NOTE
     user = found.user
     ticket = await zendesk.get_ticket(conn, ticket_id) if user else None
     if user is None or ticket is None or ticket.requester_id != user.id:

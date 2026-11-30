@@ -173,8 +173,10 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
     every connection with the workspace's tag (saved or not), then each
     row's own connection; the rows go last, so a failure keeps them and the
     closed-workspace sweep retries. Returns the rows deleted."""
-    for connection_id, key in await nango.list_org_connections(organization_id):
+    listed = await nango.list_org_connections(organization_id)
+    for connection_id, key in listed:
         await nango.delete_connection(connection_id, key)
+    gone = set(listed)
     rows = (
         (
             await db.execute(
@@ -187,6 +189,13 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
         .all()
     )
     for row in rows:
-        await delete_connection(db, row)
+        if (row.nango_connection_id, row.nango_integration) in gone:
+            # Deleted in Nango just above: a second delete only logs that
+            # Nango has no such connection.
+            await db.execute(
+                delete(IntegrationConnection).where(IntegrationConnection.id == row.id)
+            )
+        else:
+            await delete_connection(db, row)
         await db.commit()
     return len(rows)
