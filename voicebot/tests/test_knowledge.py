@@ -194,12 +194,40 @@ async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> 
     )
 
 
-async def test_turn_before_load_ends_goes_without(async_session) -> None:
+async def test_turn_before_the_access_check_goes_without(async_session) -> None:
+    # Before the database says the agent uses the knowledge base: nothing.
     org, agent_id = await seed(async_session)
     knowledge = CallKnowledge(org, agent_id)
     knowledge.start()
+    assert not knowledge._uses
     assert await knowledge.context_for("what does error E 204 mean") is None
     await knowledge._task
+
+
+async def test_turn_while_passages_load_gets_the_no_guess_rule(async_session) -> None:
+    # The access check passed, the passages are not ready yet.
+    org, agent_id = await seed(async_session)
+    knowledge = CallKnowledge(org, agent_id)
+    knowledge._uses = True
+    assert not knowledge.ready
+    assert await knowledge.context_for("what are your opening hours") == (
+        KNOWLEDGE_NO_MATCH
+    )
+
+
+async def test_failed_call_search_gets_the_no_guess_rule(
+    async_session, monkeypatch
+) -> None:
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("search failed")
+
+    monkeypatch.setattr(knowledge._index, "search", broken)
+    assert await knowledge.context_for("what does error E 204 mean") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 def test_filler_turns_are_not_searched_in_calls() -> None:
@@ -301,10 +329,36 @@ async def test_reply_knowledge_for_texts_and_email(async_session) -> None:
         == KNOWLEDGE_NO_MATCH
     )
     assert await reply_knowledge(org, agent_id, "thanks") == KNOWLEDGE_NO_MATCH
+    # An agent known to have knowledge off: no query, nothing added.
+    assert (
+        await reply_knowledge(org, agent_id, "error E-204", agent_knowledge=False)
+        is None
+    )
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     out = with_knowledge(messages, section)
     assert [m["role"] for m in out] == ["system", "system", "user"]
     assert with_knowledge(messages, None) is messages
+
+
+async def test_reply_failures(async_session, monkeypatch) -> None:
+    org, agent_id = await seed(async_session)
+
+    async def broken_search(*args, **kwargs):
+        raise RuntimeError("search failed")
+
+    # A failed search, after the access check passed: the no-guess rule.
+    monkeypatch.setattr(module, "search_pieces", broken_search)
+    assert (
+        await reply_knowledge(org, agent_id, "What does error E-204 mean?")
+        == KNOWLEDGE_NO_MATCH
+    )
+
+    async def broken_check(*args, **kwargs):
+        raise RuntimeError("database down")
+
+    # A failed access check fails open: the reply goes on without it.
+    monkeypatch.setattr(module, "agent_uses_knowledge", broken_check)
+    assert await reply_knowledge(org, agent_id, "What does error E-204 mean?") is None
 
 
 async def test_llm_node_adds_pieces_to_a_copy_only(async_session, monkeypatch) -> None:

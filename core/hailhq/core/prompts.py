@@ -793,16 +793,20 @@ KNOWLEDGE_RULES = (
 
 
 # Sent instead of passages when an agent answers from the business's
-# documents but none covers the latest message (nothing found, the
-# documents still loading, or the search failed): the model must not fill
-# the gap with made-up facts.
+# documents but no passage was found for the latest message (nothing
+# matched, a short turn, the documents still loading, or a failed search):
+# the model must not fill the gap with made-up facts. It may still use
+# facts it already has: the instructions, tool results, and what was said
+# earlier in the conversation (passages are not kept in the history, the
+# agent's own answers are).
 KNOWLEDGE_NO_MATCH = (
-    "# Facts about the business\n\n"
-    "This agent answers from the business's documents, and none of them "
-    "covers the latest message. Never make up facts about the business, "
-    "such as prices, opening hours, policies, products or availability. If "
-    "the instructions above do not cover it either, say you are not sure "
-    "instead of guessing."
+    "# No passage found in the business's documents\n\n"
+    "This agent answers from the business's documents, and no passage was "
+    "found for the latest message. Use only facts from the instructions "
+    "above, from tool results, or from earlier in this conversation. Never "
+    "make up other facts about the business, such as prices, opening hours, "
+    "policies, products or availability: say you are not sure instead of "
+    "guessing."
 )
 
 

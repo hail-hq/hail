@@ -370,14 +370,22 @@ def _build_index(rows) -> MemoryIndex:
 
 
 async def reply_knowledge(
-    organization_id: UUID, agent_id: UUID, message: str
+    organization_id: UUID,
+    agent_id: UUID,
+    message: str,
+    *,
+    agent_knowledge: bool | None = None,
 ) -> str | None:
     """The reference block for a text or email reply to ``message``: SQL
     hybrid search. Keyword search alone when the embedding API fails
     (logged). When the agent uses the knowledge base but no passage answers
     (nothing worth searching, nothing found, or a failed search, logged):
     the no-match rule. None when the agent or workspace does not use the
-    knowledge base, or the access check fails (logged)."""
+    knowledge base (``agent_knowledge`` False: no query at all), or the
+    access check fails (logged; fails open like the rest of the knowledge
+    base, so a database error never stops a reply)."""
+    if agent_knowledge is False:
+        return None
     query = message.strip()[:_QUERY_CHARS]
     try:
         async with session_scope() as db:
