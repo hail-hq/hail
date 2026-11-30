@@ -151,7 +151,8 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 
 Every `call.*` payload's `data` carries `id`, `status`, `direction`
 (`inbound` or `outbound`), `from`, `to`, `agent_id` (null for calls placed
-with an inline prompt) and, once terminal, `end_reason`
+with an inline prompt), once terminal, `end_reason`, and, when Hail recorded
+the caller as `anonymous` for a reason, `caller_hidden_reason`
 ([`call_event_data`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/webhook_fanout.py)):
 
 Failed call responses and `call.failed` events also carry `failure_message`.
@@ -378,6 +379,37 @@ The `event_types` enum and request/response schemas are in
 [`openapi/openapi.yaml`](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml) (`WebhookSubscriptionCreate`).
 The CLI has no `webhooks` command group — for the full endpoint list, refer to
 [the CLI reference](./cli.md#webhooks).
+
+## Test an endpoint
+
+Send one `webhook.test` event before you save a subscription, and see your
+receiver's answer:
+
+```bash
+curl https://api.hail.so/v1/webhooks/test \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target_url":"https://receiver.example.com/hooks","authorization":"Bearer YOUR_RECEIVER_KEY"}'
+```
+
+```json
+{
+  "ok": true,
+  "status_code": 200,
+  "duration_ms": 182,
+  "response_body": "ok",
+  "error": null,
+  "signed": false
+}
+```
+
+It sends the same headers as a delivery, with `X-Hail-Event: webhook.test`.
+Nothing is stored or retried, and a failed test does not count toward
+auto-disable. A new endpoint has no signing secret yet, so its test carries no
+`X-Hail-Signature`. Pass `subscription_id` to test a saved subscription: its
+secret signs the test, and an omitted `authorization` sends the saved header to
+the saved URL. Schemas: `WebhookTestRequest` and `WebhookTestResponse` in
+[`openapi/openapi.yaml`](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml).
 
 ## Chat SDK
 

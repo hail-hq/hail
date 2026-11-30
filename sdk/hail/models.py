@@ -104,7 +104,8 @@ class CallCreate(BaseModel):
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
-    # channels support; []: no tools. Names are validated server-side
+    # channels support; []: only the tools every call keeps (a saved agent's
+    # HTTP tools stay on). Names are validated server-side
     # against the registry (unknown names 422).
     tools: list[str] | None = None
     recipient_consent: bool
@@ -148,6 +149,9 @@ class CallResponse(BaseModel):
     organization_id: UUID
     from_e164: str
     to_e164: str
+    # Why Hail recorded an inbound caller as "anonymous", e.g.
+    # "phone_system_sent_own_number". None when the caller was kept as sent.
+    caller_hidden_reason: str | None = None
     direction: Literal["outbound", "inbound"]
     agent_id: UUID | None = None
     status: CallStatus
@@ -340,6 +344,10 @@ class PhoneNumberResponse(BaseModel):
     number_type: str
     capabilities: list[str]
     provisioning_state: str
+    # 'purchased' (bought through Hail) or 'connected' (on your own phone
+    # system, through a SIP connection). Older servers send neither.
+    source: str = "purchased"
+    sip_connection_id: UUID | None = None
     is_dedicated: bool
     # Who answers. None: calls ring out / texts reach webhooks only.
     voice_agent_id: UUID | None = None
@@ -393,6 +401,7 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
+    knowledge: bool = False
     status: AgentStatus = "live"
     http_tools: list[AgentHttpTool] = Field(default_factory=list)
     # Signs HTTP tool requests. Set only on the response that created or
@@ -1025,6 +1034,45 @@ class ProviderValidateResult(BaseModel):
     message: str | None
 
 
+KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
+
+
+class KnowledgeDocumentResponse(BaseModel):
+    """A knowledge base document (``/knowledge/documents``). Poll until
+    ``status`` is ``ready`` (agents answer from it) or ``failed``
+    (``error`` says why)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    content_type: str
+    size_bytes: int
+    status: KnowledgeDocumentStatus
+    error: str | None = None
+    piece_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeDocumentListResponse(BaseModel):
+    items: list[KnowledgeDocumentResponse]
+    next_cursor: str | None = None
+
+
+class KnowledgeSearchResult(BaseModel):
+    document_id: UUID
+    document_name: str
+    text: str
+    page: int | None = None
+    row: int | None = None
+    score: float
+
+
+class KnowledgeSearchResponse(BaseModel):
+    results: list[KnowledgeSearchResult]
+
+
 __all__ = [
     "DOMAIN_NAME",
     "E164",
@@ -1060,6 +1108,11 @@ __all__ = [
     "EmailStatus",
     "EmailSummary",
     "EventStreamResponse",
+    "KnowledgeDocumentListResponse",
+    "KnowledgeDocumentResponse",
+    "KnowledgeDocumentStatus",
+    "KnowledgeSearchResponse",
+    "KnowledgeSearchResult",
     "LLMConfig",
     "NumberOffer",
     "NumberQuotesResponse",

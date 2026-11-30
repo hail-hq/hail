@@ -6,10 +6,11 @@ from hailhq.core.call_end_reasons import CallEndReasonDB
 from hailhq.core.call_failures import call_failure_message
 from hailhq.core.file_uploads import LINK_SWEEP_GRACE
 from hailhq.core.hail_mail import ROLE_MAILBOXES
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES, caller_hidden_reason
 from sqlalchemy import (
     ARRAY,
     DDL,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -25,12 +26,13 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
+from sqlalchemy.dialects.postgresql import INET, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     mapped_column,
 )
+from sqlalchemy.types import UserDefinedType
 
 
 class Base(DeclarativeBase):
@@ -121,7 +123,7 @@ class User(Base):
 
 
 class Contact(Base):
-    """Manual org contact — phone and/or email (CHECK enforces at least one).
+    """Manual org contact: phone, email and/or a PBX extension (CHECK enforces at least one).
 
     organization_id carries no FK: organizations lives in the website DB (see
     the module docstring convention on OrganizationMember / migration 0001).
@@ -138,6 +140,8 @@ class Contact(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     phone_e164: Mapped[str | None] = mapped_column(Text, nullable=True)
     email: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A number inside a customer's PBX: digits, ``*`` or ``#``, 1 to 6.
+    extension: Mapped[str | None] = mapped_column(Text, nullable=True)
     # created_by intentionally has no FK — users is website-owned (see 0001/0029);
     # keys and rows may outlive their creator.
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -152,8 +156,11 @@ class Contact(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "phone_e164 IS NOT NULL OR email IS NOT NULL",
-            name="contacts_phone_or_email",
+            "phone_e164 IS NOT NULL OR email IS NOT NULL OR extension IS NOT NULL",
+            name="contacts_phone_email_or_extension",
+        ),
+        CheckConstraint(
+            "extension ~ '^[0-9*#]{1,6}$'", name="contacts_extension_format"
         ),
         Index(
             "contacts_org_phone_key",
@@ -200,13 +207,17 @@ class AccountCredit(Base):
     qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(Text, nullable=False)
+    # A ``kind = 'plan'`` row: what the plan paid for (plan minutes, texts,
+    # emails or numbers; negative gives units back). 0 cents: the balance
+    # does not move (hailhq.core.plans).
+    plan_units: Mapped[Decimal | None] = mapped_column(Numeric(14, 3), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
 
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('credit','debit')",
+            "kind IN ('credit', 'debit', 'plan')",
             name="account_credits_kind_check",
         ),
         CheckConstraint(
@@ -215,8 +226,14 @@ class AccountCredit(Base):
         ),
         CheckConstraint(
             "(kind = 'credit' AND amount_cents > 0) OR "
-            "(kind = 'debit' AND amount_cents < 0)",
+            "(kind = 'debit' AND amount_cents < 0) OR "
+            "(kind = 'plan' AND amount_cents = 0)",
             name="account_credits_amount_sign_check",
+        ),
+        CheckConstraint(
+            "(kind = 'plan') = (plan_units IS NOT NULL) AND "
+            "(plan_units IS NULL OR plan_units <> 0)",
+            name="account_credits_plan_units_check",
         ),
         # One row per ref: a replayed charge or credit is refused, and
         # writers can use ON CONFLICT (organization_id, ref) DO NOTHING.
@@ -531,7 +548,8 @@ class Agent(Base):
     voice_config: Mapped[dict] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
-    # NULL = every tool the workspace supports; [] = none.
+    # NULL = every tool the workspace supports; [] = no built-in tools (HTTP
+    # tools stay on). Tools with ToolSpec.on_every_call stay on every call.
     tools: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
     # NULL = the workspace limit.
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -552,6 +570,11 @@ class Agent(Base):
         Boolean, server_default=text("TRUE"), nullable=False
     )
     status: Mapped[str] = mapped_column(Text, server_default="live", nullable=False)
+    # Answer from the workspace's knowledge base (knowledge_documents). Works
+    # only while the workspace has an organization_knowledge row.
+    knowledge: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("FALSE"), nullable=False
+    )
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.
     http_tool_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -770,6 +793,13 @@ class PhoneNumber(Base):
     # Set while the number is on its carrier's LiveKit inbound trunk and
     # attached for inbound at the carrier (hailhq.core.inbound_routing).
     inbound_registered_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # Set exactly when ``provider = 'pbx'``: the customer's PBX connection
+    # this number arrives through.
+    sip_connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sip_connections.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
 
     @classmethod
     def answered_by(cls, agent_id: uuid.UUID):
@@ -782,8 +812,17 @@ class PhoneNumber(Base):
             name="phone_numbers_number_type_check",
         ),
         CheckConstraint(
-            "provisioning_state IN ('pending','active','failed','released')",
+            "provisioning_state IN ('pending','active','failed','released','unverified')",
             name="phone_numbers_state_check",
+        ),
+        CheckConstraint(
+            "(provider = 'pbx') = (sip_connection_id IS NOT NULL)",
+            name="phone_numbers_pbx_connection_check",
+        ),
+        Index(
+            "phone_numbers_sip_connection_idx",
+            "sip_connection_id",
+            postgresql_where=text("sip_connection_id IS NOT NULL"),
         ),
         CheckConstraint(
             "(is_pool = TRUE AND organization_id IS NULL)"
@@ -820,6 +859,13 @@ class PhoneNumber(Base):
         return self.inbound_registered_at is not None
 
     @property
+    def source(self) -> str:
+        """Read by ``PhoneNumberResponse``: ``connected`` for a number on the
+        customer's own phone system, ``purchased`` for one bought at a
+        carrier."""
+        return "connected" if self.provider == "pbx" else "purchased"
+
+    @property
     def subject_type(self) -> str | None:
         """Read by ``PhoneNumberResponse``: subject type of the verification
         the purchase used, from the stored offer. None when none was used."""
@@ -840,6 +886,73 @@ class PhoneNumber(Base):
         purchase used, from the stored offer."""
         offer = (self.provisioning_metadata or {}).get("offer") or {}
         return offer.get("subject_name")
+
+
+class SipConnection(Base):
+    """A customer's phone system (PBX) connected to Hail.
+
+    Holds the credentials Hail's inbound trunk asks the PBX for, and where
+    Hail dials the PBX for outbound calls and handovers. Both passwords are
+    Fernet tokens under ``HAIL_PROVIDER_SECRET_KEY`` (``str``, as
+    ``OrgProviderConfig.encrypted_api_key``). ``organization_id`` carries no
+    FK: organizations lives in the website DB.
+    """
+
+    __tablename__ = "sip_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    inbound_username: Mapped[str] = mapped_column(Text, nullable=False)
+    # None once the connection is deleted.
+    encrypted_inbound_password: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL: answer only, Hail never dials this PBX.
+    pbx_host: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pbx_port: Mapped[int] = mapped_column(
+        Integer, server_default=text("5060"), nullable=False
+    )
+    pbx_transport: Mapped[str] = mapped_column(
+        Text, server_default="auto", nullable=False
+    )
+    pbx_username: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_pbx_password: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Optional phone system country, tried first to read callers
+    # (inbound_calls._caller_of); NULL: the called number's country.
+    default_region: Mapped[str | None] = mapped_column(Text, nullable=True)
+    livekit_inbound_trunk_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    livekit_outbound_trunk_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "char_length(label) BETWEEN 1 AND 80", name="sip_connections_label_len"
+        ),
+        CheckConstraint(
+            "pbx_transport IN ('auto','udp','tcp','tls')",
+            name="sip_connections_transport_check",
+        ),
+        CheckConstraint(
+            "pbx_port BETWEEN 1 AND 65535", name="sip_connections_port_check"
+        ),
+        UniqueConstraint(
+            "inbound_username", name="sip_connections_inbound_username_key"
+        ),
+        Index(
+            "sip_connections_org_idx",
+            "organization_id",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
 
 
 class Call(Base):
@@ -948,6 +1061,10 @@ class Call(Base):
         value = (self.metadata_ or {}).get("recording_status")
         return value if isinstance(value, str) else "disabled"
 
+    @property
+    def caller_hidden_reason(self) -> str | None:
+        return caller_hidden_reason(self.direction, self.metadata_)
+
 
 class CallBalanceHold(Base):
     """Money a live call sets aside from the balance (migration 0079). One
@@ -968,6 +1085,11 @@ class CallBalanceHold(Base):
     cents_per_call: Mapped[Decimal | None] = mapped_column(Numeric)
     # Handover dials approved for the call; each may bill the second line.
     dials: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    # Plan minutes the call sets aside from the workspace's plan
+    # (hailhq.core.plans). 0 when the plan pays for none of it.
+    plan_minutes: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -975,6 +1097,9 @@ class CallBalanceHold(Base):
     __table_args__ = (
         CheckConstraint("cents >= 0", name="call_balance_holds_cents_check"),
         CheckConstraint("dials >= 0", name="call_balance_holds_dials_check"),
+        CheckConstraint(
+            "plan_minutes >= 0", name="call_balance_holds_plan_minutes_check"
+        ),
         CheckConstraint(
             "cents_per_minute >= 0 AND cents_per_call >= 0"
             " AND (cents_per_minute IS NULL) = (cents_per_call IS NULL)",
@@ -1066,7 +1191,8 @@ class CallLeg(Base):
             "direction IN ('inbound','outbound')", name="call_legs_direction_check"
         ),
         CheckConstraint(
-            "provider IN ('twilio','telnyx','didww')", name="call_legs_provider_check"
+            "provider IN ('twilio','telnyx','didww','pbx')",
+            name="call_legs_provider_check",
         ),
         CheckConstraint(
             "cost_status IN ('pending','found','missing')",
@@ -2003,6 +2129,12 @@ class FileUpload(Base):
     * ``verification_document``: a document for one carrier verification.
       ``POST /verifications`` reads it and deletes it; rows left over are
       deleted 1 hour after upload.
+    * ``knowledge_document``: a file for the knowledge base. ``POST
+      /knowledge/documents`` turns it into a ``KnowledgeDocument`` (and sets
+      ``first_used_at``); deleting the upload row deletes the document and
+      its pieces. Rows never turned into a document are deleted 24h after
+      upload. A knowledge base delete also sets ``first_used_at`` (so none
+      becomes a document) and removes those rows itself.
     * ``verification_kept``: Hail's own encrypted copy of a file a number
       registration was filed with, for ``verification_id`` and ``slot``,
       kept for a resubmit. Deleted 30 days after submit, or when the
@@ -2082,7 +2214,7 @@ class FileUpload(Base):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('email_attachment', 'verification_document', "
-            "'verification_kept', 'sms_evidence')",
+            "'verification_kept', 'sms_evidence', 'knowledge_document')",
             name="file_uploads_purpose_check",
         ),
         # A kept file always names its verification and slot; no other
@@ -2333,6 +2465,143 @@ class Organization(Base):
     origin: Mapped[str] = mapped_column(Text, nullable=False, server_default="human")
 
 
+class OrganizationPlan(Base):
+    """A workspace's subscription (Pro, Business or Enterprise). Written by
+    the billing site from Stripe; hail only reads it (hailhq.core.plans).
+    At most one open row (``ended_at IS NULL``) per workspace. The plan is
+    on only while ``status`` is ``active``."""
+
+    __tablename__ = "organization_plans"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    tier: Mapped[str] = mapped_column(Text, nullable=False)
+    step_hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    billing_interval: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    stripe_customer_id: Mapped[str] = mapped_column(Text, nullable=False)
+    stripe_subscription_id: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    current_period_end: Mapped[datetime] = mapped_column(TS, nullable=False)
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "tier IN ('pro', 'business', 'enterprise')",
+            name="organization_plans_tier_check",
+        ),
+        CheckConstraint("step_hours > 0", name="organization_plans_step_hours_check"),
+        CheckConstraint(
+            "billing_interval IN ('month', 'year')",
+            name="organization_plans_interval_check",
+        ),
+        CheckConstraint(
+            "status IN ('incomplete', 'incomplete_expired', 'trialing', 'active',"
+            " 'past_due', 'canceled', 'unpaid', 'paused')",
+            name="organization_plans_status_check",
+        ),
+        CheckConstraint(
+            "ended_at IS NOT NULL OR status NOT IN ('canceled', 'incomplete_expired')",
+            name="organization_plans_ended_check",
+        ),
+        UniqueConstraint(
+            "stripe_subscription_id", name="organization_plans_subscription_uq"
+        ),
+        Index(
+            "organization_plans_open_uq",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+
+class PlanAllowance(Base):
+    """One plan month of a workspace: what it includes and what it used.
+    Written by the billing site (included amounts at each period start, used
+    amounts by its raters); hail reads it (hailhq.core.plans). The plan pays
+    the monthly fees of the ``included_numbers`` oldest numbers, so numbers
+    have no used counter."""
+
+    __tablename__ = "plan_allowances"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organization_plans.id",
+            name="plan_allowances_plan_id_fkey",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    period_start: Mapped[datetime] = mapped_column(TS, nullable=False)
+    period_end: Mapped[datetime] = mapped_column(TS, nullable=False)
+    included_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    used_minutes: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), server_default="0", nullable=False
+    )
+    included_texts: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_texts: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    included_emails: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_emails: Mapped[int] = mapped_column(
+        Integer, server_default="0", nullable=False
+    )
+    included_numbers: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Destination countries (ISO 3166-1 alpha-2) whose texts use included
+    # texts; texts elsewhere are paid from credits.
+    text_countries: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    # The most the plan pays toward one included number's monthly fee.
+    number_fee_cap_cents: Mapped[Decimal] = mapped_column(
+        Numeric(14, 1), server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "period_end > period_start", name="plan_allowances_period_check"
+        ),
+        CheckConstraint(
+            "included_minutes >= 0 AND used_minutes >= 0"
+            " AND included_texts >= 0 AND used_texts >= 0"
+            " AND included_emails >= 0 AND used_emails >= 0"
+            " AND included_numbers >= 0"
+            " AND number_fee_cap_cents >= 0",
+            name="plan_allowances_amounts_check",
+        ),
+        UniqueConstraint(
+            "organization_id", "period_start", name="plan_allowances_org_period_uq"
+        ),
+        Index("plan_allowances_org_period_idx", "organization_id", "period_end"),
+        Index("plan_allowances_plan_idx", "plan_id"),
+    )
+
+
 class AgentSendLog(Base):
     """One row per allowed agent-origin send attempt — the counter behind
     the velocity caps in agent_caps.py. Written by the gate itself at
@@ -2530,4 +2799,245 @@ class CarrierVerification(Base):
             ),
         ),
         Index("carrier_verifications_org_idx", "organization_id"),
+    )
+
+
+class HalfVector(UserDefinedType):
+    """pgvector's ``halfvec(n)``: half-precision floats (pgvector 0.7.0 or
+    later). Bound and read as its text form (``[0.1,0.2]``), so it needs no
+    driver codec (asyncpg or psycopg)."""
+
+    cache_ok = True
+
+    def __init__(self, dims: int) -> None:
+        self.dims = dims
+
+    def get_col_spec(self, **kw) -> str:
+        return f"halfvec({self.dims})"
+
+    def bind_processor(self, dialect):
+        def process(value):
+            if value is None or isinstance(value, str):
+                return value
+            return "[" + ",".join(f"{float(x):.7g}" for x in value) + "]"
+
+        return process
+
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None or not isinstance(value, str):
+                return value
+            return [float(x) for x in value.strip("[]").split(",") if x]
+
+        return process
+
+
+# The width of a stored embedding (hailhq.core.knowledge.embed.DIMS).
+EMBEDDING_DIMS = 1536
+
+
+class OrganizationKnowledge(Base):
+    """The knowledge base limits of one workspace. No row: the knowledge base
+    is off (every knowledge route answers 403). Hail adds the row by hand
+    for a paying customer (docs/operations/knowledge-base.md); no API or
+    console path writes it, so a customer can never raise its own limits.
+    The column defaults are the early-access limits."""
+
+    __tablename__ = "organization_knowledge"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    max_documents: Mapped[int] = mapped_column(
+        Integer, server_default=text("10"), nullable=False
+    )
+    max_file_bytes: Mapped[int] = mapped_column(
+        Integer, server_default=text("20971520"), nullable=False
+    )
+    max_pieces: Mapped[int] = mapped_column(
+        Integer, server_default=text("1000"), nullable=False
+    )
+    # The most uploaded file size the workspace may hold, the sum of its
+    # knowledge_documents.size_bytes (plans sell file size). Checked when a
+    # link or a document is created, never by the ingest worker. NULL: no
+    # workspace cap.
+    max_total_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Who wrote the row: 'plan' (the billing site, from the workspace's
+    # plan; it also deletes it) or 'staff' (Hail by hand).
+    source: Mapped[str] = mapped_column(
+        Text, server_default=text("'staff'"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "max_total_bytes IS NULL OR max_total_bytes > 0",
+            name="organization_knowledge_total_bytes_check",
+        ),
+        CheckConstraint(
+            "source IN ('plan', 'staff')",
+            name="organization_knowledge_source_check",
+        ),
+        CheckConstraint(
+            "max_documents BETWEEN 1 AND 1000",
+            name="organization_knowledge_documents_check",
+        ),
+        # The upload body is read into memory (routes/uploads.py), so a file
+        # stays at most 25 MB, like an email attachment.
+        CheckConstraint(
+            "max_file_bytes BETWEEN 1 AND 26214400",
+            name="organization_knowledge_file_bytes_check",
+        ),
+        CheckConstraint(
+            "max_pieces BETWEEN 1 AND 100000",
+            name="organization_knowledge_pieces_check",
+        ),
+    )
+
+
+class KnowledgeDocument(Base):
+    """One file of a workspace's knowledge base and its ingest state.
+
+    ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
+    claims it, ``processing`` while it reads, cuts and embeds the file,
+    then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
+    (``error`` says why, in words for the customer). ``attempts`` and
+    ``claimed_at`` are the worker's lease: a ``processing`` row whose claim
+    is old is taken again. The bytes stay in ``file_uploads``; deleting that
+    row deletes this one and its pieces."""
+
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    file_upload_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "file_uploads.id",
+            name="knowledge_documents_file_upload_id_fkey",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, server_default=text("'pending'"), nullable=False
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    piece_count: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
+    # The live bytes its pieces count toward the global knowledge cap
+    # (hailhq.core.knowledge.access.piece_bytes), set when it is ready.
+    stored_bytes: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("0"), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(
+        SmallInteger, server_default=text("0"), nullable=False
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("file_upload_id", name="knowledge_documents_upload_uq"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'ready', 'failed')",
+            name="knowledge_documents_status_check",
+        ),
+        Index(
+            "knowledge_documents_org_created_idx",
+            "organization_id",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "knowledge_documents_queue_idx",
+            "created_at",
+            postgresql_where=text("status IN ('pending', 'processing')"),
+        ),
+    )
+
+
+class KnowledgePiece(Base):
+    """One searchable piece of a knowledge document: a passage of about 300
+    to 500 tokens, or one CSV row as a short card. ``terms`` holds the
+    piece's search words from ``hailhq.core.knowledge.text.terms`` (the same
+    words the in-call keyword search uses), as lexemes with no parsing, so
+    keyword search works for every language. ``organization_id`` is copied
+    from the document so every search filters on it directly."""
+
+    __tablename__ = "knowledge_pieces"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "knowledge_documents.id",
+            name="knowledge_pieces_document_id_fkey",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Where the piece starts: a PDF page, or a CSV data row (1 = the first
+    # row under the header). Null for other files.
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    csv_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The unit vector and the model id that made it, both set or both null.
+    # Null until the ingest worker's embedding pass reaches the piece; a
+    # vector of another model than the configured one is replaced by that
+    # pass and ignored by search meanwhile. Keyword search finds the piece
+    # either way.
+    embedding: Mapped[list[float] | None] = mapped_column(
+        HalfVector(EMBEDDING_DIMS), nullable=True
+    )
+    embedding_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The model whose API refused this piece on its own (a 400, 413 or 422
+    # while a probe text passed): the embedding pass leaves it to keyword
+    # search until the configured model changes or a day passes.
+    embedding_refused: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_refused_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    terms: Mapped[str] = mapped_column(TSVECTOR, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "ordinal", name="knowledge_pieces_document_ordinal_uq"
+        ),
+        CheckConstraint(
+            "page IS NULL OR csv_row IS NULL", name="knowledge_pieces_locator_check"
+        ),
+        CheckConstraint(
+            "(embedding IS NULL) = (embedding_model IS NULL)",
+            name="knowledge_pieces_embedding_check",
+        ),
+        Index("knowledge_pieces_org_idx", "organization_id"),
+        Index("knowledge_pieces_terms_idx", "terms", postgresql_using="gin"),
+        Index(
+            "knowledge_pieces_embedding_idx",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "halfvec_cosine_ops"},
+        ),
     )
