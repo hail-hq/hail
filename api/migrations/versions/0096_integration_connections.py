@@ -15,9 +15,13 @@ Tables checked first:
 * ``organization_knowledge``: knowledge base limits. Not a connection.
 
 None holds a sign-in to a third-party tool, so ``integration_connections``
-is new. Which agents use it is the agents' own ``tools`` list (the Zendesk
-tools are opt-in: ``tools`` NULL does not include them), so no new column
-or link table.
+is new.
+
+Which agents use it is a setting of the agent, like ``agents.knowledge``:
+``agents.integration_tools`` names the tools it turns on. It is apart from
+``agents.tools`` because ``tools`` NULL means every built-in tool, now and
+later; folding opt-in tools into it would turn that agent's NULL into a
+fixed list that misses built-in tools added later.
 
 No FK to ``organizations``: it lives in the billing site's schema, and hail
 tables never reference it (see the contacts migration).
@@ -58,7 +62,11 @@ def upgrade() -> None:
             UNIQUE (nango_integration, nango_connection_id)
         )
         """)
+    op.execute(
+        "ALTER TABLE agents ADD COLUMN integration_tools TEXT[] NOT NULL DEFAULT '{}'"
+    )
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE agents DROP COLUMN integration_tools")
     op.execute("DROP TABLE integration_connections")

@@ -11,6 +11,7 @@ import pytest
 from hailhq.core.agent_tools import zendesk as zendesk_tools
 from hailhq.core.agent_tools.registry import (
     all_tools,
+    integration_tool_names,
     integration_tools,
     known_tool_names,
 )
@@ -57,8 +58,8 @@ def test_every_integration_signs_in_through_known_nango_keys() -> None:
 
 
 def test_zendesk_tools_are_opt_in() -> None:
-    """Not in all_tools() (what `tools: null` gives), but a tools list may
-    name them."""
+    """Not in all_tools() (what `tools: null` gives): an agent turns them
+    on in its own integration_tools list."""
     names = {t.name for t in integration_tools()}
     assert names == {
         "zendesk_find_tickets",
@@ -66,7 +67,9 @@ def test_zendesk_tools_are_opt_in() -> None:
         "zendesk_update_ticket",
     }
     assert not names & {t.name for t in all_tools()}
-    assert names <= known_tool_names()
+    # Turned on in agents.integration_tools, never in `tools`.
+    assert not names & known_tool_names()
+    assert names == integration_tool_names()
 
 
 def test_zendesk_tools_take_no_address_from_the_model() -> None:
@@ -305,6 +308,7 @@ async def test_zendesk_failure_is_a_sentence(fake, connected) -> None:
 async def test_no_tools_without_an_explicit_list() -> None:
     where = zendesk_tools.Where(ORG, "call", uuid.uuid4())
     assert await zendesk_tools.load_integration_tool_specs(where, None) == []
+    assert await zendesk_tools.load_integration_tool_specs(where, []) == []
     assert await zendesk_tools.load_integration_tool_specs(where, ["send_sms"]) == []
 
 

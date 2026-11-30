@@ -2356,6 +2356,12 @@ _AGENT_SMS_ENABLED = _d(
 _AGENT_EMAIL_ENABLED = _d(
     "Whether this agent replies to mail on addresses routed to it."
 )
+_AGENT_INTEGRATION_TOOLS = _d(
+    "Tools of the workspace's connected tools to turn on for this agent, "
+    "for example zendesk_find_tickets, zendesk_create_ticket and "
+    "zendesk_update_ticket. Separate from ``tools``. They work once the "
+    "integration is connected in the console (Integrations)."
+)
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
     "knowledge base (``add_knowledge_document``). Needs the knowledge base "
@@ -3270,6 +3276,7 @@ def register_tools(
         sms_enabled: Annotated[bool, _AGENT_SMS_ENABLED] = True,
         email_enabled: Annotated[bool, _AGENT_EMAIL_ENABLED] = True,
         knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = False,
+        integration_tools: Annotated[list[str] | None, _AGENT_INTEGRATION_TOOLS] = None,
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
@@ -3298,6 +3305,8 @@ def register_tools(
         }
         if knowledge:
             fields["knowledge"] = True
+        if integration_tools is not None:
+            fields["integration_tools"] = integration_tools
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:
@@ -4446,6 +4455,7 @@ def register_tools(
         sms_enabled: Annotated[bool | None, _AGENT_SMS_ENABLED] = None,
         email_enabled: Annotated[bool | None, _AGENT_EMAIL_ENABLED] = None,
         knowledge: Annotated[bool | None, _AGENT_KNOWLEDGE] = None,
+        integration_tools: Annotated[list[str] | None, _AGENT_INTEGRATION_TOOLS] = None,
         status: Annotated[
             AgentStatus | None,
             _d("``paused`` stops the agent answering; ``live`` turns it back on."),
@@ -4504,6 +4514,7 @@ def register_tools(
                             "sms_enabled": sms_enabled,
                             "email_enabled": email_enabled,
                             "knowledge": knowledge,
+                            "integration_tools": integration_tools,
                             "status": status,
                             "handover_contacts": handover_contacts,
                             "http_tools": http_tools,

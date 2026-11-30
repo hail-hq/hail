@@ -574,6 +574,12 @@ class Agent(Base):
     knowledge: Mapped[bool] = mapped_column(
         Boolean, server_default=text("FALSE"), nullable=False
     )
+    # Tools of the workspace's connected tools (agent_tools.registry.
+    # integration_tools()) this agent uses. Apart from ``tools`` so an agent
+    # with every built-in tool (NULL) keeps getting new ones.
+    integration_tools: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.
     http_tool_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)

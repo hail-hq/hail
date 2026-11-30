@@ -158,6 +158,20 @@ async def _http_tools(
     )
 
 
+async def _integration_tools(
+    metadata: dict[str, Any], call_id: UUID, organization_id: UUID
+) -> list[ToolSpec]:
+    """The saved agent's integration tools. None for a call without a saved
+    agent; a failure loses only these."""
+    try:
+        agent_id = UUID(str(metadata.get("agent_id")))
+    except ValueError:
+        return []
+    return await zendesk.load_agent_integration_tool_specs(
+        zendesk.Where(organization_id, "call", call_id), agent_id
+    )
+
+
 def every_call_tools(
     metadata: dict[str, Any],
     *,
@@ -277,13 +291,9 @@ async def build_agent_tools(
     # The agent's own HTTP tools are not built-ins: a `tools` list does not
     # name them, and they stay on with `tools: []`.
     specs.extend(await _http_tools(metadata, call_id, organization_id))
-    # Tools of the workspace's connected tools (Zendesk): opt-in, so only a
-    # `tools` list that names them turns them on.
-    specs.extend(
-        await zendesk.load_integration_tool_specs(
-            zendesk.Where(organization_id, "call", call_id), allowed
-        )
-    )
+    # Tools of the workspace's connected tools (Zendesk): the saved agent's
+    # `integration_tools`, read from the database.
+    specs.extend(await _integration_tools(metadata, call_id, organization_id))
     # Every-call tools need no database or API: a call with only those
     # (`tools: []`) opens neither.
     checked = [s for s in specs if not s.on_every_call]

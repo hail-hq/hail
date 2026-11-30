@@ -78,7 +78,7 @@ async def email_run_tools(
                 await zendesk.integration_tool_specs(
                     session,
                     zendesk.Where(agent.organization_id, "email", email_id),
-                    agent.tools,
+                    list(agent.integration_tools or []),
                 )
             )
         except Exception:

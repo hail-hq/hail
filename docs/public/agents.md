@@ -241,8 +241,10 @@ curl -X POST "$HAIL_API/v1/integrations/zendesk/connections" -H "Authorization: 
   -H "Content-Type: application/json" \
   -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'
 
-# 2. Turn the tools on for an agent (a tools list must name them).
-hail agents update <id> --tools send_sms,zendesk_find_tickets,zendesk_create_ticket,zendesk_update_ticket
+# 2. Turn the tools on for an agent (console: the agent's Tools section).
+curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
 ```
 
 - `zendesk_find_tickets`: the person's newest tickets (number, subject, status).
@@ -252,7 +254,9 @@ hail agents update <id> --tools send_sms,zendesk_find_tickets,zendesk_create_tic
 - The person is the caller (or who the agent called), the sender of the text,
   or the sender of the email. Hail reads their number or address from the
   conversation; the model never chooses whose tickets to read.
-- `tools: null` (every tool) does not include them: name each one.
+- They live in `integration_tools`, apart from `tools`: an agent with every
+  built-in tool (`tools: null`) keeps getting new built-in tools.
+  MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
 - Integrations come with the Pro, Business and Enterprise plans.
 - Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
   using the tools at once.

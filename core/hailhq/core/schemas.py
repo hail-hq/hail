@@ -1729,6 +1729,16 @@ class AgentCreate(BaseModel):
             "knowledge base turned on for the workspace (403 otherwise)."
         ),
     )
+    integration_tools: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Tools of the workspace's connected tools to turn on, for example "
+            "zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. "
+            "Separate from `tools`, which lists built-in tools only. Each needs "
+            "the integration connected (GET /v1/integrations/connections); "
+            "until then the agent answers without it."
+        ),
+    )
     status: AgentStatus = Field(
         default="live",
         description="'paused' agents do not answer; calls to their numbers fail with end_reason 'no_agent'.",
@@ -1831,6 +1841,13 @@ class AgentUpdate(BaseModel):
             "workspace (403 otherwise)."
         ),
     )
+    integration_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "Integration tools to turn on (replaces the list; [] turns them "
+            "all off; null leaves it). See POST /v1/agents."
+        ),
+    )
     status: AgentStatus | None = Field(default=None, description="'live' or 'paused'.")
     handover_contacts: list[HandoverContactIn] | None = Field(
         default=None,
@@ -1895,6 +1912,10 @@ class AgentResponse(BaseModel):
     knowledge: bool = Field(
         default=False,
         description="Whether the agent answers from the workspace's knowledge base.",
+    )
+    integration_tools: list[str] = Field(
+        default_factory=list,
+        description="Integration tools turned on for this agent.",
     )
     status: AgentStatus = Field(description="'live' or 'paused'.")
     handover_contacts: list[HandoverContactOut] = Field(

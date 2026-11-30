@@ -127,13 +127,13 @@ async def _http_tools(claimed: ClaimedReply) -> list[ToolSpec]:
 
 async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) -> str:
     """The model's reply over the chat, trimmed to the SMS cap. The model may
-    call ``thread_history``, the agent's HTTP tools and the Zendesk tools
-    its ``tools`` list names; each call's result
+    call ``thread_history``, the agent's HTTP tools and its integration
+    tools (``integration_tools``); each call's result
     goes back into the chat and the model is asked again, for at most
     ``MAX_TOOL_ROUNDS`` model calls."""
     integration = await zendesk.load_integration_tool_specs(
         zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
-        claimed.agent.tools,
+        claimed.agent.integration_tools,
     )
     specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)

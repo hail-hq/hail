@@ -241,21 +241,40 @@ async def test_new_connection_needs_a_pro_plan(
     assert resp.status_code == 201, resp.text
 
 
-async def test_agents_may_name_the_zendesk_tools(
+async def test_agents_turn_on_zendesk_tools_in_their_own_list(
     client: httpx.AsyncClient, org_and_key: tuple
 ) -> None:
+    """integration_tools is apart from tools, so `tools: null` (every
+    built-in tool) stays null when Zendesk is turned on."""
     _org, _key, plain = org_and_key
     resp = await client.post(
         "/agents",
         json={
             "name": "Support",
             "system_prompt": "Help callers.",
-            "tools": ["send_sms", "zendesk_find_tickets", "zendesk_create_ticket"],
+            "integration_tools": ["zendesk_find_tickets", "zendesk_find_tickets"],
         },
         headers=_auth(plain),
     )
     assert resp.status_code == 201, resp.text
-    assert "zendesk_find_tickets" in resp.json()["tools"]
+    agent = resp.json()
+    assert agent["tools"] is None
+    assert agent["integration_tools"] == ["zendesk_find_tickets"]
+    url = f"/agents/{agent['id']}"
+    patched = await client.patch(
+        url, json={"integration_tools": ["zendesk_create_ticket"]}, headers=_auth(plain)
+    )
+    assert patched.json()["integration_tools"] == ["zendesk_create_ticket"]
+    kept = await client.patch(url, json={"name": "Help desk"}, headers=_auth(plain))
+    assert kept.json()["integration_tools"] == ["zendesk_create_ticket"]
+    bad = await client.patch(
+        url, json={"integration_tools": ["send_sms"]}, headers=_auth(plain)
+    )
+    assert bad.status_code == 422
+    in_tools = await client.patch(
+        url, json={"tools": ["zendesk_find_tickets"]}, headers=_auth(plain)
+    )
+    assert in_tools.status_code == 422
 
 
 async def test_disconnect_without_the_sign_in_service_keeps_the_row(

@@ -1,8 +1,7 @@
 """Zendesk tools: find the person's tickets, open a ticket, add a note.
 
-Opt-in: an agent gets a tool only when its ``tools`` list names it
-(``tools`` NULL does not include them, so they are not in ``all_tools()``;
-``registry.integration_tools()`` lists them). A tool runs
+Opt-in: an agent gets a tool only when ``agents.integration_tools`` names
+it (``registry.integration_tools()`` lists them; ``tools`` never does). A tool runs
 only while the workspace is connected, the plan includes integrations and
 Nango is set up (``store.usable_connection``), checked when the
 conversation's tools are built.
@@ -34,14 +33,16 @@ from hailhq.core.integrations.store import (
     conversation_person,
     usable_connection,
 )
-from hailhq.core.models import IntegrationConnection
+from hailhq.core.models import Agent, IntegrationConnection
 from hailhq.core.schemas import HTTP_TOOL_TIMEOUT_MAX
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "SPECS",
     "Where",
     "integration_tool_specs",
+    "load_agent_integration_tool_specs",
     "load_integration_tool_specs",
 ]
 
@@ -289,8 +290,9 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
 async def integration_tool_specs(
     session: AsyncSession, conv: Where, allowed: list[str] | None
 ) -> list[ToolSpec]:
-    """The Zendesk tools ``allowed`` names, bound to ``conv``; none when
-    ``allowed`` is NULL or the workspace's tools may not run."""
+    """The integration tools ``allowed`` names (an agent's
+    ``integration_tools``), bound to ``conv``; none when the workspace's
+    tools may not run."""
     wanted = [s for s in SPECS if allowed is not None and s.name in allowed]
     if not wanted:
         return []
@@ -309,6 +311,32 @@ async def load_integration_tool_specs(
     try:
         async with session_scope() as session:
             return await integration_tool_specs(session, conv, allowed)
+    except Exception:
+        logger.exception(
+            "%s %s: integration tools failed to load", conv.channel, conv.id
+        )
+        return []
+
+
+async def load_agent_integration_tool_specs(
+    conv: Where, agent_id: UUID
+) -> list[ToolSpec]:
+    """The saved agent's integration tools (``agents.integration_tools``,
+    read from the database, never from call metadata), bound to ``conv``.
+    Never raises: a failure loses only these tools."""
+    try:
+        async with session_scope() as session:
+            names = (
+                await session.execute(
+                    select(Agent.integration_tools).where(
+                        Agent.id == agent_id,
+                        Agent.organization_id == conv.organization_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not names:
+                return []
+            return await integration_tool_specs(session, conv, list(names))
     except Exception:
         logger.exception(
             "%s %s: integration tools failed to load", conv.channel, conv.id
