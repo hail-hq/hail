@@ -172,7 +172,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "aea288fe86ead49f7e6edbc31cabc15f29a11b94c22ea0d0b3c07a366b89f4db"
+        "d30772e9c6ccef140c2ac79ec749deeaa19b0434e33f514ea9632c75d9cd205e"
     )
 
 
@@ -358,6 +358,10 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     assert "If the read error persists after Reload" in help_text
     assert "Documents or its controls are missing" in help_text
     assert "an owner or admin can contact Hail support to check access" in help_text
+    # Documents come with a plan: off or full is fixed under the plan, not by support.
+    assert "Documents come with the Pro and Business plans" in help_text
+    assert "updates the card after a failed payment, under Usage & billing" in help_text
+    assert "delete files or move to a bigger plan" in help_text
     assert "For other settings, if a control is missing or disabled" in help_text
     assert "turn on Answer from your documents, and press Save" in help_text
 
