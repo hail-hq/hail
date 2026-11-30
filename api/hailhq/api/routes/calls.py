@@ -609,9 +609,9 @@ async def create_call(
     # Calls at once, a quick check before the pool line and the price quote;
     # the locked check runs again just before the call row.
     if principal.auth_kind != "shared":
-        limit = await call_limit_reached(db, principal.organization_id, lock=False)
-        if limit is not None:
-            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
+        over = await call_limit_reached(db, principal.organization_id, lock=False)
+        if over is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
     if from_number is None:
         # Only a number that can call: an SMS-only pool number cannot.
         pool_number = await claim_pool_number(db, capability="voice")
@@ -680,9 +680,9 @@ async def create_call(
     # Calls at once: under the org lock until the call row is committed, so
     # two calls at the same moment cannot both take the last place.
     if call_metadata[CALL_META_BILLED]:
-        limit = await call_limit_reached(db, principal.organization_id)
-        if limit is not None:
-            await _refuse_too_many_calls(db, principal, idem, body.to, limit)
+        over = await call_limit_reached(db, principal.organization_id)
+        if over is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
     call = Call(
         organization_id=principal.organization_id,
         agent_id=agent.id if agent else None,

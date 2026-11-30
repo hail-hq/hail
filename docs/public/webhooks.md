@@ -137,7 +137,7 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 - **`call.completed`** — the call ended normally.
 - **`call.failed`** — the call failed (setup error, trunk/media failure,
   force-closed, or an inbound call Hail refused: `end_reason` `no_agent`,
-  `insufficient_funds` or `too_many_calls`).
+  `insufficient_funds`, `too_many_calls` or `too_many_calls_from_caller`).
 - **`call.busy`** — the callee was busy or rejected the call.
 - **`call.no_answer`** — the callee did not answer.
 - **`call.transferred`** — the agent handed the live call to a person

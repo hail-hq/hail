@@ -17,8 +17,9 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
+from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.carrier_routing import PBX
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
@@ -54,6 +55,7 @@ __all__ = [
     "OVER_PLAN_REF_SUFFIX",
     "PAY_AS_YOU_GO_CONCURRENT_CALLS",
     "PLAN_NUMBER_SOURCE",
+    "CallLimit",
     "Feature",
     "PlanUse",
     "active_plan",
@@ -89,6 +91,15 @@ PAY_AS_YOU_GO_CONCURRENT_CALLS: Final = 2
 # The most live calls in one workspace from one caller, so one caller alone
 # never takes every place of the workspace's limit.
 CALLS_PER_CALLER: Final = 2
+
+
+class CallLimit(NamedTuple):
+    """A limit a new call would pass: how many live calls it allows, and the
+    ``end_reason`` of a call in that it refuses."""
+
+    limit: int
+    reason: CallEndReason
+
 
 # account_credits.source of a number fee the plan pays (kind = 'plan'). The
 # billing site's raters write usage rows with source 'plan' (spec).
@@ -325,10 +336,11 @@ async def call_limit_reached(
     *,
     caller: str | None = None,
     lock: bool = True,
-) -> int | None:
+) -> CallLimit | None:
     """The limit a new call would pass, else None: the workspace's limit
     when it already has that many live phone calls, or CALLS_PER_CALLER when
-    ``caller`` (a call in) already has that many. Takes ``org_lock`` and
+    ``caller`` (a call in) already has that many. Each has its own
+    ``end_reason``, so the owner reads which one refused the call. Takes ``org_lock`` and
     keeps it until the transaction ends: commit the new call row in the same
     transaction, so two calls at the same moment cannot both take the last
     place. ``lock=False``: a quick check before slower work, without the
@@ -339,11 +351,11 @@ async def call_limit_reached(
     if lock:
         await org_lock(db, organization_id)
     if await live_phone_calls(db, organization_id) >= limit:
-        return limit
+        return CallLimit(limit, CallEndReason.TOO_MANY_CALLS)
     if (
         caller is not None
         and await live_phone_calls(db, organization_id, caller=caller)
         >= CALLS_PER_CALLER
     ):
-        return CALLS_PER_CALLER
+        return CallLimit(CALLS_PER_CALLER, CallEndReason.TOO_MANY_CALLS_FROM_CALLER)
     return None

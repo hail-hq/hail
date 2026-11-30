@@ -27,7 +27,7 @@ voicebot reads the SIP participant's attributes and calls
   (or ``user_rejected`` when the channel is suspended);
 * the workspace already has its limit of live calls, or the caller already
   has ``CALLS_PER_CALLER`` of them (``hailhq.core.plans.call_limit_reached``):
-  ``Call`` failed with ``too_many_calls``;
+  ``Call`` failed with ``too_many_calls`` (or ``too_many_calls_from_caller``);
 * otherwise a ``ringing`` ``Call`` plus ``call.received``, and the metadata
   the rest of the voicebot entrypoint already understands.
 
@@ -682,11 +682,10 @@ async def _answer_or_refuse(
     # below. Calls at once get a quick check without the lock first, so a
     # call over the limit is refused before the price quote, for that reason.
     plan_only = quotes_enabled() and await get_balance_cents(db, org_id) <= 0
-    if (
-        plan_only
-        and await call_limit_reached(db, org_id, caller=caller, lock=False) is not None
-    ):
-        return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
+    if plan_only:
+        over = await call_limit_reached(db, org_id, caller=caller, lock=False)
+        if over is not None:
+            return await _refuse(db, number, attrs, agent, over.reason)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
     max_duration = (
@@ -726,8 +725,9 @@ async def _answer_or_refuse(
     # calls at the same moment cannot both take the last place. One caller
     # holds at most CALLS_PER_CALLER of them. Only a shown caller on a
     # carrier number: a phone system can send one number for every caller.
-    if await call_limit_reached(db, org_id, caller=caller) is not None:
-        return await _refuse(db, number, attrs, agent, CallEndReason.TOO_MANY_CALLS)
+    over = await call_limit_reached(db, org_id, caller=caller)
+    if over is not None:
+        return await _refuse(db, number, attrs, agent, over.reason)
     now = datetime.now(timezone.utc)
     call = Call(
         organization_id=org_id,

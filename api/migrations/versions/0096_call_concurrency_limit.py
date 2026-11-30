@@ -6,6 +6,8 @@
   site never writes it, so a plan sync leaves it alone.
 * ``too_many_calls`` in the ``call_end_reason`` ENUM: an inbound call Hail
   refused because the workspace already had its limit of live calls.
+* ``too_many_calls_from_caller``: the same, because the caller already had
+  its limit of live calls (hailhq.core.plans.CALLS_PER_CALLER).
 
 ``ALTER TYPE ... ADD VALUE`` cannot run inside a transaction, hence the
 autocommit block (same shape as 0046).
@@ -34,6 +36,10 @@ def upgrade() -> None:
     with op.get_context().autocommit_block():
         op.execute(
             "ALTER TYPE call_end_reason ADD VALUE IF NOT EXISTS 'too_many_calls'"
+        )
+        op.execute(
+            "ALTER TYPE call_end_reason "
+            "ADD VALUE IF NOT EXISTS 'too_many_calls_from_caller'"
         )
 
 

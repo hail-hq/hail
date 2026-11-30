@@ -314,7 +314,11 @@ async def test_one_caller_never_takes_every_place(async_session, inbound, billin
         )
     refused = await _ring_from(async_session, caller, 9)
     assert isinstance(refused, inbound_calls.Rejected)
-    assert refused.reason == "too_many_calls"
+    assert refused.reason == "too_many_calls_from_caller"
+    # Its own message: the workspace limit is not the cause.
+    assert call_failure_message(
+        "failed", {}, "too_many_calls_from_caller"
+    ) != call_failure_message("failed", {}, "too_many_calls")
     # Another caller still gets through: the workspace has places left.
     assert isinstance(
         await _ring_from(async_session, other, 10), inbound_calls.Accepted
