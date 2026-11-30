@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+
 ## [0.43.0] (2026-11-28)
 
 Subscription plans: the call minutes, texts, emails and numbers a plan

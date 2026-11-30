@@ -1078,6 +1078,18 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     return f"{head} {ai_line} {tail}"
 
 
+def _heard_so_far(session: Any) -> str | None:
+    """The words of the turn in progress, before it is cleared.
+
+    Private in livekit-agents 1.8.8; test_opening_order.py fails if it moves.
+    """
+    recognition = getattr(
+        getattr(session, "_activity", None), "_audio_recognition", None
+    )
+    text = getattr(recognition, "_current_transcript", None)
+    return text.strip() or None if isinstance(text, str) else None
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -1135,8 +1147,8 @@ async def speak_greeting(
         # The turn detector can wait up to max_delay (2.5 s) on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
-        # generated opening only through pickup_transcript (AMD's transcript
-        # at the verdict). A first_message opening does not answer them. Not
+        # generated opening only through pickup_transcript (AMD's transcript,
+        # or after a one-word pickup the words the session heard so far). A first_message opening does not answer them. Not
         # when a person just spoke on the menu path (generate_opening=False):
         # there the turn loop answers them.
         try:
@@ -3028,6 +3040,18 @@ async def _run_call(
         amd_result = await run_amd(
             session, call_id, models=models, on_ready=signal_ready, room=ctx.room
         )
+    # A one-word pickup settles before AMD has a transcript. Take the words
+    # the session heard, for the opening and for the record. Only on that
+    # verdict: after a menu or a timeout the unfinished turn can be a
+    # recording. Known limit: the session's transcription is pinned to the
+    # call language, and words played before the answer can be in the turn.
+    pickup_words = amd_result.transcript if amd_result else None
+    if (
+        amd_result is not None
+        and amd_result.reason == "short_greeting"
+        and not pickup_words
+    ):
+        pickup_words = _heard_so_far(session)
     if not inbound:
         await write_call_event(
             call_id,
@@ -3037,9 +3061,7 @@ async def _run_call(
                 # Truncated like the `error` payload above: an IVR menu or a
                 # rambling voicemail greeting can run to multiple KB, and this
                 # row is written on every single call.
-                "transcript": (
-                    (amd_result.transcript or "")[:500] if amd_result else None
-                ),
+                "transcript": ((pickup_words or "")[:500] if amd_result else None),
                 "reason": amd_result.reason if amd_result else "detection_failed",
                 "delay": amd_result.delay if amd_result else None,
             },
@@ -3104,7 +3126,7 @@ async def _run_call(
             await speak_greeting(
                 session,
                 metadata,
-                pickup_transcript=amd_result.transcript if amd_result else None,
+                pickup_transcript=pickup_words,
                 on_opened=agent.release_opening,
                 language=language,
             )
