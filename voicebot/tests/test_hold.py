@@ -481,3 +481,15 @@ async def test_a_late_transcript_takes_back_a_long_burst(line):
     assert not held._music
     session.generate_reply.assert_not_called()
     await held.aclose()
+
+
+def test_hold_note_overrides_the_background_voices_rule():
+    """The shared prompt asks about background voices. During a hold they are
+    expected, so the note tells the agent not to ask about them."""
+    from hailhq.core import prompts
+
+    assert "other voices in the background" in prompts.build_voice_instructions(
+        None, None
+    )
+    assert "background voices" in HOLD_ENDED_NOTE
+    assert "do not mention them" in HOLD_ENDED_NOTE
