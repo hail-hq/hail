@@ -47,28 +47,29 @@ Live behavior needs a separately authorized test call or a synthetic model evalu
 
 ## Opening line
 
-On outbound calls, Hail says the AI notice word for word. Then, the same way
-the generated opening runs for calls without a greeting, the agent's model
-says the greeting (`first_message`, "Greeting" in the console) as one
-greeting with the notice. It keeps the line word for word, except a hello
-word the notice already said. The instruction is `first_message_instructions`
-in `voicebot/hailhq/voicebot/agent.py`; it quotes the notice and the line as
-JSON strings, and the turn cannot call tools.
+Hail says the AI notice and the greeting (`first_message`, "Greeting" in the
+console) as one spoken turn. When both greet, the person would hear two
+hellos, so Hail's own model fits the greeting to the notice before the agent
+speaks: it returns the line without the greeting the notice already gave,
+and every other word as written. The prompt is `greeting_fit_instructions`
+in `core/hailhq/core/prompts.py`; the call is `fit_first_message` in
+`voicebot/hailhq/voicebot/agent.py`.
 
-- The turn cannot be talked over, like the inbound greeting: the line often
-  carries facts the person must hear (a time, a code, a notice). Words said
-  during it are not heard; the agent listens again right after it.
-- If that turn fails or ends with no words, the line is said as written.
-- The turn runs even if the person talked over the notice, as the generated
-  opening does.
-- Exact wording is not guaranteed: the model writes the turn.
-- With a custom AI line, in both directions, the agent first judges whether
-  that line greets. If it does not, the greeting keeps its hello.
-- Kept literal: inbound calls with the default AI line (it goes after the
-  greeting's first sentence), the phone-menu path when a person was heard,
-  calls without an AI notice,
-  and calls on a customer's own model (a per-call `llm`, or any workspace
-  model setting), which may ignore the instruction.
+- The model call starts when the call is set up, so on a call Hail places it
+  runs while the phone rings.
+- The agent never waits for it. A fit that is not ready when the agent
+  speaks is cancelled, and the line is said as written. The same holds when
+  the model fails, returns nothing, or returns more than the line.
+- The notice and the line go to the model as JSON strings in their own
+  message, and the model has no tools.
+- With a custom AI line the model first judges whether that line greets. If
+  it does not, the greeting keeps its hello.
+- No fit: inbound calls with the default AI line (it goes after the
+  greeting's first sentence), calls without an AI notice, and calls on a
+  customer's own model (a per-call `llm`, or any workspace model setting),
+  so their line never goes to a model they did not choose.
+- An inbound call is answered at once, so its fit is often not ready and the
+  line is said as written.
 
 ## Closing calls
 

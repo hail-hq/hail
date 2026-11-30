@@ -66,6 +66,7 @@ from hailhq.core.prompts import (
     VOICE_PREAMBLE,
     VOICE_PREAMBLE_INBOUND,
     build_voice_instructions,
+    greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
 )
@@ -109,12 +110,14 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
+from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
+    build_llm,
     build_session,
     build_tts,
     decrypt_llm_metadata,
@@ -1030,103 +1033,58 @@ def opening_instructions(
     return f"{base} They have not said anything yet."
 
 
-def _say_first_message(
-    session: Any, first_message: str, disclosure: str, built_in: bool = True
-) -> None:
-    """Have the agent say ``first_message`` after the disclosure (see
-    :func:`first_message_instructions`), as a text-only turn, the way the
-    generated opening runs for calls without one. The turn cannot be talked
-    over, like the inbound greeting: the line often carries facts the person
-    must hear (a time, a code, a notice), and the agent listens again right
-    after it. If the turn fails or ends without a word, say the line as
-    written, so the call never loses its opening line."""
+# The whole model call that fits the greeting to the AI notice. The greeting
+# never waits for it: it is used only when it is ready at pickup.
+GREETING_FIT_SECONDS = 10.0
 
-    def say_line() -> None:
-        try:
-            session.say(first_message, allow_interruptions=False)
-        except RuntimeError:
-            pass  # the call ended: nothing to say
-        except Exception:
-            logger.exception("could not say the first message after a failed turn")
 
+async def _no_tools(call: Any) -> tuple[str, bool]:
+    return "", False
+
+
+async def fit_first_message(
+    first_message: str, disclosure: str, built_in: bool, call_id: Any = None
+) -> str | None:
+    """The ``first_message`` as it is said right after the AI ``disclosure``,
+    so the call opens with one greeting (see ``greeting_fit_instructions``).
+    Hail's own model writes it, never a customer's: the line would go to a
+    model they did not choose. None when the model fails, is slow, returns
+    nothing, or returns more than the line: the line is then said as written.
+    Both texts go in as JSON strings, and the model has no tools."""
     try:
-        handle = session.generate_reply(
-            instructions=first_message_instructions(
-                first_message, disclosure, built_in
+        text = await asyncio.wait_for(
+            run_chat(
+                build_llm(None, None),
+                [
+                    {"role": "system", "content": greeting_fit_instructions(built_in)},
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {"introduction": disclosure, "opening_line": first_message},
+                            ensure_ascii=False,
+                        ),
+                    },
+                ],
+                [],
+                _no_tools,
+                max_rounds=1,
+                log_label=f"call_id={call_id} greeting fit",
             ),
-            tool_choice="none",
-            allow_interruptions=False,
+            timeout=GREETING_FIT_SECONDS,
         )
     except Exception as exc:
-        if isinstance(exc, RuntimeError):  # often the call ended; say_line checks
-            logger.warning("could not start the greeting turn: %s", exc)
-        else:
-            logger.exception("could not start the greeting turn")
-        say_line()
-        return
-    add_done = getattr(handle, "add_done_callback", None)
-    if add_done is None:
-        return
-
-    def on_done(done: Any) -> None:
-        spoke = any(
-            getattr(item, "role", None) == "assistant"
-            and (getattr(item, "text_content", None) or "").strip()
-            for item in getattr(done, "chat_items", []) or []
+        logger.warning(
+            "call_id=%s greeting fit failed, saying the line as written: %s: %s",
+            call_id,
+            type(exc).__name__,
+            exc,
         )
-        # Interrupted: only a closing session interrupts this turn.
-        if spoke or done.interrupted:
-            return
-        say_line()
-
-    add_done(on_done)
-
-
-def first_message_instructions(
-    first_message: str, disclosure: str, built_in: bool = True
-) -> str:
-    """The prompt for the opening turn that says the agent's ``first_message``
-    right after the AI ``disclosure``, as one greeting with it. Both are
-    quoted as JSON strings, so a quote inside them cannot end the quote. The
-    other party's pickup words stay out: they are untrusted. Words from a
-    turn that ended during the notice reach this turn through the chat.
-
-    The built-in disclosure always greets. A custom one may not
-    (``built_in`` False), so the agent first judges whether it did."""
-    if built_in:
-        greeted = (
-            "The introduction already greeted them, so do not greet them a "
-            "second time: leave out the greeting at the start of the line, "
-        )
-    else:
-        greeted = (
-            "First check the introduction, in whatever language it is. A "
-            "statement that the call uses an AI is not a greeting. If the "
-            "introduction has no greeting word in it (no hello, no good "
-            'morning, no "buongiorno"), the line carries the only greeting '
-            "of the call: say the whole line exactly as written, with its "
-            "greeting, and change nothing. Only if the introduction does "
-            "greet them, do not greet them a second time: leave out the "
-            "greeting at the start of the line, "
-        )
-    return (
-        f"You just said this introduction: {json.dumps(disclosure, ensure_ascii=False)}. "
-        "Now say your opening line, below, so that the introduction and the "
-        f"line sound like one greeting from one speaker. {greeted}"
-        "however formal, casual or "
-        'unusual it is, in any language ("Hi", "Good morning", "Ahoy '
-        'there", "Guten Tag"). That is the only change. Say every other '
-        "word of the line as written, in its own language and order: the "
-        "name you address them by, the name the line gives you (it is your "
-        "name as an assistant, so keep it), the business, who is calling, "
-        "numbers, dates, codes and notices. Do not rephrase, shorten or "
-        "translate it. Add nothing of your own: no extra sentence, no "
-        "question, no reason for the call. If nothing is left of the line "
-        "without its greeting, say the line itself, exactly as written, and "
-        "stop. If they asked something during the introduction, answer it "
-        "briefly after the line. Your opening line: "
-        f"{json.dumps(first_message, ensure_ascii=False)}"
-    )
+        return None
+    text = text.strip()
+    # The fit only leaves a greeting out, so it is never longer than the line.
+    if not text or len(text) > len(first_message):
+        return None
+    return text
 
 
 # A sentence end followed by the next sentence. Chinese and Japanese marks
@@ -1224,16 +1182,16 @@ def _opening_lines(
 
 
 def blends_greeting(
-    metadata: dict[str, Any], language: str | None = None, blend: bool = True
+    metadata: dict[str, Any], language: str | None = None, house_model: bool = True
 ) -> bool:
-    """Whether the agent's model says the ``first_message`` after the AI
-    disclosure, as one greeting with it (see :func:`speak_greeting`). Not on
-    an inbound call with the built-in line: there the short AI line goes
-    inside the greeting."""
+    """Whether the ``first_message`` is fitted to the AI disclosure before it
+    is said (see :func:`fit_first_message`). Not on an inbound call with the
+    built-in line: there the short AI line goes inside the greeting. Not on
+    a customer's own model (``house_model`` False)."""
     disclosure, built_in = _opening_lines(metadata, language)
     inbound = metadata.get("direction") == "inbound"
     return bool(
-        blend
+        house_model
         and metadata.get("first_message")
         and disclosure
         and not (inbound and built_in)
@@ -1248,11 +1206,11 @@ async def speak_greeting(
     generate_opening: bool = True,
     on_opened: Callable[[], str | None] | None = None,
     language: str | None = None,
-    blend: bool = True,
+    fitted: Callable[[], str | None] | None = None,
 ) -> None:
     """Open the call: disclosure (unless opted out), then the first message.
-    ``blend`` False keeps the literal join of disclosure and first message:
-    a customer's own model may ignore the greeting instruction.
+    ``fitted`` returns the first message as fitted to the disclosure, when
+    that is ready (see :func:`fit_first_message`).
 
     The disclosure leads by default and can only be skipped, never
     customized or reordered: its template is not reachable via
@@ -1263,16 +1221,14 @@ async def speak_greeting(
     ``ai_disclosure`` default is ``True`` so a dispatch that predates the
     field (rolling deploy) keeps the disclosure.
 
-    With a disclosure, the disclosure is said as written
-    and the agent's model then says the ``first_message`` word for word,
-    without a hello the disclosure already said
-    (:func:`first_message_instructions`), so the two sound like one
-    greeting instead of the agent greeting twice ("Hi, this is an AI
-    assistant… Hi, this is…"). That holds in both directions and with a
-    custom AI line. On the phone-menu path
-    (``generate_opening=False``) the two are joined as written, since the
-    turn loop is already answering the person. An inbound agent with the
-    built-in line keeps one literal turn: the
+    A ``first_message`` is joined onto the disclosure as a single
+    ``session.say()`` call, one spoken turn. When both greet, the caller
+    would hear two hellos ("Hi, this is an AI assistant… Hi, this is…"), so
+    Hail's model fits the line to the disclosure while the phone rings
+    (:func:`fit_first_message`) and the fitted line is said instead when it
+    is ready. That holds in both directions, with the built-in or a custom
+    AI line, and on the phone-menu path. An inbound agent with the
+    built-in line keeps its own form: the
     short line goes inside its greeting (:func:`greeting_with_ai_line`),
     because "Hi, this is an AI assistant… Hey, this is Joker!" still
     greets the caller twice. Without a ``first_message``, the LLM generates the
@@ -1322,7 +1278,6 @@ async def speak_greeting(
         eou_task = getattr(recognition, "_end_of_turn_task", None)
         if eou_task is not None:
             eou_task.cancel()
-    blended = False
     try:
         if first_message:
             interruptible = True
@@ -1336,19 +1291,12 @@ async def speak_greeting(
                 # The AI line sits after the first sentence: a caller who
                 # speaks over the greeting must still hear it.
                 interruptible = False
-            elif generate_opening and blends_greeting(metadata, language, blend):
-                # The agent says the greeting right after the notice, as one
-                # opening, so the caller is not greeted twice ("Hi, this is an
-                # AI assistant ... Hi, this is ..."). Every call with a notice
-                # and a greeting, in both directions, with the built-in or a
-                # custom AI line: the agent judges whether the notice already
-                # greeted. The turn runs even if the notice was talked over,
-                # as the generated opening does.
-                await session.say(disclosure, allow_interruptions=True)
-                blended = True
-                return
             else:
-                greeting = f"{disclosure} {first_message}"
+                # One turn, as written, except that the line comes without a
+                # greeting the notice already gave when that fit is ready
+                # (see fit_first_message). Never waited for.
+                line = (fitted() if fitted is not None else None) or first_message
+                greeting = f"{disclosure} {line}"
             await session.say(greeting, allow_interruptions=interruptible)
             return
         if disclosure:
@@ -1356,9 +1304,6 @@ async def speak_greeting(
     finally:
         # Release even when say fails, so the agent is never left unable to reply.
         heard = on_opened() if on_opened is not None else None
-        if blended:
-            # After the hold is released, as the generated opening runs.
-            _say_first_message(session, first_message, disclosure, built_in_line)
     # An inbound caller dialed in: with no ``first_message`` the agent waits
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
@@ -1386,7 +1331,7 @@ def arm_deferred_greeting(
     on_machine: Callable[[AMDCategory], Awaitable[None]],
     classifier: LLM | None,
     language: str | None = None,
-    blend: bool = True,
+    fitted: Callable[[], str | None] | None = None,
 ) -> None:
     """Release the greeting once completed speech is not a recorded menu.
 
@@ -1418,7 +1363,7 @@ def arm_deferred_greeting(
                 generate_opening=not text,
                 on_opened=agent.release_opening,
                 language=language,
-                blend=blend,
+                fitted=fitted,
             )
         except Exception:
             # The session can close while the greeting plays.
@@ -2938,9 +2883,27 @@ async def _run_call(
 
     knowledge = call_knowledge(metadata)
     other_party_task = asyncio.create_task(other_party(call_id))
-    # A customer's own model may ignore Hail's greeting instruction: its
-    # calls keep the literal greeting (see speak_greeting).
+    # Hail's own model fits the greeting to the AI notice while the phone
+    # rings (see fit_first_message). Not on a customer's own model: their
+    # greeting would go to a model they did not choose.
     own_model = llm_cfg is not None or org_cfgs.get("llm") is not None
+    fit_task: asyncio.Task[str | None] | None = None
+    if blends_greeting(metadata, language, not own_model):
+        notice, built_in = _opening_lines(metadata, language)
+        fit_task = asyncio.create_task(
+            fit_first_message(metadata["first_message"], notice, built_in, call_id)
+        )
+
+    def fitted_line() -> str | None:
+        """The fitted greeting if it is ready now. A fit still running is
+        cancelled: the greeting never waits for it."""
+        if fit_task is None:
+            return None
+        if not fit_task.done():
+            fit_task.cancel()
+            return None
+        return None if fit_task.cancelled() else fit_task.result()
+
     agent_tools, agent_api = await build_tools_safely(
         metadata,
         call_id,
@@ -2972,11 +2935,7 @@ async def _run_call(
         session.update_options(keyterms=[known.name])
 
     agent = SpeechSanitizingAgent(
-        # Replies wait for the opening on calls Hail places, and on any
-        # call whose greeting the agent says after the notice: a reply
-        # to words said over the notice would greet a second time.
-        opening_pending=not inbound
-        or blends_greeting(metadata, language, not own_model),
+        opening_pending=not inbound,
         knowledge=knowledge,
         instructions=build_instructions(
             metadata.get("system_prompt"),
@@ -3109,6 +3068,8 @@ async def _run_call(
     async def _shutdown_body() -> None:
         nonlocal shutting_down
         shutting_down = True
+        if fit_task is not None:
+            fit_task.cancel()
         legs_recorded = False
         try:
             await recovery.aclose()
@@ -3295,7 +3256,7 @@ async def _run_call(
             # AMD's classifier, built once per call (see build_amd_models).
             classifier=models.llm,
             language=language,
-            blend=not own_model,
+            fitted=fitted_line,
         )
         session.generate_reply(
             instructions=ivr_navigation_instructions(amd_result.transcript, tool_names)
@@ -3313,7 +3274,7 @@ async def _run_call(
                 pickup_transcript=pickup_words,
                 on_opened=agent.release_opening,
                 language=language,
-                blend=not own_model,
+                fitted=fitted_line,
             )
             recovery.start()
         except Exception:

@@ -2315,13 +2315,10 @@ _AGENT_PROMPT = _d(
     "Instructions that define the agent's behavior on calls, texts and email replies."
 )
 _AGENT_FIRST_MESSAGE = _d(
-    "Greeting spoken after the AI disclosure. The agent says "
-    "it as one greeting with the disclosure: word for word, except a hello the "
-    "disclosure already said. Exact wording is not "
-    "guaranteed. Inbound calls with the default AI line, calls where a person "
-    "answers after a phone menu, and calls on a customer's own model "
-    "(workspace or per call) keep its "
-    "words. Without one, an inbound agent waits for the caller."
+    "Greeting spoken after the AI disclosure, as written, except that a hello "
+    "the disclosure already said is usually left out (not on a customer's "
+    "own model, workspace or per call). Without one, an inbound agent waits "
+    "for the caller."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_RECORDING = _d(
@@ -2455,11 +2452,9 @@ def register_tools(
         first_message: Annotated[
             str | None,
             _d(
-                "Line spoken on pickup, after the AI notice. The agent says it as "
-                "one greeting with the notice: word for word, except a hello the "
-                "notice already said. Exact wording is "
-                "not guaranteed. Without the AI notice, after a phone menu when a person answers, or on a customer's own model (workspace or per call), it "
-                "is said as written. "
+                "Line spoken on pickup, after the AI notice, as written, except "
+                "that a hello the notice already said is usually left out "
+                "(not on a customer's own model, workspace or per call). "
                 "Without it, the agent reacts to the answer or silence."
             ),
         ] = None,

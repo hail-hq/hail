@@ -286,12 +286,9 @@ class CallCreate(ConsentAttestationMixin):
     first_message: str | None = Field(
         default=None,
         description=(
-            "Opening line the agent speaks first. After the AI line, the agent "
-            "says it as one greeting with that line: word for word, except a "
-            "hello the AI line already said. Exact wording "
-            "is not guaranteed. Without the AI line, after a "
-            "phone menu when a person answers, or on your own model, it is said as "
-            "written. "
+            "Opening line the agent speaks first, after the AI line. It is "
+            "said as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). "
             "Omitted: the agent waits for the callee to speak first."
         ),
     )
@@ -1594,14 +1591,11 @@ class AgentCreate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "Opening line spoken after the AI line. The agent "
-            "says it as one greeting with the AI line: word for word, except a "
-            "hello the AI line already said. Exact wording "
-            "is not guaranteed. Inbound calls with the default AI line keep its "
-            "words (that line goes after its first sentence); without the AI "
-            "line, after a phone menu when a person answers, or on your own "
-            "model, it is said as written. Omitted: the agent waits for the "
-            "other side to speak first."
+            "Opening line spoken after the AI line. It is said as written, "
+            "except that a hello the AI line already said is usually left out "
+            "(not on your own model). On inbound calls with the default AI "
+            "line, that line goes after its first sentence. Omitted: the "
+            "agent waits for the other side to speak first."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -1725,10 +1719,8 @@ class AgentUpdate(BaseModel):
         max_length=1000,
         description=(
             "New opening line; null makes the agent wait for the other side. "
-            "The agent says it as one greeting with the AI line, "
-            "leaving out a hello the AI line already said (not on inbound calls "
-            "with the default AI line, after a phone menu when a person "
-            "answers, or on your own model)."
+            "A hello the AI line already said is usually left out (not on "
+            "your own model)."
         ),
     )
     recording_enabled: bool | None = Field(

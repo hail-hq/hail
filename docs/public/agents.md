@@ -315,7 +315,8 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
      (or `user_rejected`), and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
-   follows `system_prompt` with the agent's tools. With a `first_message`
+   follows `system_prompt` with the agent's tools. A hello the AI line
+   already said is usually left out of `first_message`. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
    sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
    the rest. `call.answered` and
