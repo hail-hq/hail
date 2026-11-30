@@ -334,7 +334,8 @@ class PlanEndDeleteFailed(Exception):
 
     def __init__(self, cause: BaseException) -> None:
         super().__init__(
-            f"plan-end delete stopped after deleting files ({short_cause(cause)})"
+            f"plan-end delete stopped while deleting files; some may be gone "
+            f"({short_cause(cause)})"
         )
 
 
@@ -516,8 +517,9 @@ def ended_plan_knowledge_due(
     payment keeps the plan open, and its files) and no knowledge base row
     (a staff row, or a new plan's row, keeps the files). A checkout never
     paid (``incomplete_expired``) is not a paid plan. ``overdue``: the same
-    workspaces, but whose end left the window in the last day (a delete
-    that never finished; Hail finishes it by hand)."""
+    workspaces, but whose end left the window in the last 3 days: a delete
+    that never finished, or a workspace staff kept and then turned off
+    (Hail checks which)."""
     paid_end = (
         OrganizationPlan.organization_id == organization_id,
         OrganizationPlan.ended_at.is_not(None),
@@ -536,9 +538,9 @@ def ended_plan_knowledge_due(
         OrganizationKnowledge.organization_id == organization_id
     )
     if overdue:
-        # Left the window in the last day with files still there.
+        # Left the window in the last 3 days with files still there.
         when = (ended.scalar_subquery() < now - PLAN_END_WINDOW) & (
-            ended.scalar_subquery() >= now - PLAN_END_WINDOW - timedelta(days=1)
+            ended.scalar_subquery() >= now - PLAN_END_WINDOW - timedelta(days=3)
         )
     else:
         when = (ended.scalar_subquery() >= now - PLAN_END_WINDOW) & (
@@ -579,10 +581,12 @@ async def delete_ended_plan_knowledge(
         uploads = await _turn_off(db, organization_id)
         if s3 is not None:
             for _, key in uploads:
+                # Set before the call: a failed call may have deleted some.
                 touched = True
                 await delete_upload_objects(s3, key)
         count = await _delete_rows(db, organization_id, [i for i, _ in uploads])
         if s3 is not None:
+            touched = True
             await _sweep_folder(db, organization_id, s3)
         await db.commit()
         return count
@@ -593,11 +597,21 @@ async def delete_ended_plan_knowledge(
             logger.warning(
                 "knowledge: rollback failed (%s)", type(rollback_exc).__name__
             )
-        if touched and isinstance(exc, Exception):
-            # Files may be gone while the rows came back: a retry finishes
-            # it while still due; past that, Hail finishes it by hand.
-            raise PlanEndDeleteFailed(exc) from exc
-        raise
+        if not touched:
+            raise
+        if not isinstance(exc, Exception):
+            # Cancelled (a shutdown): no caller logs it, so log it here.
+            logger.error(
+                "knowledge: plan-end delete of %s stopped while deleting files; "
+                "some may be gone. A later tick retries while it is due",
+                organization_id,
+            )
+            raise
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) == "55P03":
+            raise  # A row was busy: an ordinary retry.
+        # Files may be gone while the rows came back: a retry finishes it
+        # while still due; past that, Hail checks it by hand.
+        raise PlanEndDeleteFailed(exc) from exc
 
 
 async def _delete_main(organization_id: UUID) -> None:

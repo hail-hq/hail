@@ -473,8 +473,9 @@ class KnowledgeIngestWorker:
                 self._overdue_reported.add(org_id)
                 logger.error(
                     "knowledge: ended plan %s still has knowledge files a week "
-                    "after its end. Action: run the knowledge delete for it "
-                    "by hand",
+                    "after its end. Action: check why. If staff kept them on "
+                    "purpose, leave them; otherwise run the knowledge delete "
+                    "for it by hand",
                     org_id,
                 )
         for org_id in org_ids:
@@ -501,11 +502,15 @@ class KnowledgeIngestWorker:
             )
         except PlanEndDeleteFailed as exc:
             # Some files may be gone while the rows came back. The next tick
-            # retries while the workspace is still due.
-            logger.error(
+            # retries while the workspace is still due. Error level the
+            # first time, a warning on later ticks.
+            first = org_id not in self._reported
+            self._reported.add(org_id)
+            logger.log(
+                logging.ERROR if first else logging.WARNING,
                 "knowledge: %s %s: %s. Retrying; if it is no longer due "
-                "(a new plan, or a week passed), run the knowledge delete for "
-                "it by hand",
+                "(a new plan, or a week passed), check it and finish the "
+                "knowledge delete by hand",
                 why,
                 org_id,
                 exc,
