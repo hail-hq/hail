@@ -357,6 +357,37 @@ async def test_nango_network_failure_is_a_nango_error(monkeypatch) -> None:
     assert info.value.status == 0
 
 
+@pytest.mark.parametrize(
+    ("status", "body", "gone"),
+    [
+        (404, {"error": {"code": "not_found"}}, True),
+        # What Nango's delete answers for a connection it no longer has.
+        (400, {"error": {"code": "unknown_connection"}}, True),
+        (400, {"error": {"code": "invalid_query_params"}}, False),
+        (400, ["not", "a", "dict"], False),
+        (403, {"error": {"code": "forbidden"}}, False),
+    ],
+)
+async def test_nango_delete_counts_a_missing_connection_as_deleted(
+    monkeypatch, status, body, gone
+) -> None:
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(
+            transport=httpx.MockTransport(lambda r: httpx.Response(status, json=body)),
+            **kw,
+        ),
+    )
+    if gone:
+        await nango.delete_connection("c1", "zendesk")
+    else:
+        with pytest.raises(nango.NangoError):
+            await nango.delete_connection("c1", "zendesk")
+
+
 async def test_nango_off_without_a_secret(monkeypatch) -> None:
     monkeypatch.setattr(settings, "nango_secret_key", "")
     assert nango.configured() is False

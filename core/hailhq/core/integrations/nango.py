@@ -200,9 +200,23 @@ async def delete_connection(connection_id: str, integration_key: str) -> None:
         f"/connections/{quote(connection_id, safe='')}",
         params={"provider_config_key": integration_key},
     )
-    if resp.status_code == 404:
+    if _gone(resp):
         return
     _raise_for(resp)
+
+
+def _gone(resp: httpx.Response) -> bool:
+    """Nango no longer has the connection. Its delete answers 400 with
+    the code ``unknown_connection`` for that, not 404."""
+    if resp.status_code == 404:
+        return True
+    if resp.status_code != 400:
+        return False
+    try:
+        error = resp.json().get("error")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, dict) and error.get("code") == "unknown_connection"
 
 
 async def proxy(
