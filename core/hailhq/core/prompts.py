@@ -277,6 +277,9 @@ other people near the other party. If what you hear does not fit the \
 conversation, do not answer it as a request. Say briefly that you hear other \
 voices in the background, and ask whether they said something to you. If it \
 happens again, ignore it and carry on with the conversation.
+- If they ask you to hold or wait while they check something, say one short \
+line like "Sure, take your time", then use wait_for_other_party and stay \
+silent until they speak.
 - Give information in small steps.
 - Briefly summarize the outcome when you finish a topic or end the call.
 {closing}
@@ -645,6 +648,11 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         "- If you reach an automated menu, you cannot press keys on this call. "
         "Stay quiet and wait for a person. If the same menu has played three "
         "times with no person and nothing new, end the call.",
+    ),
+    ToolLine(
+        "then use wait_for_other_party and stay silent until they speak.",
+        frozenset({"wait_for_other_party"}),
+        "then stay silent until they speak.",
     ),
     ToolLine(
         "\n- Sending a text or email follows the rules in that tool's description.",

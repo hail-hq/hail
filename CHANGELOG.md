@@ -77,6 +77,7 @@ migrations (call limits, integration connections).
 
 - Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
 - Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
 
 ### Changed
 
@@ -176,6 +177,8 @@ MCP registry **0.3.0**. One database migration (connected phone systems).
 ### Fixed
 
 - Webhooks: a delivery that cannot reach its endpoint shows a short reason, such as a TLS or connection failure.
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long numbers inside a spelled code are read in groups of three or four digits.
 
 ## [0.38.0] (2026-11-24)
 
