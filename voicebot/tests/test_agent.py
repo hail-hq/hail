@@ -209,6 +209,13 @@ async def test_foreign_voice_checks_the_voice_the_call_speaks_with(
     # speaks, so the house voice is checked.
     assert await agent_mod.foreign_voice("english-voice", other, "th") == "English"
     assert asked[-1] == ("english-voice", "th", "house-key")
+    # A voice id that is not plain is ignored, as build_tts ignores it: the
+    # voice the TTS really speaks with is checked.
+    assert await agent_mod.foreign_voice("../x", None, "de") is None
+    assert asked[-1][0] == CARTESIA_LANGUAGE_VOICES["de"]
+    bad_row = org("cartesia", {"voice_id": "a/b"}, key="org-key")
+    assert await agent_mod.foreign_voice(None, bad_row, "de") is None
+    assert asked[-1] == (CARTESIA_LANGUAGE_VOICES["de"], "de", "org-key")
 
 
 def test_build_instructions_prepends_preamble_to_caller_prompt() -> None:
@@ -2341,17 +2348,100 @@ async def test_one_time_budget_covers_the_session_close(monkeypatch):
     async def find(_session, _org, _number):
         return contact
 
-    async def not_member(_session, _org, _number):
-        return False
+    async def member(_session, _org, _number):
+        return True
 
     monkeypatch.setattr(agent_mod, "session_scope", stalls_on_close)
     monkeypatch.setattr(agent_mod, "find_by_phone", find)
-    monkeypatch.setattr(agent_mod, "has_member_phone", not_member)
-    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    # The member check said yes, but the lookup never finished: a timeout
+    # gives no setup steps, and keeps the entry.
     assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
         contact,
         False,
     )
+
+
+async def test_a_stalled_query_and_a_stalled_close_never_hold_up_the_call(
+    monkeypatch,
+):
+    """The query outlives the deadline and the session close stalls too (a
+    dead connection): the call still gets an answer within the budget."""
+
+    class Session:
+        async def execute(self, _stmt):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def dead():
+        try:
+            yield Session()
+        finally:
+            await asyncio.shield(asyncio.Event().wait())
+
+    monkeypatch.setattr(agent_mod, "session_scope", dead)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        None,
+        False,
+    )
+
+
+async def test_a_slow_directory_lookup_leaves_the_member_check_its_share(
+    monkeypatch,
+):
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    async def slow_find(_session, _org, _number):
+        await asyncio.Event().wait()
+
+    async def member(_session, _org, _number):
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", slow_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.1)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+
+
+async def test_cancelling_the_line_lookup_cancels_its_task(monkeypatch):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Session:
+        async def execute(self, _stmt):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    lookup = asyncio.create_task(agent_mod.line_party(UUID(int=1)))
+    await started.wait()
+    lookup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await lookup
+    await asyncio.wait_for(cancelled.wait(), 1)
 
 
 async def test_known_name_reaches_the_stt_as_a_keyterm():

@@ -99,7 +99,7 @@ from hailhq.core.telemetry_identity import (
     tag_context,
 )
 from hailhq.core.url_guard import assert_public_https_url
-from hailhq.core.voice_catalog import foreign_voice_language
+from hailhq.core.voice_catalog import foreign_voice_language, plain_voice_id
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
 from hailhq.voicebot import text_watch
 from hailhq.voicebot.amd import (
@@ -430,13 +430,13 @@ async def foreign_voice(
         # A workspace Cartesia row: with no voice and no house voice for the
         # language, the plugin's own default speaks, which is unknown here.
         voice = (
-            voice_id_override
-            or org_tts.params.get("voice_id")
+            plain_voice_id(voice_id_override)
+            or plain_voice_id(org_tts.params.get("voice_id"))
             or house_cartesia_voice(language)
         )
     else:
         voice = (
-            voice_id_override
+            plain_voice_id(voice_id_override)
             or house_cartesia_voice(language)
             or settings.cartesia_voice_id
         )
@@ -470,6 +470,9 @@ def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
 # The other-party lookup runs before the session starts, so a slow DB must
 # not hold back the greeting.
 _OTHER_PARTY_TIMEOUT_SECONDS = 1.0
+# The member check's own share of that budget: a slow directory lookup must
+# not use it all, or a member silently loses the setup steps.
+_MEMBER_CHECK_SECONDS = 0.3
 
 
 async def _line_number(session: Any, call_id: UUID) -> tuple[UUID, str] | None:
@@ -499,25 +502,63 @@ async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
     workspace member (their number is a member's profile number, which
     decides who hears setup steps).
 
-    One time budget covers the whole session, its close included, so a
-    stalled database never holds up the call. A failure gives no setup
-    steps (a customer must never hear them; a member can retry the call),
-    but keeps an entry already found (the name section and STT keyterms)."""
-    entry: DirectoryEntry | None = None
+    The lookup runs in its own task and the call waits for it at most
+    ``_OTHER_PARTY_TIMEOUT_SECONDS``. Past that, the task is cancelled and
+    left to close its session on its own: a session close against a dead
+    database is shielded and can wait for long, and the call must not. The
+    directory lookup stops early enough to leave the member check its own
+    ``_MEMBER_CHECK_SECONDS``. A failure or a timeout gives no setup steps
+    (a customer must never hear them; a member can retry the call), but
+    keeps an entry already found (the name section and STT keyterms)."""
+    found: dict[str, Any] = {}
+    loop = asyncio.get_running_loop()
+    lookup_deadline = loop.time() + _OTHER_PARTY_TIMEOUT_SECONDS - _MEMBER_CHECK_SECONDS
+
+    async def look_up() -> None:
+        async with session_scope() as session:
+            try:
+                async with asyncio.timeout_at(lookup_deadline):
+                    line = await _line_number(session, call_id)
+                    if line is None:
+                        return
+                    found["line"] = line
+                    found["entry"] = await find_by_phone(session, *line)
+            except TimeoutError:
+                if "line" not in found:
+                    raise
+                # The directory was slow: the member check still runs.
+                logger.warning("call_id=%s directory lookup timed out", call_id)
+            entry = found.get("entry")
+            if entry is not None and entry.source == "member":
+                found["member"] = True
+                return
+            found["member"] = await has_member_phone(session, *found["line"])
+
+    task = asyncio.create_task(look_up(), name="line_party")
     try:
-        async with asyncio.timeout(_OTHER_PARTY_TIMEOUT_SECONDS):
-            async with session_scope() as session:
-                line = await _line_number(session, call_id)
-                if line is None:
-                    return None, False
-                entry = await find_by_phone(session, *line)
-                if entry is not None and entry.source == "member":
-                    return entry, True
-                member = await has_member_phone(session, *line)
-    except Exception:
-        logger.warning("call_id=%s other-party lookup failed", call_id, exc_info=True)
-        return entry, False
-    return entry, member
+        done, _ = await asyncio.wait({task}, timeout=_OTHER_PARTY_TIMEOUT_SECONDS)
+    except BaseException:
+        task.cancel()
+        raise
+    if not done:
+        task.cancel()
+        task.add_done_callback(_ignore_result)
+        logger.warning("call_id=%s other-party lookup timed out", call_id)
+        return found.get("entry"), False
+    if task.cancelled() or task.exception() is not None:
+        logger.warning(
+            "call_id=%s other-party lookup failed",
+            call_id,
+            exc_info=None if task.cancelled() else task.exception(),
+        )
+        return found.get("entry"), False
+    return found.get("entry"), bool(found.get("member"))
+
+
+def _ignore_result(task: asyncio.Task[Any]) -> None:
+    """Retrieve a background task's outcome so asyncio does not log it."""
+    if not task.cancelled():
+        task.exception()
 
 
 # Proactive AI disclosure, spoken by default as the first thing on every
@@ -2888,18 +2929,19 @@ async def _run_call(
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
         )
-    except BaseException:
-        # The lookups started above must not outlive a failed setup.
-        party_task.cancel()
-        voice_task.cancel()
-        raise
-    known, member = await party_task
-    # Setup help is for the workspace's own members, not its customers.
-    agent_tools = for_other_party(agent_tools, member=member)
-    tool_names = [t.info.name for t in agent_tools]
-    if agent_tools:
-        logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
-    voice_language = await voice_task
+        known, member = await party_task
+        # Setup help is for the workspace's own members, not its customers.
+        agent_tools = for_other_party(agent_tools, member=member)
+        tool_names = [t.info.name for t in agent_tools]
+        if agent_tools:
+            logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
+        voice_language = await voice_task
+    finally:
+        # A lookup still running here (setup failed or was cancelled) must not
+        # outlive the call setup.
+        for task in (party_task, voice_task):
+            if not task.done():
+                task.cancel()
     if known is not None and stt_takes_keyterms(session.stt):
         # The STT then spells the known name right. Keyterm detection stays
         # off: a wrong detected term degrades recognition for the whole call.

@@ -24,6 +24,7 @@ from hailhq.core.languages import (
     SUPPORTED_LANGUAGES,
     elevenlabs_language,
 )
+from hailhq.core.urls import join_url
 
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
@@ -355,6 +356,10 @@ async def voice_catalogue(language: str) -> dict:
     }
 
 
+CARTESIA_VOICES_URL = "https://api.cartesia.ai/voices"
+ELEVENLABS_VOICES_URL = "https://api.elevenlabs.io/v1/voices"
+ELEVENLABS_SPEECH_URL = "https://api.elevenlabs.io/v1/text-to-speech"
+
 # A provider voice id is a plain token. Anything else (a path, a query) never
 # reaches a provider URL built with a Hail key.
 _PLAIN_VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -394,15 +399,13 @@ async def validate_voice_language(
     )
     async with httpx.AsyncClient(timeout=15, headers=headers) as client:
         if provider == "cartesia":
-            response = await client.get(f"https://api.cartesia.ai/voices/{segment}")
+            response = await client.get(join_url(CARTESIA_VOICES_URL, segment))
             response.raise_for_status()
             choices = cartesia_choices(
                 [response.json()], language, model, allow_private=True
             )
         elif provider == "elevenlabs":
-            response = await client.get(
-                f"https://api.elevenlabs.io/v1/voices/{segment}"
-            )
+            response = await client.get(join_url(ELEVENLABS_VOICES_URL, segment))
             response.raise_for_status()
             models = await client.get("https://api.elevenlabs.io/v1/models")
             models.raise_for_status()
@@ -455,7 +458,7 @@ async def foreign_voice_language(
     try:
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             response = await asyncio.wait_for(
-                client.get(f"https://api.cartesia.ai/voices/{segment}"), timeout
+                client.get(join_url(CARTESIA_VOICES_URL, segment)), timeout
             )
         response.raise_for_status()
         row = response.json()
