@@ -1145,7 +1145,7 @@ def test_first_message_instructions_quote_the_notice_and_the_line() -> None:
     text = first_message_instructions(line, AI_DISCLOSURE_LINE)
     assert json.dumps(line, ensure_ascii=False) in text
     assert json.dumps(AI_DISCLOSURE_LINE, ensure_ascii=False) in text
-    assert "word for word" in text
+    assert "as written" in text
 
 
 class _DoneHandle:

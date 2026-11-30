@@ -1086,15 +1086,21 @@ def first_message_instructions(first_message: str, disclosure: str) -> str:
     turn that ended during the notice reach this turn through the chat."""
     return (
         f"You just said this introduction: {json.dumps(disclosure, ensure_ascii=False)}. "
-        "Now say your opening line, below, so the two sound like one greeting. "
-        "Say it word for word, in its own language, except leave out a hello "
-        'word at its start, in any language ("Hi", "Hello", "Hola", '
-        '"Bonjour"), since your introduction already greeted them. Keep '
-        "everything else exactly: any name, business or who "
-        "is calling, numbers, codes, any notice, and the name you address them "
-        'by ("Hello Sam, ..." becomes "Sam, ..."). Add nothing else; if '
-        "they asked something during the introduction, answer it briefly "
-        "after the line. Then give them room to respond. Your opening line: "
+        "Now say your opening line, below, so that the introduction and the "
+        "line sound like one greeting from one speaker. The introduction "
+        "already greeted them, so do not greet them a second time: leave out "
+        "the greeting at the start of the line, however formal, casual or "
+        'unusual it is, in any language ("Hi", "Good morning", "Ahoy '
+        'there", "Guten Tag"). That is the only change. Say every other '
+        "word of the line as written, in its own language and order: the "
+        "name you address them by, the name the line gives you (it is your "
+        "name as an assistant, so keep it), the business, who is calling, "
+        "numbers, dates, codes and notices. Do not rephrase, shorten or "
+        "translate it. Add nothing of your own: no extra sentence, no "
+        "question, no reason for the call. If nothing is left of the line "
+        "without its greeting, say the line itself, exactly as written, and "
+        "stop. If they asked something during the introduction, answer it "
+        "briefly after the line. Your opening line: "
         f"{json.dumps(first_message, ensure_ascii=False)}"
     )
 
