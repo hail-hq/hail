@@ -52,8 +52,9 @@ def group_spelled_digits(text: str) -> str:
         elif (code := _country_code(digits)) is not None:
             groups = ["+" + code, *digit_groups(digits[len(code) :])]
         else:
-            # No country code to keep apart: read it as written.
-            return match.group(0)
+            # No known country code: group the digits, "+" on the first.
+            groups = digit_groups(digits)
+            groups[0] = "+" + groups[0]
         return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
 
     return _DIGIT_TAG.sub(grouped, text)

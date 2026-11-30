@@ -17,8 +17,10 @@ holding, conversation recovery is paused and nothing prompts the agent:
   quiet voice.
 - After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
   still there, and normal recovery resumes.
-- A prompt that cannot be spoken yet (the agent is talking) is retried on the
-  next check; the hold ends only once it is sent.
+- A prompt that cannot be spoken yet because the agent is talking is retried
+  on the next check, for up to ``PENDING_SECONDS``. Audio or words from the
+  other party drop it. When the agent may not speak at all (a handover
+  contact is on the line), the hold ends without a prompt.
 
 Prompts are instructions, so the model speaks them in the call's language
 (like :mod:`hailhq.voicebot.recovery`).
@@ -56,6 +58,12 @@ STT_LAG_SECONDS = 1.0
 # A stretch this long (pauses included) is music when at least this share of
 # it is wordless audio: choppy music is, spaced clicks are not.
 MUSIC_AUDIO_SHARE = 0.5
+# A prompt put off while the agent talks is dropped after this long: by then
+# it no longer fits the conversation.
+PENDING_SECONDS = 10.0
+# How often a quiet voice is judged again while speech-to-text still has
+# words in progress, before the stretch is left to the turn.
+PENDING_WORDS_RETRIES = 3
 
 CANT_HEAR = (
     "In the conversation's language, briefly tell them you can't quite hear "
@@ -92,6 +100,8 @@ class Hold:
         self._words_pending = words_pending
         # A prompt waiting for the agent to be free to speak.
         self._pending: str | None = None
+        self._pending_since = 0.0
+        self._words_retries = 0
         # Set while no classification runs, so aclose can wait before the
         # classifier is closed.
         self._idle = asyncio.Event()
@@ -153,8 +163,15 @@ class Hold:
         self._stretch_wordless = 0.0
         self._last_wordless = 0.0
         self._last_end = -math.inf
+        self._words_retries = 0
         if self._settle_task is not None:
             self._settle_task.cancel()
+        # Get the classifier ready now, not inside the first held turn: an
+        # inbound call builds its own on first use.
+        try:
+            self._classifier()
+        except Exception:
+            logger.exception("call_id=%s hold classifier unavailable", self._call_id)
         logger.info("call_id=%s holding", self._call_id)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="hold")
@@ -195,6 +212,7 @@ class Hold:
         """Any transcript, interim or final: this audio has words."""
         now = self._clock()
         self._last_audio = now
+        self._pending = None
         if self._stretch_started is None:
             return
         if self._burst_started is not None:
@@ -216,6 +234,8 @@ class Hold:
     def _on_user_state(self, state: str | None) -> None:
         now = self._clock()
         if state == "speaking":
+            # They are talking: a prompt put off earlier no longer fits.
+            self._pending = None
             pending = self._settle_task is not None and not self._settle_task.done()
             if pending:
                 self._settle_task.cancel()
@@ -226,6 +246,7 @@ class Hold:
                 self._stretch_started = now
                 self._stretch_words = False
                 self._stretch_wordless = 0.0
+                self._words_retries = 0
             self._burst_started = self._last_audio = now
             self._burst_words_at: float | None = None
             return
@@ -262,10 +283,13 @@ class Hold:
             return  # words: the turn itself ends or keeps the hold
         if self._stretch_wordless < QUIET_VOICE_SECONDS:
             return
-        if self._words_pending():
-            # Speech-to-text has words it has not finished: the turn itself
-            # ends or keeps the hold.
+        if self._words_pending() and self._words_retries < PENDING_WORDS_RETRIES:
+            # Speech-to-text has words it has not finished: judge again soon,
+            # by when the turn itself may have ended or kept the hold.
+            self._words_retries += 1
+            self._settle_task = asyncio.create_task(self._settle(self._last_end))
             return
+        self._words_retries = 0
         logger.info("call_id=%s hold ended: voice without words", self._call_id)
         self._prompt(CANT_HEAR)
 
@@ -280,11 +304,17 @@ class Hold:
     def check(self) -> None:
         if not self.active:
             return
-        if self._pending is not None:
-            self._prompt(self._pending)
-            return
         if self._burst_started is not None:
             self._last_audio = self._clock()
+            self._pending = None
+            return
+        if self._pending is not None:
+            if self._clock() - self._pending_since > PENDING_SECONDS:
+                logger.info("call_id=%s hold prompt dropped: too late", self._call_id)
+                self._pending = None
+                self._last_audio = self._clock()
+                return
+            self._prompt(self._pending)
             return
         if self._clock() - self._last_audio < HOLD_SECONDS:
             return
@@ -292,23 +322,28 @@ class Hold:
         self._prompt(CHECK_IN)
 
     def _prompt(self, instructions: str) -> None:
-        """End the hold with ``instructions`` once they can be spoken;
-        until then keep it, and :meth:`check` tries again."""
-        if self._say(instructions):
+        """End the hold with ``instructions``. While the agent is talking,
+        keep the hold and let :meth:`check` try again; when the agent may not
+        speak at all, end the hold without a prompt."""
+        if self._closed:
+            return
+        if not self._can_speak():
             self.active = False
             self._pending = None
-        else:
-            self._pending = instructions
-
-    def _say(self, instructions: str) -> bool:
-        if self._closed or not self._can_speak():
-            return False
+            return
         if self._session.agent_state == "speaking":
-            return False
+            if self._pending != instructions:
+                self._pending = instructions
+                self._pending_since = self._clock()
+            return
+        self._say(instructions)
+        self.active = False
+        self._pending = None
+
+    def _say(self, instructions: str) -> None:
         # Instructions, never a bare reply: a reply request that ends with the
         # agent's own line is refused by Claude models (no prefill).
         self._session.generate_reply(instructions=instructions, tool_choice="none")
-        return True
 
     async def aclose(self) -> None:
         self._closed = True

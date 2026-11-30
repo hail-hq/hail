@@ -213,10 +213,15 @@ async def test_no_classifier_means_words_end_the_hold():
 
 
 async def test_no_prompt_while_the_agent_may_not_speak(line):
+    """A handover contact is on the line: the hold ends without a prompt,
+    so no old prompt is spoken once the contact leaves."""
     held, session, now, _ = line
     held._can_speak = lambda: False
     await held.start()
     now[0] = HOLD_SECONDS
+    held.check()
+    assert not held.active
+    held._can_speak = lambda: True
     held.check()
     session.generate_reply.assert_not_called()
     await held.aclose()
@@ -567,3 +572,67 @@ def test_hold_classifier_build_failure_means_no_classifier():
     failing = HoldClassifier(lambda: None, Mock(side_effect=RuntimeError("no key")))
     assert failing() is None
     assert failing.owned == []
+
+
+async def test_a_put_off_prompt_is_dropped_when_they_start_talking(line):
+    held, session, now, _ = line
+    await held.start()
+    session.agent_state = "speaking"
+    now[0] = HOLD_SECONDS
+    held.check()
+    session.agent_state = "listening"
+    session.emit("user_state_changed", new_state="speaking")
+    held.check()
+    session.emit("user_input_transcribed", transcript="I found it", is_final=False)
+    held.check()
+    session.generate_reply.assert_not_called()
+    assert held.active  # their turn ends the hold
+    await held.aclose()
+
+
+async def test_a_put_off_prompt_expires(line):
+    held, session, now, _ = line
+    await held.start()
+    session.agent_state = "speaking"
+    now[0] = HOLD_SECONDS
+    held.check()
+    now[0] += hold_mod.PENDING_SECONDS + 1
+    session.agent_state = "listening"
+    held.check()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    await held.aclose()
+
+
+async def test_words_in_progress_postpone_the_cant_hear_line_only_a_while(line):
+    held, session, now, _ = line
+    pending = [True]
+    held._words_pending = lambda: pending[0]
+    await held.start()
+    speak(session, now, 3)
+    await settle()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    # The words never became a turn: the quiet voice still gets its prompt.
+    for _ in range(hold_mod.PENDING_WORDS_RETRIES):
+        await settle()
+    session.generate_reply.assert_called_once_with(
+        instructions=CANT_HEAR, tool_choice="none"
+    )
+    await held.aclose()
+
+
+async def test_the_hold_classifier_is_made_ready_when_the_hold_starts():
+    made = Mock(return_value=None)
+    held = Hold(Session(), classifier=made)
+    await held.start()
+    made.assert_called_once()
+    await held.aclose()
+
+
+def test_the_calls_own_model_is_never_the_hold_classifier():
+    from hailhq.voicebot.agent import own_classifier
+
+    conversation, checker = Mock(), Mock()
+    assert own_classifier((conversation, []), conversation) == (None, [])
+    assert own_classifier((checker, [checker]), conversation) == (checker, [checker])

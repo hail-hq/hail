@@ -39,8 +39,11 @@ def test_an_international_number_keeps_its_country_code_apart(number, spoken):
     assert group_spelled_digits(f"<spell>{number}</spell>") == expected
 
 
-def test_a_plus_number_without_a_country_code_is_left_as_written():
-    assert group_spelled_digits("<spell>+0012345</spell>") == "<spell>+0012345</spell>"
+def test_a_plus_code_without_a_known_country_code_is_still_grouped():
+    assert group_spelled_digits("<spell>+99912345678901</spell>") == (
+        "<spell>+999</spell>, <spell>123</spell>, <spell>456</spell>, "
+        "<spell>789</spell>, <spell>01</spell>"
+    )
 
 
 def test_only_digit_runs_change():

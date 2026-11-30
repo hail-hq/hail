@@ -1261,6 +1261,17 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     return f"{head} {ai_line} {tail}"
 
 
+def own_classifier(
+    built: tuple[LLM | None, list[LLM]], conversation: Any
+) -> tuple[LLM | None, list[LLM]]:
+    """``build_classifier``'s result, or no classifier when it is the call's
+    own conversation model (a per-call LLM, or an org LLM without fallback).
+    That model may reject the forced tool the check uses; run_amd skips it
+    for the same reason."""
+    llm, owned = built
+    return (None, owned) if llm is conversation else (llm, owned)
+
+
 class HoldClassifier:
     """The hold check's classifier: AMD's when the call ran AMD, else one of
     its own (inbound calls, skipped AMD), built on first use. ``owned`` are
@@ -3054,8 +3065,11 @@ async def _run_call(
 
     hold_classifier = HoldClassifier(
         lambda: amd_models.llm if amd_models is not None else None,
-        lambda: build_classifier(
-            session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
+        lambda: own_classifier(
+            build_classifier(
+                session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
+            ),
+            session.llm,
         ),
         call_id=call_id,
     )
