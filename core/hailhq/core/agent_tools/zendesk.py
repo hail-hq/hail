@@ -73,7 +73,7 @@ REFUSED_NOTE = "Zendesk did not accept the note on that ticket."
 REFUSED_TICKET = "Zendesk did not accept the ticket. Your team can open it by hand."
 MAYBE_OPENED = (
     "Zendesk did not answer in time, so the ticket may already be open. Do "
-    "not open it again; check the person's tickets first."
+    "not open it again. Tell the person your team will confirm it."
 )
 UNSURE_USER = (
     "No ticket was opened: Zendesk has more than one possible account for "
@@ -180,7 +180,26 @@ def _ticket_lines(tickets: list[zendesk.Ticket]) -> str:
     return "\n".join([DATA_NOTE, *lines])
 
 
-async def _find(conn: IntegrationConnection, person: Person, _args: dict) -> str:
+# Zendesk answers that mean "try again later", not "this ticket is wrong":
+# a revoked sign-in or a rate limit.
+RETRYABLE: Final = frozenset({401, 403, 429})
+
+
+def _refused(exc: nango.NangoError) -> bool:
+    return 400 <= exc.status < 500 and exc.status not in RETRYABLE
+
+
+@dataclasses.dataclass
+class _Progress:
+    """How far a run got: a timeout after the ticket request was sent may
+    have opened it."""
+
+    ticket_sent: bool = False
+
+
+async def _find(
+    conn: IntegrationConnection, person: Person, _args: dict, _p: _Progress
+) -> str:
     found = await zendesk.lookup_user(conn, person)
     if found.user is None:
         return UNSURE_USER_FIND if found.candidates else NO_USER
@@ -194,7 +213,9 @@ def _text(args: dict, key: str, chars: int) -> str:
     return " ".join(str(args.get(key) or "").split())[:chars]
 
 
-async def _create(conn: IntegrationConnection, person: Person, args: dict) -> str:
+async def _create(
+    conn: IntegrationConnection, person: Person, args: dict, progress: _Progress
+) -> str:
     subject = _text(args, "subject", 150)
     description = str(args.get("description") or "").strip()[:4000]
     if not subject or not description:
@@ -207,24 +228,29 @@ async def _create(conn: IntegrationConnection, person: Person, args: dict) -> st
         return UNSURE_USER
     try:
         if user is None:
+            # Safe to retry: create-or-update by Hail's external id.
             user = await zendesk.create_user(conn, person)
     except nango.NangoError as exc:
-        if 400 <= exc.status < 500:
+        if _refused(exc):
             return REFUSED_TICKET
         raise
+    progress.ticket_sent = True
     try:
         ticket = await zendesk.create_ticket(conn, user.id, subject, description)
     except nango.NangoError as exc:
-        if 400 <= exc.status < 500:
+        if _refused(exc):
             return REFUSED_TICKET
-        if exc.status == 0:
-            # No answer: Zendesk may have saved it. A retry could file it twice.
+        if (exc.status == 0 and exc.sent) or exc.status >= 500:
+            # No clear answer: Zendesk may have saved it. A retry could
+            # file it twice.
             return MAYBE_OPENED
         raise
     return f"Ticket {ticket.id} is open."
 
 
-async def _update(conn: IntegrationConnection, person: Person, args: dict) -> str:
+async def _update(
+    conn: IntegrationConnection, person: Person, args: dict, _p: _Progress
+) -> str:
     try:
         ticket_id = int(args.get("ticket_id"))
     except (TypeError, ValueError):
@@ -244,7 +270,7 @@ async def _update(conn: IntegrationConnection, person: Person, args: dict) -> st
     try:
         await zendesk.add_note(conn, ticket_id, note)
     except nango.NangoError as exc:
-        if 400 <= exc.status < 500:
+        if _refused(exc):
             return REFUSED_NOTE
         raise
     return f"The note is on ticket {ticket_id}."
@@ -260,7 +286,7 @@ class Where:
     id: UUID
 
 
-Run = Callable[[IntegrationConnection, Person, dict], Awaitable[str]]
+Run = Callable[[IntegrationConnection, Person, dict, _Progress], Awaitable[str]]
 _RUNS: Final[dict[str, Run]] = {FIND: _find, CREATE: _create, UPDATE: _update}
 
 
@@ -268,15 +294,17 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
     run = _RUNS[spec.name]
 
     async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
+        progress = _Progress()
         try:
             async with asyncio.timeout(RUN_SECONDS):
-                return await _run(args)
+                return await _run(args, progress)
         except TimeoutError:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
-            # A ticket may be saved even though the answer came too late.
-            return MAYBE_OPENED if spec.name == CREATE else FAILED
+            # Once the ticket request was sent, Zendesk may have saved it
+            # even though the answer came too late.
+            return MAYBE_OPENED if progress.ticket_sent else FAILED
 
-    async def _run(args: dict[str, Any]) -> str:
+    async def _run(args: dict[str, Any], progress: _Progress) -> str:
         try:
             async with session_scope() as db:
                 conn = await usable_connection(db, conv.organization_id, PROVIDER)
@@ -289,7 +317,7 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                 return UNVERIFIED_SENDER
             if not person.known:
                 return UNKNOWN_PERSON
-            return await run(conn, person, args)
+            return await run(conn, person, args, progress)
         except nango.NangoError as exc:
             logger.warning(
                 "%s %s: %s failed (Nango %s)",

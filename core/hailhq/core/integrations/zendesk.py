@@ -2,12 +2,17 @@
 
 Zendesk API reference: https://developer.zendesk.com/api-reference/ticketing/
 Users are found with the search API (``type:user phone:`` / ``email:``),
-then matched exactly here: search matches loosely, and a number shared by
-several users (``shared_phone_number``) is never treated as one person.
+then matched exactly here: search matches loosely. A hit whose main phone
+or email differs is checked against its identities (a second phone or
+address). A number shared by several users (``shared_phone_number``) is
+never treated as one person. Users Hail creates carry an ``external_id``
+(``hail:<phone or email>``), so a retry finds the same user even before
+search has indexed it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from typing import Any, Final
@@ -24,6 +29,7 @@ __all__ = [
     "add_note",
     "create_ticket",
     "create_user",
+    "external_id",
     "find_user",
     "get_ticket",
     "lookup_user",
@@ -35,6 +41,9 @@ RECENT_TICKETS: Final = 5
 # Characters kept from each ticket field the model reads.
 SUBJECT_CHARS: Final = 150
 DESCRIPTION_CHARS: Final = 300
+# Search hits whose identities are checked, at most, per search. More
+# unconfirmed hits than this: the person cannot be told apart.
+MAX_IDENTITY_CHECKS: Final = 5
 
 
 @dataclass(frozen=True)
@@ -104,20 +113,24 @@ async def _call(
     )
 
 
-def _near(user: dict[str, Any], person: Person) -> bool:
-    """Could be the person, for a hit of the looser national-number search:
-    a user with the same number, shared or not. (Every hit of the first,
-    exact search counts too: see ``lookup_user``.)"""
-    if person.email:
-        return True
-    return bool(person.phone) and _same_phone(user.get("phone"), person.phone)
+def _shared_same(user: dict[str, Any], person: Person) -> bool:
+    """The person's number, saved as a number several users share: could be
+    the person, but never treated as them."""
+    return (
+        bool(person.phone)
+        and bool(user.get("shared_phone_number"))
+        and _same_phone(user.get("phone"), person.phone)
+    )
+
+
+def _same_email(value: Any, person: Person) -> bool:
+    email = str(value or "").strip().lower()
+    return bool(email) and bool(person.email) and email == person.email.strip().lower()
 
 
 def _matches(user: dict[str, Any], person: Person) -> bool:
-    if person.email:
-        email = str(user.get("email") or "").strip().lower()
-        if email and email == person.email.strip().lower():
-            return True
+    if person.email and _same_email(user.get("email"), person):
+        return True
     if person.phone and not user.get("shared_phone_number"):
         return _same_phone(user.get("phone"), person.phone)
     return False
@@ -151,29 +164,90 @@ def _queries(person: Person) -> list[str]:
     return queries
 
 
+async def _identity_matches(
+    conn: IntegrationConnection, user_id: int, person: Person
+) -> bool:
+    """One of the user's identities is the person's phone or email."""
+    body = await _call(conn, "GET", f"/api/v2/users/{int(user_id)}/identities.json")
+    for ident in (body or {}).get("identities", []) or []:
+        if not isinstance(ident, dict):
+            continue
+        kind, value = ident.get("type"), ident.get("value")
+        if kind == "email" and _same_email(value, person):
+            return True
+        if kind == "phone_number" and person.phone and _same_phone(value, person.phone):
+            return True
+    return False
+
+
+def external_id(person: Person) -> str | None:
+    """The ``external_id`` Hail gives a user it creates for the person."""
+    if person.email:
+        return f"hail:{person.email.strip().lower()}"
+    if person.phone:
+        return f"hail:{person.phone}"
+    return None
+
+
+async def _created_by_hail(
+    conn: IntegrationConnection, person: Person
+) -> dict[str, Any] | None:
+    """The user Hail created for the person earlier. Read by external id,
+    which does not wait for the search index."""
+    ext = external_id(person)
+    if ext is None:
+        return None
+    body = await _call(
+        conn, "GET", "/api/v2/users/search.json", params={"external_id": ext}
+    )
+    users = [u for u in (body or {}).get("users", []) or [] if isinstance(u, dict)]
+    return users[0] if len(users) == 1 and users[0].get("id") is not None else None
+
+
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     """The one Zendesk user with the person's email address or phone
     number. ``user`` is None when there is none or more than one;
     ``candidates`` counts the users that could be the person."""
     seen: dict[int, dict[str, Any]] = {}
-    # Users the exact search returned: Zendesk matched one of their
-    # identities (a second phone or address), so each could be the person.
-    exact_hits: set[int] = set()
-    for attempt, query in enumerate(_queries(person)):
+    confirmed: set[int] = set()
+    shared: set[int] = set()
+    for query in _queries(person):
         body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
-        for u in (body or {}).get("results", []):
-            if isinstance(u, dict) and u.get("id") is not None:
-                seen.setdefault(int(u["id"]), u)
-                if attempt == 0:
-                    exact_hits.add(int(u["id"]))
-        if any(_matches(u, person) for u in seen.values()):
+        unchecked: list[int] = []
+        for u in (body or {}).get("results", []) or []:
+            if not isinstance(u, dict) or u.get("id") is None:
+                continue
+            uid = int(u["id"])
+            if uid in seen:
+                continue
+            seen[uid] = u
+            if _matches(u, person):
+                confirmed.add(uid)
+            elif _shared_same(u, person):
+                shared.add(uid)
+            else:
+                unchecked.append(uid)
+        if len(unchecked) > MAX_IDENTITY_CHECKS:
+            # Too many to check: never guess, never add another account.
+            return Lookup(None, len(confirmed) + len(shared) + len(unchecked))
+        checks = await asyncio.gather(
+            *(_identity_matches(conn, uid, person) for uid in unchecked)
+        )
+        confirmed.update(uid for uid, ok in zip(unchecked, checks, strict=True) if ok)
+        if confirmed:
             break
-    found = [u for u in seen.values() if _matches(u, person)]
-    near = sum(1 for uid, u in seen.items() if uid in exact_hits or _near(u, person))
-    if len(found) != 1:
-        return Lookup(None, near)
-    user = ZendeskUser(id=int(found[0]["id"]), name=str(found[0].get("name") or ""))
-    return Lookup(user, near)
+    if not confirmed and not shared:
+        made = await _created_by_hail(conn, person)
+        if made is not None:
+            seen[int(made["id"])] = made
+            confirmed.add(int(made["id"]))
+    candidates = len(confirmed) + len(shared)
+    if len(confirmed) != 1:
+        return Lookup(None, candidates)
+    raw = seen[next(iter(confirmed))]
+    return Lookup(
+        ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or "")), candidates
+    )
 
 
 async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:
@@ -221,16 +295,21 @@ async def get_ticket(conn: IntegrationConnection, ticket_id: int) -> Ticket | No
 
 
 async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUser:
-    """A new end user with the person's email address or phone number."""
+    """A new end user with the person's email address or phone number.
+    Create-or-update by Hail's external id: a retry after a lost answer
+    returns the same user, never a second one."""
     user: dict[str, Any] = {
         "name": person.name or person.email or person.phone or "Customer",
         "role": "end-user",
+        "external_id": external_id(person),
     }
     if person.email:
         user["email"] = person.email.strip()
     if person.phone:
         user["phone"] = person.phone
-    body = await _call(conn, "POST", "/api/v2/users.json", json={"user": user})
+    body = await _call(
+        conn, "POST", "/api/v2/users/create_or_update.json", json={"user": user}
+    )
     raw = body["user"]
     return ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or ""))
 

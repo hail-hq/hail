@@ -56,11 +56,13 @@ class NangoNotConfigured(RuntimeError):
 
 class NangoError(RuntimeError):
     """Nango (or the tool behind its proxy) answered with an error, or could
-    not be reached (``status`` 0)."""
+    not be reached (``status`` 0). ``sent`` is False only when the request
+    surely never left (no connection was made)."""
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, sent: bool = True) -> None:
         super().__init__(f"Nango answered {status}: {message}")
         self.status = status
+        self.sent = sent
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,8 @@ async def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     try:
         async with _client() as client:
             return await client.request(method, _url(path), **kwargs)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise NangoError(0, type(exc).__name__, sent=False) from exc
     except httpx.HTTPError as exc:
         raise NangoError(0, type(exc).__name__) from exc
 
@@ -216,7 +220,12 @@ def _gone(resp: httpx.Response) -> bool:
         error = resp.json().get("error")
     except (ValueError, AttributeError):
         return False
-    return isinstance(error, dict) and error.get("code") == "unknown_connection"
+    if isinstance(error, dict) and error.get("code") == "unknown_connection":
+        # Also what a renamed integration key answers: say so, in case the
+        # sign-in is still stored under the new key.
+        logger.warning("Nango has no connection with that id and integration key")
+        return True
+    return False
 
 
 async def proxy(

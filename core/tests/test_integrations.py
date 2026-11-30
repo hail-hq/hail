@@ -248,7 +248,9 @@ async def test_create_ticket_creates_the_user_when_missing(fake, connected) -> N
     f = fake(
         {
             ("GET", "/api/v2/search.json"): {"results": []},
-            ("POST", "/api/v2/users.json"): {"user": {"id": 9, "name": "+1415"}},
+            ("POST", "/api/v2/users/create_or_update.json"): {
+                "user": {"id": 9, "name": "+1415"}
+            },
             ("POST", "/api/v2/tickets.json"): {
                 "ticket": {"id": 55, "subject": "Late order", "requester_id": 9}
             },
@@ -258,6 +260,8 @@ async def test_create_ticket_creates_the_user_when_missing(fake, connected) -> N
         None, {"subject": "Late order", "description": "My order is late."}
     )
     assert out == "Ticket 55 is open."
+    made = next(c for c in f.calls if c[1] == "/api/v2/users/create_or_update.json")
+    assert made[3]["user"]["external_id"] == "hail:+14155550100"
     ticket = f.calls[-1][3]["ticket"]
     assert ticket["requester_id"] == 9
     assert ticket["comment"] == {"body": "My order is late."}
@@ -538,7 +542,7 @@ async def test_an_unrelated_search_hit_still_gets_a_ticket(fake, connected) -> N
     connected(Person(phone="+14155550100"))
     f = fake(
         {
-            ("POST", "/api/v2/users.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/users/create_or_update.json"): {"user": {"id": 9}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 55}},
         }
     )
@@ -561,24 +565,139 @@ async def test_an_unrelated_search_hit_still_gets_a_ticket(fake, connected) -> N
     assert f.calls[-1][3]["ticket"]["requester_id"] == 9
 
 
-async def test_a_user_found_by_another_identity_blocks_a_duplicate(
-    fake, connected
-) -> None:
-    """The exact search returned a user whose main phone differs: Zendesk
-    matched a second phone identity, so no new user is made."""
+async def test_a_user_found_by_a_second_phone_gets_the_ticket(fake, connected) -> None:
+    """The search returned a user whose main phone differs, but one of their
+    identities is the caller's number: that user is the person."""
     connected(Person(phone="+14155550100"))
     f = fake(
         {
             ("GET", "/api/v2/search.json"): {
                 "results": [{"id": 3, "phone": "+1 212 555 0100"}]
-            }
+            },
+            ("GET", "/api/v2/users/3/identities.json"): {
+                "identities": [
+                    {"type": "phone_number", "value": "+1 212 555 0100"},
+                    {"type": "phone_number", "value": "+1 415-555-0100"},
+                ]
+            },
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 56}},
         }
     )
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
+    assert out == "Ticket 56 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 3
+    assert not [c for c in f.calls if "create_or_update" in c[1]]
+
+
+async def test_a_loose_hit_of_the_first_search_is_not_the_person(
+    fake, connected
+) -> None:
+    """Search matches loosely: a hit with another number on every identity
+    is not the person, so a new user and ticket are made."""
+    connected(Person(phone="+14155550100"))
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {
+                "results": [{"id": 3, "phone": "+44 20 7946 0018"}]
+            },
+            ("GET", "/api/v2/users/3/identities.json"): {
+                "identities": [{"type": "phone_number", "value": "+44 20 7946 0018"}]
+            },
+            ("POST", "/api/v2/users/create_or_update.json"): {"user": {"id": 9}},
+            ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 57}},
+        }
+    )
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 57 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+
+
+async def test_too_many_unconfirmed_hits_never_add_an_account(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    hits = [{"id": i, "phone": "+44 20 7946 0018"} for i in range(1, 8)]
+    f = fake({("GET", "/api/v2/search.json"): {"results": hits}})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
     assert out == zendesk_tools.UNSURE_USER
     assert not [c for c in f.calls if c[0] == "POST"]
+
+
+async def test_a_user_hail_made_is_found_before_search_indexes_it(fake) -> None:
+    f = fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [{"id": 9, "name": "Sam Lee"}]
+            },
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user == zendesk.ZendeskUser(id=9, name="Sam Lee")
+    assert f.calls[-1][2] == {"external_id": "hail:+14155550100"}
+
+
+async def test_a_timeout_before_the_ticket_request_loses_nothing(
+    connected, monkeypatch
+) -> None:
+    """Slow searches use up the time: no ticket was sent, so the agent may
+    try again."""
+    import asyncio
+
+    connected(Person(phone="+14155550100"))
+    monkeypatch.setattr(zendesk_tools, "RUN_SECONDS", 0.05)
+
+    async def slow(*_a, **_k):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(nango, "proxy", slow)
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.FAILED
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (nango.NangoError(0, "ReadTimeout"), "MAYBE_OPENED"),
+        (nango.NangoError(504, "gateway"), "MAYBE_OPENED"),
+        (nango.NangoError(500, "boom"), "MAYBE_OPENED"),
+        (nango.NangoError(0, "ConnectError", sent=False), "FAILED"),
+        (nango.NangoError(429, "slow down"), "FAILED"),
+        (nango.NangoError(401, "revoked"), "FAILED"),
+        (nango.NangoError(422, "invalid"), "REFUSED_TICKET"),
+    ],
+)
+async def test_a_failed_ticket_request_answers_by_what_may_have_happened(
+    fake, connected, error, expected
+) -> None:
+    connected(Person(phone="+14155550100"))
+    fake({**SEARCH_SAM, ("POST", "/api/v2/tickets.json"): error})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == getattr(zendesk_tools, expected)
+
+
+async def test_a_connection_that_never_opened_is_not_sent(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        nango.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    with pytest.raises(nango.NangoError) as info:
+        await nango.get_connection("c1", "zendesk")
+    assert info.value.status == 0 and info.value.sent is False
 
 
 async def test_no_answer_on_create_never_invites_a_second_ticket(
