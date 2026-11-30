@@ -245,7 +245,7 @@ hail agents update <agent_id> --knowledge
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base is in early access. It is off until Hail support turns it on for your workspace; until then adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
 
 ### Add a document with the API
 
@@ -288,7 +288,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | Markdown | `text/markdown`                                                           | Paragraphs, `#` headings              |
 | CSV      | `text/csv`                                                                | One piece per row: `Header: value; …` |
 
-Early-access limits per workspace: 10 documents, 20 MB per file, 1,000 pieces. One file gives at most 1,500 pieces whatever the workspace limit; split a larger one. A piece is about 300 to 500 words of text, or one CSV row. Ask Hail support for more.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or one CSV row.
 
 ### What the agent does with it
 
@@ -313,10 +313,13 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
      recorded as `failed`, `end_reason` `no_agent`, and `call.failed` is sent;
    - no credits, or voice suspended: `failed` with `insufficient_funds`
      (or `user_rejected`), and `call.failed`;
+   - too many calls in progress at the same time: `failed` with
+     `too_many_calls` (`too_many_calls_from_caller` when that caller already
+     has calls in progress), and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
-   follows `system_prompt` with the agent's tools. A hello the AI line
-   already said is usually left out of `first_message`. With a `first_message`
+   follows `system_prompt` with the agent's tools. With a custom AI line, a hello
+   that line already said can be left out of `first_message`. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
    sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
    the rest. `call.answered` and

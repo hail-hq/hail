@@ -4582,8 +4582,10 @@ def register_tools(
         then ``ready`` or ``failed`` (see ``error``); check it with
         ``get_knowledge_document``. PDF with text (no scans), DOCX, TXT,
         Markdown and CSV (one piece per row) are read.
-        The knowledge base is off until Hail support turns it on for the
-        workspace (listing, reading and deleting documents still work).
+        The knowledge base comes with the Pro, Business and Enterprise plans
+        on Hail's cloud (a self-hosted Hail's operator turns it on); without
+        it, adding returns an error (listing, reading and deleting documents
+        still work).
         Returns the document or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

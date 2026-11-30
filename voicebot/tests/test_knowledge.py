@@ -16,6 +16,7 @@ from hailhq.core.models import (
     KnowledgeDocument,
     OrganizationKnowledge,
 )
+from hailhq.core.prompts import KNOWLEDGE_NO_MATCH
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
 from hailhq.voicebot.agent import SpeechSanitizingAgent
@@ -154,7 +155,10 @@ async def test_load_failure_fails_open(async_session, monkeypatch) -> None:
     monkeypatch.setattr(module, "_build_index", broken)
     knowledge = await loaded(org, agent_id)
     assert not knowledge.ready
-    assert await knowledge.context_for("what does error E 204 mean") is None
+    # The agent uses the knowledge base: no passage, but never a guess.
+    assert await knowledge.context_for("what does error E 204 mean") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 async def test_large_workspace_is_searched_in_sql(async_session, monkeypatch):
@@ -166,12 +170,66 @@ async def test_large_workspace_is_searched_in_sql(async_session, monkeypatch):
     assert section and "E-204" in section
 
 
-async def test_turn_before_load_ends_goes_without(async_session) -> None:
+async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    # Found: passages. Not found, or a filler turn: the no-guess rule.
+    assert "E-204" in await knowledge.context_for("what does error E 204 mean")
+    assert await knowledge.context_for("do you sell garden furniture") == (
+        KNOWLEDGE_NO_MATCH
+    )
+    assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
+    # No caller text (a turn the agent leads, such as the greeting): nothing.
+    assert await knowledge.context_for("") is None
+
+
+async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
+    org, agent_id = await seed(async_session)
+    await async_session.execute(
+        text("DELETE FROM knowledge_pieces WHERE organization_id = :o"), {"o": org}
+    )
+    await async_session.commit()
+    knowledge = await loaded(org, agent_id)
+    assert not knowledge.ready
+    assert await knowledge.context_for("what are your opening hours") == (
+        KNOWLEDGE_NO_MATCH
+    )
+
+
+async def test_turn_before_the_access_check_goes_without(async_session) -> None:
+    # Before the database says the agent uses the knowledge base: nothing.
     org, agent_id = await seed(async_session)
     knowledge = CallKnowledge(org, agent_id)
     knowledge.start()
+    assert not knowledge._uses
     assert await knowledge.context_for("what does error E 204 mean") is None
     await knowledge._task
+
+
+async def test_turn_while_passages_load_gets_the_no_guess_rule(async_session) -> None:
+    # The access check passed, the passages are not ready yet.
+    org, agent_id = await seed(async_session)
+    knowledge = CallKnowledge(org, agent_id)
+    knowledge._uses = True
+    assert not knowledge.ready
+    assert await knowledge.context_for("what are your opening hours") == (
+        KNOWLEDGE_NO_MATCH
+    )
+
+
+async def test_failed_call_search_gets_the_no_guess_rule(
+    async_session, monkeypatch
+) -> None:
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("search failed")
+
+    monkeypatch.setattr(knowledge._index, "search", broken)
+    assert await knowledge.context_for("what does error E 204 mean") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 def test_filler_turns_are_not_searched_in_calls() -> None:
@@ -250,6 +308,11 @@ def test_texts_and_email_search_two_words() -> None:
     assert not worth_searching("hours")
     assert not worth_searching("thank you")
     assert not worth_searching("Vielen Dank!")
+    # One word with a question mark, as on a call; filler still is not.
+    assert worth_searching("Hours?")
+    assert worth_searching("价格？")
+    assert not worth_searching("What?")
+    assert not worth_searching("Thanks?")
 
 
 def test_last_user_text() -> None:
@@ -267,10 +330,42 @@ async def test_reply_knowledge_for_texts_and_email(async_session) -> None:
     section = await reply_knowledge(org, agent_id, "What does error E-204 mean?")
     assert section and "E-204" in section
     assert await reply_knowledge(uuid.uuid4(), agent_id, "error E-204 meaning") is None
+    # The agent uses the knowledge base, but nothing answers: never a guess.
+    assert (
+        await reply_knowledge(org, agent_id, "Do you sell garden furniture?")
+        == KNOWLEDGE_NO_MATCH
+    )
+    assert await reply_knowledge(org, agent_id, "thanks") == KNOWLEDGE_NO_MATCH
+    # An agent known to have knowledge off: no query, nothing added.
+    assert (
+        await reply_knowledge(org, agent_id, "error E-204", agent_knowledge=False)
+        is None
+    )
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     out = with_knowledge(messages, section)
     assert [m["role"] for m in out] == ["system", "system", "user"]
     assert with_knowledge(messages, None) is messages
+
+
+async def test_reply_failures(async_session, monkeypatch) -> None:
+    org, agent_id = await seed(async_session)
+
+    async def broken_search(*args, **kwargs):
+        raise RuntimeError("search failed")
+
+    # A failed search, after the access check passed: the no-guess rule.
+    monkeypatch.setattr(module, "search_pieces", broken_search)
+    assert (
+        await reply_knowledge(org, agent_id, "What does error E-204 mean?")
+        == KNOWLEDGE_NO_MATCH
+    )
+
+    async def broken_check(*args, **kwargs):
+        raise RuntimeError("database down")
+
+    # A failed access check fails open: the reply goes on without it.
+    monkeypatch.setattr(module, "agent_uses_knowledge", broken_check)
+    assert await reply_knowledge(org, agent_id, "What does error E-204 mean?") is None
 
 
 async def test_llm_node_adds_pieces_to_a_copy_only(async_session, monkeypatch) -> None:

@@ -39,6 +39,7 @@ from hailhq.core.prompts import (
     fit_to_tools,
     other_party_section,
 )
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -1201,8 +1202,6 @@ def test_which_calls_get_a_fit() -> None:
 
 
 async def _fit(monkeypatch: pytest.MonkeyPatch, answer: Any) -> tuple[Any, list]:
-    from hailhq.voicebot import agent as agent_mod
-
     seen: list = []
 
     async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
@@ -1242,9 +1241,12 @@ async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
         RuntimeError("model down"),
         None,  # slower than the limit
         "   ",
-        "Hi, we got your request, and here is a much longer line of my own.",
+        'Hi there, we got your "urgent" request, and one more thing.',
+        "Your request.",  # shorter, but not the line's own words
+        'We got your "urgent"',  # cut off before the end
+        "Sorry, I cannot help.",
     ],
-    ids=["error", "slow", "empty", "longer than the line"],
+    ids=["error", "slow", "empty", "longer", "reworded", "cut off", "refusal"],
 )
 async def test_a_bad_fit_falls_back_to_the_line_as_written(
     monkeypatch: pytest.MonkeyPatch, answer: Any

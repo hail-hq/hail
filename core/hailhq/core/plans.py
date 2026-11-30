@@ -17,9 +17,13 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
+from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.carrier_routing import PBX
+from hailhq.core.config import settings
+from hailhq.core.db import org_lock
+from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import (
     AccountCredit,
@@ -27,18 +31,39 @@ from hailhq.core.models import (
     PhoneNumber,
     PlanAllowance,
 )
-from sqlalchemy import Text, and_, cast, exists, func, literal, or_, select, tuple_
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.sip_connections import CHECK_CALL_META
+from sqlalchemy import (
+    Text,
+    and_,
+    bindparam,
+    cast,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "CALLS_PER_CALLER",
+    "CONCURRENT_CALLS",
     "FEATURE_TIERS",
     "OVER_PLAN_REF_SUFFIX",
+    "PAY_AS_YOU_GO_CONCURRENT_CALLS",
     "PLAN_NUMBER_SOURCE",
+    "CallLimit",
     "Feature",
     "PlanUse",
     "active_plan",
     "billing_enabled",
+    "call_limit",
+    "call_limit_reached",
     "current_allowance",
+    "live_phone_calls",
     "plan_allows",
     "plan_covers",
     "plan_number_cents",
@@ -52,6 +77,29 @@ FEATURE_TIERS: Final[dict[str, frozenset[str]]] = {
     "porting": frozenset({"pro", "business", "enterprise"}),
     "connected_phone_systems": frozenset({"business", "enterprise"}),
 }
+
+# The most live phone calls (in and out) a workspace can have at once, by
+# tier. A workspace with no plan on is pay as you go. Enterprise is the
+# default when staff leave ``organization_plans.concurrent_calls`` empty.
+# The billing site shows the same values (lib/plan-allowances.ts).
+CONCURRENT_CALLS: Final[dict[str, int]] = {
+    "pro": 5,
+    "business": 25,
+    "enterprise": 25,
+}
+PAY_AS_YOU_GO_CONCURRENT_CALLS: Final = 2
+# The most live calls in one workspace from one caller, so one caller alone
+# never takes every place of the workspace's limit.
+CALLS_PER_CALLER: Final = 2
+
+
+class CallLimit(NamedTuple):
+    """A limit a new call would pass: how many live calls it allows, and the
+    ``end_reason`` of a call in that it refuses."""
+
+    limit: int
+    reason: CallEndReason
+
 
 # account_credits.source of a number fee the plan pays (kind = 'plan'). The
 # billing site's raters write usage rows with source 'plan' (spec).
@@ -223,3 +271,91 @@ async def plan_number_cents(
     if older >= row.included_numbers:
         return 0
     return max(0, min(monthly_cents, int(Decimal(row.number_fee_cap_cents))))
+
+
+# A phone call that is not over and not past the reconciler's bound: past it,
+# the call cannot still be running (hailhq.core.reconcile.sweep_stale_calls),
+# so a row the sweep has not closed yet never holds a place.
+_LIVE_PHONE_CALLS_SQL = text(f"""
+    SELECT count(*) FROM calls c
+     WHERE c.organization_id = :org
+       AND c.transport = 'phone'
+       -- A phone system ownership check is Hail's own call.
+       AND c.metadata ->> :check_key IS NULL
+       AND (CAST(:caller AS text) IS NULL
+            OR (c.direction = 'inbound' AND c.from_e164 = :caller))
+       AND c.status NOT IN :terminal_statuses
+       AND now() <= COALESCE(c.started_at, c.requested_at)
+                    + make_interval(secs => :backstop_s)
+       AND (
+         now() <= COALESCE(c.started_at, c.requested_at)
+                  + make_interval(secs => (
+                      COALESCE(c.max_duration_seconds, :backstop_s) + :grace_s
+                    )::int)
+         OR {ANSWERED_HANDOVER_SQL}
+       )
+    """).bindparams(bindparam("terminal_statuses", expanding=True))
+
+
+async def live_phone_calls(
+    db: AsyncSession, organization_id: uuid.UUID, *, caller: str | None = None
+) -> int:
+    """The workspace's phone calls in progress, in and out (queued to
+    answered), or only the calls in from ``caller``. Browser test calls and
+    phone system ownership checks do not count."""
+    return (
+        await db.execute(
+            _LIVE_PHONE_CALLS_SQL,
+            {
+                "org": organization_id,
+                "caller": caller,
+                "check_key": CHECK_CALL_META,
+                "terminal_statuses": list(TERMINAL_CALL_STATUSES),
+                "backstop_s": HANDOVER_BACKSTOP_SECONDS,
+                "grace_s": settings.hail_pool_release_grace_seconds,
+            },
+        )
+    ).scalar_one()
+
+
+async def call_limit(db: AsyncSession, organization_id: uuid.UUID) -> int | None:
+    """The most live phone calls the workspace can have at once: the plan's
+    own number (staff, on a contract), else its tier's (CONCURRENT_CALLS),
+    else pay as you go. None when billing is off (self-host): no limit."""
+    if not billing_enabled():
+        return None
+    plan = await active_plan(db, organization_id)
+    if plan is None:
+        return PAY_AS_YOU_GO_CONCURRENT_CALLS
+    return plan.concurrent_calls or CONCURRENT_CALLS[plan.tier]
+
+
+async def call_limit_reached(
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    caller: str | None = None,
+    lock: bool = True,
+) -> CallLimit | None:
+    """The limit a new call would pass, else None: the workspace's limit
+    when it already has that many live phone calls, or CALLS_PER_CALLER when
+    ``caller`` (a call in) already has that many. Each has its own
+    ``end_reason``, so the owner reads which one refused the call. Takes ``org_lock`` and
+    keeps it until the transaction ends: commit the new call row in the same
+    transaction, so two calls at the same moment cannot both take the last
+    place. ``lock=False``: a quick check before slower work, without the
+    lock; the locked check must still run before the call row."""
+    limit = await call_limit(db, organization_id)
+    if limit is None:
+        return None
+    if lock:
+        await org_lock(db, organization_id)
+    if await live_phone_calls(db, organization_id) >= limit:
+        return CallLimit(limit, CallEndReason.TOO_MANY_CALLS)
+    if (
+        caller is not None
+        and await live_phone_calls(db, organization_id, caller=caller)
+        >= CALLS_PER_CALLER
+    ):
+        return CallLimit(CALLS_PER_CALLER, CallEndReason.TOO_MANY_CALLS_FROM_CALLER)
+    return None

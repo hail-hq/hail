@@ -174,7 +174,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "6b2f6479e73252a6d7f2a35eac22d6c543af32d45f7ba53b9a56fffceef9cbb0"
+        "0447d7f8e5872efdb72fbcd5d2d864b6ed2fb891ff753855c720cb238c4f33e0"
     )
     assert _sha(prompts.greeting_fit_instructions(True)) == (
         "4febd2cfa2b265837d77a29a73b77c9a3f762e0d4e29c21f2cd20e287ef32fc4"
@@ -394,6 +394,9 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
     assert "not in the console" in help_text
+    # Sold with plans now, not turned on by support.
+    assert "Pro, Business and Enterprise" in help_text
+    assert "early access" not in help_text
 
 
 def test_knowledge_section_quotes_documents_as_data() -> None:

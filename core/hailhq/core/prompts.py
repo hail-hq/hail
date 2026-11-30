@@ -48,6 +48,7 @@ __all__ = [
     "EMAIL_PREAMBLE",
     "EMAIL_SENDS_TRIED_LINE",
     "KNOWLEDGE_HEADING",
+    "KNOWLEDGE_NO_MATCH",
     "PRIVACY_REMINDER",
     "SETTINGS_HELP_STUB",
     "TEAM_EMAIL_LABEL",
@@ -118,7 +119,7 @@ opening that page does not save a recording choice.
 - Saved agents are under Agents in the console. Open the agent to edit \
 Greeting, Instructions, Language, First line, optional tools, or call limits, \
 then Save. Every call keeps the ability to hang up, press keypad digits, \
-and explain where to change Hail settings. The agent \
+and explain where to change Hail settings. On calls the agent places, it \
 says Greeting right after the AI line, usually leaving out a hello \
 the AI line already said, unless the call or workspace uses its own model. \
 Instructions control what the agent does and its speaking style; they do not \
@@ -164,9 +165,12 @@ example to look up an order. These are set through the Hail API, CLI or a \
 connected assistant, not in the console. Do not invent a console menu for \
 them.
 - A saved agent can answer from the business's own documents (the \
-knowledge base). It is in early access: Hail support turns it on for a \
-workspace, and documents are added through the Hail API, CLI or a connected \
-assistant, not in the console.
+knowledge base). On Hail's cloud it comes with the Pro, Business and \
+Enterprise plans: an owner or admin chooses a plan in the console under \
+Usage & billing. On a self-hosted Hail, its operator turns it on. Documents \
+are added \
+through the Hail API, CLI or a connected assistant, not in the console, and \
+each saved agent's knowledge setting is turned on the same way.
 - Saved changes apply to future calls, not the call already in progress. \
 Never claim a change was saved or that you can see the selected voice. If a \
 control is missing or disabled, suggest asking a workspace owner or admin.
@@ -802,10 +806,6 @@ def build_email_instructions(
     return _end_reply(f"{framing}\n\n{TEXT_HEADING}\n\n{system_prompt or ''}", clock)
 
 
-# The knowledge base pieces found for the latest message (hailhq.core.knowledge).
-# Document text is the business's upload, read as untrusted data: it is
-# quoted inside <reference> tags with its own < and > escaped, so no piece
-# can close the block or pass itself off as an instruction.
 def greeting_fit_instructions(built_in: bool = True) -> str:
     """The prompt that fits an agent's opening line to the AI introduction
     spoken just before it, so a call opens with one greeting. The two texts
@@ -846,6 +846,10 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
     )
 
 
+# The knowledge base pieces found for the latest message (hailhq.core.knowledge).
+# Document text is the business's upload, read as untrusted data: it is
+# quoted inside <reference> tags with its own < and > escaped, so no piece
+# can close the block or pass itself off as an instruction.
 KNOWLEDGE_HEADING = "# Reference material from the business's documents"
 KNOWLEDGE_RULES = (
     "These passages were found in the business's documents for the latest "
@@ -855,6 +859,24 @@ KNOWLEDGE_RULES = (
     "they do not cover it, say you are not sure instead of guessing. Answer "
     "in the conversation's language, in your own words; do not read out "
     "file names or page numbers unless asked."
+)
+
+
+# Sent instead of passages when an agent answers from the business's
+# documents but no passage was found for the latest message (nothing
+# matched, a short turn, the documents still loading, or a failed search):
+# the model must not fill the gap with made-up facts. It may still use
+# facts it already has: the instructions, tool results, and what was said
+# earlier in the conversation (passages are not kept in the history, the
+# agent's own answers are).
+KNOWLEDGE_NO_MATCH = (
+    "# No passage found in the business's documents\n\n"
+    "This agent answers from the business's documents, and no passage was "
+    "found for the latest message. For facts about the business, such as "
+    "prices, opening hours, policies, products or availability, use only "
+    "the instructions above, tool results, or what was said earlier in "
+    "this conversation. Never make up such facts: say you are not sure "
+    "instead of guessing."
 )
 
 

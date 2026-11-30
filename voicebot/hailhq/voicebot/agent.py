@@ -1034,8 +1034,10 @@ def opening_instructions(
 
 
 # The whole model call that fits the greeting to the AI notice. The greeting
-# never waits for it: it is used only when it is ready at pickup.
-GREETING_FIT_SECONDS = 10.0
+# never waits for it: it is used only when it is ready at pickup. Shorter
+# than one model's own time limit in the house chain, so only the first
+# model that answers counts: a later one would be too late for the pickup.
+GREETING_FIT_SECONDS = 6.0
 
 
 async def _no_tools(call: Any) -> tuple[str, bool]:
@@ -1048,9 +1050,10 @@ async def fit_first_message(
     """The ``first_message`` as it is said right after the AI ``disclosure``,
     so the call opens with one greeting (see ``greeting_fit_instructions``).
     Hail's own model writes it, never a customer's: the line would go to a
-    model they did not choose. None when the model fails, is slow, returns
-    nothing, or returns more than the line: the line is then said as written.
-    Both texts go in as JSON strings, and the model has no tools."""
+    model they did not choose. None when the model fails, is slow, or
+    returns anything but the line with its start left out: the line is then
+    said as written. Both texts go in as JSON strings, and the model has no
+    tools."""
     try:
         text = await asyncio.wait_for(
             run_chat(
@@ -1081,8 +1084,13 @@ async def fit_first_message(
         )
         return None
     text = text.strip()
-    # The fit only leaves a greeting out, so it is never longer than the line.
-    if not text or len(text) > len(first_message):
+    # The model may only leave out the start of the line. Whatever it
+    # returns must be the rest of the line as written (its first letter may
+    # change case), so no word is added, changed or cut off at the end.
+    line = first_message.strip()
+    rest = line[len(line) - len(text) :] if 0 < len(text) <= len(line) else ""
+    if not rest or rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
+        logger.info("call_id=%s greeting fit rejected: not the line's end", call_id)
         return None
     return text
 

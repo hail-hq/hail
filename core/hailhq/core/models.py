@@ -2490,6 +2490,10 @@ class OrganizationPlan(Base):
         Boolean, server_default=text("false"), nullable=False
     )
     ended_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # The most live phone calls at once, set by staff on a contract. NULL:
+    # the tier's default (hailhq.core.plans.CONCURRENT_CALLS). The billing
+    # site never writes it.
+    concurrent_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -2501,6 +2505,9 @@ class OrganizationPlan(Base):
         CheckConstraint(
             "tier IN ('pro', 'business', 'enterprise')",
             name="organization_plans_tier_check",
+        ),
+        CheckConstraint(
+            "concurrent_calls > 0", name="organization_plans_concurrent_calls_check"
         ),
         CheckConstraint("step_hours > 0", name="organization_plans_step_hours_check"),
         CheckConstraint(
@@ -2837,10 +2844,12 @@ EMBEDDING_DIMS = 1536
 
 class OrganizationKnowledge(Base):
     """The knowledge base limits of one workspace. No row: the knowledge base
-    is off (every knowledge route answers 403). Hail adds the row by hand
-    for a paying customer (docs/operations/knowledge-base.md); no API or
-    console path writes it, so a customer can never raise its own limits.
-    The column defaults are the early-access limits."""
+    is off (every knowledge route answers 403). On Hail's cloud the billing
+    site's plan sync writes ``source = 'plan'`` rows from the workspace's
+    plan and deletes them when it ends; staff write ``source = 'staff'``
+    rows by hand (docs/operations/knowledge-base.md). No API or console
+    path writes it, so a customer can never raise its own limits. The
+    column defaults are a staff row's limits."""
 
     __tablename__ = "organization_knowledge"
 

@@ -63,11 +63,11 @@ from hailhq.core.file_uploads import (
     object_prefix,
 )
 from hailhq.core.knowledge.access import (
-    KNOWLEDGE_OFF,
     STORAGE_FULL,
     WORKSPACE_FULL,
     knowledge_limits,
     knowledge_lock,
+    knowledge_off_detail,
     storage_full,
     workspace_full,
 )
@@ -295,7 +295,7 @@ async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
     limits = await knowledge_limits(db, org)
     if limits is None:
         raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
         )
     if await storage_full(db):
         raise HTTPException(
@@ -482,7 +482,8 @@ async def put_file_upload(
         if limits is None:
             await db.rollback()
             raise HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail=knowledge_off_detail(),
             )
         if await storage_full(db):
             await db.rollback()
