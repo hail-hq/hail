@@ -9,6 +9,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
+import pytest
+from hailhq.core.agent_tools.registry import all_tools
+
 # Read-only tools: never change anything.
 _READ_ONLY = {
     "get_call",
@@ -38,6 +41,9 @@ _READ_ONLY = {
     "get_sms_application",
     "preview_sms_application",
     "check_verification",
+    "list_knowledge_documents",
+    "get_knowledge_document",
+    "search_knowledge",
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
@@ -58,6 +64,7 @@ _DESTRUCTIVE = {
     "route_email_domain",
     "update_agent",
     "release_number",
+    "delete_knowledge_document",
     "delete_agent",
     "acquire_number",
     "submit_verification",
@@ -84,7 +91,7 @@ _OPEN_WORLD_WRITES = {
     "check_verification_documents",
 }
 
-_EXPECTED_COUNT = 46
+_EXPECTED_COUNT = 51
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -214,3 +221,13 @@ async def test_open_world_writes(tools_by_name) -> None:
         and t.annotations.read_only_hint is False
     }
     assert got == _OPEN_WORLD_WRITES
+
+
+@pytest.mark.parametrize("tool", ["place_call", "create_agent", "update_agent"])
+async def test_tools_param_names_every_call_tool(tools_by_name, tool) -> None:
+    """The `tools` text names each tool every call keeps (on_every_call), so
+    it cannot drift from the flag."""
+    text = tools_by_name[tool].input_schema["properties"]["tools"]["description"]
+    for spec in all_tools():
+        if spec.on_every_call:
+            assert spec.name in text, (tool, spec.name)

@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.http_post import describe_send_error
 from hailhq.core.models import WebhookDelivery, WebhookSubscription
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
@@ -115,6 +116,15 @@ def _reflected_credentials(authorization: str) -> list[str]:
         key=len,
         reverse=True,
     )
+
+
+def redact_credentials(text: str | None, authorization: str) -> str | None:
+    """Replace every form of ``authorization`` a receiver may echo back."""
+    if not authorization or not text:
+        return text
+    for credential in _reflected_credentials(authorization):
+        text = text.replace(credential, "[redacted]")
+    return text
 
 
 class WebhookWorker:
@@ -276,14 +286,18 @@ class WebhookWorker:
             # pooled connection. The claim's deferral keeps the row ours.
             try:
                 status, resp_body = await self._http_post(target_url, body, headers)
-            except Exception as exc:  # pragma: no cover
-                status, resp_body = None, str(exc)
+            except Exception as exc:
+                # The type only: the message can hold the receiver key.
+                logger.warning(
+                    "webhook send failed: %s",
+                    type(exc).__name__,
+                    extra={"delivery_id": str(delivery_id)},
+                )
+                status, resp_body = None, describe_send_error(exc)
 
             # A receiver or HTTP exception can reflect its request credentials.
             # Keep those out of the delivery inspector and audit history.
-            if authorization:
-                for credential in _reflected_credentials(authorization):
-                    resp_body = (resp_body or "").replace(credential, "[redacted]")
+            resp_body = redact_credentials(resp_body, authorization)
 
             async with self._session_factory() as session:
                 if status is not None and 200 <= status < 300:

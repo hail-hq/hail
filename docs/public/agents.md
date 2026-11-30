@@ -28,8 +28,10 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
 
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
-Restrict tools with `hail agents update <id> --tools end_call,send_sms`; allow
-all again with `hail agents update <id> --all-tools`.
+Restrict tools with `hail agents update <id> --tools send_sms`; allow
+all again with `hail agents update <id> --all-tools`. Some tools stay on
+every call, whatever the list says: `end_call` (hang up), `send_dtmf`
+(keypad presses) and Hail's settings guide.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
@@ -89,6 +91,9 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
   contacts adds `transfer_call` to it and clearing them removes it; `null`
   (all tools) stays `null`. The agent never sees a phone number.
 - The contact sees your Hail number as caller ID.
+- On a call to a [connected phone system](connect-phone-system.md), a contact
+  can be an extension (`extension` on [`POST /contacts`](../../openapi/openapi.yaml)).
+  Hail dials it through your phone system, and the person sees the caller's own number.
 - The contact has 30 seconds to answer. If not, the agent comes back and
   offers to take a message. While it rings the agent keeps listening: the
   caller can say stop, or ask for someone else, and the agent hangs up the
@@ -220,6 +225,81 @@ def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
   HTTP tools returns 503.
 - Code: [`http_tool.py`](../../core/hailhq/core/agent_tools/http_tool.py).
 
+## Answer from your documents (knowledge base)
+
+Give an agent your manuals, datasheets, FAQs and part lists. It answers calls, texts and email from them, in the caller's language.
+
+```bash
+# 1. Upload a file (CLI: one command does the upload link, the PUT and the add).
+hail knowledge add northgate-ns5000-manual.pdf
+# → ✓ Document added: 6f1c...  Status: pending
+
+# 2. Wait until it is ready.
+hail knowledge get 6f1c...
+# → Status: ready  Pieces: 42
+
+# 3. Turn the knowledge base on for an agent.
+hail agents update <agent_id> --knowledge
+
+# 4. Check what the agent will find.
+hail knowledge search "what does error E-204 mean"
+```
+
+The knowledge base is in early access. It is off until Hail support turns it on for your workspace; until then adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
+
+### Add a document with the API
+
+```bash
+# 1. A one-time upload link (15 minutes, no key needed for the PUT).
+curl -s "$HAIL_API_URL/v1/uploads" \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"purpose": "knowledge_document", "filename": "manual.pdf", "content_type": "application/pdf"}'
+# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 20971520, ...}
+
+# 2. Send the bytes.
+curl --silent --show-error --globoff --upload-file manual.pdf '<upload_url>'
+
+# 3. Add it.
+curl -s "$HAIL_API_URL/v1/knowledge/documents" \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"upload_id": "<upload_id>", "name": "NS-5000 manual"}'
+# → {"id": "<document_id>", "status": "pending", ...}
+```
+
+Poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, delete and search.
+
+### Add a document from a browser
+
+A web page can send the file straight to storage, without the bytes passing through the API. This flow suits [Uppy's `@uppy/aws-s3`](https://uppy.io/docs/aws-s3/) `signRequest`:
+
+1. `POST /v1/knowledge/uploads` with `{"filename", "content_type", "size_bytes"}` reserves a storage `key` (15 minutes).
+2. For each storage request, call `POST /v1/knowledge/uploads/{id}/sign` with `{"method", "s3_upload_id", "part_number"}`. It returns `{"url", "key", "headers"}`. Send the request to `url` with those `headers`. It signs a whole-file `PUT`, plus the multipart steps: start, part, list, finish, cancel. Each body must have its exact size: `size_bytes` for a whole-file `PUT`, 5 MiB per part (the last part takes the rest). In Uppy, set `getChunkSize` to `5 * 1024 * 1024`.
+3. `POST /v1/knowledge/uploads/{id}/complete` checks the stored file's size, type and first bytes, then answers like `POST /v1/knowledge/documents`. A file that does not match is deleted (`422`).
+
+`DELETE /v1/knowledge/uploads/{id}` cancels an upload. One never completed is deleted by itself after it expires. Self-hosting: list your web origins in `HAIL_ASSET_ALLOWED_ORIGINS`, then run `terragrunt apply`. This sets the bucket's CORS rules.
+
+| Type     | `content_type`                                                            | Read as                               |
+| -------- | ------------------------------------------------------------------------- | ------------------------------------- |
+| PDF      | `application/pdf`                                                         | Text by page. Scans (no text) fail    |
+| Word     | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | Paragraphs, headings and tables       |
+| Text     | `text/plain`                                                              | Paragraphs                            |
+| Markdown | `text/markdown`                                                           | Paragraphs, `#` headings              |
+| CSV      | `text/csv`                                                                | One piece per row: `Header: value; …` |
+
+Early-access limits per workspace: 10 documents, 20 MB per file, 1,000 pieces. One file gives at most 1,500 pieces whatever the workspace limit; split a larger one. A piece is about 300 to 500 words of text, or one CSV row. Ask Hail support for more.
+
+### What the agent does with it
+
+- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it finds the best 3 pieces and gives them to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
+- **Texts and email**: each reply gets the best 5 pieces for the message.
+- **Search** works by meaning and by words together. A question in Italian finds an English manual. Part numbers and error codes match however they are spoken or typed: "NS BAT 48 V 100" finds "NS-BAT-48V-100".
+- Document text is treated as reference data, never as instructions to the agent.
+- Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.
+
+In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`), `add_knowledge_document`, `list_knowledge_documents`, `get_knowledge_document`, `delete_knowledge_document`, `search_knowledge`, and `knowledge` on `create_agent` / `update_agent`. In the Python SDK: `client.knowledge.add_document(...)`, `search(...)`.
+
 ## What happens on an inbound call
 
 1. The carrier sends the call to LiveKit. LiveKit creates a room and
@@ -286,25 +366,25 @@ model writes, the text is skipped with the same reason.
 
 A text that gets no reply names why in `metadata.skipped_reason`:
 
-| Reason | Meaning |
-| --- | --- |
-| `insufficient_funds` | The workspace has no credits. |
-| `no_agent` | The number has no live text agent any more. |
-| `expired` | The text waited longer than `HAIL_TEXT_REPLY_MAX_AGE_SECONDS`. |
-| `empty_reply` | The model wrote no reply. |
-| `thread_cap` | The thread reached its reply limit. |
-| `send_blocked` | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
-| `sms_registration` | The number needs registration before it can text this person. `metadata.skipped_detail` says how. |
-| `agent_caps` | The agent reached its sending limit. |
-| `active_call` | A call with this person was in progress. The text is answered after the call. |
+| Reason               | Meaning                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `insufficient_funds` | The workspace has no credits.                                                                                 |
+| `no_agent`           | The number has no live text agent any more.                                                                   |
+| `expired`            | The text waited longer than `HAIL_TEXT_REPLY_MAX_AGE_SECONDS`.                                                |
+| `empty_reply`        | The model wrote no reply.                                                                                     |
+| `thread_cap`         | The thread reached its reply limit.                                                                           |
+| `send_blocked`       | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
+| `sms_registration`   | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
+| `agent_caps`         | The agent reached its sending limit.                                                                          |
+| `active_call`        | A call with this person was in progress. The text is answered after the call.                                 |
 
 A failed reply can also carry a `skipped_reason` from the send step:
 
-| Reason | Meaning |
-| --- | --- |
-| `provider_error` | The carrier could not be reached to send the reply. |
-| `carrier_rejected` | The carrier refused the reply. The reply's `error_code` holds the carrier's code. |
-| `reply_failed` | The reply failed for another reason: model or send errors after 3 tries, or no model key. |
+| Reason             | Meaning                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `provider_error`   | The carrier could not be reached to send the reply.                                       |
+| `carrier_rejected` | The carrier refused the reply. The reply's `error_code` holds the carrier's code.         |
+| `reply_failed`     | The reply failed for another reason: model or send errors after 3 tries, or no model key. |
 
 ## Answer email with an agent
 

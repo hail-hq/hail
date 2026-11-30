@@ -1,3 +1,4 @@
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -17,6 +18,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # through the deploy flag alone.
 SELF_HOSTED_ORG_ID = UUID(int=0)
 
+# HAIL_SIP_INBOUND_SECRET goes into a SIP URI as is (Twilio origination URL),
+# so only URI-safe characters; long enough not to guess. Checked where it is
+# used (inbound_calls.py, scripts/ops/sip_trunks.py), never at startup.
+SIP_SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
+
 
 class VoicePreference(BaseModel):
     """Optional editorial preference, still checked against live capabilities."""
@@ -32,6 +38,8 @@ class Settings(BaseSettings):
         env_file=(".env", ".env.local"),
         env_file_encoding="utf-8",
         extra="ignore",
+        # A startup error must never print a secret value.
+        hide_input_in_errors=True,
     )
 
     # Optional backend observability (EU only).
@@ -113,6 +121,14 @@ class Settings(BaseSettings):
     # attached to it when they route calls to an agent. Empty = Twilio
     # numbers cannot take calls.
     twilio_sip_trunk_sid: str = ""
+    # Shared secret Twilio sends on every call to LiveKit, as the X-Hail-Secret
+    # SIP header in the trunk's origination URI. LiveKit maps it to a
+    # participant attribute; a Twilio call without it is refused
+    # (inbound_calls.py). Set on both sides by scripts/ops/sip_trunks.py.
+    # Empty = no check (self-host default). Never stops startup: a value
+    # that does not match SIP_SECRET_PATTERN, or no Twilio trunk of its own,
+    # turns the check off with an ERROR log (inbound_calls.py).
+    hail_sip_inbound_secret: str = ""
     # Hail's approved primary customer profile (Trust Hub, business identity
     # "ISV Reseller or Partner"). Customers' 10DLC profiles are assigned to it.
     twilio_primary_profile_sid: str = ""
@@ -239,6 +255,10 @@ class Settings(BaseSettings):
     livekit_twilio_sip_inbound_trunk_id: str = ""
     livekit_telnyx_sip_inbound_trunk_id: str = ""
     livekit_didww_sip_inbound_trunk_id: str = ""
+    # The LiveKit project's SIP host (``<project>.sip.livekit.cloud``): where
+    # a customer's phone system sends calls (connected numbers). Shown in the
+    # API and console. Empty: the /sip-connections routes answer 503.
+    livekit_sip_host: str = ""
 
     # Optional recording: deploy capability, separately from workspace consent.
     hail_recording_enabled: bool = False
@@ -360,6 +380,24 @@ class Settings(BaseSettings):
     # Background pass over carrier verifications: retry unsent drafts and pull
     # the carrier's decision for submitted ones. 0 disables the worker.
     hail_verification_poll_seconds: int = 600
+    # Knowledge base embeddings: any OpenAI-compatible /embeddings API
+    # (hailhq.core.knowledge.embed). Code defaults only. An empty key uses
+    # GOOGLE_API_KEY while the base URL is Google's; no key at all leaves the
+    # knowledge base on keyword search. The width must match the
+    # knowledge_pieces column (halfvec(1536)): another one needs a migration
+    # and a re-embed (docs/operations/knowledge-base.md).
+    hail_embedding_base_url: str = (
+        "https://generativelanguage.googleapis.com/v1beta/openai"
+    )
+    hail_embedding_api_key: str = ""
+    hail_embedding_model: str = "gemini-embedding-001"
+    hail_embedding_dimensions: int = 1536
+    # Cosine floor for a piece found by meaning only. Each model scores on
+    # its own scale: 0.5 fits gemini-embedding-001, about 0.2 OpenAI's
+    # text-embedding-3 models (measurements in the ops doc).
+    hail_embedding_min_similarity: float = 0.5
+    # Poll cadence (seconds) of the knowledge ingest worker. 0 disables it.
+    hail_knowledge_poll_seconds: int = 5
 
     # Text worker (voicebot): an inbound text pending longer than this is
     # skipped, not answered; how many texts are answered at once per worker

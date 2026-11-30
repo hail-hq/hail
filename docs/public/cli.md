@@ -94,6 +94,26 @@ hail numbers register-sms --subject-type business --field legal_name="Acme Inc" 
 
 `register-sms` files a US SMS registration (`purpose=sms` on [`POST /verifications`](../../openapi/openapi.yaml)). `--subject-type` (`person` or `business`) is required. Hail picks the carrier from your US numbers. Pass `--number-id <id>` when your US numbers are with more than one carrier.
 
+## Phone system (PBX)
+
+Connect your own phone system: it sends the calls you choose to a Hail agent over a SIP trunk. Setup: [Connect your phone system](connect-phone-system.md).
+
+```bash
+hail sip-connections create --label "Main office"   # SIP server, username and password (shown once)
+hail sip-connections list
+hail sip-connections get <connection_id>
+hail sip-connections update <connection_id> --label "Front desk"
+hail sip-connections update <connection_id> --region GB        # the phone system's country, read first for callers on every number; --clear-region undoes it
+hail sip-connections rotate-password <connection_id>
+hail sip-connections add-number <connection_id> +14155550100   # unverified until the check passes
+hail sip-connections verify <connection_id> <number_id>        # Hail calls the number (up to 2 minutes)
+hail numbers route <number_id> --calls <agent_id>             # the agent that answers
+hail sip-connections remove-number <connection_id> <number_id>
+hail sip-connections delete <connection_id>
+```
+
+If you don't see the full SIP server address, please contact support. Hail reads each caller with the country of the number that was called, so most connections need no `--region`. A phone system whose numbers come from several countries should set its own country with `--region`: it is then read first for callers on every number.
+
 ## Email
 
 ```bash
@@ -179,7 +199,20 @@ hail contacts set-phone me --phone +15551234567
 hail contacts clear-phone me
 ```
 
-`create` requires one of `--phone` / `--email`. `list` takes `--q`, `--limit`, `--cursor`, `--all`.
+`create` requires one of `--phone` / `--email` / `--extension` (an extension on your connected phone system, 1 to 6 digits, `*` or `#`, for handover). `list` takes `--q`, `--limit`, `--cursor`, `--all`.
+
+## Knowledge base
+
+Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Off until Hail support turns it on for the workspace (list, get and delete still work).
+
+```bash
+hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv
+hail knowledge list
+hail knowledge get <id>                                  # pending, processing, ready or failed
+hail knowledge search "error E-204" --limit 3
+hail knowledge delete <id>
+hail agents update <agent_id> --knowledge                # --knowledge=false turns it off
+```
 
 ## Providers
 
@@ -236,7 +269,7 @@ curl -X POST "$HAIL_API_URL/v1/webhooks/<sub-id>/deliveries/<delivery-id>/redeli
   -H "Authorization: Bearer $HAIL_API_KEY"
 ```
 
-Other endpoints: `PATCH /webhooks/{id}` (update URL, events, or status), `DELETE /webhooks/{id}`, and `POST /webhooks/{id}/rotate-secret`. Event types cover email, SMS, and call events — the canonical list is `WebhookEventType` in [`core/hailhq/core/schemas.py`](../../core/hailhq/core/schemas.py).
+Other endpoints: `PATCH /webhooks/{id}` (update URL, events, or status), `DELETE /webhooks/{id}`, `POST /webhooks/{id}/rotate-secret`, and `POST /webhooks/test` (send one test event and see your receiver's answer). Event types cover email, SMS, and call events — the canonical list is `WebhookEventType` in [`core/hailhq/core/schemas.py`](../../core/hailhq/core/schemas.py).
 
 ## Auth and utilities
 
