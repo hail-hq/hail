@@ -538,7 +538,14 @@ def ended_plan_knowledge_due(
         (OrganizationPlan.end_reason == "payment_failed", PLAN_END_PAYMENT_HOLD),
         else_=timedelta(0),
     )
-    ended = select(func.max(due_at)).where(*paid_end)
+    # The most recent paid end sets the date: an older failed-payment end
+    # never holds back a later cancel's delete.
+    ended = (
+        select(due_at)
+        .where(*paid_end)
+        .order_by(OrganizationPlan.ended_at.desc())
+        .limit(1)
+    )
     written = select(
         func.max(func.greatest(OrganizationPlan.ended_at, OrganizationPlan.updated_at))
     ).where(*paid_end)

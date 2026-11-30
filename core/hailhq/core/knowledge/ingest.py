@@ -58,11 +58,14 @@ deleted while it is read is simply skipped at step 5.
 Each tick also deletes the knowledge base of closed accounts
 (``access.delete_org_knowledge``): documents, uploads never made into a
 document, and the limits row. It does the same for a workspace whose paid
-plan ended (``access.ended_plan_knowledge_due``: an hour after the end was
-written, within a week of it, no new plan and no knowledge base row); a
-failed payment keeps the plan open, so its files stay. A failure at close is retried here while the
-workspace still has uploads or its limits row; a failed final folder sweep
-(objects no row points to) is logged and needs the delete run by hand.
+plan ended (``access.ended_plan_knowledge_due``): from the end, or 30 days
+after it when Stripe ended it for failed payments
+(``PLAN_END_PAYMENT_HOLD``); at least an hour after the end was written;
+within a week of that date; no new plan and no knowledge base row. While
+Stripe still retries a payment the plan stays open, so its files stay. A
+failure at close is retried here while the workspace still has uploads or
+its limits row; a failed final folder sweep (objects no row points to) is
+logged and needs the delete run by hand.
 
 Same run_forever/tick/stop shape as ``OutboundForwardWorker``, started from
 the API's lifespan when the mail bucket is configured. Nothing here logs
@@ -472,8 +475,8 @@ class KnowledgeIngestWorker:
             if org_id not in self._overdue_reported:
                 self._overdue_reported.add(org_id)
                 logger.error(
-                    "knowledge: ended plan %s still has knowledge files a week "
-                    "after its end. Action: check why. If staff kept them on "
+                    "knowledge: ended plan %s still has knowledge files past "
+                    "its delete window. Action: check why. If staff kept them on "
                     "purpose, leave them; otherwise run the knowledge delete "
                     "for it by hand",
                     org_id,

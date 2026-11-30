@@ -495,6 +495,19 @@ async def test_files_are_deleted_when_due_for_each_end_reason(
     assert await documents_of(async_session, org) == 0
 
 
+async def test_the_latest_end_sets_the_date(async_session, worker, s3) -> None:
+    """An older failed-payment end never holds back a later cancel."""
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=timedelta(days=5), end_reason="payment_failed"
+    )
+    async_session.add(
+        plan_row(org, ended_ago=timedelta(days=2), end_reason="cancellation_requested")
+    )
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+
+
 async def test_paying_during_the_hold_keeps_the_files(
     async_session, worker, s3
 ) -> None:
@@ -528,7 +541,7 @@ async def test_overdue_files_are_logged_once(async_session, worker, s3, caplog) 
     with caplog.at_level(logging.ERROR, logger="hailhq.core.knowledge.ingest"):
         await worker.tick()
         await worker.tick()
-    lines = [r for r in caplog.records if "a week after its end" in r.getMessage()]
+    lines = [r for r in caplog.records if "past its delete window" in r.getMessage()]
     assert len(lines) == 1 and str(org) in lines[0].getMessage()
     assert await documents_of(async_session, org) == 1
 
