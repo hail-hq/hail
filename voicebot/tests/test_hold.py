@@ -5,10 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from hailhq.core import prompts
 from hailhq.core.agent_tools.spec import ToolContext
 from hailhq.core.agent_tools.wait_for_other_party import SPEC as WAIT_SPEC
 from hailhq.voicebot import hold as hold_mod
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import HoldClassifier, SpeechSanitizingAgent, own_classifier
 from hailhq.voicebot.hold import (
     CANT_HEAR,
     CHECK_IN,
@@ -491,8 +492,6 @@ async def test_a_late_transcript_takes_back_a_long_burst(line):
 def test_hold_note_overrides_the_background_voices_rule():
     """The shared prompt asks about background voices. During a hold they are
     expected, so the note tells the agent not to ask about them."""
-    from hailhq.core import prompts
-
     assert "other voices in the background" in prompts.build_voice_instructions(
         None, None
     )
@@ -551,8 +550,6 @@ async def test_close_waits_for_a_running_hold_check(line, monkeypatch):
 
 
 def test_hold_classifier_uses_amds_and_else_builds_its_own_once():
-    from hailhq.voicebot.agent import HoldClassifier
-
     amd_llm, own_llm = Mock(), Mock()
     build = Mock(return_value=(own_llm, [own_llm]))
     with_amd = HoldClassifier(lambda: amd_llm, build)
@@ -567,8 +564,6 @@ def test_hold_classifier_uses_amds_and_else_builds_its_own_once():
 
 
 def test_hold_classifier_build_failure_means_no_classifier():
-    from hailhq.voicebot.agent import HoldClassifier
-
     failing = HoldClassifier(lambda: None, Mock(side_effect=RuntimeError("no key")))
     assert failing() is None
     assert failing.owned == []
@@ -600,7 +595,7 @@ async def test_a_put_off_prompt_expires(line):
     session.agent_state = "listening"
     held.check()
     session.generate_reply.assert_not_called()
-    assert held.active
+    assert not held.active  # normal recovery takes over
     await held.aclose()
 
 
@@ -613,9 +608,23 @@ async def test_words_in_progress_postpone_the_cant_hear_line_only_a_while(line):
     await settle()
     session.generate_reply.assert_not_called()
     assert held.active
-    # The words never became a turn: the quiet voice still gets its prompt.
-    for _ in range(hold_mod.PENDING_WORDS_RETRIES):
+    # Words still in progress after the retries belong to the turn.
+    for _ in range(hold_mod.PENDING_WORDS_RETRIES + 1):
         await settle()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    await held.aclose()
+
+
+async def test_the_cant_hear_line_follows_once_the_words_are_gone(line):
+    held, session, now, _ = line
+    pending = [True]
+    held._words_pending = lambda: pending[0]
+    await held.start()
+    speak(session, now, 3)
+    await settle()
+    pending[0] = False
+    await settle()
     session.generate_reply.assert_called_once_with(
         instructions=CANT_HEAR, tool_choice="none"
     )
@@ -631,8 +640,6 @@ async def test_the_hold_classifier_is_made_ready_when_the_hold_starts():
 
 
 def test_the_calls_own_model_is_never_the_hold_classifier():
-    from hailhq.voicebot.agent import own_classifier
-
     conversation, checker = Mock(), Mock()
     assert own_classifier((conversation, []), conversation) == (None, [])
     assert own_classifier((checker, [checker]), conversation) == (checker, [checker])

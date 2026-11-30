@@ -7,6 +7,7 @@ from hailhq.voicebot.spell import (
     group_spelled_digits,
     group_spelled_stream,
 )
+from livekit.agents import Agent
 
 
 @pytest.mark.parametrize(
@@ -98,8 +99,6 @@ async def test_the_agent_speaks_grouped_numbers(monkeypatch):
 
     def fake_tts_node(_agent, text, _settings):
         seen.append(text)
-
-    from livekit.agents import Agent
 
     monkeypatch.setattr(Agent.default, "tts_node", fake_tts_node)
     agent = SpeechSanitizingAgent(instructions="test")

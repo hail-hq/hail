@@ -18,8 +18,9 @@ holding, conversation recovery is paused and nothing prompts the agent:
 - After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
   still there, and normal recovery resumes.
 - A prompt that cannot be spoken yet because the agent is talking is retried
-  on the next check, for up to ``PENDING_SECONDS``. Audio or words from the
-  other party drop it. When the agent may not speak at all (a handover
+  on the next check, for up to ``PENDING_SECONDS``; after that the hold ends
+  and normal recovery takes over. Audio or words from the other party drop
+  it. When the agent may not speak at all (a handover
   contact is on the line), the hold ends without a prompt.
 
 Prompts are instructions, so the model speaks them in the call's language
@@ -283,11 +284,13 @@ class Hold:
             return  # words: the turn itself ends or keeps the hold
         if self._stretch_wordless < QUIET_VOICE_SECONDS:
             return
-        if self._words_pending() and self._words_retries < PENDING_WORDS_RETRIES:
+        if self._words_pending():
             # Speech-to-text has words it has not finished: judge again soon,
-            # by when the turn itself may have ended or kept the hold.
-            self._words_retries += 1
-            self._settle_task = asyncio.create_task(self._settle(self._last_end))
+            # by when the turn itself may have ended or kept the hold. Words
+            # still in progress after that belong to the turn: no prompt.
+            if self._words_retries < PENDING_WORDS_RETRIES:
+                self._words_retries += 1
+                self._settle_task = asyncio.create_task(self._settle(self._last_end))
             return
         self._words_retries = 0
         logger.info("call_id=%s hold ended: voice without words", self._call_id)
@@ -310,9 +313,11 @@ class Hold:
             return
         if self._pending is not None:
             if self._clock() - self._pending_since > PENDING_SECONDS:
+                # Too late for this prompt: end the hold, so normal recovery
+                # takes over instead of another full hold of silence.
                 logger.info("call_id=%s hold prompt dropped: too late", self._call_id)
+                self.active = False
                 self._pending = None
-                self._last_audio = self._clock()
                 return
             self._prompt(self._pending)
             return

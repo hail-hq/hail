@@ -1,6 +1,8 @@
 """Pickup speech must not queue an introduction ahead of Hail's greeting."""
 
 import asyncio
+import inspect
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
@@ -8,10 +10,13 @@ from hailhq.voicebot.agent import (
     SpeechSanitizingAgent,
     _heard_so_far,
     speak_greeting,
+    stop_menu_prompts,
 )
+from livekit import rtc
 from livekit.agents import AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage
 from livekit.agents.voice.amd import AMDCategory
+from livekit.agents.voice.ivr import IVRActivity
 
 from ._fakes import FakeAnnouncingSession, FakeLLM
 
@@ -236,13 +241,6 @@ async def test_a_person_on_the_line_stops_the_menu_silence_prompts():
     silence, and LiveKit closes it only with the session. Once a person
     answers, Hail stops it. Private in livekit-agents 1.8.8: this fails if
     the attribute or the helper moves."""
-    import inspect
-    from types import SimpleNamespace
-
-    from hailhq.voicebot.agent import stop_menu_prompts
-    from livekit import rtc
-    from livekit.agents.voice.ivr import IVRActivity
-
     assert "self._ivr_activity = IVRActivity(self)" in inspect.getsource(AgentSession)
 
     class Session(rtc.EventEmitter):
@@ -269,6 +267,4 @@ async def test_a_person_on_the_line_stops_the_menu_silence_prompts():
 
 
 async def test_stop_menu_prompts_without_a_helper_is_a_no_op():
-    from hailhq.voicebot.agent import stop_menu_prompts
-
     await stop_menu_prompts(Mock(spec=[]), call_id=None)

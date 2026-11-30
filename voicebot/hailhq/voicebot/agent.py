@@ -1265,9 +1265,9 @@ def own_classifier(
     built: tuple[LLM | None, list[LLM]], conversation: Any
 ) -> tuple[LLM | None, list[LLM]]:
     """``build_classifier``'s result, or no classifier when it is the call's
-    own conversation model (a per-call LLM, or an org LLM without fallback).
-    That model may reject the forced tool the check uses; run_amd skips it
-    for the same reason."""
+    own conversation model (a per-call LLM, or an org LLM without fallback):
+    that model may reject the forced tool the check uses. Applied to AMD's
+    classifier too, which is the conversation model in those cases."""
     llm, owned = built
     return (None, owned) if llm is conversation else (llm, owned)
 
@@ -3064,7 +3064,11 @@ async def _run_call(
         )
 
     hold_classifier = HoldClassifier(
-        lambda: amd_models.llm if amd_models is not None else None,
+        lambda: (
+            own_classifier((amd_models.llm, []), session.llm)[0]
+            if amd_models is not None
+            else None
+        ),
         lambda: own_classifier(
             build_classifier(
                 session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
