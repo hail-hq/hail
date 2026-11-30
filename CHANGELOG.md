@@ -4,6 +4,15 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
+
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long numbers inside a spelled code are read in groups of three or four digits.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server
@@ -77,7 +86,6 @@ migrations (call limits, integration connections).
 
 - Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
 - Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
-- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
 
 ### Changed
 
@@ -87,11 +95,6 @@ migrations (call limits, integration connections).
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
 - Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
-
-### Fixed
-
-- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
-- Calls: long numbers inside a spelled code are read in groups of three or four digits.
 
 ## [0.43.0] (2026-11-28)
 
