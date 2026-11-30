@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 from hailhq.api import sms_registration
 from hailhq.api.audit import write_audit_log
+from hailhq.api.connected_numbers import ConnectedNumberError, give_way_unchecked_claim
 from hailhq.api.deps import Principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
@@ -20,6 +21,7 @@ from hailhq.core.billing import get_balance_cents, monthly_fee_ref
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.carrier_routing import Outcome, carrier
 from hailhq.core.db import org_lock, session_scope
+from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AccountCredit,
     CarrierVerification,
@@ -27,6 +29,11 @@ from hailhq.core.models import (
     PhoneNumber,
 )
 from hailhq.core.number_offers import CarrierOffer, discover_offers
+from hailhq.core.plans import (
+    OVER_PLAN_REF_SUFFIX,
+    PLAN_NUMBER_SOURCE,
+    plan_number_cents,
+)
 from hailhq.core.providers.verification import get_verification_provider
 from hailhq.core.providers.verification.rejections import customer_reason
 from hailhq.core.providers.voice import (
@@ -67,11 +74,12 @@ NUMBER_SETUP_HELP_DETAIL = (
 
 
 class RetryableError(HTTPException):
-    """A 503 raised before any charge. The route does not cache it under the
-    idempotency key, so a same-key retry can succeed."""
+    """A refusal raised before any charge (503 unless said otherwise). The
+    route does not cache it under the idempotency key, so a same-key retry
+    can succeed."""
 
-    def __init__(self, detail: str) -> None:
-        super().__init__(status_code=503, detail=detail)
+    def __init__(self, detail: str, status_code: int = 503) -> None:
+        super().__init__(status_code=status_code, detail=detail)
 
 
 def catalog_capabilities(
@@ -88,11 +96,30 @@ def catalog_capabilities(
     return caps
 
 
+def _channel(number: PhoneNumber) -> str:
+    return "voice" if "voice" in number.capabilities else "sms"
+
+
+def plan_paid(number: PhoneNumber, ref: str) -> AccountCredit:
+    """The ledger row of a monthly fee the plan pays (hailhq.core.plans):
+    0 cents, one included number, the month's own fee ref."""
+    return AccountCredit(
+        organization_id=number.organization_id,
+        kind="plan",
+        channel=_channel(number),
+        amount_cents=0,
+        plan_units=1,
+        qty=1,
+        ref=ref,
+        source=PLAN_NUMBER_SOURCE,
+    )
+
+
 def credit(number: PhoneNumber, amount: int, ref: str, source: str) -> AccountCredit:
     return AccountCredit(
         organization_id=number.organization_id,
         kind="credit" if amount > 0 else "debit",
-        channel="voice" if "voice" in number.capabilities else "sms",
+        channel=_channel(number),
         amount_cents=amount,
         qty=1,
         ref=ref,
@@ -124,23 +151,48 @@ async def finish_order(
     offer = CarrierOffer.model_validate(meta["offer"])
     now = datetime.now(timezone.utc)
     if meta["billed"]:
-        db.add(
-            credit(
-                number,
-                offer.monthly_cents + offer.setup_cents,
-                f"number_reservation_return:{number.id}",
-                "number_reservation",
-            )
+        # The order reserved the total less what an included plan number
+        # paid toward the first month then (hailhq.core.plans). What the plan
+        # pays is decided again now: the order may finish later, after the
+        # plan stopped, older numbers took the included ones, or the plan
+        # paid another number this month (the balance can then dip by at
+        # most the per-number cap).
+        reserved = (
+            offer.monthly_cents + offer.setup_cents - int(meta.get("plan_cents") or 0)
         )
-        if not failed:
+        if reserved > 0:
             db.add(
                 credit(
                     number,
-                    -offer.monthly_cents,
-                    monthly_fee_ref(number.organization_id, number.id, now),
-                    "monthly_fee",
+                    reserved,
+                    f"number_reservation_return:{number.id}",
+                    "number_reservation",
                 )
             )
+        fee_ref = monthly_fee_ref(number.organization_id, number.id, now)
+        plan_cents = (
+            0
+            if failed
+            else await plan_number_cents(
+                db, number.organization_id, offer.monthly_cents, number.id, now=now
+            )
+        )
+        # What the plan paid in the end; "plan_cents" stays what the
+        # reservation left out.
+        meta["plan_cents_paid"] = plan_cents
+        if plan_cents:
+            db.add(plan_paid(number, fee_ref))
+            if offer.monthly_cents > plan_cents:
+                db.add(
+                    credit(
+                        number,
+                        plan_cents - offer.monthly_cents,
+                        f"{fee_ref}{OVER_PLAN_REF_SUFFIX}",
+                        "monthly_fee",
+                    )
+                )
+        elif not failed:
+            db.add(credit(number, -offer.monthly_cents, fee_ref, "monthly_fee"))
         if offer.setup_cents and (not failed or keep_setup):
             db.add(
                 credit(
@@ -504,6 +556,38 @@ async def load_quote(db: AsyncSession, org: UUID, quote_id: UUID) -> NumberOffer
     return row
 
 
+async def _free_unchecked_claim(
+    db: AsyncSession, org: UUID, quote_id: UUID, lk: LiveKitClient | None
+) -> None:
+    """Let an unchecked connected-number claim on the quoted number give way.
+    Runs before the buyer's org lock: it may take the claim's org lock."""
+    quote = await db.scalar(
+        select(NumberOffer).where(
+            NumberOffer.id == quote_id, NumberOffer.organization_id == org
+        )
+    )
+    # Only a quote that can still buy frees a claim. The checks under the
+    # org lock run again; these are the ones a failing request would fail.
+    if (
+        quote is None
+        or quote.number_id is not None
+        or quote.expires_at <= datetime.now(timezone.utc)
+        or (quote.offer or {}).get("by_request")
+        or not (quote.offer or {}).get("e164")
+    ):
+        return
+    e164 = quote.offer["e164"]
+    try:
+        await give_way_unchecked_claim(db, lk, e164)
+    except ConnectedNumberError as exc:
+        if exc.code == "check_in_progress":
+            # Temporary: the same idempotency key must work once the check ends.
+            raise RetryableError(str(exc), status_code=409) from exc
+        raise RetryableError(
+            "The number could not be freed for this purchase; try again shortly"
+        ) from exc
+
+
 async def acquire_offer(
     db: AsyncSession,
     org: UUID,
@@ -515,11 +599,14 @@ async def acquire_offer(
     expected_total_cents: int | None = None,
     subject_type: str | None = None,
     verification_id: UUID | None = None,
+    lk: LiveKitClient | None = None,
 ) -> PhoneNumber:
     """Buy the quoted number. ``kind`` is the number type the client sent, or
     None to take it from the quote; a different explicit type is a 422.
     ``verification_id`` and ``subject_type`` pick the approved verification
-    to buy with (``pick_approval``)."""
+    to buy with (``pick_approval``). ``lk`` lets an unchecked connected-number
+    claim on the quoted number give way first (without it, the claim keeps
+    the number and the purchase is a 409)."""
     await org_lock(db, org)
     row = await load_quote(db, org, quote_id)
     offer = CarrierOffer.model_validate(row.offer)
@@ -580,24 +667,29 @@ async def acquire_offer(
         )
     approval = pick_approval(offer, subject_type, verification_id)
     total = offer.monthly_cents + offer.setup_cents
-    no_funds = HTTPException(
-        status_code=402,
-        detail=f"insufficient credits; setup and the first month cost ${total / 100:.2f}; top up at {BILLING_URL}",
-    )
 
-    async def short_of_funds() -> bool:
-        """The balance plus the credit the chosen verification set aside
-        (it pays for this purchase) is below the total."""
+    async def short_of_funds() -> HTTPException | None:
+        """A 402 when the balance plus the credit the chosen verification
+        set aside (it pays for this purchase) is below what credits pay: the
+        total, less what an included plan number pays toward the first
+        month (hailhq.core.plans)."""
         held = (
             await verification_hold.open_hold_cents(db, org, approval.row_id)
             if approval is not None
             else 0
         )
-        return await get_balance_cents(db, org) + held < total
+        need = total - await plan_number_cents(db, org, offer.monthly_cents)
+        short = need - (await get_balance_cents(db, org) + held)
+        if short <= 0:
+            return None
+        return HTTPException(
+            status_code=402,
+            detail=f"insufficient credits; add at least ${short / 100:.2f} (setup and the first month cost ${need / 100:.2f} from credits); top up at {BILLING_URL}",
+        )
 
     # Cheap check first so an empty balance never costs a carrier round-trip.
     # Re-checked under the lock below, after the slow discovery.
-    if billed and await short_of_funds():
+    if billed and (no_funds := await short_of_funds()):
         raise no_funds
     # Hail's rows decide which approvals exist now; the carrier re-check
     # below only confirms they are still valid.
@@ -648,12 +740,17 @@ async def acquire_offer(
     offer.verification_row_id = approval.row_id if approval else None
     offer.verification_id = approval.verification_id if approval else None
     offer.address_id = approval.address_id if approval else None
+    # Every check before the order has passed (quote, price, readiness,
+    # funds): only now may an unchecked connected-number claim give way. The
+    # carrier can still refuse the order after this; the claim stays released.
+    # No transaction is open here, and this runs before the buyer's org lock.
+    await _free_unchecked_claim(db, org, quote_id, lk)
     await org_lock(db, org)
     row = await load_quote(db, org, quote_id)
     if row.number_id:
         # A concurrent request consumed this quote while we were checking.
         return await db.get(PhoneNumber, row.number_id)
-    if billed and await short_of_funds():
+    if billed and (no_funds := await short_of_funds()):
         raise no_funds
     existing = (
         await db.execute(
@@ -694,12 +791,23 @@ async def acquire_offer(
             "order_state": "submitting",
         },
     )
+    if billed and (plan_cents := await plan_number_cents(db, org, offer.monthly_cents)):
+        # An included plan number: the plan pays (part of) its first month,
+        # so the order reserves only the rest (hailhq.core.plans).
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "plan_cents": plan_cents,
+        }
     db.add(number)
     row.number_id = number.id
-    if billed:
+    reserved = total - int(number.provisioning_metadata.get("plan_cents") or 0)
+    if billed and reserved > 0:
         db.add(
             credit(
-                number, -total, f"number_reservation:{number.id}", "number_reservation"
+                number,
+                -reserved,
+                f"number_reservation:{number.id}",
+                "number_reservation",
             )
         )
     # Persist BEFORE the non-transactional carrier operation. A retry sees this
@@ -917,7 +1025,10 @@ def pick_approval(
 
 
 async def purchase_number(
-    db: AsyncSession, principal: Principal, body: NumberAcquireRequest
+    db: AsyncSession,
+    principal: Principal,
+    body: NumberAcquireRequest,
+    lk: LiveKitClient | None = None,
 ) -> PhoneNumber:
     """The one purchase entry point for POST /numbers: it buys a quote.
 
@@ -935,6 +1046,7 @@ async def purchase_number(
         expected_total_cents=body.expected_total_cents,
         subject_type=body.subject_type,
         verification_id=body.verification_id,
+        lk=lk,
     )
     if number.provisioning_state == "failed":
         # The hold was refunded; nothing is owed. Say so instead of a 201.
