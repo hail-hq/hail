@@ -6,8 +6,8 @@ text. The API and Better Auth schemas have no reusable types and values that
 these documents can share. The tag catalog and assignments are separate rows
 so every document can share a value and retain a manual clear for one type.
 
-Revision ID: 0096
-Revises: 0095
+Revision ID: 0097
+Revises: 0096
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0096"
-down_revision: str | None = "0095"
+revision: str = "0097"
+down_revision: str | None = "0096"
 branch_labels = None
 depends_on = None
 

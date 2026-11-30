@@ -442,7 +442,9 @@ paths:
             Rate limited. The agent-origin workspace exceeded a per-channel
             velocity cap, or the platform kill switch is on. Retry after the Retry-After
             header (seconds). Rate limited. This caller exceeded the general request-rate
-            ceiling. Retry after the Retry-After header (seconds).
+            ceiling. Retry after the Retry-After header (seconds). Also returned,
+            without a Retry-After header, when the workspace already has the most
+            calls at once its plan allows; try again when a call ends.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -4947,8 +4949,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No stored `knowledge_document` upload with this id.
         "409":
@@ -5360,8 +5363,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "422":
           description: Validation Error
           content:
@@ -5432,8 +5436,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "409":
           description:
             The workspace holds its limit of documents, or Hail's knowledge
@@ -5524,8 +5529,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "410":
@@ -5616,8 +5622,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "409":

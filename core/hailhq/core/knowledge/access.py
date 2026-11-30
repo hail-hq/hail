@@ -1,12 +1,13 @@
 """Who may use the knowledge base, and how much.
 
-Nothing is free: the knowledge base is off for every workspace until Hail
-adds its ``organization_knowledge`` row (docs/operations/knowledge-base.md).
-The row's limits default to early access: 10 documents, 20 MB per file,
-1,000 pieces. A workspace with no row gets 403 ``KNOWLEDGE_OFF`` from every
-knowledge route, its uploads of ``knowledge_document`` files are refused,
-and its agents answer without the knowledge base even when
-``agents.knowledge`` is on.
+Nothing is free: the knowledge base is off for every workspace until its
+``organization_knowledge`` row exists. On Hail's cloud the billing site's
+plan sync writes it while a Pro, Business or Enterprise plan is on; staff
+can also add it, and a self-hosted Hail's operator adds it
+(docs/operations/knowledge-base.md). A workspace with no row gets 403
+(``knowledge_off_detail``) from every knowledge route, its uploads of
+``knowledge_document`` files are refused, and its agents answer without
+the knowledge base even when ``agents.knowledge`` is on.
 
 On top of every workspace's own limits, ``GLOBAL_MAX_BYTES`` caps all
 knowledge data together, counted from the live rows (``knowledge_bytes``):
@@ -47,6 +48,7 @@ from uuid import UUID
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, session_scope
 from hailhq.core.file_uploads import KNOWLEDGE_DOCUMENTS_PREFIX, delete_upload_objects
+from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import (
     Agent,
     FileUpload,
@@ -63,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "GLOBAL_MAX_BYTES",
     "KNOWLEDGE_OFF",
+    "KNOWLEDGE_OFF_SELF_HOST",
     "MEMORY_MAX_PIECES",
     "PIECE_ROW_BYTES",
     "PIECE_VECTOR_BYTES",
@@ -75,6 +78,7 @@ __all__ = [
     "knowledge_bytes",
     "knowledge_limits",
     "knowledge_lock",
+    "knowledge_off_detail",
     "log_failure",
     "piece_bytes",
     "prune_unused_tag_values",
@@ -97,10 +101,44 @@ PIECE_ROW_BYTES = 256
 # 5,000 pieces is about 7.5 MB of vectors plus their text per call.
 MEMORY_MAX_PIECES = 5000
 
+# The 403 detail when a workspace has no knowledge base. Hail's cloud
+# sells it with plans; a self-hosted Hail turns it on by hand.
 KNOWLEDGE_OFF = (
-    "the knowledge base is not turned on for this workspace; contact Hail "
-    "support to turn it on"
+    "the knowledge base is not turned on for this workspace; it comes with "
+    "the Pro, Business and Enterprise plans, which an owner or admin can "
+    "choose in the console under Usage & billing"
 )
+KNOWLEDGE_OFF_SELF_HOST = (
+    "the knowledge base is not turned on for this workspace; your Hail "
+    "operator can turn it on"
+)
+
+
+def knowledge_off_detail() -> str:
+    """``KNOWLEDGE_OFF`` on Hail's cloud (billing on), else the
+    self-hosted wording."""
+    return KNOWLEDGE_OFF if quotes_enabled() else KNOWLEDGE_OFF_SELF_HOST
+
+
+def ask_for_more(limits: OrganizationKnowledge) -> str:
+    """The tail of a "limit reached" detail: who can raise a count limit.
+    A plan row already has the highest document and piece counts any
+    plan gives (the CHECK limits), so nobody can; a staff row is raised by
+    Hail support (cloud) or the operator (self-host)."""
+    if limits.source == "plan":
+        return ""
+    who = "Hail support" if quotes_enabled() else "your Hail operator"
+    return f", or ask {who} for more"
+
+
+def documents_full_detail(limits: OrganizationKnowledge) -> str:
+    """The 409 detail when a workspace holds its most documents."""
+    return (
+        f"the workspace holds its limit of {limits.max_documents} documents; "
+        f"delete one to add another{ask_for_more(limits)}"
+    )
+
+
 WORKSPACE_FULL = (
     "this workspace's knowledge base is full; delete a document to add "
     "another, or move to a plan with more knowledge storage"

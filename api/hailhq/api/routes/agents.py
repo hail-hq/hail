@@ -43,7 +43,7 @@ from hailhq.core.http_tools import (
     new_tool_secret,
     replace_http_tools,
 )
-from hailhq.core.knowledge.access import KNOWLEDGE_OFF, knowledge_limits
+from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
 from hailhq.core.provider_config import provider_cipher
@@ -166,7 +166,7 @@ async def _check_knowledge_on(db: AsyncSession, organization_id: UUID) -> None:
     set to use it."""
     if await knowledge_limits(db, organization_id) is None:
         raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
         )
 
 
