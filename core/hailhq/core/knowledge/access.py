@@ -573,6 +573,7 @@ PLAN_END_WINDOW = timedelta(days=7)
 # A plan Stripe ended because every card retry failed (``end_reason =
 # 'payment_failed'``) keeps its knowledge files this much longer, so a
 # customer who pays (a new plan) gets them back. Owner decision 2026-11-30.
+# A plan with no reason recorded (NULL) is held the same way.
 PLAN_END_PAYMENT_HOLD = timedelta(days=30)
 
 
@@ -597,8 +598,15 @@ def ended_plan_knowledge_due(
     )
     # Correlated per workspace (scalar subqueries, never a FROM item). The
     # files are due at the end, or after the hold for a failed payment.
+    # A NULL reason holds too: the billing site writes no reason before it
+    # records one (and for a reason Stripe did not give), and keeping files
+    # longer is the safe side.
     due_at = OrganizationPlan.ended_at + case(
-        (OrganizationPlan.end_reason == "payment_failed", PLAN_END_PAYMENT_HOLD),
+        (
+            OrganizationPlan.end_reason.is_(None)
+            | (OrganizationPlan.end_reason == "payment_failed"),
+            PLAN_END_PAYMENT_HOLD,
+        ),
         else_=timedelta(0),
     )
     # The most recent paid end sets the date: an older failed-payment end
@@ -691,8 +699,6 @@ async def delete_ended_plan_knowledge(
                 organization_id,
             )
             raise
-        if getattr(getattr(exc, "orig", None), "sqlstate", None) == "55P03":
-            raise  # A row was busy: an ordinary retry.
         # Files may be gone while the rows came back: a retry finishes it
         # while still due; past that, Hail checks it by hand.
         raise PlanEndDeleteFailed(exc) from exc

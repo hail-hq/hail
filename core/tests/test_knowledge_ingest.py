@@ -40,7 +40,9 @@ from hailhq.core.models import (
     Agent,
     FileUpload,
     KnowledgeDocument,
+    KnowledgeDocumentTag,
     KnowledgePiece,
+    KnowledgeTagValue,
     OrganizationKnowledge,
     OrganizationPlan,
     OrgClosure,
@@ -328,7 +330,7 @@ def plan_row(
     ended_ago: timedelta | None,
     written_ago: timedelta | None = None,
     status: str | None = None,
-    end_reason: str | None = None,
+    end_reason: str | None = "cancellation_requested",
 ) -> OrganizationPlan:
     """A Pro plan: ended ``ended_ago`` before now (the end written
     ``written_ago`` ago, the same by default), or open (None)."""
@@ -345,7 +347,7 @@ def plan_row(
         started_at=now - timedelta(days=40),
         current_period_end=now - ended_ago if ended else now + timedelta(days=20),
         ended_at=now - ended_ago if ended else None,
-        end_reason=end_reason,
+        end_reason=end_reason if ended else None,
         updated_at=(
             now - (written_ago if written_ago is not None else ended_ago)
             if ended
@@ -480,7 +482,10 @@ async def test_plan_bought_after_the_list_keeps_the_files(
     ("end_reason", "ended_ago"),
     [
         ("cancellation_requested", DUE),
-        (None, DUE),
+        ("payment_disputed", DUE),
+        # No reason recorded (the site not writing it yet): held like a
+        # failed payment, the safe side.
+        (None, PLAN_END_PAYMENT_HOLD + DUE),
         ("payment_failed", PLAN_END_PAYMENT_HOLD + DUE),
     ],
 )
@@ -493,6 +498,39 @@ async def test_files_are_deleted_when_due_for_each_end_reason(
     )
     await worker.tick()
     assert await documents_of(async_session, org) == 0
+
+
+async def test_tagged_documents_are_deleted_with_their_tags(
+    async_session, worker, s3
+) -> None:
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    async_session.add(
+        KnowledgeTagValue(
+            organization_id=org, type="brand", value_key="northgate", value="Northgate"
+        )
+    )
+    await async_session.flush()
+    async_session.add(
+        KnowledgeDocumentTag(
+            organization_id=org,
+            document_id=doc.id,
+            type="brand",
+            value_key="northgate",
+            is_manual=True,
+        )
+    )
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    for model in (KnowledgeDocumentTag, KnowledgeTagValue):
+        assert not await async_session.scalar(
+            select(func.count()).select_from(model).where(model.organization_id == org)
+        )
 
 
 async def test_the_latest_end_sets_the_date(async_session, worker, s3) -> None:

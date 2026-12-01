@@ -215,7 +215,7 @@ class KnowledgeIngestWorker:
         self._stop = asyncio.Event()
         # Closed orgs whose delete failed already: logged at error level
         # once, then as a warning on each retry.
-        self._reported: set[UUID] = set()
+        self._reported: set[tuple[str, UUID]] = set()
         # Ended plans past the window with files left: logged once each.
         self._overdue_reported: set[UUID] = set()
         # The embedding pass waits until this ``time.monotonic()`` after a
@@ -508,8 +508,8 @@ class KnowledgeIngestWorker:
             # Some files may be gone while the rows came back. The next tick
             # retries while the workspace is still due. Error level the
             # first time, a warning on later ticks.
-            first = org_id not in self._reported
-            self._reported.add(org_id)
+            first = (why, org_id) not in self._reported
+            self._reported.add((why, org_id))
             logger.log(
                 logging.ERROR if first else logging.WARNING,
                 "knowledge: %s %s: %s. Retrying; if it is no longer due "
@@ -540,8 +540,8 @@ class KnowledgeIngestWorker:
                 return
             # Error level the first time, a warning on later ticks; the
             # chain's shape only (types and where they were raised).
-            first = org_id not in self._reported
-            self._reported.add(org_id)
+            first = (why, org_id) not in self._reported
+            self._reported.add((why, org_id))
             log_failure(
                 logger,
                 f"knowledge: could not delete {why} {org_id}; retrying",
