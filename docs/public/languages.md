@@ -11,10 +11,14 @@ hail call +14155550100 --language es \
 
 Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 `hail call --language`, or with the `language` argument of the MCP
-`place_call` tool. When a call sends no `voice_config`, Hail uses the
-agent's language. A call that sends `voice_config` without a language
-skips the agent's language. Then Hail uses the default language saved in
-the workspace's text-to-speech settings, then English. Hail picks the
+`place_call` tool. Hail uses the first language it finds:
+
+1. The call's `voice_config.language`.
+2. The agent's language, when the call sends no `voice_config`.
+3. The default language saved in the workspace's text-to-speech settings.
+4. English.
+
+Hail picks the
 speech-to-text provider and turn detection for each language. The agent's
 built-in spoken lines, such as the AI line, are said in the call's language.
 
@@ -23,8 +27,8 @@ sets its own language does not use the agent's saved voice. To keep that
 voice, set the language on the agent. Or send the agent's `voice_id` with
 the language on `POST /v1/calls`.
 
-An unsupported code is refused with `422`. So is a language that your own
-active speech provider cannot handle (speech to text or text to
+An unsupported code is refused with `422`. So is a language that the
+speech provider or voice saved in your workspace settings cannot handle (speech to text or text to
 speech), unless that provider has fallback on. With fallback on, Hail uses
 its own provider for that call instead.
 
@@ -72,8 +76,9 @@ its own provider for that call instead.
 
 What the columns mean:
 
-- **Auto STT**: the speech-to-text provider Hail picks for the language. Your own
-  active speech-to-text provider wins when it supports the language. On a
+- **Auto STT**: the speech-to-text provider Hail picks for the language. The
+  speech-to-text provider saved in your workspace settings wins when it
+  supports the language. On a
   self-hosted install, `speechmatics` needs `SPEECHMATICS_API_KEY`; without
   it, the call uses Deepgram with VAD turn detection.
 - **Turn detection**: how the agent knows the other person finished

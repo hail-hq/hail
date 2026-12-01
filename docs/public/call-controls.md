@@ -102,7 +102,9 @@ speech, and turn taking in all three.
 
 `end_call` is on every call, so Hail's model can hang up. Your own model
 needs tool calling to use it. See
-[Bring your own LLM](byo-llm.md#the-contract).
+[Bring your own LLM](byo-llm.md#the-contract). While a person from a
+handover is on the line, `end_call` does nothing, so the two people stay
+connected.
 
 ## What your app hears
 
