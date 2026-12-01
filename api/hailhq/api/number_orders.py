@@ -400,6 +400,17 @@ async def carrier_outcome(number: PhoneNumber) -> Outcome:
     )
 
 
+def _poll_interval(number: PhoneNumber) -> timedelta:
+    """Wait between two checks of a pending order. Short until the carrier
+    hands over the number, so a finished order turns active within seconds;
+    the carrier's longer review interval only once a review is all that is
+    left."""
+    c = carrier(number.provider)
+    if number.provisioning_metadata.get("awaiting_review"):
+        return c.review_poll_interval or c.poll_interval
+    return c.poll_interval
+
+
 async def reconcile_order(
     db: AsyncSession, number: PhoneNumber, *, force: bool = False
 ):
@@ -407,7 +418,6 @@ async def reconcile_order(
         return
     org = number.organization_id
     timeout = carrier(number.provider).pending_timeout
-    poll_interval = carrier(number.provider).poll_interval
     # Claim a poll under the org lock, then release it before carrier I/O.
     await org_lock(db, org)
     await db.refresh(number)
@@ -415,6 +425,7 @@ async def reconcile_order(
         await db.commit()
         return
     now = datetime.now(timezone.utc)
+    poll_interval = _poll_interval(number)
     last_check = number.provisioning_metadata.get("last_checked_at")
     running = number.provisioning_metadata.get("check_started_at")
     if not force and (
@@ -454,6 +465,12 @@ async def reconcile_order(
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "order_id": order_id,
+        }
+    if state == "pending" and resource_id:
+        # The carrier holds the number; only its review is left.
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "awaiting_review": True,
         }
     unfound = (
         state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout

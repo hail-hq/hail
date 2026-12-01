@@ -174,9 +174,13 @@ class Carrier:
     # purchase, which takes days; the others answer within minutes.
     pending_timeout: timedelta = timedelta(hours=2)
     # How long the reconciler waits between two checks of one pending
-    # order. DIDWW answers "pending" for days while a person reviews the
-    # registration, so it is asked far less often.
+    # order while the carrier has not handed over the number yet.
     poll_interval: timedelta = timedelta(seconds=15)
+    # How long it waits once the carrier holds the number and only a review
+    # remains (the pending answer carries the number's resource id). DIDWW
+    # answers "pending" for days while a person reviews the registration,
+    # so it is asked far less often then. None: same as ``poll_interval``.
+    review_poll_interval: timedelta | None = None
     # Take back an approved end-user registration the carrier rejected after
     # the purchase: (offer, org). Returns the carrier's reason, if any. None
     # for a carrier that never rejects after the purchase.
@@ -235,7 +239,7 @@ CARRIERS: dict[str, Carrier] = {
         detach_inbound=didww.detach_inbound_number,
         leg_costs=didww.leg_costs,
         pending_timeout=timedelta(days=7),
-        poll_interval=timedelta(minutes=15),
+        review_poll_interval=timedelta(minutes=15),
         revoke_registration=didww.revoke,
     ),
 }

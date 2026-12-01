@@ -623,7 +623,7 @@ async def _mark_checked(db, number, *, ago: timedelta):
     await db.commit()
 
 
-async def test_reconcile_asks_didww_every_fifteen_minutes(
+async def test_reconcile_asks_didww_every_fifteen_minutes_during_review(
     async_session, org_and_key, monkeypatch
 ):
     """A registration waits days at DIDWW. Every 15 s would be thousands of
@@ -639,6 +639,8 @@ async def test_reconcile_asks_didww_every_fifteen_minutes(
         "hailhq.core.providers.voice.didww.didww_order_outcome", outcome
     )
     number = await buy(async_session, org, row, monkeypatch, offer)
+    await async_session.refresh(number)
+    assert number.provisioning_metadata["awaiting_review"] is True
     outcome.reset_mock()
     await _mark_checked(async_session, number, ago=timedelta(minutes=14))
     await reconcile_order(async_session, number)
@@ -646,6 +648,34 @@ async def test_reconcile_asks_didww_every_fifteen_minutes(
     await _mark_checked(async_session, number, ago=timedelta(minutes=16))
     await reconcile_order(async_session, number)
     outcome.assert_awaited_once()
+
+
+async def test_reconcile_asks_didww_again_soon_until_the_order_completes(
+    async_session, org_and_key, monkeypatch
+):
+    """DIDWW finishes most orders a minute after the purchase. Until it hands
+    over the DID, the next check comes within seconds, so a finished order
+    shows active at once instead of 15 minutes later."""
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.didww.place_didww_order",
+        AsyncMock(return_value=ORDER),
+    )
+    outcome = AsyncMock(return_value=("pending", None, ORDER))
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.didww.didww_order_outcome", outcome
+    )
+    number = await buy(async_session, org, row, monkeypatch, offer)
+    assert "awaiting_review" not in number.provisioning_metadata
+    outcome.reset_mock()
+    outcome.return_value = ("active", DID, ORDER)
+    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+    await async_session.refresh(number)
+    assert number.provisioning_state == "active"
+    assert number.provider_resource_id == DID
 
 
 async def test_reconcile_skips_while_another_check_is_running(

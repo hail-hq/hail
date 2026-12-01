@@ -56,8 +56,12 @@ Portugal and the rest are voice only on their side too.
   `143.223.88.0/21`, `161.115.160.0/19`, `153.57.128.0/18`
   ([LiveKit static IPs](https://docs.livekit.io/deploy/admin/regions/endpoints/)).
   If the form rejects a range, ask DIDWW support to add it.
-- CLI settings: add the number to the allowed Caller IDs. On mismatch:
-  **Reject call**.
+- Termination → CLI settings: turn on **Allow any DID(s) for Voice OUT**, so
+  every number Hail buys can call out with no manual step. On CLI mismatch:
+  **Reject Call**, so the trunk only sends this account's numbers
+  ([caller ID settings](https://doc.didww.com/voice/outbound-trunks/caller-id-cnam-out.html)).
+  With the toggle off, each new number needs adding to **Allowed CLI(s)** by
+  hand, and its calls are rejected until then.
 - Save. Copy the SIP username and password for step 3.
 
 DIDWW uses SIP digest on INVITE (realm `out.didww.com`), no REGISTER.
@@ -138,9 +142,10 @@ Order of events for a country that needs end-user registration:
    ([`create_verification`](../../../api/hailhq/api/routes/verifications.py)).
 2. `POST /numbers` reserves setup + first month, orders the DID
    (`provisioning_state: pending`).
-3. The reconciler files the registration (`address_verifications`) once the
-   DID exists and polls it every 15 minutes. DIDWW approves in 1–3 days →
-   `active`.
+3. The reconciler checks the order every 15 seconds until DIDWW hands over
+   the DID. A DID that needs no registration is `active` then. Otherwise it
+   files the registration (`address_verifications`) and polls it every 15
+   minutes. DIDWW approves in 1–3 days → `active`.
 4. Rejected → `failed`, the DID is terminated, the monthly fee is refunded,
    the setup fee is charged (DIDWW billed it and does not refund).
 5. Still pending after 7 days → `failed`. DID exists: terminated, monthly fee
