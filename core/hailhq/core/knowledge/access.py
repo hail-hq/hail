@@ -43,6 +43,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable
+from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 from uuid import UUID
 
@@ -57,9 +58,10 @@ from hailhq.core.models import (
     KnowledgeDocumentTag,
     KnowledgeTagValue,
     OrganizationKnowledge,
+    OrganizationPlan,
 )
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import ColumnElement, case, delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,11 +72,17 @@ __all__ = [
     "MEMORY_MAX_PIECES",
     "PIECE_ROW_BYTES",
     "PIECE_VECTOR_BYTES",
+    "PLAN_END_GRACE",
+    "PLAN_END_PAYMENT_HOLD",
+    "PLAN_END_WINDOW",
     "STORAGE_FULL",
     "WORKSPACE_FULL",
     "FolderSweepFailed",
+    "PlanEndDeleteFailed",
     "agent_uses_knowledge",
+    "delete_ended_plan_knowledge",
     "delete_org_knowledge",
+    "ended_plan_knowledge_due",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
@@ -361,6 +369,19 @@ def short_cause(exc: BaseException) -> str:
     return f": {first}" if first else ""
 
 
+class PlanEndDeleteFailed(Exception):
+    """A plan-end delete failed after it started deleting files: some may
+    be gone while the rows were rolled back. The next tick retries while
+    the workspace is still due; otherwise run the knowledge delete by
+    hand."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(
+            f"plan-end delete stopped while deleting files; some may be gone "
+            f"({short_cause(cause)})"
+        )
+
+
 class FolderSweepFailed(RuntimeError):
     """The rows are deleted (``documents`` of them); only the final folder
     sweep failed. Run the delete again to finish it."""
@@ -499,7 +520,9 @@ async def delete_org_knowledge(
     row, which turns it off. The one function for every such delete: today
     an account closing (``org_closures`` route and the ingest worker) and
     Hail by hand (``python -m hailhq.core.knowledge.access delete <org-id>``,
-    docs/operations/knowledge-base.md); later a paid plan ending. Returns the
+    docs/operations/knowledge-base.md). A paid plan's end uses
+    ``delete_ended_plan_knowledge`` (the same steps in one locked
+    transaction). Returns the
     documents deleted. Safe to run again after any failure.
 
     1. Under the workspace's knowledge lock: unused upload links stop
@@ -538,6 +561,147 @@ async def delete_org_knowledge(
         except Exception as exc:
             raise FolderSweepFailed(count, exc) from exc
     return count
+
+
+# A paid plan's knowledge files are deleted this long after its end was
+# written (room for a quick new plan, and for a late end webhook, whose
+# ended_at is already old), and only while the end is at most
+# ``PLAN_END_WINDOW`` old: a workspace that staff turn off long after its
+# plan ended keeps its files, as turning off promises.
+PLAN_END_GRACE = timedelta(hours=1)
+PLAN_END_WINDOW = timedelta(days=7)
+# A plan Stripe ended because every card retry failed (``end_reason =
+# 'payment_failed'``) keeps its knowledge files this much longer, so a
+# customer who pays (a new plan) gets them back.
+# A plan with no reason recorded (NULL) is held the same way.
+PLAN_END_PAYMENT_HOLD = timedelta(days=30)
+
+
+def ended_plan_knowledge_due(
+    organization_id, now: datetime, *, overdue: bool = False
+) -> ColumnElement[bool]:
+    """True for a workspace (``organization_id``: a column or a value)
+    whose paid plan is due for its files' delete: from its end, or
+    ``PLAN_END_PAYMENT_HOLD`` after it when Stripe ended it for failed
+    payments, inside the window from then, at least ``PLAN_END_GRACE``
+    after the end was written, with no open plan (any status: a failed
+    payment keeps the plan open, and its files) and no knowledge base row
+    (a staff row, or a new plan's row, keeps the files). A checkout never
+    paid (``incomplete_expired``) is not a paid plan. ``overdue``: the same
+    workspaces, but whose due date left the window in the last 3 days: a delete
+    that never finished, or a workspace staff kept and then turned off
+    (Hail checks which)."""
+    paid_end = (
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_not(None),
+        OrganizationPlan.status != "incomplete_expired",
+    )
+    # Correlated per workspace (scalar subqueries, never a FROM item). The
+    # files are due at the end, or after the hold for a failed payment.
+    # A NULL reason holds too: the billing site writes no reason before it
+    # records one (and for a reason Stripe did not give), and keeping files
+    # longer is the safe side.
+    due_at = OrganizationPlan.ended_at + case(
+        (
+            OrganizationPlan.end_reason.is_(None)
+            | (OrganizationPlan.end_reason == "payment_failed"),
+            PLAN_END_PAYMENT_HOLD,
+        ),
+        else_=timedelta(0),
+    )
+    # The most recent paid end sets the date: an older failed-payment end
+    # never holds back a later cancel's delete.
+    ended = (
+        select(due_at)
+        .where(*paid_end)
+        .order_by(OrganizationPlan.ended_at.desc())
+        .limit(1)
+    )
+    written = select(
+        func.max(func.greatest(OrganizationPlan.ended_at, OrganizationPlan.updated_at))
+    ).where(*paid_end)
+    open_plan = select(OrganizationPlan.id).where(
+        OrganizationPlan.organization_id == organization_id,
+        OrganizationPlan.ended_at.is_(None),
+    )
+    row = select(OrganizationKnowledge.organization_id).where(
+        OrganizationKnowledge.organization_id == organization_id
+    )
+    if overdue:
+        # Left the window in the last 3 days with files still there.
+        when = (ended.scalar_subquery() < now - PLAN_END_WINDOW) & (
+            ended.scalar_subquery() >= now - PLAN_END_WINDOW - timedelta(days=3)
+        )
+    else:
+        when = (
+            (ended.scalar_subquery() >= now - PLAN_END_WINDOW)
+            & (ended.scalar_subquery() <= now)
+            & (written.scalar_subquery() <= now - PLAN_END_GRACE)
+        )
+    return when & ~open_plan.exists() & ~row.exists()
+
+
+async def delete_ended_plan_knowledge(
+    db: AsyncSession,
+    organization_id: UUID,
+    s3: S3MailClient | None,
+    now: datetime | None = None,
+) -> int | None:
+    """Delete a workspace's knowledge base after its paid plan ended
+    (``ended_plan_knowledge_due``), as the cancel notices promise: its
+    files, upload rows, documents and pieces. Returns the documents
+    deleted, or None when it is not due (checked under the lock), deleting
+    nothing.
+
+    One transaction under the workspace's knowledge lock, storage deletes
+    included. The billing site's plan sync takes the same lock before it
+    writes a plan, so a new plan is written either before (this sees it
+    and deletes nothing) or after the whole delete. Any failure rolls the
+    rows back for the next tick; files already gone from storage stay gone,
+    so a failure is logged for Hail to finish by hand if a plan starts
+    before the retry."""
+    now = now or datetime.now(timezone.utc)
+    touched = False
+    try:
+        await knowledge_lock(db, organization_id)
+        due = (
+            await db.execute(select(ended_plan_knowledge_due(organization_id, now)))
+        ).scalar_one()
+        if not due:
+            await db.rollback()
+            return None
+        uploads = await _turn_off(db, organization_id)
+        if s3 is not None:
+            for _, key in uploads:
+                # Set before the call: a failed call may have deleted some.
+                touched = True
+                await delete_upload_objects(s3, key)
+        count = await _delete_rows(db, organization_id, [i for i, _ in uploads])
+        if s3 is not None:
+            touched = True
+            await _sweep_folder(db, organization_id, s3)
+        await db.commit()
+        return count
+    except BaseException as exc:
+        try:
+            await db.rollback()
+        except Exception as rollback_exc:
+            logger.warning(
+                "knowledge: rollback failed (%s)", type(rollback_exc).__name__
+            )
+        if not touched:
+            raise
+        if not isinstance(exc, Exception):
+            # Cancelled (a shutdown): no caller logs it, so log it here.
+            logger.error(
+                "knowledge: plan-end delete of %s stopped while deleting files; "
+                "some may be gone. A later tick retries while it is due",
+                organization_id,
+            )
+            raise
+        # Files may be gone while the rows came back: a retry finishes it
+        # while still due; past that, Hail checks it by hand.
+        raise PlanEndDeleteFailed(exc) from exc
 
 
 async def _delete_main(organization_id: UUID) -> None:

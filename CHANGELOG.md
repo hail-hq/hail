@@ -21,6 +21,7 @@ MCP registry **0.5.0**. One database migration (document tags).
 
 ### Changed
 
+- Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
 - Zendesk sign-in now returns through your own API domain.
 - CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
 
