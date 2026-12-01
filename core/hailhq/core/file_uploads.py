@@ -232,14 +232,20 @@ def _xlsx_part_type(types: ElementTree.Element, path: str) -> str | None:
     if types.tag != f"{_XLSX_TYPES_NAMESPACE}Types":
         return None
     part_name = f"/{path}".translate(_OPC_PART_CASE)
-    for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Override"):
-        if entry.get("PartName", "").translate(_OPC_PART_CASE) == part_name:
-            return entry.get("ContentType")
+    overrides = {
+        entry.get("ContentType")
+        for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Override")
+        if entry.get("PartName", "").translate(_OPC_PART_CASE) == part_name
+    }
+    if overrides:
+        return overrides.pop() if len(overrides) == 1 else None
     extension = posixpath.splitext(path)[1].removeprefix(".").casefold()
-    for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Default"):
-        if extension and entry.get("Extension", "").casefold() == extension:
-            return entry.get("ContentType")
-    return None
+    defaults = {
+        entry.get("ContentType")
+        for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Default")
+        if extension and entry.get("Extension", "").casefold() == extension
+    }
+    return defaults.pop() if len(defaults) == 1 else None
 
 
 def is_xlsx_package(file: BinaryIO) -> bool:
