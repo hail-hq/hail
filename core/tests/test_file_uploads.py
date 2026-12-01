@@ -154,6 +154,25 @@ def test_xlsx_type_applies_to_the_root_workbook(
     assert matches_declared_type(raw, _XLSX_MIME) is valid
 
 
+def test_xlsx_metadata_part_names_ignore_case() -> None:
+    raw = make_test_zip(
+        {
+            "[CONTENT_TYPES].XML": (
+                f'<Types xmlns="{_PACKAGE}/content-types">'
+                f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>'
+                "</Types>"
+            ),
+            "_RELS/.RELS": (
+                f'<Relationships xmlns="{_PACKAGE}/relationships">'
+                f'<Relationship Type="{_TRANSITIONAL}/officeDocument" Target="xl/workbook.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": "<workbook/>",
+        }
+    )
+    assert matches_declared_type(raw, _XLSX_MIME) is True
+
+
 def test_object_key_by_purpose() -> None:
     org, upload = uuid4(), uuid4()
     assert (

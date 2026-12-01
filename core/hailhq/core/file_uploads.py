@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from xml.etree import ElementTree
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import MAX_EMAIL_ATTACHMENT_BYTES
@@ -188,8 +188,23 @@ class _MetadataTreeBuilder(ElementTree.TreeBuilder):
         raise ValueError("XLSX package metadata cannot declare a DOCTYPE")
 
 
+def _opc_part(archive: ZipFile, path: str) -> ZipInfo | None:
+    """The one ZIP member for an OPC part. Part names compare without regard
+    to ASCII case, unlike ZIP names; two matches make the package invalid."""
+    part_name = path.translate(_OPC_PART_CASE)
+    matching = (
+        member
+        for member in archive.infolist()
+        if member.filename.translate(_OPC_PART_CASE) == part_name
+    )
+    part = next(matching, None)
+    return None if part is None or next(matching, None) is not None else part
+
+
 def _xlsx_metadata(archive: ZipFile, name: str) -> ElementTree.Element:
-    part = archive.getinfo(name)
+    part = _opc_part(archive, name)
+    if part is None:
+        raise ValueError("Missing or duplicate XLSX metadata part")
     if (
         not 0 < part.file_size <= _MAX_XLSX_METADATA_BYTES
         or part.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
@@ -257,19 +272,8 @@ def is_xlsx_package(file: BinaryIO) -> bool:
             path = _xlsx_workbook_path(_xlsx_metadata(archive, "_rels/.rels"))
             if not path:
                 return False
-            # OPC part names compare without regard to ASCII case, unlike ZIP.
-            part_name = path.translate(_OPC_PART_CASE)
-            matching = (
-                member
-                for member in archive.infolist()
-                if member.filename.translate(_OPC_PART_CASE) == part_name
-            )
-            workbook = next(matching, None)
-            if (
-                workbook is None
-                or not workbook.file_size
-                or next(matching, None) is not None
-            ):
+            workbook = _opc_part(archive, path)
+            if workbook is None or not workbook.file_size:
                 return False
             types = _xlsx_metadata(archive, "[Content_Types].xml")
             if _xlsx_part_type(types, path) != _XLSX_WORKBOOK_TYPE:
