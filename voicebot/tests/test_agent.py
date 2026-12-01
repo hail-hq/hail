@@ -1685,6 +1685,51 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert state["connected"] is True
 
 
+async def test_bridge_pickup_stops_speech_before_muting() -> None:
+    """A reply to the caller can be playing when the phone picks up (the
+    caller spoke while it rang). Muting does not stop it, so the bridge
+    stops all speech, even speech that disallows interruptions, before it
+    mutes."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert session.interrupts == [(True, 0)]
+
+
+async def test_bridge_pickup_keeps_a_fired_soft_cap_announcement() -> None:
+    """A soft cap that already fired is announcing to both people: the
+    pickup does not cut it short."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False, "soft_cap_fired": True}
+    await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert session.interrupts == []
+    assert session.output.enabled[0] is False
+
+
+async def test_bridge_pickup_mutes_when_the_session_cannot_stop() -> None:
+    """A session that cannot stop speech (not running) still gets muted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+
+    def _not_running(*, force: bool = False) -> None:
+        raise RuntimeError("AgentSession isn't running")
+
+    session.interrupt = _not_running  # type: ignore[method-assign]
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert session.input.enabled == [False] and session.output.enabled == [False]
+
+
 @pytest.mark.parametrize(
     "status,expected", [(486, "busy"), (480, "no_answer"), (500, "failed")]
 )
