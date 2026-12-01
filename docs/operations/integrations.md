@@ -17,7 +17,9 @@ Hail stores only Nango's ids and the Zendesk subdomain
    see your domain, not Nango's. Deploy the API first and check that
    `GET https://api.<your domain>/oauth/callback` answers 308; then set
    Nango's Environment Settings > Backend > **Callback URL** to the same
-   address. A local OAuth client signs in only to the Zendesk account it was
+   address. That setting covers every OAuth integration in the environment:
+   register the new redirect URL on each OAuth client there before you change
+   it. A local OAuth client signs in only to the Zendesk account it was
    made in. Signing in to other companies' Zendesk accounts needs a
    **global** OAuth client: Zendesk converts a local client on request
    (<https://developer.zendesk.com/documentation/marketplace/building-a-marketplace-app/set-up-a-global-oauth-client/>;

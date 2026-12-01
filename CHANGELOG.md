@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Zendesk: the API offers `GET /oauth/callback` as the Zendesk sign-in return address, so customers see your domain. Self-host: register `https://api.<your domain>/oauth/callback` as your Zendesk OAuth client's redirect URL, then set it as the Callback URL in Nango.
+- Zendesk sign-in now returns through your own API domain.
 
 ## [0.44.0] (2026-12-01)
 
