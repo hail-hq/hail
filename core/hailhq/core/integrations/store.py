@@ -13,10 +13,11 @@ from typing import Literal
 from uuid import UUID
 
 import phonenumbers
+from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import nango
-from hailhq.core.models import Call, Contact, Email, IntegrationConnection, Sms
+from hailhq.core.models import Call, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -131,22 +132,19 @@ async def _channel_person(
 async def _with_contact(
     db: AsyncSession, organization_id: UUID, person: Person
 ) -> Person:
-    """``person`` with the other detail of the workspace's saved contact for
-    their phone or email. Saved contacts are written by the workspace,
-    never by the person, so the added detail is trusted like the
-    workspace's own data. Team members are left out: a member's phone sits
-    on their login, shared by every workspace they belong to, so another
-    workspace could set it. Contacts are unique per phone and per email;
-    one without the other detail adds nothing."""
+    """``person`` with the other detail of the workspace's contact for their
+    phone or email: anyone on the workspace's contact list (a saved contact,
+    or a team member of any role), the same list the console shows. Every
+    matching entry must hold the same other detail; any disagreement, or
+    an entry without one, adds nothing."""
+    entries = contacts_union_stmt(organization_id).subquery()
     if person.phone:
-        match = Contact.phone_e164 == person.phone
+        match = entries.c.phone_e164 == person.phone
     else:
-        match = Contact.email == (person.email or "").strip().lower()
+        match = func.lower(entries.c.email) == (person.email or "").strip().lower()
     rows = (
         await db.execute(
-            select(Contact.name, Contact.phone_e164, Contact.email).where(
-                Contact.organization_id == organization_id, match
-            )
+            select(entries.c.name, entries.c.phone_e164, entries.c.email).where(match)
         )
     ).all()
     if person.phone:

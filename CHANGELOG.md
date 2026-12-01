@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Zendesk: team members on the Contacts list (any role) link their phone and email like saved contacts.
+
 ### Changed
 
 - Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email.
