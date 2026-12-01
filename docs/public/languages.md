@@ -14,7 +14,7 @@ Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 `place_call` tool. When a call sends no `voice_config`, Hail uses the
 agent's language. A call that sends `voice_config` without a language
 skips the agent's language. Then Hail uses the language of the
-text-to-speech provider saved in the console, then English. Hail picks the
+text-to-speech provider saved for the workspace, then English. Hail picks the
 speech-to-text provider and turn detection for each language. The agent's
 built-in spoken lines, such as the AI line, are said in the call's language.
 
@@ -24,7 +24,7 @@ voice, set the language on the agent. Or send the agent's `voice_id` with
 the language on `POST /v1/calls`.
 
 An unsupported code is refused with `422`. So is a language that a speech
-provider you saved in the console cannot handle (speech to text or text to
+provider you saved for the workspace cannot handle (speech to text or text to
 speech), unless that provider has fallback on. With fallback on, Hail uses
 its own provider for that call instead.
 
@@ -73,7 +73,7 @@ its own provider for that call instead.
 What the columns mean:
 
 - **Auto STT**: the speech-to-text provider Hail picks for the language. A
-  speech-to-text provider you save in the console wins when it supports
+  speech-to-text provider you save for the workspace wins when it supports
   the language. On a
   self-hosted install, `speechmatics` needs `SPEECHMATICS_API_KEY`; without
   it, the call uses Deepgram with VAD turn detection.

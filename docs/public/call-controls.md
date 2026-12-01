@@ -9,7 +9,7 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
     "to": "+14155550100",
     "system_prompt": "Confirm order A1001 ships Friday. Do not offer refunds.",
     "first_message": "Hi, I am calling about your order.",
-    "tools": ["end_call", "send_sms", "send_dtmf"],
+    "tools": ["send_sms"],
     "voice_config": {"language": "es"},
     "recording_enabled": false,
     "metadata": {"ticket": "T-1001"},
@@ -100,7 +100,9 @@ speech, and turn taking in all three.
   per-call `llm`, Hail says goodbye and ends the call with
   `end_reason=llm_endpoint_failed`. See [failure modes](byo-llm.md#rules-and-failure-modes).
 
-`end_call` is on every call, so the agent can always hang up.
+`end_call` is on every call, so the agent can always hang up. With your own
+model, this needs a model that supports tool calling. See
+[Bring your own LLM](byo-llm.md#the-contract).
 
 ## What your app hears
 
