@@ -9,16 +9,26 @@ Hail stores only Nango's ids and the Zendesk subdomain
 ## Set up Nango once
 
 1. Sign in at <https://app.nango.dev> and open the production environment.
-2. Integrations > Configure new integration > **Zendesk (API Token)**.
-   Set its unique key (integration id) to `zendesk-api-key`. No app is needed.
-3. Integrations > Configure new integration > **Zendesk** (OAuth).
-   Set its unique key to `zendesk`. It needs a Zendesk OAuth client
-   (client id, secret, redirect URL `https://api.nango.dev/oauth/callback`).
-   Signing in to other companies' Zendesk accounts needs a **global** OAuth
-   client: Zendesk converts a local client on request
+2. Integrations > Configure new integration > **Zendesk** (OAuth). Set its
+   unique key to `zendesk`, with a Zendesk OAuth client (client id, secret,
+   scopes `read,write`). Register the client's redirect URL as
+   `https://api.<your domain>/oauth/callback`: the API forwards it to Nango
+   (`GET /oauth/callback`, a 308 that keeps the query string), so customers
+   see your domain, not Nango's. Deploy the API first and check that
+   `GET https://api.<your domain>/oauth/callback` answers 308; then set
+   Nango's Environment Settings > Backend > **Callback URL** to the same
+   address. That setting covers every OAuth integration in the environment:
+   register the new redirect URL on each OAuth client there before you change
+   it. A local OAuth client signs in only to the Zendesk account it was
+   made in. Signing in to other companies' Zendesk accounts needs a
+   **global** OAuth client: Zendesk converts a local client on request
    (<https://developer.zendesk.com/documentation/marketplace/building-a-marketplace-app/set-up-a-global-oauth-client/>;
-   its identifier must start with `zdg-`). Until then, leave this integration
-   out and customers connect with an API token.
+   it is requested from a `d3v-` account and its identifier starts with
+   `zdg-`).
+3. Integrations > Configure new integration > **Zendesk (API Token)**, unique
+   key `zendesk-api-key`, for accounts that still have an API token. Zendesk
+   no longer lets accounts create new tokens, and turns all of them off on
+   2027-04-30.
 4. Environment Settings > API keys: copy the secret key into `NANGO_SECRET_KEY`
    in `.env` and restart `api` and `voicebot`.
 

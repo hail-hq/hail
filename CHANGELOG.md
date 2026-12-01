@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Zendesk sign-in now returns through your own API domain.
+
 ## [0.44.0] (2026-12-01)
 
 Zendesk: your agents find, open and add notes to the caller's tickets, on

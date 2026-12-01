@@ -35,6 +35,7 @@ from hailhq.api.routes import integrations as integrations_routes
 from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
+from hailhq.api.routes import oauth_callback as oauth_callback_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
 from hailhq.api.routes import sip_connections as sip_connections_routes
@@ -590,3 +591,4 @@ def healthz() -> dict[str, str]:
 
 
 app.include_router(browser_sessions.router)
+app.include_router(oauth_callback_routes.router)
