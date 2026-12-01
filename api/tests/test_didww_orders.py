@@ -660,6 +660,19 @@ async def test_reconcile_asks_didww_every_fifteen_seconds_in_the_first_hour(
     assert number.provider_resource_id == DID
 
 
+async def test_reconcile_still_asks_didww_soon_just_before_the_hour(
+    async_session, org_and_key, monkeypatch
+):
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", None, ORDER)
+    )
+    await _age(async_session, number, timedelta(minutes=59))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+
+
 @pytest.mark.parametrize("did", [DID, None])
 async def test_reconcile_asks_didww_every_fifteen_minutes_once_it_holds_the_did_or_after_an_hour(
     async_session, org_and_key, monkeypatch, did
