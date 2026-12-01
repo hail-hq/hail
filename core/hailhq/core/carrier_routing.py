@@ -174,9 +174,10 @@ class Carrier:
     # purchase, which takes days; the others answer within minutes.
     pending_timeout: timedelta = timedelta(hours=2)
     # How long the reconciler waits between two checks of one pending
-    # order. The reconciler runs about once a minute, so in practice every
-    # pass. Every carrier finishes a plain order within minutes.
-    poll_interval: timedelta = timedelta(seconds=15)
+    # order: once a minute, the pace of its loop (SWEEP_INTERVAL_SECONDS in
+    # hailhq.api.main). Every carrier finishes a plain order within minutes,
+    # and the load is one carrier lookup per pending order per minute.
+    poll_interval: timedelta = timedelta(minutes=1)
     # The wait once the carrier holds the number, or the order is older
     # than an hour (FAST_POLL_WINDOW in hailhq.api.number_orders). DIDWW
     # answers "pending" for days while a person reviews the end-user

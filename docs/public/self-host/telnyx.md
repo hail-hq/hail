@@ -130,7 +130,7 @@ console does all of this from the number picker. Plug-in:
 
 Telnyx orders complete asynchronously. `POST /numbers` reserves setup plus the
 first month from credits, places the order and returns the number as
-`pending`. A sweeper polls the order every 15 seconds; on success the number
+`pending`. A sweeper polls the order once a minute; on success the number
 becomes `active` and the reservation turns into the monthly fee. An order still
 pending after two hours, or one Telnyx has no record of, is marked `failed` and
 refunded once. If Telnyx completes it later, release the number in Mission
