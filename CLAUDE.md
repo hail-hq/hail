@@ -108,11 +108,19 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    1. hail: carrier call rates in `costs/voice.json` and the weekly sync.
    2. hail: the real carrier cost of each call leg.
    3. hail-website: the rater that charges from those costs.
-   4. hail, then hail-website: plain call forwarding (no agent).
+   4. hail, then hail-website: plain call forwarding (no agent), as call flows. See step 4 below.
    5. hail-website: the pricing copy ("from" a price per minute).
 
    The copy (step 5) never ships before the rater (step 3) is live. Otherwise the site shows prices Hail does not charge.
    Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
+
+4. **Call flows (an agent, a phone, or both).** Spec: [docs/superpowers/specs/2026-12-01-call-routing-design.md](docs/superpowers/specs/2026-12-01-call-routing-design.md). Each PR merges after the one before it is deployed:
+   1. hail: flow tables, API and phone checks.
+   2. hail: the voicebot runs the flow.
+   3. hail: docs, MCP, CLI and SDK.
+   4. hail-website: the rater prices forward legs (needs step 2 deployed). The flow editor needs only step 1 deployed; onboarding follows the editor.
+
+   The site never offers "ring my phone" before the voicebot can run it.
 
 ## Public structured data
 
