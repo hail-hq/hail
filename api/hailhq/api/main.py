@@ -31,9 +31,11 @@ from hailhq.api.routes import email_domains as email_domains_routes
 from hailhq.api.routes import emails as emails_routes
 from hailhq.api.routes import events as events_routes
 from hailhq.api.routes import forward_targets as forward_targets_routes
+from hailhq.api.routes import integrations as integrations_routes
 from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
+from hailhq.api.routes import oauth_callback as oauth_callback_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
 from hailhq.api.routes import sip_connections as sip_connections_routes
@@ -565,6 +567,7 @@ _CUSTOMER_ROUTERS = [
     sms_evidence_routes.router,
     verifications_routes.router,
     sip_connections_routes.router,
+    integrations_routes.router,
 ]
 for _router in _CUSTOMER_ROUTERS:
     app.include_router(_router, prefix="/v1")
@@ -588,3 +591,4 @@ def healthz() -> dict[str, str]:
 
 
 app.include_router(browser_sessions.router)
+app.include_router(oauth_callback_routes.router)

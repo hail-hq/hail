@@ -117,7 +117,7 @@ _DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/re
 # these routes would share buckets with unrelated anonymous traffic. Listed
 # unprefixed; dual-mounted at both /v1/... and the legacy path (main.py), so
 # matching strips a leading /v1 before comparing.
-_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types"}
+_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types", "/oauth/callback"}
 
 
 # Unprefixed path prefixes, for public GET routes with an id in the path.

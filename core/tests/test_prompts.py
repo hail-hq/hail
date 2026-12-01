@@ -44,6 +44,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "Do not invent a console menu for" in guide  # HTTP tools
+    assert "opens Integrations in the" in guide  # Zendesk
+    assert "turn on the Zendesk tools under Tools" in guide
 
 
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
@@ -174,7 +176,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "0447d7f8e5872efdb72fbcd5d2d864b6ed2fb891ff753855c720cb238c4f33e0"
+        "315f0381186b96baa682c0ee42a4fafb7cafb83a652083a56ee750790c237e85"
     )
     assert _sha(prompts.greeting_fit_instructions(True)) == (
         "4febd2cfa2b265837d77a29a73b77c9a3f762e0d4e29c21f2cd20e287ef32fc4"
@@ -393,10 +395,25 @@ def test_email_reply_with_every_tool_is_unchanged():
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "not in the console" in help_text
-    # Sold with plans now, not turned on by support.
+    assert "owners and admins can use Upload files on the Documents page" in help_text
+    assert (
+        "ask an owner or admin to help upload files and update the agent" in help_text
+    )
+    assert "press Reload on that page first" in help_text
+    assert "If the read error persists after Reload" in help_text
+    assert "Documents or its controls are missing" in help_text
+    assert "an owner or admin can contact Hail support to check access" in help_text
+    # Sold with plans now, not turned on by support: off or full is fixed
+    # under the plan.
     assert "Pro, Business and Enterprise" in help_text
     assert "early access" not in help_text
+    assert "updates the card under Usage & billing" in help_text
+    assert "the operator turns documents on" in help_text
+    # The plan step is said once.
+    assert help_text.count("chooses a plan") == 1
+    assert "delete files or move to a bigger plan" in help_text
+    assert "For other settings, if a control is missing or disabled" in help_text
+    assert "turn on Answer from your documents, and press Save" in help_text
 
 
 def test_knowledge_section_quotes_documents_as_data() -> None:

@@ -40,7 +40,7 @@ class DeprecationHeaderMiddleware(BaseHTTPMiddleware):
             not path.startswith(_V1_PREFIX)
             and not path.startswith(_INTERNAL_PREFIX)
             and isinstance(route, APIRoute)
-            and route.path != "/healthz"
+            and route.path not in ("/healthz", "/oauth/callback")
         ):
             response.headers["Deprecation"] = "true"
             # request.url.path is percent-decoded; header values are latin-1

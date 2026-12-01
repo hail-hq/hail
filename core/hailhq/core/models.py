@@ -15,6 +15,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -574,6 +575,12 @@ class Agent(Base):
     knowledge: Mapped[bool] = mapped_column(
         Boolean, server_default=text("FALSE"), nullable=False
     )
+    # Tools of the workspace's connected tools (agent_tools.registry.
+    # integration_tools()) this agent uses. Apart from ``tools`` so an agent
+    # with every built-in tool (NULL) keeps getting new ones.
+    integration_tools: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.
     http_tool_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -885,6 +892,57 @@ class PhoneNumber(Base):
         purchase used, from the stored offer."""
         offer = (self.provisioning_metadata or {}).get("offer") or {}
         return offer.get("subject_name")
+
+
+class IntegrationConnection(Base):
+    """A workspace's sign-in to one of its own tools (Zendesk today), kept in
+    Nango (``hailhq.core.integrations``). Hail stores only Nango's ids and
+    the account name; the credentials stay in Nango. At most one per
+    workspace and tool. ``organization_id`` carries no FK: organizations
+    lives in the website DB.
+    """
+
+    __tablename__ = "integration_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    auth_method: Mapped[str] = mapped_column(Text, nullable=False)
+    # Nango's integration id (unique key) and connection id.
+    nango_integration: Mapped[str] = mapped_column(Text, nullable=False)
+    nango_connection_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # The tool's account, as the customer knows it (the Zendesk subdomain).
+    account: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "provider",
+            name="integration_connections_org_provider_uq",
+        ),
+        UniqueConstraint(
+            "nango_integration",
+            "nango_connection_id",
+            name="integration_connections_nango_uq",
+        ),
+        CheckConstraint(
+            "provider IN ('zendesk')", name="integration_connections_provider_check"
+        ),
+        CheckConstraint(
+            "auth_method IN ('oauth', 'api_token')",
+            name="integration_connections_auth_method_check",
+        ),
+    )
 
 
 class SipConnection(Base):
@@ -2490,6 +2548,12 @@ class OrganizationPlan(Base):
         Boolean, server_default=text("false"), nullable=False
     )
     ended_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # Why Stripe ended the subscription (its cancellation_details.reason),
+    # written by the billing site with ended_at. NULL: not ended, or a
+    # reason Stripe did not give. 'payment_failed' (every card retry failed)
+    # keeps the knowledge files longer, so a customer who pays gets them
+    # back (hailhq.core.knowledge.access.PLAN_END_PAYMENT_HOLD).
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The most live phone calls at once, set by staff on a contract. NULL:
     # the tier's default (hailhq.core.plans.CONCURRENT_CALLS). The billing
     # site never writes it.
@@ -2502,6 +2566,11 @@ class OrganizationPlan(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "end_reason IS NULL OR end_reason IN ('cancellation_requested',"
+            " 'payment_failed', 'payment_disputed', 'canceled_by_retention_policy')",
+            name="organization_plans_end_reason_check",
+        ),
         CheckConstraint(
             "tier IN ('pro', 'business', 'enterprise')",
             name="organization_plans_tier_check",
@@ -2964,6 +3033,7 @@ class KnowledgeDocument(Base):
 
     __table_args__ = (
         UniqueConstraint("file_upload_id", name="knowledge_documents_upload_uq"),
+        UniqueConstraint("organization_id", "id", name="knowledge_documents_org_id_uq"),
         CheckConstraint(
             "status IN ('pending', 'processing', 'ready', 'failed')",
             name="knowledge_documents_status_check",
@@ -2978,6 +3048,76 @@ class KnowledgeDocument(Base):
             "knowledge_documents_queue_idx",
             "created_at",
             postgresql_where=text("status IN ('pending', 'processing')"),
+        ),
+    )
+
+
+class KnowledgeTagValue(Base):
+    """The first display spelling of a typed tag value in a workspace."""
+
+    __tablename__ = "knowledge_tag_values"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    value_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "type ~ '^[a-z][a-z0-9_]{0,31}$'", name="knowledge_tag_values_type_check"
+        ),
+        CheckConstraint(
+            "char_length(value) BETWEEN 1 AND 255 AND char_length(value_key) > 0",
+            name="knowledge_tag_values_length_check",
+        ),
+    )
+
+
+class KnowledgeDocumentTag(Base):
+    """One assignment per tag type. A manual clear keeps a row with no value."""
+
+    __tablename__ = "knowledge_document_tags"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    value_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "document_id"],
+            ["knowledge_documents.organization_id", "knowledge_documents.id"],
+            name="knowledge_document_tags_document_fkey",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "type", "value_key"],
+            [
+                "knowledge_tag_values.organization_id",
+                "knowledge_tag_values.type",
+                "knowledge_tag_values.value_key",
+            ],
+            name="knowledge_document_tags_value_fkey",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "type ~ '^[a-z][a-z0-9_]{0,31}$'", name="knowledge_document_tags_type_check"
+        ),
+        CheckConstraint(
+            "is_manual OR value_key IS NOT NULL",
+            name="knowledge_document_tags_manual_clear_check",
+        ),
+        Index(
+            "knowledge_document_tags_value_idx",
+            "organization_id",
+            "type",
+            "value_key",
+            postgresql_where=text("value_key IS NOT NULL"),
         ),
     )
 

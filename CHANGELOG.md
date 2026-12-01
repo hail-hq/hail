@@ -4,8 +4,38 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.45.0] (2026-12-01)
+
+Documents: open the original file of any knowledge document, and sort
+documents with tags. The CLI, SDK and MCP server catch up with the 0.44.0
+plan wording and Zendesk tools.
+
+Component versions cut alongside this release:
+**`cli-v0.41.0`** (Homebrew + GitHub Releases), **`sdk-v0.28.0`** (PyPI),
+MCP registry **0.5.0**. One database migration (document tags).
+
 ### Added
 
+- Documents: open a knowledge document's original file, and tag documents (for example by brand) to sort them. In the API, SDK and CLI.
+- MCP: `create_agent` and `update_agent` take `integration_tools`, to turn on a connected integration's tools (such as Zendesk) for an agent.
+
+### Changed
+
+- Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
+- Zendesk sign-in now returns through your own API domain.
+- CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
+
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
+### Added
+
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
 - Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
 
 ### Changed
