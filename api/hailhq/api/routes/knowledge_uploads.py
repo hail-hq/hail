@@ -66,6 +66,7 @@ from hailhq.core.file_uploads import (
     MAX_PENDING_LINKS,
     XLSX_TYPE,
     delete_upload_objects,
+    is_xlsx_package,
     matches_declared_type,
     object_key,
     object_prefix,
@@ -470,6 +471,9 @@ async def complete_knowledge_upload(
     except _Rejected as rejected:
         await _discard(db, s3, org, upload_id, final)
         raise rejected.error from None
+    except asyncio.CancelledError:
+        await _forget(s3, final)
+        raise
     except Exception as exc:
         await _forget(s3, final)
         raise _storage_failed() from exc
@@ -545,12 +549,7 @@ async def _check(
             )
         )
     if content_type == XLSX_TYPE:
-        # The package directory is near the end. Read only the immutable
-        # copy, up to the exact size already checked above.
-        raw = await s3.fetch_raw(final, max_bytes=size)
-        if len(raw) != size:
-            raise ValueError("the copied file size changed during validation")
-        matches = await asyncio.to_thread(matches_declared_type, raw, content_type)
+        matches = await s3.inspect_file(final, size=size, inspect=is_xlsx_package)
     else:
         first = await s3.fetch_head(final, _HEAD_BYTES)
         matches = matches_declared_type(first, content_type)

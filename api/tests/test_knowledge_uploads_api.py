@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -47,11 +48,12 @@ class FakeS3:
     async def fetch_head(self, key: str, length: int) -> bytes:
         return self.objects[key][0][:length]
 
-    async def fetch_raw(self, key: str, *, max_bytes: int) -> bytes:
+    async def inspect_file(self, key: str, *, size: int, inspect):
         data = self.objects[key][0]
-        if len(data) > max_bytes:
-            raise ValueError("Object exceeds the storage read limit")
-        return data
+        if len(data) != size:
+            raise ValueError("Object does not match the expected storage size")
+        with BytesIO(data) as file:
+            return inspect(file)
 
     async def copy(self, source: str, target: str, content_type: str) -> None:
         self.objects[target] = (self.objects[source][0], content_type)

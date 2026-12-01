@@ -46,11 +46,13 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import posixpath
 import re
 import secrets
 import zlib
 from datetime import timedelta
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
@@ -140,10 +142,17 @@ _CONTENT_TYPE = re.compile(
 _PDF_MARKER_WINDOW = 1024
 _ZIP_SIGNATURE = b"PK\x03\x04"
 _XLSX_TYPES_NAMESPACE = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+_PACKAGE_RELS_NAMESPACE = (
+    "{http://schemas.openxmlformats.org/package/2006/relationships}"
+)
+_OFFICE_DOCUMENT_REL_TYPES = {
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+}
 _XLSX_WORKBOOK_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 )
-_MAX_XLSX_MANIFEST_BYTES = 1024 * 1024
+_MAX_XLSX_METADATA_BYTES = 1024 * 1024
 
 
 def max_bytes(purpose: str) -> int:
@@ -177,34 +186,74 @@ class _MetadataTreeBuilder(ElementTree.TreeBuilder):
         raise ValueError("XLSX package metadata cannot declare a DOCTYPE")
 
 
-def _looks_like_xlsx(content: bytes) -> bool:
-    """Check the package manifest and workbook part without reading cells."""
-    if not content.startswith(_ZIP_SIGNATURE):
+def _xlsx_metadata(archive: ZipFile, name: str) -> ElementTree.Element:
+    part = archive.getinfo(name)
+    if (
+        not 0 < part.file_size <= _MAX_XLSX_METADATA_BYTES
+        or part.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
+    ):
+        raise ValueError("Invalid XLSX metadata size or compression")
+    with archive.open(part) as member:
+        xml = member.read(_MAX_XLSX_METADATA_BYTES + 1)
+    return ElementTree.fromstring(
+        xml, parser=ElementTree.XMLParser(target=_MetadataTreeBuilder())
+    )
+
+
+def _xlsx_workbook_path(relationships: ElementTree.Element) -> str:
+    if relationships.tag != f"{_PACKAGE_RELS_NAMESPACE}Relationships":
+        return ""
+    workbook_links = [
+        link
+        for link in relationships.findall(f"{_PACKAGE_RELS_NAMESPACE}Relationship")
+        if link.get("Type") in _OFFICE_DOCUMENT_REL_TYPES
+    ]
+    if (
+        len(workbook_links) != 1
+        or workbook_links[0].get("TargetMode", "Internal") != "Internal"
+    ):
+        return ""
+    target = urlsplit(workbook_links[0].get("Target", ""))
+    if (
+        target.scheme
+        or target.netloc
+        or target.query
+        or target.fragment
+        or "\\" in target.path
+    ):
+        return ""
+    path = posixpath.normpath(target.path.removeprefix("/"))
+    return "" if path in (".", "..") or path.startswith(("/", "../")) else path
+
+
+def _xlsx_part_type(types: ElementTree.Element, path: str) -> str | None:
+    if types.tag != f"{_XLSX_TYPES_NAMESPACE}Types":
+        return None
+    for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Override"):
+        if entry.get("PartName") == f"/{path}":
+            return entry.get("ContentType")
+    extension = posixpath.splitext(path)[1].removeprefix(".").casefold()
+    for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Default"):
+        if extension and entry.get("Extension", "").casefold() == extension:
+            return entry.get("ContentType")
+    return None
+
+
+def is_xlsx_package(file: BinaryIO) -> bool:
+    """Check a seekable XLSX package's metadata without reading cells."""
+    if file.read(len(_ZIP_SIGNATURE)) != _ZIP_SIGNATURE:
         return False
     try:
-        with ZipFile(io.BytesIO(content)) as archive:
-            manifest = archive.getinfo("[Content_Types].xml")
-            if (
-                not 0 < manifest.file_size <= _MAX_XLSX_MANIFEST_BYTES
-                or manifest.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
-            ):
+        with ZipFile(file) as archive:
+            path = _xlsx_workbook_path(_xlsx_metadata(archive, "_rels/.rels"))
+            if not path or not archive.getinfo(path).file_size:
                 return False
-            with archive.open(manifest) as member:
-                xml = member.read(_MAX_XLSX_MANIFEST_BYTES + 1)
-            types = ElementTree.fromstring(
-                xml, parser=ElementTree.XMLParser(target=_MetadataTreeBuilder())
-            )
-            if types.tag != f"{_XLSX_TYPES_NAMESPACE}Types":
-                return False
-            workbook = types.find(
-                f"{_XLSX_TYPES_NAMESPACE}Override[@ContentType='{_XLSX_WORKBOOK_TYPE}']"
-            )
-            path = workbook.get("PartName", "") if workbook is not None else ""
-            if not path.startswith("/") or not archive.getinfo(path[1:]).file_size:
+            types = _xlsx_metadata(archive, "[Content_Types].xml")
+            if _xlsx_part_type(types, path) != _XLSX_WORKBOOK_TYPE:
                 return False
             # Opening checks the local ZIP header and member bounds. Leave
             # the workbook and worksheet data compressed for the viewer.
-            with archive.open(path[1:]):
+            with archive.open(path):
                 return True
     except (
         BadZipFile,
@@ -225,7 +274,8 @@ def matches_declared_type(content: bytes, content_type: str) -> bool:
     if content_type == DOCX_TYPE:
         return content.startswith(_ZIP_SIGNATURE)
     if content_type == XLSX_TYPE:
-        return _looks_like_xlsx(content)
+        with io.BytesIO(content) as file:
+            return is_xlsx_package(file)
     if content_type == "application/pdf":
         return b"%PDF-" in content[:_PDF_MARKER_WINDOW]
     if content_type == "image/jpeg":
@@ -454,6 +504,7 @@ __all__ = [
     "delete_org_verification_uploads",
     "delete_upload_objects",
     "hash_token",
+    "is_xlsx_package",
     "keep_verification_files",
     "kept_filename",
     "matches_declared_type",
