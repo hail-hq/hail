@@ -100,8 +100,8 @@ speech, and turn taking in all three.
   per-call `llm`, Hail says goodbye and ends the call with
   `end_reason=llm_endpoint_failed`. See [failure modes](byo-llm.md#rules-and-failure-modes).
 
-`end_call` is on every call, so the agent can always hang up. With your own
-model, this needs a model that supports tool calling. See
+`end_call` is on every call. Hail's model can always use it to hang up.
+Your own model needs tool calling to use it. See
 [Bring your own LLM](byo-llm.md#the-contract).
 
 ## What your app hears
