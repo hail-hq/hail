@@ -48,6 +48,12 @@ from hail.models import (
     EmailStatus,
     EmailSummary,
     EventStreamResponse,
+    KnowledgeDocumentListResponse,
+    KnowledgeDocumentResponse,
+    KnowledgeDocumentStatus,
+    KnowledgeDocumentTagResponse,
+    KnowledgeSearchResponse,
+    KnowledgeSearchResult,
     LLMConfig,
     NumberOffer,
     NumberQuotesResponse,
@@ -71,7 +77,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.25.0"
+__version__ = "0.28.0"
 
 __all__ = [
     # helpers
@@ -117,6 +123,12 @@ __all__ = [
     "HailNotFoundError",
     "HailServerError",
     "HailValidationError",
+    "KnowledgeDocumentListResponse",
+    "KnowledgeDocumentResponse",
+    "KnowledgeDocumentStatus",
+    "KnowledgeDocumentTagResponse",
+    "KnowledgeSearchResponse",
+    "KnowledgeSearchResult",
     "LLMConfig",
     "NumberOffer",
     "NumberQuotesResponse",

@@ -136,8 +136,8 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 - **`call.answered`** — the other side is on the line (call entered in-progress).
 - **`call.completed`** — the call ended normally.
 - **`call.failed`** — the call failed (setup error, trunk/media failure,
-  force-closed, or an inbound call Hail refused: `end_reason` `no_agent` or
-  `insufficient_funds`).
+  force-closed, or an inbound call Hail refused: `end_reason` `no_agent`,
+  `insufficient_funds`, `too_many_calls` or `too_many_calls_from_caller`).
 - **`call.busy`** — the callee was busy or rejected the call.
 - **`call.no_answer`** — the callee did not answer.
 - **`call.transferred`** — the agent handed the live call to a person
@@ -151,7 +151,8 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 
 Every `call.*` payload's `data` carries `id`, `status`, `direction`
 (`inbound` or `outbound`), `from`, `to`, `agent_id` (null for calls placed
-with an inline prompt) and, once terminal, `end_reason`
+with an inline prompt), once terminal, `end_reason`, and, when Hail recorded
+the caller as `anonymous` for a reason, `caller_hidden_reason`
 ([`call_event_data`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/webhook_fanout.py)):
 
 Failed call responses and `call.failed` events also carry `failure_message`.

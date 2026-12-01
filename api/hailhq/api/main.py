@@ -14,10 +14,12 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from hailhq.api import access_log
+from hailhq.api.connected_numbers import remove_stale_unverified_numbers
 from hailhq.api.deprecation import DeprecationHeaderMiddleware
 from hailhq.api.number_orders import (
     purge_expired_quotes,
     reconcile_pending_orders,
+    remind_short_of_funds,
     retry_unreleased_numbers,
     sync_sms_setup,
 )
@@ -30,9 +32,14 @@ from hailhq.api.routes import email_domains as email_domains_routes
 from hailhq.api.routes import emails as emails_routes
 from hailhq.api.routes import events as events_routes
 from hailhq.api.routes import forward_targets as forward_targets_routes
+from hailhq.api.routes import integrations as integrations_routes
+from hailhq.api.routes import knowledge as knowledge_routes
+from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
+from hailhq.api.routes import oauth_callback as oauth_callback_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
+from hailhq.api.routes import sip_connections as sip_connections_routes
 from hailhq.api.routes import sms as sms_routes
 from hailhq.api.routes import sms_evidence as sms_evidence_routes
 from hailhq.api.routes import sms_trial as sms_trial_routes
@@ -42,6 +49,7 @@ from hailhq.api.routes import uploads as uploads_routes
 from hailhq.api.routes import verifications as verifications_routes
 from hailhq.api.routes import webhooks as webhooks_routes
 from hailhq.api.routes import whoami as whoami_routes
+from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.internal import agent as internal_agent
 from hailhq.api.routes.internal import browser_sessions
 from hailhq.api.routes.internal import call_settings as internal_call_settings
@@ -56,14 +64,16 @@ from hailhq.api.usage import write_usage_event
 from hailhq.api.verification_worker import VerificationWorker
 from hailhq.core import internal_webhook
 from hailhq.core.abuse_monitor import AbuseMonitorWorker
-from hailhq.core.billing import has_funds
+from hailhq.core.billing import has_email_funds
 from hailhq.core.call_legs import fetch_leg_costs
 from hailhq.core.carrier_routing import CARRIERS
 from hailhq.core.config import settings
 from hailhq.core.db import background_context, dispose_engine, session_scope
+from hailhq.core.db_size_alert import ses_sender
 from hailhq.core.domain_verification_worker import DomainVerificationWorker
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
 from hailhq.core.http_post import httpx_post
+from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.outbound_worker import OutboundForwardWorker
 from hailhq.core.pool import sweep_pool_reservations
 from hailhq.core.providers.email.ses import SesEmailProvider
@@ -158,8 +168,10 @@ async def _order_reconciler_loop() -> None:
     while True:
         try:
             await reconcile_pending_orders()
+            await remind_short_of_funds()
             await retry_unreleased_numbers()
             await purge_expired_quotes()
+            await remove_stale_unverified_numbers(await get_livekit_optional())
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover — defensive; logged + retried
@@ -275,7 +287,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             s3_factory=lambda: S3MailClient(bucket=settings.hail_mail_bucket),
             usage_callback=_meter_forward_send,
             # Re-check credit at send: the balance can reach zero after ingest.
-            funds_check=has_funds,
+            funds_check=has_email_funds,
         )
         forward_task = _background_task(
             forward_worker.run_forever(), name="outbound-forward-worker"
@@ -290,6 +302,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         )
         attachment_gc_task = _background_task(
             attachment_gc_worker.run_forever(), name="email-attachment-gc-worker"
+        )
+
+    # Knowledge base: reads uploaded documents into searchable pieces. Needs
+    # the bucket the files live in.
+    knowledge_worker: KnowledgeIngestWorker | None = None
+    knowledge_task: asyncio.Task | None = None
+    if settings.hail_mail_bucket and settings.hail_knowledge_poll_seconds > 0:
+        knowledge_worker = KnowledgeIngestWorker(
+            session_factory=session_scope,
+            s3_factory=lambda: S3MailClient(bucket=settings.hail_mail_bucket),
+            poll_interval=settings.hail_knowledge_poll_seconds,
+        )
+        knowledge_task = _background_task(
+            knowledge_worker.run_forever(), name="knowledge-ingest-worker"
         )
 
     verify_worker: DomainVerificationWorker | None = None
@@ -310,6 +336,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         abuse_worker = AbuseMonitorWorker(
             session_factory=session_scope,
             poll_interval=settings.hail_abuse_monitor_poll_seconds,
+            size_alert=ses_sender(),
         )
         abuse_task = _background_task(abuse_worker.run_forever(), name="abuse-monitor")
 
@@ -348,6 +375,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await _stop_worker(forward_worker, forward_task)
         if attachment_gc_worker is not None and attachment_gc_task is not None:
             await _stop_worker(attachment_gc_worker, attachment_gc_task)
+        if knowledge_worker is not None and knowledge_task is not None:
+            await _stop_worker(knowledge_worker, knowledge_task)
         if verify_worker is not None and verify_task is not None:
             await _stop_worker(verify_worker, verify_task)
         if abuse_worker is not None and abuse_task is not None:
@@ -533,10 +562,14 @@ _CUSTOMER_ROUTERS = [
     sms_routes.router,
     *sms_webhooks.routers,
     contacts_routes.router,
+    knowledge_routes.router,
+    knowledge_uploads_routes.router,
     whoami_routes.router,
     providers_routes.router,
     sms_evidence_routes.router,
     verifications_routes.router,
+    sip_connections_routes.router,
+    integrations_routes.router,
 ]
 for _router in _CUSTOMER_ROUTERS:
     app.include_router(_router, prefix="/v1")
@@ -560,3 +593,4 @@ def healthz() -> dict[str, str]:
 
 
 app.include_router(browser_sessions.router)
+app.include_router(oauth_callback_routes.router)

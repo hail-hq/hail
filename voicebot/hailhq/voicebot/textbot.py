@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import logfire
+from hailhq.core.agent_tools import zendesk
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
@@ -61,6 +62,7 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
+from hailhq.voicebot.knowledge import reply_knowledge, with_knowledge
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -125,10 +127,15 @@ async def _http_tools(claimed: ClaimedReply) -> list[ToolSpec]:
 
 async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) -> str:
     """The model's reply over the chat, trimmed to the SMS cap. The model may
-    call ``thread_history`` and the agent's HTTP tools; each call's result
+    call ``thread_history``, the agent's HTTP tools and its integration
+    tools (``integration_tools``); each call's result
     goes back into the chat and the model is asked again, for at most
     ``MAX_TOOL_ROUNDS`` model calls."""
-    specs = [THREAD_HISTORY, *await _http_tools(claimed)]
+    integration = await zendesk.load_integration_tool_specs(
+        zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
+        claimed.agent.integration_tools,
+    )
+    specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
     llm = build_llm(None, org_cfgs.get("llm"))
     tctx = _tool_context(claimed)
@@ -155,7 +162,16 @@ async def _prepare(claimed: ClaimedReply) -> list[dict[str, Any]]:
     """Load the thread on a short session; nothing stays open afterwards."""
     async with session_scope() as db:
         history = await thread_history_for_reply(db, claimed.sms, claimed.agent)
-    return build_chat_messages(claimed.agent, history, clock=reply_clock(claimed.sms))
+    messages = build_chat_messages(
+        claimed.agent, history, clock=reply_clock(claimed.sms)
+    )
+    section = await reply_knowledge(
+        claimed.agent.organization_id,
+        claimed.agent.id,
+        claimed.sms.body or "",
+        agent_knowledge=claimed.agent.knowledge,
+    )
+    return with_knowledge(messages, section)
 
 
 async def _settle(

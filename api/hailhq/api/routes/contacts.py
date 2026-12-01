@@ -16,13 +16,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
-from hailhq.api.deps import Principal, get_current_principal
+from hailhq.api.deps import Principal, get_current_principal, organization_member_role
 from hailhq.api.errors import unprocessable
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.contacts import MEMBER_ID_PREFIX, contact_to_entry, contacts_union_stmt
 from hailhq.core.db import get_session
-from hailhq.core.models import Contact, OrganizationMember, User
+from hailhq.core.models import Contact, User
 from hailhq.core.schemas import (
     ContactCreate,
     ContactEntry,
@@ -68,22 +68,6 @@ async def _get_manual_or_404(
     return row
 
 
-async def _member_role(db: AsyncSession, org_id: UUID, user_id: UUID) -> str | None:
-    """Org role for ``user_id``, or ``None`` if they aren't a member of
-    ``org_id``. Shared by the phone-target self-or-admin check below — used
-    for the target's role lookup always, and for the caller's role lookup
-    when the caller isn't a superadmin (who counts as owner without a row
-    here)."""
-    return (
-        await db.execute(
-            select(OrganizationMember.role).where(
-                OrganizationMember.organization_id == org_id,
-                OrganizationMember.user_id == user_id,
-            )
-        )
-    ).scalar_one_or_none()
-
-
 @router.get(
     "/contacts",
     response_model=ContactListResponse,
@@ -120,6 +104,7 @@ async def list_contacts(
             name=row.name,
             phone_e164=row.phone_e164,
             email=row.email,
+            extension=row.extension,
             role=row.role,
         )
         for row in rows
@@ -137,9 +122,10 @@ async def create_contact(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> ContactEntry:
-    """Create a manual contact with a phone and/or an email.
+    """Create a manual contact with a phone, an email or an extension.
 
-    Requires at least one of phone_e164 or email. Fails with 409 if a
+    Requires at least one of phone_e164, email or extension (an extension
+    on your connected phone system, for handover). Fails with 409 if a
     contact with the same phone or email already exists in this
     organization.
     """
@@ -148,6 +134,7 @@ async def create_contact(
         name=body.name,
         phone_e164=body.phone_e164,
         email=body.email,
+        extension=body.extension,
         created_by=principal.user_id,
     )
     db.add(row)
@@ -177,15 +164,18 @@ async def patch_contact(
 
     Manual contacts only — a member: id (org members synced from
     membership) returns 422; edit those via the membership APIs instead.
-    The contact must still have at least one of phone_e164 or email after
-    the update. Fails with 409 on a duplicate phone/email.
+    The contact must still have at least one of phone_e164, email or
+    extension after the update. Fails with 409 on a duplicate phone/email.
     """
     row = await _get_manual_or_404(db, principal.organization_id, contact_id)
     data = body.model_dump(exclude_unset=True)
     next_phone = data.get("phone_e164", row.phone_e164)
     next_email = data.get("email", row.email)
-    if next_phone is None and next_email is None:
-        raise unprocessable("a contact needs at least one of phone_e164 or email")
+    next_extension = data.get("extension", row.extension)
+    if next_phone is None and next_email is None and next_extension is None:
+        raise unprocessable(
+            "a contact needs at least one of phone_e164, email or extension"
+        )
     for field, value in data.items():
         setattr(row, field, value)
     try:
@@ -239,7 +229,7 @@ async def _resolve_phone_target(
                 f"invalid user id: {user_id}", loc=["path", "user_id"]
             ) from exc
 
-    target_role = await _member_role(db, principal.organization_id, target)
+    target_role = await organization_member_role(db, principal.organization_id, target)
     if target_role is None:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND, detail="member not found"
@@ -249,7 +239,9 @@ async def _resolve_phone_target(
         caller_role = (
             "owner"
             if principal.superadmin
-            else await _member_role(db, principal.organization_id, principal.user_id)
+            else await organization_member_role(
+                db, principal.organization_id, principal.user_id
+            )
         )
         if caller_role not in ("owner", "admin"):
             raise HTTPException(

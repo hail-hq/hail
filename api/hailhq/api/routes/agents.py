@@ -27,7 +27,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core import inbound_routing
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools.registry import integration_tool_names, known_tool_names
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import (
     HandoverInvalid,
@@ -43,6 +43,7 @@ from hailhq.core.http_tools import (
     new_tool_secret,
     replace_http_tools,
 )
+from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
 from hailhq.core.provider_config import provider_cipher
@@ -72,7 +73,13 @@ _CONFLICT = {
             "An agent with this name already exists, or a handover contact "
             "changed while saving."
         )
-    }
+    },
+    403: {
+        "description": (
+            "`knowledge` is true but the knowledge base is not turned on for "
+            "this workspace."
+        )
+    },
 }
 
 
@@ -93,12 +100,25 @@ def _check_tools(tools: list[str] | None) -> None:
     """Unknown tool names fail here, not on the first call that uses the agent."""
     if tools is None:
         return
-    known = {t.name for t in all_tools()}
+    known = known_tool_names()
     unknown = sorted(set(tools) - known)
     if unknown:
         raise unprocessable(
             f"unknown tools: {', '.join(unknown)}", loc=["body", "tools"]
         )
+
+
+def _check_integration_tools(names: list[str] | None) -> list[str] | None:
+    """Unknown names fail here. Returns the list without repeats, in order."""
+    if names is None:
+        return None
+    unknown = sorted(set(names) - integration_tool_names())
+    if unknown:
+        raise unprocessable(
+            f"unknown integration tools: {', '.join(unknown)}",
+            loc=["body", "integration_tools"],
+        )
+    return list(dict.fromkeys(names))
 
 
 def _with_handover_tool(
@@ -154,6 +174,15 @@ async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
             raise result
 
 
+async def _check_knowledge_on(db: AsyncSession, organization_id: UUID) -> None:
+    """403 when the workspace's knowledge base is off: an agent cannot be
+    set to use it."""
+    if await knowledge_limits(db, organization_id) is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
+        )
+
+
 def _no_secret_key() -> HTTPException:
     return HTTPException(
         status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -205,7 +234,10 @@ async def create_agent(
     """Create an agent. Route numbers to it with PATCH /numbers/{id}, or
     place calls with it via ``agent_id`` on POST /calls."""
     _check_tools(body.tools)
+    integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
+    if body.knowledge:
+        await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
@@ -224,6 +256,8 @@ async def create_agent(
         voice_enabled=body.voice_enabled,
         sms_enabled=body.sms_enabled,
         email_enabled=body.email_enabled,
+        knowledge=body.knowledge,
+        integration_tools=integration,
         status=body.status,
     )
     db.add(agent)
@@ -312,6 +346,13 @@ async def update_agent(
     changes.pop("http_tools", None)
     if "tools" in changes:
         _check_tools(changes["tools"])
+    if "integration_tools" in changes:
+        if changes["integration_tools"] is None:
+            changes.pop("integration_tools")
+        else:
+            changes["integration_tools"] = _check_integration_tools(
+                changes["integration_tools"]
+            )
     await _check_http_tools(body.http_tools)
     for field in (
         "name",
@@ -321,6 +362,7 @@ async def update_agent(
         "voice_enabled",
         "sms_enabled",
         "email_enabled",
+        "knowledge",
         "status",
     ):
         if field in changes and changes[field] is None:
@@ -330,6 +372,9 @@ async def update_agent(
             changes.pop(field)
     if "voice_config" in changes:
         changes["voice_config"] = body.voice_config.model_dump(mode="json")
+    if changes.get("knowledge") and not agent.knowledge:
+        # Only turning it on is checked: re-sending true changes nothing.
+        await _check_knowledge_on(db, principal.organization_id)
     # Validate before any attribute is set: the validation queries would
     # autoflush a pending name change outside the conflict handler below.
     items = None

@@ -103,6 +103,7 @@ from hailhq.core.file_uploads import (
     keep_verification_files,
     kept_filename,
 )
+from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_sms_registration_changed,
     rate_sms_registration,
@@ -2139,7 +2140,9 @@ async def _sms_mobile_problems(
             select(PhoneNumber.id)
             .where(
                 PhoneNumber.e164 == mobile,
-                PhoneNumber.provisioning_state != "released",
+                # A connected number before its ownership check proves
+                # nothing: it must not block the person's own mobile.
+                PhoneNumber.provisioning_state.not_in(("released", "unverified")),
             )
             .limit(1)
         )
@@ -3938,6 +3941,16 @@ async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str,
     # Last: a refresh above may have written a closed org's answers back.
     closed = await clear_closed_org_registrations(db, now)
     kept_answers, kept_files = await forget_kept_registrations(db, now)
+    # Retry of the account-closing step that deletes help desk sign-ins.
+    try:
+        integrations = await delete_closed_org_connections(db, now)
+    except Exception as exc:
+        await db.rollback()
+        logger.warning(
+            "closed orgs: integration connection sweep failed (%s)",
+            type(exc).__name__,
+        )
+        integrations = 0
     return {
         "submitted": submitted,
         "refreshed": refreshed,
@@ -3945,6 +3958,7 @@ async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str,
         "closed": closed,
         "kept_answers_deleted": kept_answers,
         "kept_files_deleted": kept_files,
+        "integration_connections_deleted": integrations,
     }
 
 

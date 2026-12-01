@@ -134,7 +134,7 @@ Run `move` right after the restart anyway: a number routed to an agent between t
 
   The carrier trunk can stay; it lists only its placeholder.
 
-- After `retire-shared`: create an open shared trunk again ([LiveKit Cloud §4](../public/self-host/livekit-cloud.md#4-inbound-calls), with `"numbers": ["hail-placeholder-shared"]`), add it to the `hail-inbound` dispatch rule, and set `LIVEKIT_SIP_INBOUND_TRUNK_ID` in `.env`. Then do the one-carrier rollback above for each carrier.
+- After `retire-shared`: create an open shared trunk again ([LiveKit Cloud §4](../public/self-host/livekit-cloud.md#4-inbound-calls), with `"numbers": ["hail-placeholder-shared"]`), add it to the `hail-inbound` dispatch rule (skip this when the rule lists no trunks: it already matches every trunk, and adding one would drop the [connected number](connected-numbers.md) trunks), and set `LIVEKIT_SIP_INBOUND_TRUNK_ID` in `.env`. Then do the one-carrier rollback above for each carrier.
 - DIDWW credentials can stay on the DIDWW trunk. To remove them: [my.didww.com](https://my.didww.com) → **Voice → Inbound Trunks** → the trunk → **Authorization** off.
 
 ## When the weekly check fails
@@ -174,6 +174,7 @@ LiveKit Cloud checks `allowed_addresses` only once LiveKit enables that check fo
   - an origination URL already sends a different secret, and `--rotate` is not given.
 
   The allowed addresses are applied either way, so the weekly IP fix never waits for the secret.
+
 - LiveKit's field update cannot set the map, so the first `apply` replaces the whole trunk with a copy read just before. Header maps other than `X-Hail-Secret` stay.
   - After the replace it reads the trunk again and adds back, one at a time, any number of the copy it lost (`re-add ...`). A number LiveKit refuses prints `could not re-add <number>` and stops with an error: add it by hand (`lk sip inbound update --numbers`).
   - If any other field differs from the copy (allowed addresses, digest user and the rest), it prints `the replace changed <field>: <before> -> <now>` and stops with an error: restore those fields by hand (`lk sip inbound update`), then run `apply` again.

@@ -4,6 +4,151 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Numbers: the workspace owners get an email when a number they bought is active, and a reminder an hour after a purchase that needed more credits.
+
+### Fixed
+
+- Zendesk: team members on the Contacts list (any role) link their phone and email like saved contacts.
+
+### Changed
+
+- Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email.
+
+## [0.45.0] (2026-12-01)
+
+Documents: open the original file of any knowledge document, and sort
+documents with tags. The CLI, SDK and MCP server catch up with the 0.44.0
+plan wording and Zendesk tools.
+
+Component versions cut alongside this release:
+**`cli-v0.41.0`** (Homebrew + GitHub Releases), **`sdk-v0.28.0`** (PyPI),
+MCP registry **0.5.0**. One database migration (document tags).
+
+### Added
+
+- Documents: open a knowledge document's original file, and tag documents (for example by brand) to sort them. In the API, SDK and CLI.
+- MCP: `create_agent` and `update_agent` take `integration_tools`, to turn on a connected integration's tools (such as Zendesk) for an agent.
+
+### Changed
+
+- Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
+- Zendesk sign-in now returns through your own API domain.
+- CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
+
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
+### Added
+
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
+- Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
+
+### Changed
+
+- Knowledge base: help, errors and docs say it comes with the Pro, Business and Enterprise plans, instead of early access turned on by support.
+- Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
+- Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
+- Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+- Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
+
+## [0.43.0] (2026-11-28)
+
+Subscription plans: the call minutes, texts, emails and numbers a plan
+includes are used first, then credits pay the rest. Knowledge files can go
+from a browser straight to storage.
+
+Component versions cut alongside this release:
+**`cli-v0.40.0`** (Homebrew + GitHub Releases). One database migration
+(subscription plans).
+
+### Added
+
+- Plans: the call minutes, texts, emails and numbers a workspace's plan includes are used first, then credits pay the rest.
+- Knowledge files can go from a browser straight to storage (`/v1/knowledge/uploads`, for Uppy). Self-host: run `terragrunt apply` for the bucket's CORS rules.
+
+### Changed
+
+- Connecting a new phone system comes with the Business and Enterprise plans (`POST /v1/sip-connections`). Self-hosted Hail has no plans, so every workspace can connect one.
+
+## [0.42.0] (2026-11-27)
+
+Agents answer calls, texts and email from your own documents with the
+knowledge base (early access). A call whose phone system sent one of your own
+numbers as the caller now says why its caller is hidden.
+
+Component versions cut alongside this release:
+**`cli-v0.39.0`** (Homebrew + GitHub Releases), **`sdk-v0.27.0`** (PyPI),
+MCP registry **0.4.0**. One database migration (the knowledge base).
+
+### Added
+
+- Knowledge base (early access): upload manuals, FAQs and part lists, and agents answer calls, texts and email from them, in any supported language (`/v1/knowledge`, `knowledge` on agents, CLI `hail knowledge`, SDK and MCP).
+- A call whose phone system sent one of your own numbers as the caller says why its caller is `anonymous`: `caller_hidden_reason` on the call and its `call.*` webhooks.
+
+### Changed
+
+- `POST /v1/calls` reserves the `caller_hidden_reason` metadata key.
+
+## [0.41.0] (2026-11-27)
+
+Connect your phone system needs no country: Hail reads each caller with the
+country of the number called. The SIP server shows its first characters,
+then dots, until Hail's team sends the full address.
+
+Component versions cut alongside this release:
+**`cli-v0.38.0`** (Homebrew + GitHub Releases). No SDK or MCP change. One
+database migration (the connection's country becomes optional).
+
+### Changed
+
+- Connect your phone system needs no country: Hail reads each caller with the country of the number called. `hail sip-connections create --region` is optional, and `update --region` / `--clear-region` set or clear it.
+- The masked SIP server shows its first characters, then dots.
+
+## [0.40.0] (2026-11-25)
+
+Connect your phone system is open to every workspace, in the console, the API
+and the CLI. A failed ownership check names the cause and the next step.
+
+Component versions cut alongside this release:
+**`cli-v0.37.0`** (Homebrew + GitHub Releases). No SDK or MCP change. No
+database migration.
+
+### Added
+
+- Connect your phone system is open to every workspace, in the console, the API and the CLI (`hail sip-connections`).
+
+### Fixed
+
+- A failed ownership check of a connected number names the cause and the next step.
+
+## [0.39.0] (2026-11-25)
+
+Connect your phone system: keep your number and your phone system (PBX), and
+send the calls you choose to a Hail agent. Hail's team sets it up with you.
+Contacts can be phone system extensions, for handover. A failed webhook
+delivery shows a short reason, such as a TLS or connection failure.
+
+Component versions cut alongside this release:
+**`cli-v0.36.0`** (Homebrew + GitHub Releases), **`sdk-v0.26.0`** (PyPI),
+MCP registry **0.3.0**. One database migration (connected phone systems).
+
+### Added
+
+- Connect your phone system: keep your number and phone system, and send its calls to a Hail agent. Hail's team sets it up with you.
+- Contacts can be phone system extensions, for handover.
+
+### Fixed
+
+- Webhooks: a delivery that cannot reach its endpoint shows a short reason, such as a TLS or connection failure.
+
 ## [0.38.0] (2026-11-24)
 
 Calls can always hang up: every call keeps `end_call` and `send_dtmf`, whatever
