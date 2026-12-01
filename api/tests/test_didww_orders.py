@@ -661,7 +661,7 @@ async def test_reconcile_asks_didww_every_fifteen_seconds_in_the_first_hour(
 
 
 @pytest.mark.parametrize("did", [DID, None])
-async def test_reconcile_asks_didww_every_fifteen_minutes_after_the_first_hour(
+async def test_reconcile_asks_didww_every_fifteen_minutes_once_it_holds_the_did_or_after_an_hour(
     async_session, org_and_key, monkeypatch, did
 ):
     """A registration waits days at DIDWW, and an order DIDWW never
@@ -671,7 +671,12 @@ async def test_reconcile_asks_didww_every_fifteen_minutes_after_the_first_hour(
     number, outcome = await _pending_didww(
         async_session, org, monkeypatch, ("pending", did, ORDER)
     )
-    await _age(async_session, number, timedelta(hours=1, minutes=1))
+    if did is None:
+        # No DID yet: the slow interval starts after the first hour.
+        await _age(async_session, number, timedelta(hours=1, minutes=1))
+    else:
+        # The DID is known: the slow interval starts at once.
+        assert number.provisioning_metadata["carrier_holds_number"] is True
     await _mark_checked(async_session, number, ago=timedelta(minutes=14))
     await reconcile_order(async_session, number)
     outcome.assert_not_awaited()
