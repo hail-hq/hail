@@ -53,6 +53,11 @@ logger = logging.getLogger(__name__)
 # long. Longer than the slowest carrier check (4 calls of up to 40 s each),
 # so two runs never both file a registration for one number.
 ORDER_CHECK_LEASE = timedelta(minutes=5)
+# A pending order is checked on every reconciler pass (about once a minute)
+# this long after it was placed, until the carrier holds the number; after
+# that, every ``slow_poll_interval`` if the carrier has one
+# (hailhq.core.carrier_routing).
+FAST_POLL_WINDOW = timedelta(hours=1)
 
 # Quotes that expired unused are deleted after this long. Verification reads
 # the carrier from a quote, and collecting documents can take hours.
@@ -400,6 +405,23 @@ async def carrier_outcome(number: PhoneNumber) -> Outcome:
     )
 
 
+def _poll_interval(number: PhoneNumber, now: datetime) -> timedelta:
+    """Wait between two checks of a pending order. Short at first, so an
+    order the carrier finishes within minutes turns active on the next
+    reconciler pass. The carrier's slow interval, if it has one, once the
+    carrier holds the number (only a person's review of the registration is
+    left; each check may file that registration) or after
+    ``FAST_POLL_WINDOW`` (the order is stuck, and checking it every minute
+    for days only loads the carrier and the logs)."""
+    c = carrier(number.provider)
+    if c.slow_poll_interval and (
+        number.provisioning_metadata.get("carrier_holds_number")
+        or now - number.created_at > FAST_POLL_WINDOW
+    ):
+        return c.slow_poll_interval
+    return c.poll_interval
+
+
 async def reconcile_order(
     db: AsyncSession, number: PhoneNumber, *, force: bool = False
 ):
@@ -407,7 +429,6 @@ async def reconcile_order(
         return
     org = number.organization_id
     timeout = carrier(number.provider).pending_timeout
-    poll_interval = carrier(number.provider).poll_interval
     # Claim a poll under the org lock, then release it before carrier I/O.
     await org_lock(db, org)
     await db.refresh(number)
@@ -415,6 +436,7 @@ async def reconcile_order(
         await db.commit()
         return
     now = datetime.now(timezone.utc)
+    poll_interval = _poll_interval(number, now)
     last_check = number.provisioning_metadata.get("last_checked_at")
     running = number.provisioning_metadata.get("check_started_at")
     if not force and (
@@ -454,6 +476,12 @@ async def reconcile_order(
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "order_id": order_id,
+        }
+    if state == "pending" and resource_id:
+        # The carrier holds the number: from now on the slow interval.
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "carrier_holds_number": True,
         }
     unfound = (
         state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout

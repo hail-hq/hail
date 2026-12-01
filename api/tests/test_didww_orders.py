@@ -623,23 +623,73 @@ async def _mark_checked(db, number, *, ago: timedelta):
     await db.commit()
 
 
-async def test_reconcile_asks_didww_every_fifteen_minutes(
-    async_session, org_and_key, monkeypatch
-):
-    """A registration waits days at DIDWW. Every 15 s would be thousands of
-    calls per number that all answer "pending"."""
-    org, _, _ = org_and_key
-    row, offer = await seed_quote(async_session, org)
+async def _pending_didww(db, org, monkeypatch, state):
+    row, offer = await seed_quote(db, org)
     monkeypatch.setattr(
         "hailhq.core.providers.voice.didww.place_didww_order",
         AsyncMock(return_value=ORDER),
     )
-    outcome = AsyncMock(return_value=("pending", DID, ORDER))
+    outcome = AsyncMock(return_value=state)
     monkeypatch.setattr(
         "hailhq.core.providers.voice.didww.didww_order_outcome", outcome
     )
-    number = await buy(async_session, org, row, monkeypatch, offer)
+    number = await buy(db, org, row, monkeypatch, offer)
     outcome.reset_mock()
+    return number, outcome
+
+
+async def test_reconcile_asks_didww_every_fifteen_seconds_in_the_first_hour(
+    async_session, org_and_key, monkeypatch
+):
+    """DIDWW finishes most orders a minute after the purchase. In the first
+    hour the next check comes within seconds, so a finished order shows
+    active at once instead of 15 minutes later."""
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", None, ORDER)
+    )
+    await _mark_checked(async_session, number, ago=timedelta(seconds=14))
+    await reconcile_order(async_session, number)
+    outcome.assert_not_awaited()
+    outcome.return_value = ("active", DID, ORDER)
+    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+    await async_session.refresh(number)
+    assert number.provisioning_state == "active"
+    assert number.provider_resource_id == DID
+
+
+async def test_reconcile_still_asks_didww_soon_just_before_the_hour(
+    async_session, org_and_key, monkeypatch
+):
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", None, ORDER)
+    )
+    await _age(async_session, number, timedelta(minutes=59))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+
+
+@pytest.mark.parametrize("did", [DID, None])
+async def test_reconcile_asks_didww_every_fifteen_minutes_once_it_holds_the_did_or_after_an_hour(
+    async_session, org_and_key, monkeypatch, did
+):
+    """A registration waits days at DIDWW, and an order DIDWW never
+    finishes waits for the 7-day timeout. Every 15 s would be thousands of
+    calls per number that all answer "pending"."""
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", did, ORDER)
+    )
+    if did is None:
+        # No DID yet: the slow interval starts after the first hour.
+        await _age(async_session, number, timedelta(hours=1, minutes=1))
+    else:
+        # The DID is known: the slow interval starts at once.
+        assert number.provisioning_metadata["carrier_holds_number"] is True
     await _mark_checked(async_session, number, ago=timedelta(minutes=14))
     await reconcile_order(async_session, number)
     outcome.assert_not_awaited()
