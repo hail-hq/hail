@@ -4,8 +4,19 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.46.0] (2026-12-01)
+
+Documents: upload Excel workbooks and view them in the console, and get an
+email when a number you bought is active. The CLI, SDK and MCP server take
+Excel files.
+
+Component versions cut alongside this release:
+**`cli-v0.42.0`** (Homebrew + GitHub Releases), **`sdk-v0.29.0`** (PyPI),
+MCP registry **0.6.0**. Two database migrations (plan end reason, number top-up reminder).
+
 ### Added
 
+- Documents: upload Excel (.xlsx) workbooks to your knowledge base and view them in the console. In the API, SDK, CLI and MCP.
 - Numbers: the workspace owners get an email when a number they bought is active, and a reminder an hour after a purchase that needed more credits.
 
 ### Fixed
