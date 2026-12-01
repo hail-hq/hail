@@ -424,7 +424,14 @@ async def test_anyone_on_the_contact_list_is_linked(
     )
     await async_session.commit()
     caller = await _with_contact(async_session, org, Person(phone="+14155550123"))
-    assert caller.linked is None
+    assert caller.linked is None and caller.name is None
+    # One saved contact with a phone and no email: no link, but its name.
+    async_session.add(
+        Contact(organization_id=org, name="Pat Kim", phone_e164="+14155550199")
+    )
+    await async_session.commit()
+    pat = await _with_contact(async_session, org, Person(phone="+14155550199"))
+    assert pat.linked is None and pat.name == "Pat Kim"
 
 
 async def test_closed_workspaces_lose_their_connections(
