@@ -167,6 +167,65 @@ async def test_reminder_says_zero_when_the_balance_covers_it_now(
     assert reminders == [(str(row.id), 0)]
 
 
+async def test_reminder_counts_the_credit_a_verification_set_aside(
+    async_session, org_and_key, reminders, monkeypatch
+):
+    org, _, _ = org_and_key
+    await _leave_balance(async_session, org, 50)
+    row, _ = await seed_quote(async_session, org)
+    row.short_of_funds_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    await async_session.commit()
+
+    async def holds(db, org_id, ids):
+        return {i: 350 for i in ids}
+
+    monkeypatch.setattr(number_orders.verification_hold, "open_holds", holds)
+    await remind_short_of_funds()
+    # $7.00 total, $0.50 balance, $3.50 set aside by the verification.
+    assert reminders == [(str(row.id), 300)]
+
+
+async def test_a_number_not_bought_through_an_order_does_not_cancel_the_reminder(
+    async_session, org_and_key, reminders
+):
+    org, _, _ = org_and_key
+    row, _ = await _short_click(
+        async_session, org, ago=TOP_UP_REMINDER_DELAY + timedelta(minutes=1)
+    )
+    async_session.add(
+        PhoneNumber(
+            id=uuid4(),
+            organization_id=org,
+            e164="+351300000098",
+            country_code="PT",
+            number_type="national",
+            capabilities=["voice"],
+            # Not bought through an order: no "offer" in its metadata.
+            provider="twilio",
+            provisioning_state="active",
+            is_pool=False,
+            provisioning_metadata={},
+        )
+    )
+    await async_session.commit()
+    await remind_short_of_funds()
+    assert reminders == [(str(row.id), 0)]
+
+
+async def test_no_ready_ping_for_a_closed_org(
+    async_session, org_and_key, monkeypatch, ready
+):
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    outcome = await _didww_order(monkeypatch, ("pending", None, ORDER))
+    number = await buy(async_session, org, row, monkeypatch, offer)
+    monkeypatch.setattr(number_orders, "org_is_closed", AsyncMock(return_value=True))
+    outcome.return_value = ("active", DID, ORDER)
+    await reconcile_order(async_session, number, force=True)
+    assert number.provisioning_state == "active"
+    assert ready == []
+
+
 async def test_no_reminder_after_the_org_bought_a_number(
     async_session, org_and_key, reminders
 ):
@@ -185,7 +244,7 @@ async def test_no_reminder_after_the_org_bought_a_number(
             provider="didww",
             provisioning_state="active",
             is_pool=False,
-            provisioning_metadata={},
+            provisioning_metadata={"offer": {}},
         )
     )
     await async_session.commit()

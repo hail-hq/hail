@@ -221,8 +221,9 @@ async def finish_order(
         meta["failure_reason"] = reason or "the carrier did not complete the order"
     number.provisioning_metadata = meta
     await db.commit()
-    if not failed:
-        # The website emails the owners that the number is theirs.
+    if not failed and not await org_is_closed(db, number.organization_id):
+        # The website emails the owners that the number is theirs. A closed
+        # org's number is released by the close step: no email.
         notify_number_ready(str(number.id))
     if (
         not failed
@@ -1299,6 +1300,9 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
                 PhoneNumber.organization_id == org,
                 PhoneNumber.created_at >= latest.short_of_funds_at,
                 PhoneNumber.provisioning_state != "failed",
+                # Bought numbers only: a connected phone-system number is
+                # not the purchase the reminder is about.
+                PhoneNumber.provisioning_metadata.has_key("offer"),
             )
             .limit(1)
         )
@@ -1331,7 +1335,15 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
         offer = CarrierOffer.model_validate(latest.offer)
         need = offer.monthly_cents + offer.setup_cents
         need -= await plan_number_cents(db, org, offer.monthly_cents)
-        shortfall = max(0, need - await get_balance_cents(db, org))
+        # As in acquire_offer's 402: a verification's open hold pays toward
+        # the purchase. With several approvals the buyer picks one; the
+        # largest hold never asks for more than the purchase needs.
+        approvals = [
+            a.row_id for a in offer.approvals if a.subject_type in offer.subject_types
+        ]
+        holds = await verification_hold.open_holds(db, org, approvals)
+        held = max(holds.values(), default=0)
+        shortfall = max(0, need - (await get_balance_cents(db, org) + held))
     await db.commit()
     if send:
         notify_number_top_up_reminder(str(latest.id), int(shortfall))
