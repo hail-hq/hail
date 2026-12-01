@@ -271,12 +271,29 @@ async def _find(
     conn: IntegrationConnection, person: Person, _args: dict, _p: _Progress
 ) -> str:
     found = await zendesk.lookup_user(conn, person)
-    if found.user is None:
+    users = await _person_users(conn, person, found)
+    if not users:
         return UNSURE_USER_FIND if found.candidates else NO_USER
-    tickets = await zendesk.recent_tickets(conn, found.user.id)
+    tickets: dict[int, zendesk.Ticket] = {}
+    for user_id in users:
+        for ticket in await zendesk.recent_tickets(conn, user_id):
+            tickets[ticket.id] = ticket
     if not tickets:
         return NO_TICKETS
-    return _ticket_lines(tickets)
+    newest = sorted(tickets.values(), key=lambda t: t.updated_at, reverse=True)
+    return _ticket_lines(newest[: zendesk.RECENT_TICKETS])
+
+
+async def _person_users(
+    conn: IntegrationConnection, person: Person, found: zendesk.Lookup
+) -> list[int]:
+    """The person's Zendesk users: by this conversation's phone or email,
+    and by the other detail of the workspace's contact for them."""
+    users = [found.user.id] if found.user else []
+    linked = await zendesk.linked_user(conn, person)
+    if linked is not None and linked.id not in users:
+        users.append(linked.id)
+    return users
 
 
 def _text(args: dict, key: str, chars: int) -> str:
@@ -296,9 +313,10 @@ async def _create(
         # Several possible accounts, or one under another address: never
         # guess, and never add a second account for the same person.
         return UNSURE_USER
-    if user is None:
-        # The same person by another channel (the workspace's contact links
-        # the two): file the ticket on the user Hail made for them then.
+    if user is None and person.phone:
+        # A caller whose workspace contact has an email: file the ticket on
+        # that email's user, so the replies reach their email inbox. Never
+        # the other way: a phone-only user gets no emailed replies.
         user = await zendesk.linked_user(conn, person)
     try:
         if user is None:
@@ -343,11 +361,11 @@ async def _update(
     if not note:
         return "A note needs some text."
     found = await zendesk.lookup_user(conn, person)
-    if found.user is None and found.candidates:
+    users = await _person_users(conn, person, found)
+    if not users and found.candidates:
         return UNSURE_USER_NOTE
-    user = found.user
-    ticket = await zendesk.get_ticket(conn, ticket_id) if user else None
-    if user is None or ticket is None or ticket.requester_id != user.id:
+    ticket = await zendesk.get_ticket(conn, ticket_id) if users else None
+    if ticket is None or ticket.requester_id not in users:
         return NOT_THEIRS
     if ticket.status == "closed":
         return CLOSED

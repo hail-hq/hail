@@ -11,6 +11,7 @@ from hailhq.core.config import settings
 from hailhq.core.integrations import nango
 from hailhq.core.integrations.store import conversation_person
 from hailhq.core.models import Contact, Email, IntegrationConnection, OrganizationPlan
+from hailhq.core.testing.fixtures import seed_member
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -392,6 +393,35 @@ async def test_a_workspace_contact_adds_the_other_detail(
     assert unverified.linked is None and unverified.unverified_email
     elsewhere = await conversation_person(async_session, org, "email", rows[2].id)
     assert elsewhere.linked is None
+
+
+async def test_a_team_member_is_linked_like_a_contact(
+    async_session: AsyncSession, org_and_key: tuple
+) -> None:
+    """A team member's phone and email link the same way as a saved
+    contact's, so a member who calls finds the tickets of their email."""
+    org = org_and_key[0]
+    await seed_member(
+        async_session,
+        org,
+        name="Sam Lee",
+        email="Sam.Lee@example.com",
+        phone="+14155550123",
+    )
+    email = Email(
+        organization_id=org,
+        direction="inbound",
+        status="received",
+        from_address="sam.lee@example.com",
+        to_addresses=["support@example.com"],
+        subject="Order",
+        body_text="Where is my order?",
+        from_verified=True,
+    )
+    async_session.add(email)
+    await async_session.commit()
+    person = await conversation_person(async_session, org, "email", email.id)
+    assert person.linked == "+14155550123" and person.name == "Sam Lee"
 
 
 async def test_closed_workspaces_lose_their_connections(

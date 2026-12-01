@@ -736,7 +736,7 @@ async def test_a_user_hail_made_is_found_before_search_indexes_it(fake) -> None:
         {
             ("GET", "/api/v2/search.json"): {"results": []},
             ("GET", "/api/v2/users/search.json"): {
-                "users": [{"id": 9, "name": "Sam Lee"}]
+                "users": [{"id": 9, "name": "Sam Lee", "phone": "+14155550100"}]
             },
         }
     )
@@ -976,7 +976,9 @@ async def test_hails_own_user_is_found_among_many_loose_hits(fake) -> None:
     fake(
         {
             ("GET", "/api/v2/search.json"): {"results": hits},
-            ("GET", "/api/v2/users/search.json"): {"users": [{"id": 9}]},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [{"id": 9, "phone": "+14155550100"}]
+            },
         }
     )
     found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
@@ -999,38 +1001,56 @@ async def test_an_unreadable_identity_is_try_again_later(fake, connected) -> Non
     assert out == zendesk_tools.FAILED
 
 
-def _linked_fake(fake, ext: str, user: dict[str, Any]):
+def _by_query(fake, results: dict[str, list[dict[str, Any]]], extra=None):
+    """A fake whose search answers by query text; everything else from
+    ``extra``."""
     f = fake(
         {
-            ("GET", "/api/v2/search.json"): {"results": []},
             ("POST", "/api/v2/users.json"): {"user": {"id": 10}},
             ("POST", "/api/v2/tickets.json"): {"ticket": {"id": 61}},
+            **(extra or {}),
         }
     )
     inner = nango.proxy
 
     async def proxy(method, path, *, params=None, json=None, **kw):
-        if path == "/api/v2/users/search.json":
+        if path == "/api/v2/search.json":
             f.calls.append((method, path, params, json))
-            return {"users": [user]} if params == {"external_id": ext} else None
+            return {"results": results.get(params["query"], [])}
         return await inner(method, path, params=params, json=json, **kw)
 
     nango.proxy = proxy  # restored by the fake fixture's monkeypatch
     return f
 
 
-async def test_a_caller_files_on_the_email_user_of_their_contact(
+async def test_a_caller_reads_and_files_on_their_contacts_email_user(
     fake, connected
 ) -> None:
-    """Sam emailed first (user 9, with email); now Sam calls, and the
-    workspace contact links the two. The ticket goes to user 9, so replies
-    reach Sam's email inbox. The caller never reads user 9's tickets: the
-    contact's phone may be a shared line."""
+    """Sam emailed Zendesk (user 9) and calls now; the workspace contact
+    links the two. The caller sees user 9's tickets, can add a note to
+    one, and a new ticket goes to user 9, so replies reach the email
+    inbox."""
     connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
-    f = _linked_fake(
-        fake, "hail:sam.lee@example.com", {"id": 9, "email": "sam.lee@example.com"}
+    sam = {"id": 9, "email": "sam.lee@example.com"}
+    f = _by_query(
+        fake,
+        {"type:user email:sam.lee@example.com": [sam]},
+        {
+            ("GET", "/api/v2/users/9/tickets/requested.json"): {
+                "tickets": [
+                    {"id": 41, "subject": "Refund", "status": "open", "requester_id": 9}
+                ]
+            },
+            ("GET", "/api/v2/tickets/41.json"): {
+                "ticket": {"id": 41, "requester_id": 9, "status": "open"}
+            },
+            ("PUT", "/api/v2/tickets/41.json"): {"ticket": {"id": 41}},
+        },
     )
-    assert await _tool("zendesk_find_tickets")(None, {}) == zendesk_tools.NO_USER
+    assert 'number="41"' in await _tool("zendesk_find_tickets")(None, {})
+    assert await _tool("zendesk_update_ticket")(
+        None, {"ticket_id": 41, "note": "Called."}
+    ) == ("The note is on ticket 41.")
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
@@ -1039,12 +1059,55 @@ async def test_a_caller_files_on_the_email_user_of_their_contact(
     assert not [c for c in f.calls if c[1] == "/api/v2/users.json"]
 
 
+async def test_tickets_from_both_details_are_listed_together(fake, connected) -> None:
+    """User 7 by the caller's phone, user 9 by the contact's email: both
+    users' tickets, newest first."""
+    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
+    _by_query(
+        fake,
+        {
+            "type:user phone:14155550100": [{"id": 7, "phone": "+14155550100"}],
+            "type:user email:sam.lee@example.com": [
+                {"id": 9, "email": "sam.lee@example.com"}
+            ],
+        },
+        {
+            ("GET", "/api/v2/users/7/tickets/requested.json"): {
+                "tickets": [
+                    {
+                        "id": 16,
+                        "subject": "Late",
+                        "status": "open",
+                        "updated_at": "2026-12-01T05:00:00Z",
+                        "requester_id": 7,
+                    }
+                ]
+            },
+            ("GET", "/api/v2/users/9/tickets/requested.json"): {
+                "tickets": [
+                    {
+                        "id": 15,
+                        "subject": "Refund",
+                        "status": "open",
+                        "updated_at": "2026-11-30T05:00:00Z",
+                        "requester_id": 9,
+                    }
+                ]
+            },
+        },
+    )
+    out = await _tool("zendesk_find_tickets")(None, {})
+    assert out.index('number="16"') < out.index('number="15"')
+
+
 async def test_an_emailer_is_never_filed_on_a_phone_only_user(fake, connected) -> None:
     """Sam called first (user 9, phone only); now Sam emails. User 9 has no
     email, so Zendesk could not email Sam the replies: Sam gets an email
     user of their own."""
     connected(Person(email="sam.lee@example.com", linked="+14155550100"))
-    f = _linked_fake(fake, "hail:+14155550100", {"id": 9, "phone": "+14155550100"})
+    f = _by_query(
+        fake, {"type:user phone:14155550100": [{"id": 9, "phone": "+14155550100"}]}
+    )
     out = await _tool("zendesk_create_ticket")(
         None, {"subject": "Late order", "description": "My order is late."}
     )
@@ -1052,18 +1115,19 @@ async def test_an_emailer_is_never_filed_on_a_phone_only_user(fake, connected) -
     assert f.calls[-1][3]["ticket"]["requester_id"] == 10
 
 
-async def test_a_linked_user_whose_email_changed_is_not_used(fake, connected) -> None:
-    """User 9 was made from the contact's email, but its email is now
-    someone else's: the caller gets a user of their own."""
-    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
-    f = _linked_fake(
-        fake, "hail:sam.lee@example.com", {"id": 9, "email": "pat.kim@example.com"}
+async def test_a_hail_user_whose_email_changed_is_not_the_person(fake) -> None:
+    """User 9 was made by Hail for sam@, but its email is now someone
+    else's: it is no longer the person."""
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [{"id": 9, "email": "pat.kim@example.com"}]
+            },
+        }
     )
-    out = await _tool("zendesk_create_ticket")(
-        None, {"subject": "Late order", "description": "My order is late."}
-    )
-    assert out == "Ticket 61 is open."
-    assert f.calls[-1][3]["ticket"]["requester_id"] == 10
+    found = await zendesk.lookup_user(_conn(), Person(email="sam.lee@example.com"))
+    assert found.user is None
 
 
 async def test_a_second_phone_saved_without_its_country_only_blocks(
@@ -1121,8 +1185,8 @@ async def test_loose_national_hits_never_block_an_exact_match(fake) -> None:
 
 
 async def test_a_contact_never_matches_someone_elses_user(fake, connected) -> None:
-    """The contact's office phone is a colleague's main phone in Zendesk:
-    the email sender is never matched to the colleague."""
+    """An email sender's new ticket never goes to the user of the
+    contact's phone: a phone-only user gets no emailed replies."""
     connected(Person(email="sam.lee@example.com", linked="+14155550100"))
     f = fake(
         {
@@ -1182,7 +1246,9 @@ async def test_hails_own_user_is_kept_among_too_many_loose_hits(fake) -> None:
             ("GET", "/api/v2/search.json"): {
                 "results": [{"id": 9, "phone": "+14155550100"}, *hits]
             },
-            ("GET", "/api/v2/users/search.json"): {"users": [{"id": 9}]},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [{"id": 9, "phone": "+14155550100"}]
+            },
         }
     )
     found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))

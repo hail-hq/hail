@@ -263,19 +263,19 @@ async def _created_by_hail(
 async def linked_user(
     conn: IntegrationConnection, person: Person
 ) -> ZendeskUser | None:
-    """The user Hail made from the email of the workspace's contact for a
-    caller (an email, then a call), so replies reach that email inbox. Only
-    for filing a new ticket: never to read tickets, since a contact's phone
-    may be a shared line. A user with no email (made from a call) is never
-    used: Zendesk could not email the person the replies."""
-    if not person.linked or "@" not in person.linked:
+    """The one Zendesk user with the other detail (email or phone) of the
+    workspace's contact for the person: the same person by another channel.
+    Matched as exactly as the conversation's own detail. The workspace
+    vouches for the link: a shared line saved on one person's contact makes
+    every caller from it that person."""
+    if not person.linked:
         return None
-    raw = await _by_external_id(conn, _external_id_of(person.linked))
-    # Still the contact's email: an address changed since then would send
-    # the replies to someone else.
-    if raw is None or not _same_email(raw.get("email"), Person(email=person.linked)):
-        return None
-    return _user(raw)
+    other = (
+        Person(email=person.linked)
+        if "@" in person.linked
+        else Person(phone=person.linked)
+    )
+    return (await lookup_user(conn, other)).user
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
@@ -342,6 +342,10 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Nothing confirmed, or hits left unchecked: only the user Hail made for
     # exactly this person counts, whatever else search returned.
     made = await _created_by_hail(conn, person)
+    if made is not None and not _matches(made, person):
+        # Hail made it for this person, but its email or phone has changed
+        # since: it may be someone else's now.
+        made = None
     if made is not None and (not confirmed or confirmed == {int(made["id"])}):
         return Lookup(_user(made), max(candidates, 1))
     return Lookup(None, candidates)

@@ -13,10 +13,11 @@ from typing import Literal
 from uuid import UUID
 
 import phonenumbers
+from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import nango
-from hailhq.core.models import Call, Contact, Email, IntegrationConnection, Sms
+from hailhq.core.models import Call, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -51,9 +52,7 @@ class Person:
     # An email whose sender could not be confirmed (no DMARC pass).
     unverified_email: bool = False
     # The other detail (phone or email) of the workspace's contact for this
-    # person. Used only to file a new ticket on the help desk user Hail
-    # made from it; never to read tickets (a contact's phone may be a
-    # shared line).
+    # person: the same person by another channel, as the workspace says.
     linked: str | None = None
 
     @property
@@ -134,28 +133,30 @@ async def _with_contact(
     db: AsyncSession, organization_id: UUID, person: Person
 ) -> Person:
     """``person`` with the other detail of the workspace's contact for their
-    phone or email. Contacts are written by the workspace, never by the
-    person, so the added detail is trusted like the workspace's own data.
-    Contacts are unique per phone and per email (lowercased)."""
+    phone or email: a saved contact or a team member, as the console's
+    contact list shows them. They are written by the workspace, never by
+    the person, so the added detail is trusted like the workspace's own
+    data. Several entries that disagree on the other detail add nothing."""
+    entries = contacts_union_stmt(organization_id).subquery()
     if person.phone:
-        match = Contact.phone_e164 == person.phone
+        match = entries.c.phone_e164 == person.phone
     else:
-        match = Contact.email == (person.email or "").strip().lower()
-    contact = (
-        (
-            await db.execute(
-                select(Contact)
-                .where(Contact.organization_id == organization_id, match)
-                .limit(1)
-            )
+        match = func.lower(entries.c.email) == (person.email or "").strip().lower()
+    rows = (
+        await db.execute(
+            select(entries.c.name, entries.c.phone_e164, entries.c.email)
+            .where(match)
+            .limit(5)
         )
-        .scalars()
-        .first()
-    )
-    if contact is None:
+    ).all()
+    if person.phone:
+        others = {str(row.email).strip().lower() for row in rows if row.email}
+    else:
+        others = {_valid_e164(row.phone_e164) for row in rows} - {None}
+    if len(others) != 1:
         return person
-    other = contact.email if person.phone else _valid_e164(contact.phone_e164)
-    return replace(person, linked=other or None, name=person.name or contact.name)
+    name = next((row.name for row in rows if row.name), None)
+    return replace(person, linked=others.pop(), name=person.name or name)
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:
