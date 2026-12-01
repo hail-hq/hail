@@ -16,7 +16,7 @@ import phonenumbers
 from hailhq.core.integrations import nango
 from hailhq.core.models import Call, Contact, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -141,7 +141,7 @@ async def _with_contact(
     if person.phone:
         match = Contact.phone_e164 == person.phone
     else:
-        match = func.lower(Contact.email) == (person.email or "").strip().lower()
+        match = Contact.email == (person.email or "").strip().lower()
     rows = (
         await db.execute(
             select(Contact.name, Contact.phone_e164, Contact.email).where(
@@ -153,10 +153,10 @@ async def _with_contact(
         others = {str(r.email).strip().lower() if r.email else None for r in rows}
     else:
         others = {_valid_e164(r.phone_e164) for r in rows}
+    name = person.name or next((r.name for r in rows if r.name), None)
     if len(others) != 1 or None in others:
-        return person
-    name = next((r.name for r in rows if r.name), None)
-    return replace(person, linked=others.pop(), name=person.name or name)
+        return replace(person, name=name)
+    return replace(person, linked=others.pop(), name=name)
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

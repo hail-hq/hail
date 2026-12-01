@@ -414,14 +414,22 @@ async def test_a_team_member_is_never_linked(
         email="sam.lee@example.com",
         phone="+14155550123",
     )
-    caller = Person(phone="+14155550123")
-    assert (await _with_contact(async_session, org, caller)).linked is None
-    async_session.add(
-        Contact(organization_id=org, name="Pat Kim", phone_e164="+14155550199")
+    # The member's email is also a saved contact, without a phone: the
+    # member's phone must not fill it in.
+    async_session.add_all(
+        [
+            Contact(organization_id=org, name="Sam Lee", email="sam.lee@example.com"),
+            Contact(organization_id=org, name="Pat Kim", phone_e164="+14155550199"),
+        ]
     )
     await async_session.commit()
+    caller = Person(phone="+14155550123")
+    assert (await _with_contact(async_session, org, caller)).linked is None
+    writer = Person(email="sam.lee@example.com")
+    assert (await _with_contact(async_session, org, writer)).linked is None
     no_email = await _with_contact(async_session, org, Person(phone="+14155550199"))
-    assert no_email.linked is None
+    # Nothing to link, but the saved name still names the caller.
+    assert no_email.linked is None and no_email.name == "Pat Kim"
 
 
 async def test_closed_workspaces_lose_their_connections(

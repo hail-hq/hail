@@ -331,15 +331,16 @@ async def _create(
         return "A ticket needs a subject and a description."
     found = await zendesk.lookup_user(conn, person)
     user = found.user
+    if user is None and person.phone:
+        # A caller whose workspace contact has an email: file the ticket on
+        # that email's user, so the replies reach their email inbox. Never
+        # the other way: a phone-only user gets no emailed replies. Checked
+        # before the refusal below, as find and update do.
+        user = await zendesk.linked_user(conn, person)
     if user is None and found.candidates:
         # Several possible accounts, or one under another address: never
         # guess, and never add a second account for the same person.
         return UNSURE_USER
-    if user is None and person.phone:
-        # A caller whose workspace contact has an email: file the ticket on
-        # that email's user, so the replies reach their email inbox. Never
-        # the other way: a phone-only user gets no emailed replies.
-        user = await zendesk.linked_user(conn, person)
     try:
         if user is None:
             # Safe to retry: a user made before is read back by Hail's

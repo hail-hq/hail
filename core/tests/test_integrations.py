@@ -1102,6 +1102,41 @@ async def test_tickets_from_both_details_are_listed_together(fake, connected) ->
     assert out.index('number="16"') < out.index('number="15"')
 
 
+async def test_a_shared_line_caller_files_on_their_contacts_email_user(
+    fake, connected
+) -> None:
+    """The caller's phone is on two Zendesk users, so the phone alone is
+    unclear. The workspace contact names their email (user 9): find,
+    update and create all use user 9."""
+    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
+    f = _by_query(
+        fake,
+        {
+            "type:user phone:14155550100": [
+                {"id": 1, "phone": "+14155550100"},
+                {"id": 2, "phone": "+14155550100"},
+            ],
+            "type:user email:sam.lee@example.com": [
+                {"id": 9, "email": "sam.lee@example.com"}
+            ],
+        },
+        {
+            ("GET", "/api/v2/users/9/tickets/requested.json"): {
+                "tickets": [
+                    {"id": 41, "subject": "Refund", "status": "open", "requester_id": 9}
+                ]
+            },
+        },
+    )
+    assert 'number="41"' in await _tool("zendesk_find_tickets")(None, {})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == "Ticket 61 is open."
+    assert f.calls[-1][3]["ticket"]["requester_id"] == 9
+    assert not [c for c in f.calls if c[1] == "/api/v2/users.json"]
+
+
 async def test_an_emailer_reads_only_the_user_hail_made_for_their_phone(
     fake, connected
 ) -> None:
