@@ -275,10 +275,19 @@ async def _find(
         return UNSURE_USER_FIND if found.candidates else NO_USER
     tickets: dict[int, zendesk.Ticket] = {}
     lists = await asyncio.gather(
-        *(zendesk.recent_tickets(conn, user_id) for user_id in users)
+        *(zendesk.recent_tickets(conn, user_id) for user_id in users),
+        return_exceptions=True,
     )
-    for ticket in (t for found_tickets in lists for t in found_tickets):
-        tickets[ticket.id] = ticket
+    for user_id, listed in zip(users, lists, strict=True):
+        if isinstance(listed, BaseException):
+            # The person's own user failing is a failure; a linked one is
+            # skipped, so their own tickets still show.
+            if found.user is None or user_id == found.user.id:
+                raise listed
+            logger.warning("linked Zendesk tickets failed: %s", listed)
+            continue
+        for ticket in listed:
+            tickets[ticket.id] = ticket
     if not tickets:
         return NO_TICKETS
     newest = sorted(tickets.values(), key=lambda t: t.updated_at, reverse=True)

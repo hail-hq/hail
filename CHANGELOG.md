@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email. A team member calling from their own phone also gets the tickets of their login email.
+- Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email.
 
 ## [0.45.0] (2026-12-01)
 

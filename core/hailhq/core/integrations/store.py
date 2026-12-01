@@ -14,15 +14,7 @@ from uuid import UUID
 
 import phonenumbers
 from hailhq.core.integrations import nango
-from hailhq.core.models import (
-    Call,
-    Contact,
-    Email,
-    IntegrationConnection,
-    OrganizationMember,
-    Sms,
-    User,
-)
+from hailhq.core.models import Call, Contact, Email, IntegrationConnection, Sms
 from hailhq.core.plans import plan_allows
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -139,56 +131,31 @@ async def _channel_person(
 async def _with_contact(
     db: AsyncSession, organization_id: UUID, person: Person
 ) -> Person:
-    """``person`` with the other detail of the workspace's entry for their
-    phone or email: a saved contact, or, for a caller, a team member with
-    that phone and a verified login email. A member sets their own phone,
-    so a member's phone never links to anyone's tickets: only the member's
-    own email, when they call from it. Every matching entry must hold the
-    same other detail; any disagreement, or an entry without one, adds
-    nothing."""
-    email = (person.email or "").strip().lower()
+    """``person`` with the other detail of the workspace's saved contact for
+    their phone or email. Saved contacts are written by the workspace,
+    never by the person, so the added detail is trusted like the
+    workspace's own data. Team members are left out: a member's phone sits
+    on their login, shared by every workspace they belong to, so another
+    workspace could set it. Contacts are unique per phone and per email;
+    one without the other detail adds nothing."""
     if person.phone:
-        contact_match = Contact.phone_e164 == person.phone
-        member_match = User.phone_number == person.phone
+        match = Contact.phone_e164 == person.phone
     else:
-        contact_match = func.lower(Contact.email) == email
-        member_match = None
-    contacts = (
+        match = func.lower(Contact.email) == (person.email or "").strip().lower()
+    rows = (
         await db.execute(
             select(Contact.name, Contact.phone_e164, Contact.email).where(
-                Contact.organization_id == organization_id, contact_match
+                Contact.organization_id == organization_id, match
             )
         )
     ).all()
-    members = (
-        (
-            await db.execute(
-                select(User.name, User.phone_number, User.email, User.email_verified)
-                .join(OrganizationMember, OrganizationMember.user_id == User.id)
-                .where(
-                    OrganizationMember.organization_id == organization_id,
-                    member_match,
-                )
-            )
-        ).all()
-        if person.phone
-        else []
-    )
-    others: set[str | None] = set()
-    for row in contacts:
-        others.add(
-            (str(row.email).strip().lower() or None)
-            if person.phone and row.email
-            else (None if person.phone else _valid_e164(row.phone_e164))
-        )
-    for row in members:
-        if not row.email_verified:
-            others.add(None)
-            continue
-        others.add(str(row.email).strip().lower())
+    if person.phone:
+        others = {str(r.email).strip().lower() if r.email else None for r in rows}
+    else:
+        others = {_valid_e164(r.phone_e164) for r in rows}
     if len(others) != 1 or None in others:
         return person
-    name = next((row.name for row in [*contacts, *members] if row.name), None)
+    name = next((r.name for r in rows if r.name), None)
     return replace(person, linked=others.pop(), name=person.name or name)
 
 

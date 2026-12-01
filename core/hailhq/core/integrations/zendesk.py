@@ -462,7 +462,8 @@ async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUse
         if exc.status != 422 or not _only_taken(exc.body):
             raise
         made = await _created_by_hail(conn, person)
-        if made is None:
+        # The user Hail made, unless its email or phone has changed since.
+        if made is None or not _still_theirs(made, person):
             raise UserExists from exc
         body = {"user": made}
     raw = body["user"]

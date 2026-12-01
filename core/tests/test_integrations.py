@@ -875,7 +875,9 @@ async def test_creating_a_user_never_changes_an_existing_one(fake, connected) ->
     assert not [c for c in f.calls if c[1] == "/api/v2/tickets.json"]
     assert not [c for c in f.calls if c[0] == "PUT"]
 
-    calls = iter([None, {"users": [{"id": 9, "name": "Sam"}]}])
+    calls = iter(
+        [None, {"users": [{"id": 9, "name": "Sam", "email": "sam@example.com"}]}]
+    )
     inner = nango.proxy
 
     async def proxy(method, path, *, params=None, json=None, **kw):

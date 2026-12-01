@@ -256,8 +256,7 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   conversation; the model never chooses whose tickets to read.
 - Save a customer as a contact with both their phone number and email
   address, and the agent finds and adds notes to their tickets from both,
-  on calls, texts and email. A team member calling from their own phone
-  gets the tickets of their login email too. A caller's new ticket goes to
+  on calls, texts and email. A caller's new ticket goes to
   their email's Zendesk user, so replies reach their email inbox.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
