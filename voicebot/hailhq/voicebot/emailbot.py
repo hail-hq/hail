@@ -221,6 +221,7 @@ async def _prepare(
             claimed.agent.organization_id,
             claimed.agent.id,
             f"{email.subject or ''}\n{plain_body(email)}",
+            agent_knowledge=claimed.agent.knowledge,
         ),
     )
     messages.append(

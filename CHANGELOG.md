@@ -7,10 +7,29 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
+- Zendesk sign-in now returns through your own API domain.
+
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
+### Added
+
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
+- Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
+
+### Changed
+
+- Knowledge base: help, errors and docs say it comes with the Pro, Business and Enterprise plans, instead of early access turned on by support.
 - Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+- Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
 
 ## [0.43.0] (2026-11-28)
 

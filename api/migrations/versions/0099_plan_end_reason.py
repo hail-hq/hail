@@ -11,16 +11,16 @@ subscription with its status and end; the reason is one more fact about
 that end, so it is a column there, not a new table. Existing rows keep NULL
 (no plan has ended with knowledge files yet).
 
-Revision ID: 0098
-Revises: 0097
+Revision ID: 0099
+Revises: 0098
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0098"
-down_revision: str | None = "0097"
+revision: str = "0099"
+down_revision: str | None = "0098"
 branch_labels = None
 depends_on = None
 

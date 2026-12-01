@@ -91,6 +91,7 @@ from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
     PlanEndDeleteFailed,
+    ask_for_more,
     delete_ended_plan_knowledge,
     delete_org_knowledge,
     ended_plan_knowledge_due,
@@ -704,7 +705,7 @@ class KnowledgeIngestWorker:
                     f"one file gives at most {cap} pieces; split it into "
                     "smaller files"
                 )
-            raise _Refused(_too_many(cap))
+            raise _Refused(_too_many(limits))
         await self._store(document_id, attempt, org_id, chunks)
 
     async def _decode(self, content_type: str, data: bytes) -> dict:
@@ -767,7 +768,7 @@ class KnowledgeIngestWorker:
             ).scalar_one()
             if held + len(chunks) > limits.max_pieces:
                 await db.rollback()
-                raise _Refused(_too_many(limits.max_pieces, held))
+                raise _Refused(_too_many(limits, held))
             # Live data only: the new pieces with their vectors (counted
             # whether or not an embedding API is set up yet), this
             # document's earlier pieces left out since they are replaced.
@@ -826,15 +827,16 @@ def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[di
     ]
 
 
-def _too_many(limit: int, held: int = 0) -> str:
+def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
+    limit, more = limits.max_pieces, ask_for_more(limits)
     if held:
         return (
             f"the workspace holds {held} pieces and this file would pass its "
-            f"limit of {limit}; delete a document or ask Hail support for more"
+            f"limit of {limit}; delete a document{more}"
         )
     return (
         f"the file gives more than {limit} pieces, the workspace's limit; "
-        "split it or ask Hail support for more"
+        f"split it{more}"
     )
 
 

@@ -1,0 +1,429 @@
+"""Public routes for integrations: /v1/integrations. Nango is faked."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import httpx
+import pytest
+from hailhq.core.config import settings
+from hailhq.core.integrations import nango
+from hailhq.core.integrations.store import conversation_person
+from hailhq.core.models import Contact, Email, IntegrationConnection, OrganizationPlan
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .conftest import insert_org_and_key
+
+
+def _auth(plain: str) -> dict:
+    return {"Authorization": f"Bearer {plain}"}
+
+
+class FakeNango:
+    def __init__(self) -> None:
+        self.tags: dict[str, str] = {}
+        self.deleted: list[tuple[str, str]] = []
+        self.sessions: list[list[str]] = []
+
+    async def create_connect_session(self, org, keys):
+        self.sessions.append(keys)
+        return nango.ConnectSession(
+            token="nango_cs_test",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+        )
+
+    async def get_connection(self, connection_id, key):
+        if connection_id == "missing":
+            raise nango.NangoError(404, "not found")
+        return nango.NangoConnection(
+            connection_id=connection_id,
+            provider_config_key=key,
+            tags=self.tags,
+            connection_config={"subdomain": "acme"},
+        )
+
+    async def delete_connection(self, connection_id, key):
+        self.deleted.append((connection_id, key))
+
+    async def list_org_connections(self, org):
+        # A sign-in whose save never happened, still tagged with the org.
+        return [("orphan-1", "zendesk")]
+
+
+@pytest.fixture
+def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
+    fake = FakeNango()
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    for name in (
+        "create_connect_session",
+        "get_connection",
+        "delete_connection",
+        "list_org_connections",
+    ):
+        monkeypatch.setattr(nango, name, getattr(fake, name))
+    return fake
+
+
+async def _connect(client, plain, fake, org, connection_id="conn-1", key="zendesk"):
+    fake.tags = {"organization_id": str(org)}
+    return await client.post(
+        "/integrations/zendesk/connections",
+        json={"connection_id": connection_id, "integration_key": key},
+        headers=_auth(plain),
+    )
+
+
+async def test_catalog_shows_nothing_until_a_name_is_typed(
+    client: httpx.AsyncClient, org_and_key: tuple
+) -> None:
+    _org, _key, plain = org_and_key
+    empty = await client.get("/integrations/catalog", headers=_auth(plain))
+    assert empty.status_code == 200 and empty.json() == {"items": []}
+    found = await client.get("/integrations/catalog?q=zen", headers=_auth(plain))
+    assert [i["id"] for i in found.json()["items"]] == ["zendesk"]
+    assert found.json()["items"][0]["connected"] is False
+
+
+async def test_connect_and_list_and_disconnect(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    org, _key, plain = org_and_key
+    session = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 201, session.text
+    assert session.json()["token"] == "nango_cs_test"
+    assert session.headers["cache-control"] == "no-store"
+    assert fake_nango.sessions == [["zendesk", "zendesk-api-key"]]
+
+    made = await _connect(client, plain, fake_nango, org, key="zendesk-api-key")
+    assert made.status_code == 201, made.text
+    body = made.json()
+    assert body["account"] == "acme" and body["auth_method"] == "api_token"
+    assert set(body["tools"]) == {
+        "zendesk_find_tickets",
+        "zendesk_create_ticket",
+        "zendesk_update_ticket",
+    }
+
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert [c["id"] for c in listed.json()["items"]] == [body["id"]]
+    found = await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
+    assert found.json()["items"][0]["connected"] is True
+
+    gone = await client.delete(
+        f"/integrations/connections/{body['id']}", headers=_auth(plain)
+    )
+    assert gone.status_code == 204
+    assert fake_nango.deleted == [("conn-1", "zendesk-api-key")]
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert listed.json()["items"] == []
+
+
+async def test_a_connection_of_another_workspace_is_refused(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    _org, _key, plain = org_and_key
+    # Nango says the connection carries another workspace's tag.
+    resp = await _connect(client, plain, fake_nango, uuid4())
+    assert resp.status_code == 422
+    missing = await client.post(
+        "/integrations/zendesk/connections",
+        json={"connection_id": "missing", "integration_key": "zendesk"},
+        headers=_auth(plain),
+    )
+    assert missing.status_code == 422
+    unknown_key = await client.post(
+        "/integrations/zendesk/connections",
+        json={"connection_id": "conn-1", "integration_key": "salesforce"},
+        headers=_auth(plain),
+    )
+    assert unknown_key.status_code == 422
+
+
+async def test_connecting_again_replaces_the_old_connection(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+) -> None:
+    org, _key, plain = org_and_key
+    first = await _connect(client, plain, fake_nango, org, "conn-1")
+    second = await _connect(client, plain, fake_nango, org, "conn-2", "zendesk")
+    assert first.status_code == second.status_code == 201
+    assert fake_nango.deleted == [("conn-1", "zendesk")]
+    rows = (
+        (
+            await async_session.execute(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.organization_id == org
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [r.nango_connection_id for r in rows] == ["conn-2"]
+
+
+async def test_connections_are_workspace_scoped(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+) -> None:
+    org, _key, plain = org_and_key
+    made = (await _connect(client, plain, fake_nango, org)).json()
+    _other, _k, other_plain = await insert_org_and_key(async_session)
+    listed = await client.get("/integrations/connections", headers=_auth(other_plain))
+    assert listed.json()["items"] == []
+    gone = await client.delete(
+        f"/integrations/connections/{made['id']}", headers=_auth(other_plain)
+    )
+    assert gone.status_code == 404
+
+
+async def test_routes_503_without_nango(
+    client: httpx.AsyncClient, org_and_key: tuple, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "nango_secret_key", "")
+    _org, _key, plain = org_and_key
+    resp = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert resp.status_code == 503
+
+
+async def test_unknown_provider_is_404(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    _org, _key, plain = org_and_key
+    resp = await client.post(
+        "/integrations/salesforce/connect-session", headers=_auth(plain)
+    )
+    assert resp.status_code == 404
+
+
+async def test_new_connection_needs_a_pro_plan(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    monkeypatch,
+) -> None:
+    """With billing on, pay as you go cannot connect; Pro can."""
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr(settings, "hail_base_url", "https://billing.example")
+    org, _key, plain = org_and_key
+    resp = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert resp.status_code == 403 and "Pro" in resp.text
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        OrganizationPlan(
+            organization_id=org,
+            tier="pro",
+            step_hours=10,
+            billing_interval="month",
+            status="active",
+            stripe_customer_id="cus_test",
+            stripe_subscription_id=f"sub_{uuid4().hex}",
+            started_at=now,
+            current_period_end=now + timedelta(days=30),
+        )
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert resp.status_code == 201, resp.text
+
+
+async def test_agents_turn_on_zendesk_tools_in_their_own_list(
+    client: httpx.AsyncClient, org_and_key: tuple
+) -> None:
+    """integration_tools is apart from tools, so `tools: null` (every
+    built-in tool) stays null when Zendesk is turned on."""
+    _org, _key, plain = org_and_key
+    resp = await client.post(
+        "/agents",
+        json={
+            "name": "Support",
+            "system_prompt": "Help callers.",
+            "integration_tools": ["zendesk_find_tickets", "zendesk_find_tickets"],
+        },
+        headers=_auth(plain),
+    )
+    assert resp.status_code == 201, resp.text
+    agent = resp.json()
+    assert agent["tools"] is None
+    assert agent["integration_tools"] == ["zendesk_find_tickets"]
+    url = f"/agents/{agent['id']}"
+    patched = await client.patch(
+        url, json={"integration_tools": ["zendesk_create_ticket"]}, headers=_auth(plain)
+    )
+    assert patched.json()["integration_tools"] == ["zendesk_create_ticket"]
+    kept = await client.patch(url, json={"name": "Help desk"}, headers=_auth(plain))
+    assert kept.json()["integration_tools"] == ["zendesk_create_ticket"]
+    bad = await client.patch(
+        url, json={"integration_tools": ["send_sms"]}, headers=_auth(plain)
+    )
+    assert bad.status_code == 422
+    in_tools = await client.patch(
+        url, json={"tools": ["zendesk_find_tickets"]}, headers=_auth(plain)
+    )
+    assert in_tools.status_code == 422
+
+
+async def test_disconnect_without_the_sign_in_service_keeps_the_row(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    """The row is the only pointer to the stored sign-in: never drop it
+    while the sign-in cannot be deleted."""
+    org, _key, plain = org_and_key
+    made = (await _connect(client, plain, fake_nango, org)).json()
+    monkeypatch.setattr(settings, "nango_secret_key", "")
+
+    async def not_set_up(*_a):
+        raise nango.NangoNotConfigured("off")
+
+    monkeypatch.setattr(nango, "delete_connection", not_set_up)
+    gone = await client.delete(
+        f"/integrations/connections/{made['id']}", headers=_auth(plain)
+    )
+    assert gone.status_code == 503
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert [c["id"] for c in listed.json()["items"]] == [made["id"]]
+
+
+async def test_reconnect_keeps_the_new_connection_when_the_old_delete_fails(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    org, _key, plain = org_and_key
+    first = (await _connect(client, plain, fake_nango, org, "conn-1")).json()
+
+    async def down(*_a):
+        raise nango.NangoError(0, "ConnectTimeout")
+
+    monkeypatch.setattr(nango, "delete_connection", down)
+    second = await _connect(client, plain, fake_nango, org, "conn-2")
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first["id"]  # same row, new sign-in
+
+
+async def test_unverified_email_sender_is_nobody(async_session: AsyncSession) -> None:
+    org = uuid4()
+    rows = []
+    for verified in (False, True):
+        email = Email(
+            organization_id=org,
+            direction="inbound",
+            status="received",
+            from_address="sam.lee@example.com",
+            to_addresses=["support@example.com"],
+            subject="Order",
+            body_text="Where is my order?",
+            from_verified=verified,
+        )
+        async_session.add(email)
+        rows.append(email)
+    await async_session.commit()
+    forged = await conversation_person(async_session, org, "email", rows[0].id)
+    real = await conversation_person(async_session, org, "email", rows[1].id)
+    assert not forged.known and forged.unverified_email
+    assert real.email == "sam.lee@example.com"
+
+
+async def test_a_workspace_contact_adds_the_other_detail(
+    async_session: AsyncSession,
+) -> None:
+    """The workspace's contact with both a phone and an email adds the
+    other detail as ``linked``. Another workspace's contact, or an
+    unverified sender, adds nothing."""
+    org, other = uuid4(), uuid4()
+    async_session.add_all(
+        [
+            Contact(
+                organization_id=org,
+                name="Sam Lee",
+                phone_e164="+14155550100",
+                email="sam.lee@example.com",
+            ),
+            Contact(
+                organization_id=other,
+                name="Not Sam",
+                phone_e164="+14155550199",
+                email="pat.kim@example.com",
+            ),
+        ]
+    )
+    rows = []
+    for sender, verified in (
+        ("Sam.Lee@example.com", True),
+        ("sam.lee@example.com", False),
+        ("pat.kim@example.com", True),
+    ):
+        email = Email(
+            organization_id=org,
+            direction="inbound",
+            status="received",
+            from_address=sender,
+            to_addresses=["support@example.com"],
+            subject="Order",
+            body_text="Where is my order?",
+            from_verified=verified,
+        )
+        async_session.add(email)
+        rows.append(email)
+    await async_session.commit()
+    linked = await conversation_person(async_session, org, "email", rows[0].id)
+    assert linked.linked == "+14155550100" and linked.phone is None
+    assert linked.email == "Sam.Lee@example.com" and linked.name == "Sam Lee"
+    unverified = await conversation_person(async_session, org, "email", rows[1].id)
+    assert unverified.linked is None and unverified.unverified_email
+    elsewhere = await conversation_person(async_session, org, "email", rows[2].id)
+    assert elsewhere.linked is None
+
+
+async def test_closed_workspaces_lose_their_connections(
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+) -> None:
+    from hailhq.core.integrations.closing import delete_closed_org_connections
+    from hailhq.core.models import OrgClosure
+
+    org, _key, plain = org_and_key
+    await _connect(client, plain, fake_nango, org, "conn-1")
+    now = datetime.now(timezone.utc)
+    assert await delete_closed_org_connections(async_session, now) == 0
+    async_session.add(
+        OrgClosure(organization_id=org, closed_at=now, source="hail_website")
+    )
+    await async_session.commit()
+    assert await delete_closed_org_connections(async_session, now) == 1
+    assert fake_nango.deleted == [("orphan-1", "zendesk"), ("conn-1", "zendesk")]
+
+
+async def test_a_save_on_a_plan_without_integrations_drops_the_sign_in(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr(settings, "hail_base_url", "https://billing.example")
+    org, _key, plain = org_and_key
+    resp = await _connect(client, plain, fake_nango, org, "conn-9")
+    assert resp.status_code == 403
+    assert fake_nango.deleted == [("conn-9", "zendesk")]
