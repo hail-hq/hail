@@ -8,8 +8,7 @@ the end, as the cancel notices say (hailhq.core.knowledge.access).
 
 Tables checked first: ``organization_plans`` already holds one row per
 subscription with its status and end; the reason is one more fact about
-that end, so it is a column there, not a new table. Existing rows keep NULL
-(no plan has ended with knowledge files yet).
+that end, so it is a column there, not a new table. Existing rows keep NULL.
 
 Revision ID: 0099
 Revises: 0098

@@ -572,7 +572,7 @@ PLAN_END_GRACE = timedelta(hours=1)
 PLAN_END_WINDOW = timedelta(days=7)
 # A plan Stripe ended because every card retry failed (``end_reason =
 # 'payment_failed'``) keeps its knowledge files this much longer, so a
-# customer who pays (a new plan) gets them back. Owner decision 2026-11-30.
+# customer who pays (a new plan) gets them back.
 # A plan with no reason recorded (NULL) is held the same way.
 PLAN_END_PAYMENT_HOLD = timedelta(days=30)
 

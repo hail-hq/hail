@@ -504,6 +504,7 @@ class KnowledgeIngestWorker:
             logger.info(
                 "knowledge: deleted %d document(s) of %s %s", deleted, why, org_id
             )
+            self._reported.discard((why, org_id))
         except PlanEndDeleteFailed as exc:
             # Some files may be gone while the rows came back. The next tick
             # retries while the workspace is still due. Error level the
