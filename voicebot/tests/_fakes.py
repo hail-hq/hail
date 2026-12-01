@@ -156,6 +156,27 @@ class FakeAnnouncingSession:
         return FakeSpeechHandle()
 
 
+class FakeLocalTrack:
+    """A published local track: records ``mute`` / ``unmute`` calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def mute(self) -> None:
+        self.calls.append("mute")
+
+    def unmute(self) -> None:
+        self.calls.append("unmute")
+
+
+class FakeTrackPublication:
+    """``LocalTrackPublication``: ``kind`` and ``track``."""
+
+    def __init__(self, kind: int, track: FakeLocalTrack) -> None:
+        self.kind = kind
+        self.track = track
+
+
 class FakeLocalParticipant:
     """Records ``publish_dtmf`` calls made by the DTMF handle.
 
@@ -165,6 +186,16 @@ class FakeLocalParticipant:
 
     def __init__(self) -> None:
         self.dtmf: list[tuple[int, str]] = []
+        self.audio_track = FakeLocalTrack()
+        self.video_track = FakeLocalTrack()
+        self.track_publications = {
+            "TR_audio": FakeTrackPublication(
+                rtc.TrackKind.KIND_AUDIO, self.audio_track
+            ),
+            "TR_video": FakeTrackPublication(
+                rtc.TrackKind.KIND_VIDEO, self.video_track
+            ),
+        }
 
     async def publish_dtmf(self, *, code: int, digit: str) -> None:
         self.dtmf.append((code, digit))
@@ -224,33 +255,17 @@ class FakeAudioToggle:
 
 
 class FakeBridgeSession:
-    """AgentSession surface used by the bridge handle: ``say``, the
-    ``input`` / ``output`` audio toggles, ``agent_state`` and
-    ``current_speech``."""
+    """AgentSession surface used by the bridge handle: ``say`` plus the
+    ``input`` / ``output`` audio toggles."""
 
     def __init__(self) -> None:
         self.said: list[str] = []
         self.input = FakeAudioToggle()
         self.output = FakeAudioToggle()
-        self.agent_state = "listening"
-        self.current_speech: FakePlayingSpeech | None = None
 
     def say(self, text: str, *, allow_interruptions: bool = True) -> FakeSpeechHandle:
         self.said.append(text)
         return FakeSpeechHandle()
-
-
-class FakePlayingSpeech:
-    """A ``SpeechHandle`` playing now. ``interrupts`` records each ``force``
-    value and how many output toggles came before it."""
-
-    def __init__(self, output: FakeAudioToggle) -> None:
-        self._output = output
-        self.interrupts: list[tuple[bool, int]] = []
-
-    def interrupt(self, *, force: bool = False) -> FakePlayingSpeech:
-        self.interrupts.append((force, len(self._output.enabled)))
-        return self
 
 
 class FakeParticipant:

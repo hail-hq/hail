@@ -78,7 +78,6 @@ from ._fakes import (
     FakeJobContext,
     FakeLLM,
     FakeParticipant,
-    FakePlayingSpeech,
 )
 
 CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
@@ -1686,50 +1685,44 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert state["connected"] is True
 
 
-def _speaking(session: FakeBridgeSession) -> FakePlayingSpeech:
-    speech = FakePlayingSpeech(session.output)
-    session.current_speech = speech
-    session.agent_state = "speaking"
-    return speech
-
-
-async def test_bridge_pickup_stops_speech_before_muting() -> None:
-    """A reply to the caller can be playing when the phone picks up (the
-    caller spoke while it rang). Muting does not stop it, so the bridge
-    stops it, even when it disallows interruptions, before it mutes."""
+async def test_bridge_pickup_mutes_the_agent_track() -> None:
+    """A sentence for the caller can be playing when the phone picks up
+    (the caller spoke while it rang). Turning output off does not stop it,
+    so the bridge mutes the agent's audio track; video is left alone."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
-    speech = _speaking(session)
     state: dict = {"human": None, "connected": False}
     out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
     assert out.outcome == "answered"
-    assert speech.interrupts == [(True, 0)]
-    assert session.output.enabled == [False]
+    assert ctx.room.local_participant.audio_track.calls == ["mute"]
+    assert ctx.room.local_participant.video_track.calls == []
 
 
-async def test_bridge_pickup_leaves_a_running_tool_alone() -> None:
-    """Speech that is not playing (a tool still running) is not stopped:
-    its answer is kept for the caller if the handover gives them back."""
+async def test_bridge_give_back_unmutes_the_agent_track() -> None:
+    """A silent line gives the caller back: the agent's track is unmuted."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
-    speech = _speaking(session)
-    session.agent_state = "thinking"
     state: dict = {"human": None, "connected": False}
-    await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
-        BridgeRoute("+1", "+1", "ST", None, "Sam")
-    )
-    assert speech.interrupts == []
+
+    async def _silent(_identity: str) -> bool:
+        return False
+
+    out = await make_agent_bridge(  # type: ignore[arg-type]
+        ctx, session, CALL_ID, state, watch=_silent
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    assert out.outcome == "no_answer"
+    assert ctx.room.local_participant.audio_track.calls == ["mute", "unmute"]
+    assert session.output.enabled == [False, True]
 
 
 @pytest.mark.parametrize("flag", ["cancelled", "soft_cap_fired"])
 async def test_bridge_pickup_keeps_speech_meant_for_both(flag: str) -> None:
-    """At pickup the bridge does not stop the reply to a caller who asked
-    to stop (they get the call back), nor a soft cap announcing to both."""
+    """At pickup the track stays on for the reply to a caller who asked to
+    stop (they get the call back) and for a soft cap announcing to both."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
-    speech = _speaking(session)
     state: dict = {"human": None, "connected": False}
 
     async def _dial(_req):
@@ -1739,7 +1732,24 @@ async def test_bridge_pickup_keeps_speech_meant_for_both(flag: str) -> None:
     await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
-    assert speech.interrupts == []
+    assert "mute" not in ctx.room.local_participant.audio_track.calls
+
+
+async def test_bridge_pickup_survives_a_track_mute_error() -> None:
+    """A track that cannot be muted is logged; the agent is still muted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+
+    def _broken() -> None:
+        raise RuntimeError("ffi")
+
+    ctx.room.local_participant.audio_track.mute = _broken  # type: ignore[method-assign]
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert session.output.enabled == [False]
 
 
 @pytest.mark.parametrize(
@@ -2088,6 +2098,8 @@ async def test_soft_cap_while_ringing_ends_both_legs() -> None:
     )
     # Output is on while ringing; turning it on again is a no-op in the SDK.
     assert session.output.enabled == [True]
+    # The track too: a contact who picked up may have muted it.
+    assert ctx.room.local_participant.audio_track.calls == ["unmute"]
     assert session.said == [SPOKEN_LINES["en"].soft_cap]
     assert fired == [True]
     assert state["ending"] is True
