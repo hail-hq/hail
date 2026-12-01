@@ -909,6 +909,33 @@ def build_tts(
                 )
             )
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
+            # A row on Hail's key is not BYO: the chosen Hail voice leads and
+            # the row's own voice is its first backup.
+            if (
+                not preset_provider
+                and foreign_preset
+                and org.api_key is None
+                and voice_provider in tts_providers_for(language)
+                and tts_preset_configured(voice_provider)
+            ):
+                try:
+                    chosen = _org_tts(
+                        ResolvedLayer(voice_provider, None, {}, False),
+                        voice_id_override,
+                        language,
+                    )
+                except (GoogleAuthError, ValueError):
+                    logger.warning(
+                        "Could not configure Hail's %s speech.", voice_provider
+                    )
+                else:
+                    rest = _house_tts(
+                        None,
+                        language,
+                        skip_preset=voice_provider,
+                        gemini_last=bool(explicit_legacy_voice),
+                    )
+                    return agents_tts.FallbackAdapter([chosen, byo, *rest])
             house = _house_tts(
                 fallback_voice,
                 language,

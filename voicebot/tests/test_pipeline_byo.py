@@ -833,6 +833,33 @@ def test_legacy_row_with_fallback_keeps_the_preset_voice_for_the_house_chain(
     assert captured_plugins["xai"][0].kwargs["voice"] == "rex"
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_row_on_hails_key_leads_with_the_chosen_preset_voice(
+    xai_only, monkeypatch, captured_plugins, explicit
+):
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, True)
+
+    chain = build_tts(
+        org, "rex", "en", voice_id_explicit=explicit, voice_provider="xai"
+    )
+
+    labels = [item.label for item in chain._tts_instances]
+    assert labels[:2] == ["xai", "cartesia"]
+    assert labels.count("xai") == 1
+    assert captured_plugins["xai"][0].kwargs["voice"] == "rex"
+    assert captured_plugins["cartesia"][0].kwargs["voice"] == "row-voice"
+
+
+def test_row_on_hails_key_without_that_preset_keeps_its_own_voice(captured_plugins):
+    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, True)
+
+    chain = build_tts(org, "rex", "en", voice_id_explicit=True, voice_provider="xai")
+
+    assert chain._tts_instances[0].label == "cartesia"
+    assert captured_plugins["cartesia"][0].kwargs["voice"] == "row-voice"
+
+
 def test_a_voice_id_that_is_not_text_does_not_break_the_lookup():
     assert default_voice_owner(42) is None
 
