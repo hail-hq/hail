@@ -2732,6 +2732,16 @@ class NumberOffer(Base):
     """Short-lived, server-priced offer; consuming it is serialized by row lock."""
 
     __tablename__ = "number_offers"
+    __table_args__ = (
+        # The top-up reminder pass reads only quotes still waiting for one.
+        Index(
+            "ix_number_offers_awaiting_reminder",
+            "short_of_funds_at",
+            postgresql_where=text(
+                "short_of_funds_at IS NOT NULL AND reminded_at IS NULL"
+            ),
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
@@ -2743,6 +2753,10 @@ class NumberOffer(Base):
     number_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )
+    # First Buy click on this quote that was short of credits (a 402), and
+    # when the top-up reminder for it was sent (hailhq.api.number_orders).
+    short_of_funds_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    reminded_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
 
 
 class CarrierVerification(Base):

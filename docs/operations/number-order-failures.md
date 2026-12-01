@@ -92,3 +92,31 @@ WHERE organization_id IN (SELECT organization_id FROM org_closures)
   AND provisioning_state <> 'released';
 ROLLBACK;
 ```
+
+## Number emails
+
+hail.so sends two emails about a purchase. The API asks for each one with a
+signed POST (`hailhq.core.internal_webhook`); hail.so reads the row and emails
+the workspace owners.
+
+- **Number ready.** `finish_order` asks after the commit that makes a number
+  `active` (`/api/internal/numbers/ready`). Instant and delayed orders both go
+  through it.
+- **Top-up reminder.** A Buy click that gets a 402 stamps
+  `number_offers.short_of_funds_at` (first click only). The order reconciler
+  loop (`remind_short_of_funds`, every minute) picks a quote one hour later,
+  if the workspace bought no number since and got no reminder in 7 days. It
+  stamps `reminded_at`, commits, then asks hail.so
+  (`/api/internal/numbers/top-up-reminder`) with the credits still missing (0
+  when the balance covers it now). A failed ask is not retried: at most one
+  email per reminder.
+
+Check what was reminded:
+
+```sql
+SELECT id, organization_id, short_of_funds_at, reminded_at
+  FROM number_offers
+ WHERE short_of_funds_at IS NOT NULL OR reminded_at IS NOT NULL
+ ORDER BY coalesce(reminded_at, short_of_funds_at) DESC
+ LIMIT 20;
+```

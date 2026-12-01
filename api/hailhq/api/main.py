@@ -19,6 +19,7 @@ from hailhq.api.deprecation import DeprecationHeaderMiddleware
 from hailhq.api.number_orders import (
     purge_expired_quotes,
     reconcile_pending_orders,
+    remind_short_of_funds,
     retry_unreleased_numbers,
     sync_sms_setup,
 )
@@ -167,6 +168,7 @@ async def _order_reconciler_loop() -> None:
     while True:
         try:
             await reconcile_pending_orders()
+            await remind_short_of_funds()
             await retry_unreleased_numbers()
             await purge_expired_quotes()
             await remove_stale_unverified_numbers(await get_livekit_optional())

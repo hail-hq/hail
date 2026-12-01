@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Numbers: the workspace owners get an email when a number they bought is active, and a reminder an hour after a purchase that needed more credits.
+
 ### Fixed
 
 - Zendesk: team members on the Contacts list (any role) link their phone and email like saved contacts.
