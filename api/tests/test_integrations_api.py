@@ -9,10 +9,16 @@ import httpx
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.integrations import nango
-from hailhq.core.integrations.store import conversation_person
-from hailhq.core.models import Contact, Email, IntegrationConnection, OrganizationPlan
+from hailhq.core.integrations.store import Person, _with_contact, conversation_person
+from hailhq.core.models import (
+    Contact,
+    Email,
+    IntegrationConnection,
+    OrganizationPlan,
+    User,
+)
 from hailhq.core.testing.fixtures import seed_member
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -395,33 +401,36 @@ async def test_a_workspace_contact_adds_the_other_detail(
     assert elsewhere.linked is None
 
 
-async def test_a_team_member_is_linked_like_a_contact(
+async def test_a_team_member_calling_links_their_own_email(
     async_session: AsyncSession, org_and_key: tuple
 ) -> None:
-    """A team member's phone and email link the same way as a saved
-    contact's, so a member who calls finds the tickets of their email."""
+    """A member calling from their own phone gets their verified login
+    email linked. A member's email never links to their phone: a member
+    sets their own phone, so it could be anyone's number."""
     org = org_and_key[0]
-    await seed_member(
+    uid = await seed_member(
         async_session,
         org,
         name="Sam Lee",
         email="Sam.Lee@example.com",
         phone="+14155550123",
     )
-    email = Email(
-        organization_id=org,
-        direction="inbound",
-        status="received",
-        from_address="sam.lee@example.com",
-        to_addresses=["support@example.com"],
-        subject="Order",
-        body_text="Where is my order?",
-        from_verified=True,
+    caller = Person(phone="+14155550123")
+    assert (await _with_contact(async_session, org, caller)).linked is None
+    await async_session.execute(
+        update(User).where(User.id == uid).values(email_verified=True)
     )
-    async_session.add(email)
     await async_session.commit()
-    person = await conversation_person(async_session, org, "email", email.id)
-    assert person.linked == "+14155550123" and person.name == "Sam Lee"
+    linked = await _with_contact(async_session, org, caller)
+    assert linked.linked == "sam.lee@example.com" and linked.name == "Sam Lee"
+    sender = Person(email="sam.lee@example.com")
+    assert (await _with_contact(async_session, org, sender)).linked is None
+    # A saved contact with that phone but no email disagrees: no link.
+    async_session.add(
+        Contact(organization_id=org, name="Sam", phone_e164="+14155550123")
+    )
+    await async_session.commit()
+    assert (await _with_contact(async_session, org, caller)).linked is None
 
 
 async def test_closed_workspaces_lose_their_connections(

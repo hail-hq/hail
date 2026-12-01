@@ -270,12 +270,14 @@ async def linked_user(
     every caller from it that person."""
     if not person.linked:
         return None
-    other = (
-        Person(email=person.linked)
-        if "@" in person.linked
-        else Person(phone=person.linked)
-    )
-    return (await lookup_user(conn, other)).user
+    if "@" in person.linked:
+        # An email is unique in Zendesk: its one user is the person.
+        return (await lookup_user(conn, Person(email=person.linked))).user
+    # A phone may be someone else's main line in Zendesk (an office
+    # switchboard): only the user Hail made for that phone counts.
+    other = Person(phone=person.linked)
+    made = await _created_by_hail(conn, other)
+    return _user(made) if made is not None and _still_theirs(made, other) else None
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
@@ -342,13 +344,22 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Nothing confirmed, or hits left unchecked: only the user Hail made for
     # exactly this person counts, whatever else search returned.
     made = await _created_by_hail(conn, person)
-    if made is not None and not _matches(made, person):
+    if made is not None and not _still_theirs(made, person):
         # Hail made it for this person, but its email or phone has changed
         # since: it may be someone else's now.
         made = None
     if made is not None and (not confirmed or confirmed == {int(made["id"])}):
         return Lookup(_user(made), max(candidates, 1))
     return Lookup(None, candidates)
+
+
+def _still_theirs(made: dict[str, Any], person: Person) -> bool:
+    """A user Hail made for the person still has their email or phone (an
+    agent may have changed it since). A phone Zendesk now marks shared
+    still counts: Hail made the user for exactly this person."""
+    if person.email:
+        return _same_email(made.get("email"), person)
+    return bool(person.phone) and _international(made.get("phone"), person.phone)
 
 
 def _user(raw: dict[str, Any]) -> ZendeskUser:

@@ -270,14 +270,15 @@ def _refusal(exc: nango.NangoError, message: str, where: str) -> str:
 async def _find(
     conn: IntegrationConnection, person: Person, _args: dict, _p: _Progress
 ) -> str:
-    found = await zendesk.lookup_user(conn, person)
-    users = await _person_users(conn, person, found)
+    found, users = await _person_users(conn, person)
     if not users:
         return UNSURE_USER_FIND if found.candidates else NO_USER
     tickets: dict[int, zendesk.Ticket] = {}
-    for user_id in users:
-        for ticket in await zendesk.recent_tickets(conn, user_id):
-            tickets[ticket.id] = ticket
+    lists = await asyncio.gather(
+        *(zendesk.recent_tickets(conn, user_id) for user_id in users)
+    )
+    for ticket in (t for found_tickets in lists for t in found_tickets):
+        tickets[ticket.id] = ticket
     if not tickets:
         return NO_TICKETS
     newest = sorted(tickets.values(), key=lambda t: t.updated_at, reverse=True)
@@ -285,15 +286,27 @@ async def _find(
 
 
 async def _person_users(
-    conn: IntegrationConnection, person: Person, found: zendesk.Lookup
-) -> list[int]:
-    """The person's Zendesk users: by this conversation's phone or email,
-    and by the other detail of the workspace's contact for them."""
+    conn: IntegrationConnection, person: Person
+) -> tuple[zendesk.Lookup, list[int]]:
+    """The person's own lookup, and their Zendesk users: by this
+    conversation's phone or email, and by the other detail of the
+    workspace's contact for them. Both run at once. A failed linked lookup
+    never hides the user found by the person's own detail."""
+    found, linked = await asyncio.gather(
+        zendesk.lookup_user(conn, person),
+        zendesk.linked_user(conn, person),
+        return_exceptions=True,
+    )
+    if isinstance(found, BaseException):
+        raise found
     users = [found.user.id] if found.user else []
-    linked = await zendesk.linked_user(conn, person)
-    if linked is not None and linked.id not in users:
+    if isinstance(linked, BaseException):
+        if not users:
+            raise linked
+        logger.warning("linked Zendesk lookup failed: %s", linked)
+    elif linked is not None and linked.id not in users:
         users.append(linked.id)
-    return users
+    return found, users
 
 
 def _text(args: dict, key: str, chars: int) -> str:
@@ -360,8 +373,7 @@ async def _update(
     note = str(args.get("note") or "").strip()[:4000]
     if not note:
         return "A note needs some text."
-    found = await zendesk.lookup_user(conn, person)
-    users = await _person_users(conn, person, found)
+    found, users = await _person_users(conn, person)
     if not users and found.candidates:
         return UNSURE_USER_NOTE
     ticket = await zendesk.get_ticket(conn, ticket_id) if users else None

@@ -1100,6 +1100,79 @@ async def test_tickets_from_both_details_are_listed_together(fake, connected) ->
     assert out.index('number="16"') < out.index('number="15"')
 
 
+async def test_an_emailer_reads_only_the_user_hail_made_for_their_phone(
+    fake, connected
+) -> None:
+    """The contact's phone is a colleague's main line in Zendesk (user 7):
+    the email sender never sees user 7's tickets. The user Hail made for
+    that phone (user 9) is theirs."""
+    connected(Person(email="sam.lee@example.com", linked="+14155550100"))
+    f = _by_query(
+        fake,
+        {"type:user phone:14155550100": [{"id": 7, "phone": "+14155550100"}]},
+        {
+            ("GET", "/api/v2/users/9/tickets/requested.json"): {
+                "tickets": [{"id": 16, "subject": "Late", "status": "open"}]
+            },
+            ("GET", "/api/v2/users/7/tickets/requested.json"): {
+                "tickets": [{"id": 99, "subject": "Pat's", "status": "open"}]
+            },
+        },
+    )
+    inner = nango.proxy
+
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/users/search.json":
+            if params == {"external_id": "hail:+14155550100"}:
+                return {"users": [{"id": 9, "phone": "+14155550100"}]}
+            return None
+        return await inner(method, path, params=params, json=json, **kw)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    out = await _tool("zendesk_find_tickets")(None, {})
+    assert 'number="16"' in out and 'number="99"' not in out
+    assert not [c for c in f.calls if c[2] == {"query": "type:user phone:14155550100"}]
+
+
+async def test_a_failed_linked_lookup_keeps_the_callers_own_tickets(
+    fake, connected
+) -> None:
+    connected(Person(phone="+14155550100", linked="sam.lee@example.com"))
+    _by_query(
+        fake,
+        {"type:user phone:14155550100": [{"id": 7, "phone": "+14155550100"}]},
+        {
+            ("GET", "/api/v2/users/7/tickets/requested.json"): {
+                "tickets": [{"id": 16, "subject": "Late", "status": "open"}]
+            },
+        },
+    )
+    inner = nango.proxy
+
+    async def proxy(method, path, *, params=None, json=None, **kw):
+        if path == "/api/v2/search.json" and "email:" in params["query"]:
+            raise nango.NangoError(429, "slow down")
+        return await inner(method, path, params=params, json=json, **kw)
+
+    nango.proxy = proxy  # restored by the fake fixture's monkeypatch
+    assert 'number="16"' in await _tool("zendesk_find_tickets")(None, {})
+
+
+async def test_a_hail_user_marked_shared_still_counts(fake) -> None:
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [
+                    {"id": 9, "phone": "+14155550100", "shared_phone_number": True}
+                ]
+            },
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 9
+
+
 async def test_an_emailer_is_never_filed_on_a_phone_only_user(fake, connected) -> None:
     """Sam called first (user 9, phone only); now Sam emails. User 9 has no
     email, so Zendesk could not email Sam the replies: Sam gets an email
