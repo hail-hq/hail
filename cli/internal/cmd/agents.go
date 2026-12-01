@@ -130,7 +130,7 @@ type agentFlags struct {
 func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.prompt, "prompt", "", "Task instructions (system prompt)")
 	cmd.Flags().StringVar(&f.promptFile, "prompt-file", "", "Read the instructions from a file ('-' for stdin)")
-	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line after the AI line ('' = none: waits on calls it answers, usually writes an opening on calls it places)")
+	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line; on calls it answers with the built-in AI line, that line goes after the first sentence ('' = none: waits on calls it answers, usually writes an opening on calls it places)")
 	cmd.Flags().StringVar(&f.aiLine, "ai-line", "", "AI line template; {org} becomes the organization name ('' = workspace line)")
 	cmd.Flags().BoolVar(&f.noAILine, "no-ai-line", false, "Do not speak the AI line (you verified it is not required)")
 	cmd.Flags().StringVar(&f.voiceID, "voice", "", "TTS voice id")

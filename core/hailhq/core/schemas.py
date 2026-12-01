@@ -180,12 +180,11 @@ class VoiceConfig(BaseModel):
     language: Language | None = Field(
         default=None,
         description=(
-            "Spoken language for the call as a lowercase ISO 639-1 code "
-            "(e.g. 'da'). One of the 39 supported codes: see "
+            "Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). "
+            "One of the 39 supported codes: see "
             "https://hail.so/docs/languages. Applied to STT, TTS, and turn "
             "detection. Omitted: the language of the workspace's "
-            "text-to-speech provider, then English. A call with agent_id "
-            "and no voice_config uses the agent's language."
+            "text-to-speech provider, then English."
         ),
     )
 
@@ -316,14 +315,15 @@ class CallCreate(ConsentAttestationMixin):
         default_factory=VoiceConfig,
         description=(
             "TTS voice, VAD, turn-detection, and spoken-language settings "
-            "for this call."
+            "for this call. Omitted with agent_id: the agent's voice_config. "
+            "Sent with agent_id: replaces the agent's whole voice_config."
         ),
     )
     metadata: dict = Field(
         default_factory=dict,
         description=(
             "Free-form JSON object stored with the call. Not interpreted by "
-            "Hail, and not returned by GET /v1/calls/{call_id}. Keys starting "
+            "Hail. API responses and webhooks do not return it. Keys starting "
             "with 'recording_' and the keys 'failure_code' and "
             "'caller_hidden_reason' are reserved and rejected."
         ),
@@ -568,8 +568,8 @@ class SmsCreate(ConsentAttestationMixin):
         default_factory=dict,
         description=(
             "Free-form JSON object stored with the message. Not interpreted "
-            "by Hail, and not returned by GET /v1/sms/{sms_id}. The key 'sms_trial' is "
-            "reserved and rejected."
+            "by Hail. API responses and webhooks do not return it. The key "
+            "'sms_trial' is reserved and rejected."
         ),
     )
 
@@ -1661,7 +1661,7 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line spoken after the AI line. Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
+        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, Hail's built-in line goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1792,7 +1792,7 @@ class AgentUpdate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="New opening line; null removes it. Then, on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.",
+        description="New opening line, placed with the AI line as on POST /agents; null removes it. Then, on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.",
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1892,7 +1892,7 @@ class AgentResponse(BaseModel):
     name: str = Field(description="Display name, unique per organization.")
     system_prompt: str = Field(description="Task instructions.")
     first_message: str | None = Field(
-        description="Opening line, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening."
+        description="Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening."
     )
     recording_enabled: bool | None = Field(
         default=None,

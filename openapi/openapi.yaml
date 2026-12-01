@@ -8379,10 +8379,12 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line spoken after the AI line. Omitted: on a call
-            the agent answers, it speaks the AI line when it is on, then waits for
-            the caller; on a call it places, its model usually writes a short opening
-            after pickup."
+            "Opening line. The AI line, when it is on, comes first. On
+            a call the agent answers with no AI line set on the agent or workspace,
+            Hail's built-in line goes after the greeting's first sentence (or first,
+            when the greeting is one question). Omitted: on a call the agent answers,
+            it speaks the AI line when it is on, then waits for the caller; on a call
+            it places, its model usually writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8556,9 +8558,9 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line, or null: on calls it answers, the agent waits
-            for the caller after the AI line; on calls it places, its model usually
-            writes an opening."
+            "Opening line, placed with the AI line as on POST /agents,
+            or null: on calls it answers, the agent waits for the caller after the
+            AI line; on calls it places, its model usually writes an opening."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8709,9 +8711,9 @@ components:
             - type: "null"
           title: First Message
           description:
-            New opening line; null removes it. Then, on calls it answers,
-            the agent waits for the caller after the AI line; on calls it places,
-            its model usually writes an opening.
+            New opening line, placed with the AI line as on POST /agents;
+            null removes it. Then, on calls it answers, the agent waits for the caller
+            after the AI line; on calls it places, its model usually writes an opening.
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8960,15 +8962,16 @@ components:
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description:
-            TTS voice, VAD, turn-detection, and spoken-language settings
-            for this call.
+            "TTS voice, VAD, turn-detection, and spoken-language settings
+            for this call. Omitted with agent_id: the agent's voice_config. Sent
+            with agent_id: replaces the agent's whole voice_config."
         metadata:
           additionalProperties: true
           type: object
           title: Metadata
           description:
             Free-form JSON object stored with the call. Not interpreted
-            by Hail, and not returned by GET /v1/calls/{call_id}. Keys starting with
+            by Hail. API responses and webhooks do not return it. Keys starting with
             'recording_' and the keys 'failure_code' and 'caller_hidden_reason' are
             reserved and rejected.
         tools:
@@ -13824,7 +13827,7 @@ components:
           title: Metadata
           description:
             Free-form JSON object stored with the message. Not interpreted
-            by Hail, and not returned by GET /v1/sms/{sms_id}. The key 'sms_trial'
+            by Hail. API responses and webhooks do not return it. The key 'sms_trial'
             is reserved and rejected.
       additionalProperties: false
       type: object
@@ -15022,11 +15025,10 @@ components:
             - type: "null"
           title: Language
           description:
-            "Spoken language for the call as a lowercase ISO 639-1 code
-            (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages.
-            Applied to STT, TTS, and turn detection. Omitted: the language of the
-            workspace's text-to-speech provider, then English. A call with agent_id
-            and no voice_config uses the agent's language."
+            "Spoken language as a lowercase ISO 639-1 code (e.g. 'da').
+            One of the 39 supported codes: see https://hail.so/docs/languages. Applied
+            to STT, TTS, and turn detection. Omitted: the language of the workspace's
+            text-to-speech provider, then English."
       additionalProperties: false
       type: object
       title: VoiceConfig

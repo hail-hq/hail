@@ -54,8 +54,9 @@ class VoiceConfig(BaseModel):
     # The *server* enforces the supported set (39 codes, see
     # docs/public/languages.md and the OpenAPI enum); the SDK deliberately stays
     # permissive (shape-only) so existing SDK releases keep working when
-    # languages are added server-side. None -> the agent's language, then the
-    # workspace TTS language, then English.
+    # languages are added server-side. None -> the workspace TTS language,
+    # then English. A saved agent's voice_config (language included) applies
+    # only when the request leaves voice_config out; a sent one replaces it.
     language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
 
 
