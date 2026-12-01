@@ -15,12 +15,12 @@ Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 
 1. The call's `voice_config.language`.
 2. The agent's language, when the call sends no `voice_config`.
-3. The default language saved in the workspace's text-to-speech settings.
+3. The default language in the workspace's active text-to-speech settings.
 4. English.
 
-Hail picks the
-speech-to-text provider and turn detection for each language. The agent's
-built-in spoken lines, such as the AI line, are said in the call's language.
+Hail picks the speech-to-text provider and turn detection for each
+language. The agent's built-in spoken lines, such as the AI line, are said
+in the call's language.
 
 A call's `voice_config` replaces the agent's as one object. So a call that
 sets its own language does not use the agent's saved voice. To keep that
@@ -28,9 +28,10 @@ voice, set the language on the agent. Or send the agent's `voice_id` with
 the language on `POST /v1/calls`.
 
 An unsupported code is refused with `422`. So is a language that the
-speech provider or voice saved in your workspace settings cannot handle (speech to text or text to
-speech), unless that provider has fallback on. With fallback on, Hail uses
-its own provider for that call instead.
+active speech provider or voice in your workspace settings cannot handle
+(speech to text or text to speech), unless fallback is on for that
+provider. With fallback on, Hail uses its own provider for that call
+instead.
 
 | Code | Language   | Auto STT     | Turn detection | TTS fallback |
 | ---- | ---------- | ------------ | -------------- | ------------ |
@@ -77,8 +78,10 @@ its own provider for that call instead.
 What the columns mean:
 
 - **Auto STT**: the speech-to-text provider Hail picks for the language. The
-  speech-to-text provider saved in your workspace settings wins when it
-  supports the language. On a
+  active speech-to-text provider in your workspace settings wins when it
+  supports the language. Turn detection then follows that provider: a
+  language without `semantic` gets `STT-adaptive` on `speechmatics` and
+  `VAD` on any other provider. On a
   self-hosted install, `speechmatics` needs `SPEECHMATICS_API_KEY`; without
   it, the call uses Deepgram with VAD turn detection.
 - **Turn detection**: how the agent knows the other person finished
