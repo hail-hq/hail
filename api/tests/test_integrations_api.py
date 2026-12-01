@@ -400,36 +400,31 @@ async def test_a_workspace_contact_adds_the_other_detail(
     assert elsewhere.linked is None
 
 
-async def test_a_team_member_is_never_linked(
+async def test_anyone_on_the_contact_list_is_linked(
     async_session: AsyncSession, org_and_key: tuple
 ) -> None:
-    """A member's phone sits on their login, which another workspace could
-    set: it links nothing. A saved contact does, and one without the
-    other detail does not."""
+    """A team member (any role) links like a saved contact, both ways. A
+    saved contact with the same phone but no email disagrees: no link."""
     org = org_and_key[0]
     await seed_member(
         async_session,
         org,
         name="Sam Lee",
-        email="sam.lee@example.com",
+        email="Sam.Lee@example.com",
         phone="+14155550123",
     )
-    # The member's email is also a saved contact, without a phone: the
-    # member's phone must not fill it in.
-    async_session.add_all(
-        [
-            Contact(organization_id=org, name="Sam Lee", email="sam.lee@example.com"),
-            Contact(organization_id=org, name="Pat Kim", phone_e164="+14155550199"),
-        ]
+    caller = await _with_contact(async_session, org, Person(phone="+14155550123"))
+    assert caller.linked == "sam.lee@example.com" and caller.name == "Sam Lee"
+    sender = await _with_contact(
+        async_session, org, Person(email="sam.lee@example.com")
+    )
+    assert sender.linked == "+14155550123"
+    async_session.add(
+        Contact(organization_id=org, name="Sam", phone_e164="+14155550123")
     )
     await async_session.commit()
-    caller = Person(phone="+14155550123")
-    assert (await _with_contact(async_session, org, caller)).linked is None
-    writer = Person(email="sam.lee@example.com")
-    assert (await _with_contact(async_session, org, writer)).linked is None
-    no_email = await _with_contact(async_session, org, Person(phone="+14155550199"))
-    # Nothing to link, but the saved name still names the caller.
-    assert no_email.linked is None and no_email.name == "Pat Kim"
+    caller = await _with_contact(async_session, org, Person(phone="+14155550123"))
+    assert caller.linked is None
 
 
 async def test_closed_workspaces_lose_their_connections(
