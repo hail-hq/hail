@@ -2316,7 +2316,8 @@ _AGENT_PROMPT = _d(
 )
 _AGENT_FIRST_MESSAGE = _d(
     "Greeting. The AI disclosure comes first, except on calls the agent answers "
-    "with the built-in AI line: that line goes after the greeting's first sentence. "
+    'with the built-in AI line: a short line ("I\'m an AI assistant for {org}.") '
+    "goes after the greeting's first sentence, or first when the greeting is one question. "
     "Without one, the agent waits for the caller on calls it answers, and usually "
     "writes an opening on calls it places."
 )
@@ -2338,7 +2339,7 @@ _AGENT_TOOLS = _d(
     "Omitted: every tool the workspace's channels support. An empty list: none, "
     "except that a call keeps the tools every call needs (end_call, "
     "send_dtmf and Hail's settings guide). "
-    "HTTP tools stay on."
+    "HTTP tools and integration tools stay on with any list."
     " Hail adds call transfer when handover contacts are configured."
 )
 _AGENT_MAX_DURATION = _d(
@@ -2470,8 +2471,9 @@ def register_tools(
                 "Spoken language override, using a supported lowercase ISO 639-1 "
                 "code such as ``es``. When omitted, the call uses the saved agent's "
                 "language, then the workspace's text-to-speech language if "
-                "configured, then English. An unsupported code returns an error "
-                "before dialing."
+                "configured, then English. With ``agent_id``, passing it replaces "
+                "the saved agent's whole voice settings for this call. An "
+                "unsupported code returns an error before dialing."
             ),
         ] = None,
         ai_disclosure: Annotated[
@@ -2485,7 +2487,8 @@ def register_tools(
             dict[str, Any] | None,
             _d(
                 "Extra data stored on the call record. Keys starting "
-                "with ``recording_`` are reserved."
+                "with ``recording_`` or ``pbx_check_`` and the keys "
+                "``failure_code`` and ``caller_hidden_reason`` are reserved."
             ),
         ] = None,
         tools: Annotated[
@@ -2493,8 +2496,8 @@ def register_tools(
             _d(
                 "Names of the agent tools allowed on this call. An empty list: "
                 "only the tools every call keeps (end_call, send_dtmf and Hail's "
-                "settings guide). A saved "
-                "agent's HTTP tools stay on. Omitted: every tool the "
+                "settings guide). A saved agent's HTTP tools and "
+                "integration tools stay on with any list. Omitted: every tool the "
                 "workspace's channels support."
             ),
         ] = None,

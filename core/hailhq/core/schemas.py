@@ -324,8 +324,8 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
-            "with 'recording_' and the keys 'failure_code' and "
-            "'caller_hidden_reason' are reserved and rejected."
+            "with 'recording_' or 'pbx_check_' and the keys 'failure_code' "
+            "and 'caller_hidden_reason' are reserved and rejected."
         ),
     )
 
@@ -355,8 +355,8 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide); a saved agent's "
-            "HTTP tools stay on. "
+            "(end_call, send_dtmf and Hail's settings guide). A saved agent's "
+            "HTTP tools and integration_tools stay on with any list. "
             "Tool names are validated "
             "against the server's registry."
         ),
@@ -1661,7 +1661,7 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, Hail's built-in line goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
+        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, a short built-in line (\"I'm an AI assistant for {org}.\") goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1694,8 +1694,8 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide). HTTP tools stay "
-            "on."
+            "(end_call, send_dtmf and Hail's settings guide). HTTP tools and "
+            "integration_tools stay on with any list."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -1813,7 +1813,8 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, send_dtmf and Hail's settings guide."
+            "end_call, send_dtmf and Hail's settings guide. HTTP tools and "
+            "integration_tools stay on with any list."
         ),
     )
     max_duration_seconds: int | None = Field(

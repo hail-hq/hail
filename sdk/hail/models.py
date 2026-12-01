@@ -106,7 +106,7 @@ class CallCreate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
     # channels support; []: only the tools every call keeps (a saved agent's
-    # HTTP tools stay on). Names are validated server-side
+    # HTTP tools and integration tools stay on with any list). Names are validated server-side
     # against the registry (unknown names 422).
     tools: list[str] | None = None
     recipient_consent: bool
