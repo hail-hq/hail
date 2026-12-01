@@ -21,6 +21,7 @@ from .conftest import insert_org_and_key
 
 _MD = b"# Warranty\n\nThe NS-5000 inverter has a ten year warranty.\n"
 _PDF = "application/pdf"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class FakeS3:
@@ -143,6 +144,30 @@ async def test_reserve_picks_the_key_under_the_org_folder(
     row = await async_session.get(FileUpload, UUID(body["id"]))
     assert row.uploaded_at is None and row.token_hash is None
     assert row.link_expires_at is not None and row.size_bytes == len(_MD)
+
+
+async def test_xlsx_direct_upload_keeps_the_original_without_queuing_ingest(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    raw = b"PK\x03\x04workbook bytes"
+    reservation = await client.post(
+        "/v1/knowledge/uploads",
+        json={"filename": "parts.xlsx", "content_type": _XLSX, "size_bytes": len(raw)},
+        headers=_auth(plain),
+    )
+    assert reservation.status_code == 201, reservation.text
+    up = reservation.json()
+    signed = await _sign(client, plain, up["id"], method="PUT")
+    assert signed.json()["headers"] == {"content-type": _XLSX}
+    s3.put(up["key"], raw, _XLSX)
+    completed = await _complete(client, plain, up["id"])
+    assert completed.status_code == 201, completed.text
+    doc = completed.json()
+    assert (doc["name"], doc["content_type"]) == ("parts.xlsx", _XLSX)
+    assert (doc["status"], doc["piece_count"], doc["error"]) == ("ready", 0, None)
+    assert list(s3.objects.values()) == [(raw, _XLSX)]
 
 
 async def test_reserve_checks_access_type_and_limits(
@@ -339,6 +364,7 @@ async def test_complete_before_the_file_arrives_keeps_the_upload(
         ("text/markdown", _MD, "text/markdown", 1, 422),  # size differs
         (_PDF, b"not a pdf at all", _PDF, 0, 422),  # first bytes differ
         ("text/csv", b"a,b\x00c", "text/csv", 0, 422),  # not text
+        (_XLSX, b"not a spreadsheet", _XLSX, 0, 422),  # not a ZIP archive
         ("text/markdown", _MD, "text/html", 0, 422),  # stored type differs
     ],
 )

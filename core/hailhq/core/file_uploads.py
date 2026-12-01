@@ -11,7 +11,7 @@ Four kinds of file share one table and one mail-bucket layout:
   read once by ``POST /verifications`` and deleted after; the GC removes any
   left over after ``VERIFICATION_UPLOAD_TTL``.
 * ``knowledge_document``: a file for the workspace's knowledge base (PDF,
-  DOCX, TXT, Markdown or CSV). Stored under
+  DOCX, TXT, Markdown, CSV, or XLSX for viewing). Stored under
   ``knowledge-documents/<organization_id>/<id>.<attempt>``; its id works in
   ``POST /knowledge/documents``, which keeps it as long as the document
   lives. The GC removes one never used within ``UNUSED_TTL``.
@@ -86,12 +86,14 @@ VERIFICATION_FILE_TYPES: tuple[str, ...] = (
 )
 VERIFICATION_MAX_FILE_BYTES = 10 * 1024 * 1024
 
-# What the knowledge base reads (hailhq.core.knowledge.decode).
+# What the knowledge base accepts. Excel files are stored for viewing.
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 KNOWLEDGE_TEXT_TYPES: tuple[str, ...] = ("text/plain", "text/markdown", "text/csv")
 KNOWLEDGE_FILE_TYPES: tuple[str, ...] = (
     "application/pdf",
     DOCX_TYPE,
+    XLSX_TYPE,
     *KNOWLEDGE_TEXT_TYPES,
 )
 # The largest knowledge file any workspace may hold: the body of an upload
@@ -162,10 +164,10 @@ def _looks_like_text(content: bytes) -> bool:
 
 def matches_declared_type(content: bytes, content_type: str) -> bool:
     """True when the first bytes match the declared type: JPEG, PNG, PDF,
-    DOCX (a zip), or UTF-8 text for TXT, Markdown and CSV."""
+    DOCX and XLSX (ZIP archives), or UTF-8 text for TXT, Markdown and CSV."""
     if content_type in KNOWLEDGE_TEXT_TYPES:
         return _looks_like_text(content)
-    if content_type == DOCX_TYPE:
+    if content_type in (DOCX_TYPE, XLSX_TYPE):
         return content.startswith(b"PK\x03\x04")
     if content_type == "application/pdf":
         return b"%PDF-" in content[:_PDF_MARKER_WINDOW]

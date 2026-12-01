@@ -3214,7 +3214,7 @@ type FieldSpecKind string
 
 // FileUploadCreate Body of “POST /uploads“: what the file is for, and its name and type.
 type FileUploadCreate struct {
-	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
+	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3456,13 +3456,13 @@ type KnowledgeDocumentResponse struct {
 	// Name Display name.
 	Name string `json:"name"`
 
-	// PieceCount Searchable pieces made from the file (0 until ready).
+	// PieceCount Searchable pieces made from the file (0 until indexed, always 0 for XLSX).
 	PieceCount int `json:"piece_count"`
 
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
 	// Tags Assigned tags, ordered by type.
@@ -3472,7 +3472,7 @@ type KnowledgeDocumentResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
@@ -3538,7 +3538,7 @@ type KnowledgeUploadComplete struct {
 // KnowledgeUploadCreate Body of “POST /knowledge/uploads“: the file a browser will send
 // straight to storage.
 type KnowledgeUploadCreate struct {
-	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
+	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.

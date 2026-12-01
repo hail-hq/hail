@@ -85,16 +85,15 @@ resource "aws_s3_bucket_lifecycle_configuration" "inbound" {
 }
 
 # The console sends knowledge files straight to the bucket with URLs the API
-# presigns (routes/knowledge_uploads.py, Uppy's @uppy/aws-s3). A presigned
-# URL is the only credential; CORS only lets the console's pages read the
-# answers (ETag of each part). Same origins as the assets bucket.
+# presigns (routes/knowledge_uploads.py, Uppy's @uppy/aws-s3). It reads the
+# original for previews with a presigned GET. Same origins as the assets bucket.
 resource "aws_s3_bucket_cors_configuration" "inbound" {
   bucket = aws_s3_bucket.inbound.id
   cors_rule {
-    allowed_headers = ["content-type"]
+    allowed_headers = ["content-type", "Range"]
     allowed_methods = ["PUT", "POST", "GET", "DELETE"]
     allowed_origins = var.asset_allowed_origins
-    expose_headers  = ["ETag", "Location"]
+    expose_headers  = ["ETag", "Location", "Accept-Ranges", "Content-Range", "Content-Encoding"]
     max_age_seconds = 3000
   }
 }

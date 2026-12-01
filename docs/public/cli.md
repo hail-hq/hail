@@ -206,7 +206,7 @@ hail contacts clear-phone me
 Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Comes with the Pro, Business and Enterprise plans on Hail's cloud; on a self-hosted Hail, the operator turns it on (existing documents can always be listed, opened, tagged and deleted).
 
 ```bash
-hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv
+hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv .xlsx
 hail knowledge list
 hail knowledge get <id>                                  # pending, processing, ready or failed
 hail knowledge search "error E-204" --limit 3

@@ -31,8 +31,9 @@ func newKnowledgeCmd(opts *Options) *cobra.Command {
 		Long: `hail knowledge: documents your agents answer calls, texts and email from.
 
 Add a PDF (with text, not a scan), DOCX, TXT, Markdown or CSV file. Hail
-reads it in the background: 'pending', then 'ready' or 'failed'. Turn an
-agent on with 'hail agents update <id> --knowledge'.
+reads it in the background: 'pending', then 'ready' or 'failed'. XLSX files
+are ready for viewing and downloading and have zero searchable pieces.
+Turn an agent on with 'hail agents update <id> --knowledge'.
 
 Example:
   hail knowledge add manual.pdf
@@ -50,10 +51,11 @@ Example:
 // workspace's own limit, the link's max_bytes, may be lower.
 const knowledgeMaxBytes = 25 * 1024 * 1024
 
-// knowledgeTypes maps a file extension to the MIME type the API reads.
+// knowledgeTypes maps a file extension to the MIME type the API accepts.
 var knowledgeTypes = map[string]string{
 	".pdf":      "application/pdf",
 	".docx":     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx":     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 	".txt":      "text/plain",
 	".md":       "text/markdown",
 	".markdown": "text/markdown",
@@ -76,7 +78,7 @@ func newKnowledgeAddCmd(opts *Options) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "Display name (default: the file name)")
-	cmd.Flags().StringVar(&f.contentType, "content-type", "", "MIME type (default: from the extension: .pdf .docx .txt .md .csv)")
+	cmd.Flags().StringVar(&f.contentType, "content-type", "", "MIME type (default: from the extension: .pdf .docx .xlsx .txt .md .csv)")
 	return cmd
 }
 

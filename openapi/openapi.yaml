@@ -4894,15 +4894,17 @@ paths:
       description: "Add an uploaded file to the knowledge base.
 
 
-        The file must be a `knowledge_document` upload (`POST /v1/uploads`)
+        Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
 
-        whose bytes were sent. Hail reads it in the background: poll
+        before calling this endpoint. XLSX is immediately `ready` for viewing
 
-        `GET /v1/knowledge/documents/{id}` until `status` is `ready` (agents
+        and downloading and has zero searchable pieces. Hail indexes PDFs
 
-        answer from it) or `failed` (`error` says why). PDF (text only, no
+        with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
 
-        scans), DOCX, TXT, Markdown and CSV (one piece per row) are read."
+        background. Poll `GET /v1/knowledge/documents/{id}` until `status`
+
+        is `ready` or `failed` (`error` says why)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -5309,14 +5311,13 @@ paths:
         - knowledge
       summary: Search Knowledge
       description:
-        "Search the workspace's ready documents, the way its agents do:
-        by
+        "Search the workspace's indexed content by meaning and by words,
 
-        meaning (a multilingual model, so a question in one language finds a
+        the same way its agents do. A multilingual model matches across
 
-        document in another) and by words (IDs and part numbers match however
+        languages. Keyword search matches IDs and part numbers across spacing
 
-        they are spaced or dashed), merged by rank. Returns the best pieces."
+        and dashes. Returns the best pieces after merging the ranks."
       operationId: search_knowledge
       parameters:
         - name: authorization
@@ -5562,11 +5563,13 @@ paths:
 
         again after making room. A multipart upload still open on the key is
 
-        cancelled once the file is found. Then it works like `POST /v1/knowledge/documents`:
+        cancelled once the file is found. XLSX is immediately `ready` for
 
-        poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+        viewing and downloading and has zero searchable pieces. For other
 
-        `failed`."
+        formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
+
+        `ready` or `failed`."
       operationId: complete_knowledge_upload
       parameters:
         - name: upload_id
@@ -11340,8 +11343,9 @@ components:
             MIME type, `type/subtype` with no parameters. A `verification_document`
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
-            PUT request's own `Content-Type` header is not used.
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. This type
+            is stored; the PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -11988,7 +11992,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: agents answer from it. `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. XLSX is
+            ready for viewing only. `failed`: see `error`."
         error:
           anyOf:
             - type: string
@@ -11998,7 +12003,9 @@ components:
         piece_count:
           type: integer
           title: Piece Count
-          description: Searchable pieces made from the file (0 until ready).
+          description:
+            Searchable pieces made from the file (0 until indexed, always
+            0 for XLSX).
         created_at:
           type: string
           format: date-time
@@ -12170,8 +12177,9 @@ components:
           title: Content Type
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
-            type."
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload
+            must send this type."
         size_bytes:
           type: integer
           minimum: 1.0

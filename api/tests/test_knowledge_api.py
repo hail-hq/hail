@@ -31,6 +31,7 @@ from .conftest import insert_org_and_key
 from .test_auth_jwt import _configure_env, _install_test_jwks
 
 _MD = b"# Warranty\n\nThe NS-5000 inverter has a ten year warranty.\n"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @pytest.fixture()
@@ -113,6 +114,7 @@ async def _add_document(client, plain, upload, *, name=None):
     [
         (".attempt", "text/markdown", "text/markdown", "attachment"),
         (f".{'a' * 32}", "application/pdf", "application/pdf", "inline"),
+        (".attempt", _XLSX, _XLSX, "attachment"),
         (".attempt", "text/html", "application/octet-stream", "attachment"),
     ],
 )
@@ -548,6 +550,27 @@ async def test_add_list_get_delete(client, async_session, org_and_key, s3) -> No
     s3.delete_prefix.assert_awaited()
     assert await async_session.get(FileUpload, upload_id) is None
     assert not (await async_session.execute(select(KnowledgeDocument))).all()
+
+
+async def test_xlsx_upload_link_creates_a_document_without_search_results(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    upload_id = await _upload(client, plain, b"PK\x03\x04workbook bytes", _XLSX)
+    created = await client.post(
+        "/v1/knowledge/documents",
+        json={"upload_id": upload_id, "name": "Parts"},
+        headers=_auth(plain),
+    )
+    assert created.status_code == 201, created.text
+    doc = created.json()
+    assert (doc["status"], doc["piece_count"]) == ("ready", 0)
+    found = await client.post(
+        "/v1/knowledge/search", json={"query": "Parts"}, headers=_auth(plain)
+    )
+    assert found.status_code == 200
+    assert found.json()["results"] == []
 
 
 async def test_document_limit(client, async_session, org_and_key, s3) -> None:

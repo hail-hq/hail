@@ -424,9 +424,10 @@ async def complete_knowledge_upload(
     and the first bytes, like an upload link's PUT. On a mismatch the file
     is deleted (422 or 413). Without room (409) the upload is kept: call
     again after making room. A multipart upload still open on the key is
-    cancelled once the file is found. Then it works like `POST /v1/knowledge/documents`:
-    poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
-    `failed`.
+    cancelled once the file is found. XLSX is immediately `ready` for
+    viewing and downloading and has zero searchable pieces. For other
+    formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
+    `ready` or `failed`.
     """
     if s3 is None:
         raise _unavailable()
