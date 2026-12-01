@@ -606,6 +606,30 @@ async def _remove_handover_leg(ctx: JobContext, identity: str, call_id: UUID) ->
     return False
 
 
+def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
+    """Mute or unmute the agent's published audio for everyone in the room.
+
+    Turning the session's audio output off silences new speech only: in
+    livekit-agents 1.8.8 a sentence already playing goes on. Muting the
+    track silences it within a fraction of a second, while that speech,
+    and any tool it runs, finish unheard (its audio source still drains in
+    real time).
+    """
+    for pub in ctx.room.local_participant.track_publications.values():
+        track = pub.track
+        if pub.kind != rtc.TrackKind.KIND_AUDIO or track is None:
+            continue
+        try:
+            if muted:
+                track.mute()
+            else:
+                track.unmute()
+        except Exception:
+            logger.exception(
+                "call_id=%s could not set the agent track muted=%s", call_id, muted
+            )
+
+
 def _sip_outcome(code: int | None) -> str:
     if code in _SIP_BUSY:
         return "busy"
@@ -755,11 +779,19 @@ def make_agent_bridge(
         # listening and speaking; every outcome short of connected undoes it.
         bridge_state["picked_up"] = True
         session.input.set_audio_enabled(False)
+        # A sentence for the caller may be playing (they spoke while it
+        # rang). The track mute silences it for the contact; the output
+        # toggle alone does not. Not muted: the reply to a caller who asked
+        # to stop (they get the call back below) and a soft cap announcing
+        # to both people.
+        if not bridge_state.get("cancelled") and not bridge_state.get("soft_cap_fired"):
+            set_agent_track_muted(ctx, call_id, True)
         session.output.set_audio_enabled(False)
 
         def _unmute() -> None:
             session.input.set_audio_enabled(True)
             session.output.set_audio_enabled(True)
+            set_agent_track_muted(ctx, call_id, False)
 
         async def _give_back(outcome: str) -> BridgeOutcome:
             stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
@@ -1893,6 +1925,7 @@ async def soft_cap_announce_and_hangup(
         bridge_state.get("connected") or bridge_state.get("human")
     ):
         session.output.set_audio_enabled(True)
+        set_agent_track_muted(ctx, call_id, False)
     try:
         handle = session.say(spoken_lines(language).soft_cap, allow_interruptions=False)
         await handle.wait_for_playout()
