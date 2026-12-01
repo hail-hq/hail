@@ -424,7 +424,7 @@ async def test_anyone_on_the_contact_list_is_linked(
     )
     await async_session.commit()
     caller = await _with_contact(async_session, org, Person(phone="+14155550123"))
-    assert caller.linked is None
+    assert caller.linked is None and caller.name is None
 
 
 async def test_closed_workspaces_lose_their_connections(

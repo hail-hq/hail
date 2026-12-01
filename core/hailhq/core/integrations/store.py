@@ -145,15 +145,19 @@ async def _with_contact(
     rows = (
         await db.execute(
             select(entries.c.name, entries.c.phone_e164, entries.c.email).where(match)
+            # Saved contacts first: their name is the workspace's choice.
+            .order_by(entries.c.kind_rank.desc(), entries.c.name)
         )
     ).all()
     if person.phone:
         others = {str(r.email).strip().lower() if r.email else None for r in rows}
     else:
         others = {_valid_e164(r.phone_e164) for r in rows}
-    name = person.name or next((r.name for r in rows if r.name), None)
     if len(others) != 1 or None in others:
-        return replace(person, name=name)
+        # Entries that disagree may be different people: no link, and no
+        # name taken from either.
+        return person
+    name = person.name or next((r.name for r in rows if r.name), None)
     return replace(person, linked=others.pop(), name=name)
 
 
