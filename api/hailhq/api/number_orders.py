@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 # long. Longer than the slowest carrier check (4 calls of up to 40 s each),
 # so two runs never both file a registration for one number.
 ORDER_CHECK_LEASE = timedelta(minutes=5)
+# A pending order is checked every carrier ``poll_interval`` this long after
+# it was placed; after that, every ``slow_poll_interval`` if the carrier has
+# one (hailhq.core.carrier_routing).
+FAST_POLL_WINDOW = timedelta(hours=1)
 
 # Quotes that expired unused are deleted after this long. Verification reads
 # the carrier from a quote, and collecting documents can take hours.
@@ -400,14 +404,16 @@ async def carrier_outcome(number: PhoneNumber) -> Outcome:
     )
 
 
-def _poll_interval(number: PhoneNumber) -> timedelta:
-    """Wait between two checks of a pending order. Short until the carrier
-    hands over the number, so a finished order turns active within seconds;
-    the carrier's longer review interval only once a review is all that is
-    left."""
+def _poll_interval(number: PhoneNumber, now: datetime) -> timedelta:
+    """Wait between two checks of a pending order. Short in the first
+    ``FAST_POLL_WINDOW``, so an order the carrier finishes within minutes
+    turns active within seconds. After that, the carrier's slow interval,
+    if it has one: an order still pending then waits for a person's review
+    or is stuck, and checking it every few seconds for days only loads the
+    carrier and the logs."""
     c = carrier(number.provider)
-    if number.provisioning_metadata.get("awaiting_review"):
-        return c.review_poll_interval or c.poll_interval
+    if c.slow_poll_interval and now - number.created_at > FAST_POLL_WINDOW:
+        return c.slow_poll_interval
     return c.poll_interval
 
 
@@ -425,7 +431,7 @@ async def reconcile_order(
         await db.commit()
         return
     now = datetime.now(timezone.utc)
-    poll_interval = _poll_interval(number)
+    poll_interval = _poll_interval(number, now)
     last_check = number.provisioning_metadata.get("last_checked_at")
     running = number.provisioning_metadata.get("check_started_at")
     if not force and (
@@ -465,12 +471,6 @@ async def reconcile_order(
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "order_id": order_id,
-        }
-    if state == "pending" and resource_id:
-        # The carrier holds the number; only its review is left.
-        number.provisioning_metadata = {
-            **number.provisioning_metadata,
-            "awaiting_review": True,
         }
     unfound = (
         state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout

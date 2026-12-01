@@ -142,10 +142,11 @@ Order of events for a country that needs end-user registration:
    ([`create_verification`](../../../api/hailhq/api/routes/verifications.py)).
 2. `POST /numbers` reserves setup + first month, orders the DID
    (`provisioning_state: pending`).
-3. The reconciler checks the order every 15 seconds until DIDWW hands over
-   the DID. A DID that needs no registration is `active` then. Otherwise it
-   files the registration (`address_verifications`) and polls it every 15
-   minutes. DIDWW approves in 1–3 days → `active`.
+3. The reconciler checks the order every 15 seconds in its first hour, then
+   every 15 minutes. A DID that needs no registration is `active` as soon as
+   DIDWW hands it over. Otherwise the reconciler files the registration
+   (`address_verifications`) once the DID exists. DIDWW approves in 1–3 days
+   → `active`.
 4. Rejected → `failed`, the DID is terminated, the monthly fee is refunded,
    the setup fee is charged (DIDWW billed it and does not refund).
 5. Still pending after 7 days → `failed`. DID exists: terminated, monthly fee
