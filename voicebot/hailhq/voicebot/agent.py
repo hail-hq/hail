@@ -28,6 +28,7 @@ import logging
 import math
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import Any
@@ -1038,6 +1039,14 @@ def opening_instructions(
 # than one model's own time limit in the house chain, so only the first
 # model that answers counts: a later one would be too late for the pickup.
 GREETING_FIT_SECONDS = 6.0
+# The most the fit may leave out of the line: one short clause ("Hi there, ",
+# "Good morning, ", "你好，"). A longer cut would drop words the person must
+# hear, such as who is calling.
+GREETING_MAX_WORDS = 3
+GREETING_MAX_CHARS = 24
+# Marks that end a clause. The removed greeting may end with them, never
+# hold one inside it.
+_CLAUSE_MARKS = re.compile(r"[,;:.!?،؛؟।\u037e，、；：。！？]")
 
 
 async def _no_tools(call: Any) -> tuple[str, bool]:
@@ -1051,8 +1060,8 @@ async def fit_first_message(
     so the call opens with one greeting (see ``greeting_fit_instructions``).
     Hail's own model writes it, never a customer's: the line would go to a
     model they did not choose. None when the model fails, is slow, or
-    returns anything but the line with its start left out: the line is then
-    said as written. Both texts go in as JSON strings, and the model has no
+    returns anything but the line with a short greeting left out of its
+    start (see :func:`is_greeting_cut`): the line is then said as written. Both texts go in as JSON strings, and the model has no
     tools."""
     try:
         text = await asyncio.wait_for(
@@ -1084,15 +1093,38 @@ async def fit_first_message(
         )
         return None
     text = text.strip()
-    # The model may only leave out the start of the line. Whatever it
-    # returns must be the rest of the line as written (its first letter may
-    # change case), so no word is added, changed or cut off at the end.
-    line = first_message.strip()
-    rest = line[len(line) - len(text) :] if 0 < len(text) <= len(line) else ""
-    if not rest or rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
-        logger.info("call_id=%s greeting fit rejected: not the line's end", call_id)
+    if not is_greeting_cut(first_message.strip(), text):
+        logger.info("call_id=%s greeting fit rejected: not a greeting cut", call_id)
         return None
     return text
+
+
+def is_greeting_cut(line: str, text: str) -> bool:
+    """Whether ``text`` is ``line`` with at most a short greeting left out of
+    its start. The rest must be the line as written (its first letter may
+    change case), so no word is added, changed or cut off at the end. The
+    cut falls between words and leaves out one clause of at most
+    ``GREETING_MAX_WORDS`` words."""
+    cut = len(line) - len(text)
+    if not text or cut < 0:
+        return False
+    rest = line[cut:]
+    if rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
+        return False
+    if cut == 0:
+        return True
+    if not (line[cut - 1].isspace() or unicodedata.category(line[cut - 1])[0] == "P"):
+        return False
+    # The greeting without the marks and spaces after it.
+    core = line[:cut]
+    while core and not core[-1].isalnum():
+        core = core[:-1]
+    return (
+        bool(core)
+        and not _CLAUSE_MARKS.search(core)
+        and len(core.split()) <= GREETING_MAX_WORDS
+        and len(core) <= GREETING_MAX_CHARS
+    )
 
 
 # A sentence end followed by the next sentence. Chinese and Japanese marks

@@ -1188,6 +1188,23 @@ async def test_the_inbound_built_in_greeting_ignores_a_fit() -> None:
     ]
 
 
+async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -> None:
+    """A custom AI line that cannot be spoken falls back to the built-in one,
+    so the call opens exactly like an agent with the built-in line."""
+    metadata = {
+        "direction": "inbound",
+        "org_name": "Acme",
+        "first_message": "How can I help?",
+        "ai_disclosure_line": "[note] This call uses an AI assistant.",
+    }
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, metadata, fitted=lambda: "wrong")
+    assert session.say_calls == [
+        ("I'm an AI assistant for Acme. How can I help?", False)
+    ]
+    assert not blends_greeting(metadata)
+
+
 def test_which_calls_get_a_fit() -> None:
     custom = {"ai_disclosure_line": "This call uses an AI assistant."}
     line = {"first_message": "Hi, thanks for calling."}
@@ -1201,7 +1218,11 @@ def test_which_calls_get_a_fit() -> None:
     assert not blends_greeting(line, house_model=False)
 
 
-async def _fit(monkeypatch: pytest.MonkeyPatch, answer: Any) -> tuple[Any, list]:
+async def _fit(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    line: str = 'Hi, we got your "urgent" request.',
+) -> tuple[Any, list]:
     seen: list = []
 
     async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
@@ -1215,7 +1236,6 @@ async def _fit(monkeypatch: pytest.MonkeyPatch, answer: Any) -> tuple[Any, list]
     monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
     monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
     monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
-    line = 'Hi, we got your "urgent" request.'
     return await fit_first_message(line, AI_DISCLOSURE_LINE, True), seen
 
 
@@ -1253,6 +1273,62 @@ async def test_a_bad_fit_falls_back_to_the_line_as_written(
 ) -> None:
     text, _ = await _fit(monkeypatch, answer)
     assert text is None
+
+
+_SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "calling about your appointment."),
+        (_SAM, "Northgate Dental, calling about your appointment."),
+        (_SAM, "ointment."),
+        (_SAM, "appointment."),
+        (
+            "Hi this is Sam calling about your appointment.",
+            "Calling about your appointment.",
+        ),
+        ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
+    ],
+    ids=[
+        "two clauses",
+        "past the name",
+        "inside a word",
+        "last word",
+        "4 words",
+        "cjk",
+    ],
+)
+async def test_a_fit_may_leave_out_only_a_short_greeting(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    """The answer is the end of the line, but it leaves out more than a
+    greeting, or cuts through a word: the line is said as written."""
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text is None
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "This is Sam from Northgate Dental, calling about your appointment."),
+        (
+            "Good morning, Mrs. Smith, this is Sam.",
+            "Mrs. Smith, this is Sam.",
+        ),
+        ("Hi there! Your order is ready.", "Your order is ready."),
+        ("Guten Tag, hier ist Sam.", "Hier ist Sam."),
+        ("你好，我是小王。", "我是小王。"),
+        ("Hi, thanks for calling.", "Hi, thanks for calling."),
+    ],
+    ids=["hi", "good morning", "hi there", "guten tag", "cjk", "nothing left out"],
+)
+async def test_a_fit_that_leaves_out_the_greeting_is_used(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text == answer
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:

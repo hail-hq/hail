@@ -59,7 +59,8 @@ in `core/hailhq/core/prompts.py`; the call is `fit_first_message` in
   runs while the phone rings.
 - The agent never waits for it. A fit that is not ready when the agent
   speaks is cancelled, and the line is said as written. The same holds when
-  the model fails, returns nothing, or returns more than the line.
+  the model fails, returns nothing, returns more than the line, or leaves
+  out more than one short greeting clause (a few words, cut between words).
 - The notice and the line go to the model as JSON strings in their own
   message, and the model has no tools.
 - With a custom AI line the model first judges whether that line greets. If
