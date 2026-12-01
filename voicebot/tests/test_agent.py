@@ -78,6 +78,7 @@ from ._fakes import (
     FakeJobContext,
     FakeLLM,
     FakeParticipant,
+    FakePlayingSpeech,
 )
 
 CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
@@ -1685,49 +1686,60 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert state["connected"] is True
 
 
+def _speaking(session: FakeBridgeSession) -> FakePlayingSpeech:
+    speech = FakePlayingSpeech(session.output)
+    session.current_speech = speech
+    session.agent_state = "speaking"
+    return speech
+
+
 async def test_bridge_pickup_stops_speech_before_muting() -> None:
     """A reply to the caller can be playing when the phone picks up (the
     caller spoke while it rang). Muting does not stop it, so the bridge
-    stops all speech, even speech that disallows interruptions, before it
-    mutes."""
+    stops it, even when it disallows interruptions, before it mutes."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
+    speech = _speaking(session)
     state: dict = {"human": None, "connected": False}
     out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
     assert out.outcome == "answered"
-    assert session.interrupts == [(True, 0)]
+    assert speech.interrupts == [(True, 0)]
+    assert session.output.enabled == [False]
 
 
-async def test_bridge_pickup_keeps_a_fired_soft_cap_announcement() -> None:
-    """A soft cap that already fired is announcing to both people: the
-    pickup does not cut it short."""
+async def test_bridge_pickup_leaves_a_running_tool_alone() -> None:
+    """Speech that is not playing (a tool still running) is not stopped:
+    its answer is kept for the caller if the handover gives them back."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
-    state: dict = {"human": None, "connected": False, "soft_cap_fired": True}
+    speech = _speaking(session)
+    session.agent_state = "thinking"
+    state: dict = {"human": None, "connected": False}
     await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
-    assert session.interrupts == []
-    assert session.output.enabled[0] is False
+    assert speech.interrupts == []
 
 
-async def test_bridge_pickup_mutes_when_the_session_cannot_stop() -> None:
-    """A session that cannot stop speech (not running) still gets muted."""
+@pytest.mark.parametrize("flag", ["cancelled", "soft_cap_fired"])
+async def test_bridge_pickup_keeps_speech_meant_for_both(flag: str) -> None:
+    """At pickup the bridge does not stop the reply to a caller who asked
+    to stop (they get the call back), nor a soft cap announcing to both."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
-
-    def _not_running(*, force: bool = False) -> None:
-        raise RuntimeError("AgentSession isn't running")
-
-    session.interrupt = _not_running  # type: ignore[method-assign]
+    speech = _speaking(session)
     state: dict = {"human": None, "connected": False}
-    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+
+    async def _dial(_req):
+        state[flag] = True
+
+    ctx.api.sip.create_sip_participant.side_effect = _dial
+    await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
-    assert out.outcome == "answered"
-    assert session.input.enabled == [False] and session.output.enabled == [False]
+    assert speech.interrupts == []
 
 
 @pytest.mark.parametrize(

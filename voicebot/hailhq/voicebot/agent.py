@@ -754,15 +754,20 @@ def make_agent_bridge(
         # Picked up: the two people hear each other now. The agent stops
         # listening and speaking; every outcome short of connected undoes it.
         bridge_state["picked_up"] = True
-        # The caller may have spoken while it rang, so a reply to them can be
-        # playing. Turning output audio off does not stop it: stop it here,
-        # so the contact hears nothing meant for the caller. A soft cap that
-        # already fired keeps its announcement (both people hear it).
-        if not bridge_state.get("soft_cap_fired"):
-            try:
-                session.interrupt(force=True)
-            except RuntimeError:
-                logger.warning("call_id=%s could not stop the agent at pickup", call_id)
+        # Turning output audio off silences new speech, not a sentence that
+        # is already playing (the caller may have spoken while it rang).
+        # Stop that one sentence so the contact hears nothing meant for the
+        # caller. Kept: the reply to a caller who asked to stop (they get
+        # the call back below) and a soft cap announcing to both people.
+        # Speech still running a tool is left alone, so its answer is not lost.
+        playing = session.current_speech
+        if (
+            playing is not None
+            and session.agent_state == "speaking"
+            and not bridge_state.get("cancelled")
+            and not bridge_state.get("soft_cap_fired")
+        ):
+            playing.interrupt(force=True)
         session.input.set_audio_enabled(False)
         session.output.set_audio_enabled(False)
 

@@ -224,26 +224,33 @@ class FakeAudioToggle:
 
 
 class FakeBridgeSession:
-    """AgentSession surface used by the bridge handle: ``say``,
-    ``interrupt`` plus the ``input`` / ``output`` audio toggles.
-    ``interrupts`` records each ``force`` value and how many output toggles
-    came before it."""
+    """AgentSession surface used by the bridge handle: ``say``, the
+    ``input`` / ``output`` audio toggles, ``agent_state`` and
+    ``current_speech``."""
 
     def __init__(self) -> None:
         self.said: list[str] = []
         self.input = FakeAudioToggle()
         self.output = FakeAudioToggle()
-        self.interrupts: list[tuple[bool, int]] = []
-
-    def interrupt(self, *, force: bool = False) -> asyncio.Future[None]:
-        self.interrupts.append((force, len(self.output.enabled)))
-        done = asyncio.get_running_loop().create_future()
-        done.set_result(None)
-        return done
+        self.agent_state = "listening"
+        self.current_speech: FakePlayingSpeech | None = None
 
     def say(self, text: str, *, allow_interruptions: bool = True) -> FakeSpeechHandle:
         self.said.append(text)
         return FakeSpeechHandle()
+
+
+class FakePlayingSpeech:
+    """A ``SpeechHandle`` playing now. ``interrupts`` records each ``force``
+    value and how many output toggles came before it."""
+
+    def __init__(self, output: FakeAudioToggle) -> None:
+        self._output = output
+        self.interrupts: list[tuple[bool, int]] = []
+
+    def interrupt(self, *, force: bool = False) -> FakePlayingSpeech:
+        self.interrupts.append((force, len(self._output.enabled)))
+        return self
 
 
 class FakeParticipant:
