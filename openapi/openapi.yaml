@@ -8379,13 +8379,13 @@ components:
             - type: "null"
           title: First Message
           description:
-            'Opening line. The AI line, when it is on, comes first. On
+            "Opening line. The AI line, when it is on, comes first. On
             a call the agent answers with no AI line set on the agent or workspace,
-            a short built-in line ("I''m an AI assistant for {org}.") goes after the
-            greeting''s first sentence (or first, when the greeting is one question).
-            Omitted: on a call the agent answers, it speaks the AI line when it is
-            on, then waits for the caller; on a call it places, its model usually
-            writes a short opening after pickup.'
+            a short built-in AI line, in the call's language, goes after the greeting's
+            first sentence (or first, when the greeting is one question). Omitted:
+            on a call the agent answers, it speaks the AI line when it is on, then
+            waits for the caller; on a call it places, its model usually writes a
+            short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8988,8 +8988,9 @@ components:
             "Agent tools to allow on this call. Omitted: every tool the
             organization's configured channels support (new channels appear automatically).
             Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's
-            settings guide). A saved agent's HTTP tools and integration_tools stay
-            on with any list. Tool names are validated against the server's registry."
+            settings guide). A saved agent's HTTP tools and integration tools (the
+            agent's integration_tools) stay on with any list. Tool names are validated
+            against the server's registry."
         agent_id:
           anyOf:
             - type: string

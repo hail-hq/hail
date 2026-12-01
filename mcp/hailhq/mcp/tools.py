@@ -2316,8 +2316,8 @@ _AGENT_PROMPT = _d(
 )
 _AGENT_FIRST_MESSAGE = _d(
     "Greeting. The AI disclosure comes first, except on calls the agent answers "
-    'with the built-in AI line: a short line ("I\'m an AI assistant for {org}.") '
-    "goes after the greeting's first sentence, or first when the greeting is one question. "
+    "with no custom AI line: a short built-in AI line, in the call's language, goes "
+    "after the greeting's first sentence, or first when the greeting is one question. "
     "Without one, the agent waits for the caller on calls it answers, and usually "
     "writes an opening on calls it places."
 )

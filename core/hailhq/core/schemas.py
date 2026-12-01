@@ -356,7 +356,8 @@ class CallCreate(ConsentAttestationMixin):
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
             "(end_call, send_dtmf and Hail's settings guide). A saved agent's "
-            "HTTP tools and integration_tools stay on with any list. "
+            "HTTP tools and integration tools (the agent's integration_tools) "
+            "stay on with any list. "
             "Tool names are validated "
             "against the server's registry."
         ),
@@ -1661,7 +1662,7 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, a short built-in line (\"I'm an AI assistant for {org}.\") goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
+        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, a short built-in AI line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
     )
     recording_enabled: bool | None = Field(
         default=None,
