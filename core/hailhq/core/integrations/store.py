@@ -153,11 +153,14 @@ async def _with_contact(
         others = {str(r.email).strip().lower() if r.email else None for r in rows}
     else:
         others = {_valid_e164(r.phone_e164) for r in rows}
+    # One entry, or entries that agree: the same person, so their name.
+    same_person = len({(r.phone_e164, (r.email or "").lower()) for r in rows}) == 1
+    name = person.name or (
+        next((r.name for r in rows if r.name), None) if same_person else None
+    )
     if len(others) != 1 or None in others:
-        # Entries that disagree may be different people: no link, and no
-        # name taken from either.
-        return person
-    name = person.name or next((r.name for r in rows if r.name), None)
+        # No other detail, or entries that disagree: no link.
+        return replace(person, name=name)
     return replace(person, linked=others.pop(), name=name)
 
 
