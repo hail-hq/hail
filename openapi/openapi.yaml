@@ -442,7 +442,9 @@ paths:
             Rate limited. The agent-origin workspace exceeded a per-channel
             velocity cap, or the platform kill switch is on. Retry after the Retry-After
             header (seconds). Rate limited. This caller exceeded the general request-rate
-            ceiling. Retry after the Retry-After header (seconds).
+            ceiling. Retry after the Retry-After header (seconds). Also returned,
+            without a Retry-After header, when the workspace already has the most
+            calls at once its plan allows; try again when a call ends.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -871,7 +873,9 @@ paths:
 
         first bytes are not the declared JPEG, PNG or PDF, or a knowledge
 
-        document that is not its declared PDF, DOCX or UTF-8 text: 422.
+        document that does not match its declared PDF, DOCX, UTF-8 text or
+
+        XLSX type: 422. Hail checks the package metadata for XLSX.
 
 
         For `sms_evidence` the answer also has `url`, the public link to put in
@@ -4892,15 +4896,17 @@ paths:
       description: "Add an uploaded file to the knowledge base.
 
 
-        The file must be a `knowledge_document` upload (`POST /v1/uploads`)
+        Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
 
-        whose bytes were sent. Hail reads it in the background: poll
+        before calling this endpoint. XLSX is immediately `ready` for viewing
 
-        `GET /v1/knowledge/documents/{id}` until `status` is `ready` (agents
+        and downloading and has zero searchable pieces. Hail indexes PDFs
 
-        answer from it) or `failed` (`error` says why). PDF (text only, no
+        with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
 
-        scans), DOCX, TXT, Markdown and CSV (one piece per row) are read."
+        background. Poll `GET /v1/knowledge/documents/{id}` until `status`
+
+        is `ready` or `failed` (`error` says why)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -4947,8 +4953,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No stored `knowledge_document` upload with this id.
         "409":
@@ -5163,20 +5170,156 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/file:
+    get:
+      tags:
+        - knowledge
+      summary: Get Knowledge Document File
+      description:
+        Open a document's original file. PDFs open inline. Other files
+        download.
+      operationId: get_knowledge_document_file
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "302":
+          description: Redirect to the original file. The URL expires in 5 minutes.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No stored file for this document in this workspace.
+        "503":
+          description: Original file storage is unavailable.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/tags:
+    patch:
+      tags:
+        - knowledge
+      summary: Update Knowledge Document Tag
+      description: Set or clear a document's tag without changing its other tags.
+      operationId: update_knowledge_document_tag
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeDocumentTagUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            User credentials need workspace owner or admin access to edit
+            tags.
+        "404":
+          description: No such document in this workspace.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/knowledge/search:
     post:
       tags:
         - knowledge
       summary: Search Knowledge
       description:
-        "Search the workspace's ready documents, the way its agents do:
-        by
+        "Search the workspace's indexed content by meaning and by words,
 
-        meaning (a multilingual model, so a question in one language finds a
+        the same way its agents do. A multilingual model matches across
 
-        document in another) and by words (IDs and part numbers match however
+        languages. Keyword search matches IDs and part numbers across spacing
 
-        they are spaced or dashed), merged by rank. Returns the best pieces."
+        and dashes. Returns the best pieces after merging the ranks."
       operationId: search_knowledge
       parameters:
         - name: authorization
@@ -5223,8 +5366,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "422":
           description: Validation Error
           content:
@@ -5295,8 +5439,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "409":
           description:
             The workspace holds its limit of documents, or Hail's knowledge
@@ -5387,8 +5532,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "410":
@@ -5411,19 +5557,21 @@ paths:
 
         Call it after the upload (for a multipart upload, after it finished),
 
-        at most 15 minutes after `expires_at`. Hail checks the size, the type
+        at most 15 minutes after `expires_at`. Hail checks the size and type,
 
-        and the first bytes, like an upload link's PUT. On a mismatch the file
+        including the package metadata for XLSX. On a mismatch the file
 
         is deleted (422 or 413). Without room (409) the upload is kept: call
 
         again after making room. A multipart upload still open on the key is
 
-        cancelled once the file is found. Then it works like `POST /v1/knowledge/documents`:
+        cancelled once the file is found. XLSX is immediately `ready` for
 
-        poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+        viewing and downloading and has zero searchable pieces. For other
 
-        `failed`."
+        formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
+
+        `ready` or `failed`."
       operationId: complete_knowledge_upload
       parameters:
         - name: upload_id
@@ -5479,8 +5627,9 @@ paths:
                 type: integer
         "403":
           description:
-            The knowledge base is not turned on for this workspace. Contact
-            Hail support.
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "409":
@@ -7860,6 +8009,307 @@ paths:
           description: Hail could not reach its call service.
         "503":
           description: Connected phone systems are not set up on this server.
+  /v1/integrations/catalog:
+    get:
+      tags:
+        - integrations
+      summary: Search Integrations
+      description: Integrations whose name starts with ``q`` (at least 2 characters).
+      operationId: searchIntegrations
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+            description: Name of the tool.
+            default: ""
+            title: Q
+          description: Name of the tool.
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationCatalogResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/{provider}/connect-session:
+    post:
+      tags:
+        - integrations
+      summary: Create Connect Session
+      description:
+        "A short-lived token for the sign-in window, where you sign in
+        to the
+
+        tool (with the tool, or with an API token). Then save the connection it
+
+        made with POST /integrations/{provider}/connections."
+      operationId: createIntegrationConnectSession
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Provider
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectSession"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not include it.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/{provider}/connections:
+    post:
+      tags:
+        - integrations
+      summary: Create Connection
+      description: "Save the connection the sign-in window made. It replaces the
+
+        workspace's earlier connection to the same tool."
+      operationId: createIntegrationConnection
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Provider
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IntegrationConnectionCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not include it.
+        "409":
+          description: The connection is saved elsewhere.
+        "422":
+          description: The connection is not this workspace's.
+  /v1/integrations/connections:
+    get:
+      tags:
+        - integrations
+      summary: List Connections
+      description: The workspace's connections, newest first.
+      operationId: listIntegrationConnections
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/connections/{connection_id}:
+    delete:
+      tags:
+        - integrations
+      summary: Disconnect
+      description:
+        "Disconnect: the stored sign-in is deleted and agents stop using
+        the
+
+        tool's tools."
+      operationId: deleteIntegrationConnection
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /healthz:
     get:
       summary: Healthz
@@ -8020,6 +8470,17 @@ components:
             on calls, texts and email. Needs the knowledge base turned on for the
             workspace (403 otherwise).
           default: false
+        integration_tools:
+          items:
+            type: string
+          type: array
+          title: Integration Tools
+          description:
+            Tools of the workspace's connected tools to turn on, for example
+            zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate
+            from `tools`, which lists built-in tools only. Each needs the integration
+            connected (GET /v1/integrations/connections); until then the agent answers
+            without it.
         status:
           type: string
           enum:
@@ -8161,6 +8622,12 @@ components:
           title: Knowledge
           description: Whether the agent answers from the workspace's knowledge base.
           default: false
+        integration_tools:
+          items:
+            type: string
+          type: array
+          title: Integration Tools
+          description: Integration tools turned on for this agent.
         status:
           type: string
           enum:
@@ -8325,6 +8792,16 @@ components:
             Whether the agent answers from the workspace's knowledge base.
             Turning it on needs the knowledge base turned on for the workspace (403
             otherwise).
+        integration_tools:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: "null"
+          title: Integration Tools
+          description:
+            Integration tools to turn on (replaces the list; [] turns them
+            all off; null leaves it). See POST /v1/agents.
         status:
           anyOf:
             - type: string
@@ -10868,8 +11345,9 @@ components:
             MIME type, `type/subtype` with no parameters. A `verification_document`
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
-            PUT request's own `Content-Type` header is not used.
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. This type
+            is stored; the PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -11260,6 +11738,148 @@ components:
         - timeout_seconds
         - wait_message
       title: HttpToolOut
+    IntegrationCatalogItem:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Integration id, used in the other /integrations routes.
+        name:
+          type: string
+          title: Name
+          description: Name of the tool.
+        category:
+          type: string
+          title: Category
+          description: Kind of tool, for example 'Help desk'.
+        description:
+          type: string
+          title: Description
+          description: What your agents can do with it.
+        connected:
+          type: boolean
+          title: Connected
+          description: True when this workspace is connected.
+      type: object
+      required:
+        - id
+        - name
+        - category
+        - description
+        - connected
+      title: IntegrationCatalogItem
+    IntegrationCatalogResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationCatalogItem"
+          type: array
+          title: Items
+          description: Integrations whose name starts with the search text.
+      type: object
+      required:
+        - items
+      title: IntegrationCatalogResponse
+    IntegrationConnectSession:
+      properties:
+        token:
+          type: string
+          title: Token
+          description:
+            Short-lived token that opens the sign-in window for one tool
+            (the console opens it for you).
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description: When the token stops working.
+      type: object
+      required:
+        - token
+        - expires_at
+      title: IntegrationConnectSession
+    IntegrationConnectionCreate:
+      properties:
+        connection_id:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Connection Id
+          description: connectionId from the sign-in window's connect event.
+        integration_key:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Integration Key
+          description: providerConfigKey from the sign-in window's connect event.
+      additionalProperties: false
+      type: object
+      required:
+        - connection_id
+        - integration_key
+      title: IntegrationConnectionCreate
+    IntegrationConnectionListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationConnectionResponse"
+          type: array
+          title: Items
+          description: The workspace's connections, newest first.
+      type: object
+      required:
+        - items
+      title: IntegrationConnectionListResponse
+    IntegrationConnectionResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this connection.
+        provider:
+          type: string
+          title: Provider
+          description: Integration id, for example 'zendesk'.
+        provider_name:
+          type: string
+          title: Provider Name
+          description: Name of the tool.
+        auth_method:
+          type: string
+          enum:
+            - oauth
+            - api_token
+          title: Auth Method
+          description: "'oauth': signed in with the tool. 'api_token': an API
+            token."
+        account:
+          type: string
+          title: Account
+          description: The tool's account, for example the Zendesk subdomain.
+        tools:
+          items:
+            type: string
+          type: array
+          title: Tools
+          description:
+            Agent tool names this integration adds. Turn them on per agent
+            in the agent's integration_tools list.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the workspace connected.
+      type: object
+      required:
+        - id
+        - provider
+        - provider_name
+        - auth_method
+        - account
+        - tools
+        - created_at
+      title: IntegrationConnectionResponse
     KeptDocumentAnswer:
       properties:
         option:
@@ -11374,7 +11994,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: agents answer from it. `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. XLSX is
+            ready for viewing only. `failed`: see `error`."
         error:
           anyOf:
             - type: string
@@ -11384,7 +12005,9 @@ components:
         piece_count:
           type: integer
           title: Piece Count
-          description: Searchable pieces made from the file (0 until ready).
+          description:
+            Searchable pieces made from the file (0 until indexed, always
+            0 for XLSX).
         created_at:
           type: string
           format: date-time
@@ -11395,6 +12018,12 @@ components:
           format: date-time
           title: Updated At
           description: ISO 8601 timestamp.
+        tags:
+          items:
+            $ref: "#/components/schemas/KnowledgeDocumentTagResponse"
+          type: array
+          title: Tags
+          description: Assigned tags, ordered by type.
       type: object
       required:
         - id
@@ -11408,6 +12037,46 @@ components:
         - updated_at
       title: KnowledgeDocumentResponse
       description: One knowledge base document and how far its reading got.
+    KnowledgeDocumentTagResponse:
+      properties:
+        type:
+          type: string
+          title: Type
+          description: Type of tag, for example `brand`.
+        value:
+          type: string
+          title: Value
+          description: The workspace's display spelling of the tag.
+      type: object
+      required:
+        - type
+        - value
+      title: KnowledgeDocumentTagResponse
+    KnowledgeDocumentTagUpdate:
+      properties:
+        type:
+          type: string
+          const: brand
+          title: Type
+          description: Type of tag to set.
+        value:
+          anyOf:
+            - type: string
+              maxLength: 255
+              minLength: 1
+            - type: "null"
+          title: Value
+          description:
+            Tag name. Existing tags reuse the workspace's display spelling
+            regardless of case. Send null to clear the tag. A manual choice overrides
+            automatic tagging.
+      additionalProperties: false
+      type: object
+      required:
+        - type
+        - value
+      title: KnowledgeDocumentTagUpdate
+      description: Set or clear one type of tag on a document.
     KnowledgeSearchRequest:
       properties:
         query:
@@ -11510,8 +12179,9 @@ components:
           title: Content Type
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
-            type."
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload
+            must send this type."
         size_bytes:
           type: integer
           minimum: 1.0

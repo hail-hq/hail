@@ -58,8 +58,8 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 | `update_agent`                  | Change an agent. `clear_fields` removes optional values.                                                                                      |
 | `delete_agent`                  | Delete an agent. Destructive. Needs `confirm_name`.                                                                                           |
 | `add_knowledge_document`        | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)).                |
-| `list_knowledge_documents`      | List knowledge documents and their status (read-only).                                                                                        |
-| `get_knowledge_document`        | Fetch one knowledge document; poll it for `ready` (read-only).                                                                                |
+| `list_knowledge_documents`      | List knowledge documents, their status and tags (read-only).                                                                                  |
+| `get_knowledge_document`        | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                                   |
 | `delete_knowledge_document`     | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                                          |
 | `search_knowledge`              | Search the knowledge base the way agents do (read-only).                                                                                      |
 | `route_number`                  | Choose which agent answers a number.                                                                                                          |
@@ -99,7 +99,7 @@ A tool call carries text only, so a file in base64 makes the model write every c
 
 3. Use the `id`: in `send_email`'s `attachment_ids` (`email_attachment`, 25 MB at most), or as `{"slot", "upload_id"}` in the `files` of `check_verification` and `submit_verification` (`verification_document`: JPG, PNG or PDF, 10 MB at most, usable for 1 hour).
    For `sms_evidence` (a US texting consent screenshot: JPG, PNG or PDF, 10 MB at most), the `curl` response also has `url`, a public link. Put it in the registration's `*_evidence_url` field, for example `website_evidence_url`. Carrier reviewers open it without signing in, so remove personal information first. A workspace keeps at most 100 evidence files.
-   For `knowledge_document` (PDF with text, DOCX, TXT, Markdown or CSV, up to the link's `max_bytes`), pass the `id` to `add_knowledge_document`, then poll `get_knowledge_document` until `ready`.
+   For `knowledge_document` (PDF with text, DOCX, TXT, Markdown, CSV or XLSX, up to the link's `max_bytes`), pass the `id` to `add_knowledge_document`. XLSX is immediately `ready` for viewing, with zero searchable pieces. For other formats, poll `get_knowledge_document` until `ready` or `failed`.
 
 This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web chat has none: there, only `upload_email_attachment` and base64 `files` work, for small files.
 

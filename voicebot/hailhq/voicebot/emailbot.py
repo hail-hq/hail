@@ -208,7 +208,12 @@ async def _prepare(
                 for row in rows
             ]
     messages = build_chat_messages(
-        claimed.agent, thread, trust=trust, sends_tried=sent > 0, clock=clock
+        claimed.agent,
+        thread,
+        trust=trust,
+        sends_tried=sent > 0,
+        clock=clock,
+        tool_names=[spec.name for spec in specs],
     )
     messages = with_knowledge(
         messages,
@@ -216,6 +221,7 @@ async def _prepare(
             claimed.agent.organization_id,
             claimed.agent.id,
             f"{email.subject or ''}\n{plain_body(email)}",
+            agent_knowledge=claimed.agent.knowledge,
         ),
     )
     messages.append(

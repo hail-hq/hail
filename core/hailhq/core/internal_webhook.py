@@ -294,6 +294,24 @@ def notify_verification_decided(verification_id: str) -> None:
     _fire("/api/internal/verifications/decided", {"verification_id": verification_id})
 
 
+def notify_number_ready(number_id: str) -> None:
+    """Fire-and-forget kick to the website, which emails the org's owners
+    that a bought number is active. Call it after the commit that made it
+    active. The website reads the row and skips one that is not active."""
+    _fire("/api/internal/numbers/ready", {"number_id": number_id})
+
+
+def notify_number_top_up_reminder(quote_id: str, shortfall_cents: int) -> None:
+    """Fire-and-forget kick to the website, which emails the org's owners
+    that the number they tried to buy needs ``shortfall_cents`` more credits
+    (0: the balance covers it now). Call it after the commit that stamped
+    the quote's ``reminded_at``, so a reminder is sent at most once."""
+    _fire(
+        "/api/internal/numbers/top-up-reminder",
+        {"quote_id": quote_id, "shortfall_cents": shortfall_cents},
+    )
+
+
 async def tollfree_verification_supported() -> bool:
     """Fail closed until the website's free TFV billing guards are deployed.
 
