@@ -2755,8 +2755,8 @@ def register_tools(
         SMS evidence must be a JPG, PNG or PDF of the given ``content_type``, up to 10 MB.
         Its upload response has a public ``url`` for an ``*_evidence_url`` field.
         Carrier reviewers open it without signing in, so remove personal information first.
-        A knowledge document is a PDF with text, DOCX, TXT, Markdown or CSV, up
-        to the workspace's file limit (``max_bytes``).
+        A knowledge document is a PDF with text, DOCX, TXT, Markdown, CSV, or
+        XLSX for viewing. It can be up to the workspace's file limit (``max_bytes``).
         Returns ``id``, ``upload_url``, ``expires_at`` (15 minutes), ``max_bytes``
         and a ready ``curl`` line with a ``'FILE_PATH'`` placeholder for the
         file's absolute path.
@@ -4584,11 +4584,11 @@ def register_tools(
     ) -> dict[str, Any]:
         """Add an uploaded file to the workspace's knowledge base.
 
-        Agents with ``knowledge`` on answer calls, texts and email from it.
-        Hail reads the file in the background: the document is ``pending``,
-        then ``ready`` or ``failed`` (see ``error``); check it with
-        ``get_knowledge_document``. PDF with text (no scans), DOCX, TXT,
-        Markdown and CSV (one piece per row) are read.
+        Hail indexes PDF with text, DOCX, TXT, Markdown and CSV (one piece
+        per row) for agents with ``knowledge`` on. These formats start
+        ``pending``. Check ``get_knowledge_document`` for ``ready`` or
+        ``failed`` (see ``error``). XLSX is immediately ``ready`` for
+        viewing and downloading and has zero searchable pieces.
         The knowledge base comes with the Pro, Business and Enterprise plans
         on Hail's cloud (a self-hosted Hail's operator turns it on); without
         it, adding returns an error (listing, reading and deleting documents
@@ -4648,7 +4648,8 @@ def register_tools(
         document_id: Annotated[str, _d("The document's ``id``.")],
     ) -> dict[str, Any]:
         """Get one knowledge document: ``status`` (``pending``, ``processing``,
-        ``ready``, ``failed``), ``error`` and ``piece_count``."""
+        ``ready``, ``failed``), ``error`` and ``piece_count``. XLSX is
+        ``ready`` for viewing with zero searchable pieces."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await get_knowledge_document(

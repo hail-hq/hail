@@ -28,6 +28,26 @@ def test_fetch_raw_returns_bytes():
     stub.get_object.assert_called_with(Bucket="hail-inbound", Key="raw/abc")
 
 
+def test_inspect_file_streams_to_a_seekable_copy():
+    data = b"x" * (2 * 1024 * 1024) + b"tail"
+    body = MagicMock(wraps=io.BytesIO(data))
+    stub = MagicMock()
+    stub.get_object.return_value = {"Body": body, "ContentLength": len(data)}
+    client = S3MailClient(client=stub, bucket="hail-inbound")
+
+    def inspect(file):
+        assert not isinstance(file, io.BytesIO)
+        file.seek(-4, io.SEEK_END)
+        return file.read(4)
+
+    result = asyncio.run(
+        client.inspect_file("copies/report", size=len(data), inspect=inspect)
+    )
+    assert result == b"tail"
+    assert all(0 < call.args[0] <= 1024 * 1024 for call in body.read.call_args_list)
+    body.close.assert_called_once()
+
+
 def test_put_attachment_writes():
     stub = _stub_client(b"")
     client = S3MailClient(client=stub, bucket="hail-inbound")
