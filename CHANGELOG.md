@@ -4,9 +4,25 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.45.0] (2026-12-01)
+
+Documents: open the original file of any knowledge document, and sort
+documents with tags. The CLI, SDK and MCP server catch up with the 0.44.0
+plan wording and Zendesk tools.
+
+Component versions cut alongside this release:
+**`cli-v0.41.0`** (Homebrew + GitHub Releases), **`sdk-v0.28.0`** (PyPI),
+MCP registry **0.5.0**. One database migration (document tags).
+
+### Added
+
+- Documents: open a knowledge document's original file, and tag documents (for example by brand) to sort them. In the API, SDK and CLI.
+- MCP: `create_agent` and `update_agent` take `integration_tools`, to turn on a connected integration's tools (such as Zendesk) for an agent.
+
 ### Changed
 
 - Zendesk sign-in now returns through your own API domain.
+- CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
 
 ## [0.44.0] (2026-12-01)
 
