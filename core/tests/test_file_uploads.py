@@ -79,6 +79,13 @@ _PACKAGE = "http://schemas.openxmlformats.org/package/2006"
             True,
         ),
         (
+            "xl/Workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/XL/workbook.XML" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
             "./xl/workbook.xml",
             _STRICT,
             "Internal",

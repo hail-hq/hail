@@ -49,6 +49,7 @@ import logging
 import posixpath
 import re
 import secrets
+import string
 import zlib
 from datetime import timedelta
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple
@@ -153,6 +154,7 @@ _XLSX_WORKBOOK_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 )
 _MAX_XLSX_METADATA_BYTES = 1024 * 1024
+_OPC_PART_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def max_bytes(purpose: str) -> int:
@@ -229,8 +231,9 @@ def _xlsx_workbook_path(relationships: ElementTree.Element) -> str:
 def _xlsx_part_type(types: ElementTree.Element, path: str) -> str | None:
     if types.tag != f"{_XLSX_TYPES_NAMESPACE}Types":
         return None
+    part_name = f"/{path}".translate(_OPC_PART_CASE)
     for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Override"):
-        if entry.get("PartName") == f"/{path}":
+        if entry.get("PartName", "").translate(_OPC_PART_CASE) == part_name:
             return entry.get("ContentType")
     extension = posixpath.splitext(path)[1].removeprefix(".").casefold()
     for entry in types.findall(f"{_XLSX_TYPES_NAMESPACE}Default"):
@@ -246,14 +249,28 @@ def is_xlsx_package(file: BinaryIO) -> bool:
     try:
         with ZipFile(file) as archive:
             path = _xlsx_workbook_path(_xlsx_metadata(archive, "_rels/.rels"))
-            if not path or not archive.getinfo(path).file_size:
+            if not path:
+                return False
+            # OPC part names compare without regard to ASCII case, unlike ZIP.
+            part_name = path.translate(_OPC_PART_CASE)
+            matching = (
+                member
+                for member in archive.infolist()
+                if member.filename.translate(_OPC_PART_CASE) == part_name
+            )
+            workbook = next(matching, None)
+            if (
+                workbook is None
+                or not workbook.file_size
+                or next(matching, None) is not None
+            ):
                 return False
             types = _xlsx_metadata(archive, "[Content_Types].xml")
             if _xlsx_part_type(types, path) != _XLSX_WORKBOOK_TYPE:
                 return False
             # Opening checks the local ZIP header and member bounds. Leave
             # the workbook and worksheet data compressed for the viewer.
-            with archive.open(path):
+            with archive.open(workbook):
                 return True
     except (
         BadZipFile,
