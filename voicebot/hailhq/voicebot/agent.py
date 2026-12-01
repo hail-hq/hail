@@ -615,19 +615,19 @@ def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
     and any tool it runs, finish unheard (its audio source still drains in
     real time).
     """
-    try:
-        for pub in ctx.room.local_participant.track_publications.values():
-            track = pub.track
-            if pub.kind != rtc.TrackKind.KIND_AUDIO or track is None:
-                continue
+    for pub in ctx.room.local_participant.track_publications.values():
+        track = pub.track
+        if pub.kind != rtc.TrackKind.KIND_AUDIO or track is None:
+            continue
+        try:
             if muted:
                 track.mute()
             else:
                 track.unmute()
-    except Exception:
-        logger.exception(
-            "call_id=%s could not set the agent track muted=%s", call_id, muted
-        )
+        except Exception:
+            logger.exception(
+                "call_id=%s could not set the agent track muted=%s", call_id, muted
+            )
 
 
 def _sip_outcome(code: int | None) -> str:
