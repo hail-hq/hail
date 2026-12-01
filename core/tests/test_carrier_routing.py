@@ -92,9 +92,9 @@ def test_pending_timeout_per_carrier() -> None:
 
 
 def test_poll_interval_per_carrier() -> None:
-    assert carrier(TWILIO).poll_interval == timedelta(seconds=15)
-    assert carrier(TELNYX).poll_interval == timedelta(seconds=15)
-    assert carrier(DIDWW).poll_interval == timedelta(seconds=15)
+    assert carrier(TWILIO).poll_interval == timedelta(minutes=1)
+    assert carrier(TELNYX).poll_interval == timedelta(minutes=1)
+    assert carrier(DIDWW).poll_interval == timedelta(minutes=1)
     assert carrier(DIDWW).slow_poll_interval == timedelta(minutes=15)
     assert carrier(TWILIO).slow_poll_interval is None
     assert carrier(TELNYX).slow_poll_interval is None
