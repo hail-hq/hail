@@ -356,13 +356,15 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
 def _still_theirs(made: dict[str, Any], person: Person) -> bool:
     """A user Hail made for the person still has their email or phone (an
     agent may have changed it since). A phone Zendesk now marks shared no
-    longer proves who is calling, so it does not count."""
+    longer proves who is calling, so it does not count. The phone may be
+    rewritten in national form: Hail's external id already names the
+    caller's country, so those digits cannot be another country's number."""
     if person.email:
         return _same_email(made.get("email"), person)
     return (
         bool(person.phone)
         and not made.get("shared_phone_number")
-        and _international(made.get("phone"), person.phone)
+        and _same_phone(made.get("phone"), person.phone)
     )
 
 

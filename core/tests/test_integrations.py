@@ -1195,6 +1195,22 @@ async def test_a_failed_linked_lookup_keeps_the_callers_own_tickets(
     assert 'number="16"' in await _tool("zendesk_find_tickets")(None, {})
 
 
+async def test_a_hail_user_with_a_national_form_phone_still_counts(fake) -> None:
+    """A support agent rewrote the phone of the user Hail made in national
+    form. Hail's external id names the caller's number, so the user is
+    still theirs."""
+    fake(
+        {
+            ("GET", "/api/v2/search.json"): {"results": []},
+            ("GET", "/api/v2/users/search.json"): {
+                "users": [{"id": 9, "phone": "(415) 555-0100"}]
+            },
+        }
+    )
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is not None and found.user.id == 9
+
+
 async def test_a_hail_user_marked_shared_no_longer_counts(fake) -> None:
     """Zendesk now marks the phone shared: several people use it, so the
     caller is not known to be the person Hail made the user for."""
