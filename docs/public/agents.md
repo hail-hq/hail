@@ -225,6 +225,48 @@ def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
   HTTP tools returns 503.
 - Code: [`http_tool.py`](../../core/hailhq/core/agent_tools/http_tool.py).
 
+## Use your help desk (Zendesk)
+
+Connect your Zendesk once, then let each agent find the caller's tickets,
+open tickets and add notes, on calls, texts and email.
+
+```bash
+# 1. Connect: in the console, open Integrations, type "Zendesk", click Connect
+#    and sign in with Zendesk or an API token. The API steps are:
+curl -X POST "$HAIL_API/v1/integrations/zendesk/connect-session" -H "Authorization: Bearer $HAIL_KEY"
+# → {"token": "...", "expires_at": "..."}
+#    The console opens the sign-in window with the token, then saves the
+#    connection from its connect event:
+curl -X POST "$HAIL_API/v1/integrations/zendesk/connections" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'
+
+# 2. Turn the tools on for an agent (console: the agent's Tools section).
+curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
+```
+
+- `zendesk_find_tickets`: the person's newest tickets (number, subject, status).
+- `zendesk_create_ticket`: a new ticket with the person as requester. Hail
+  creates the Zendesk user when there is none.
+- `zendesk_update_ticket`: an internal note on one of the person's tickets.
+- The person is the caller (or who the agent called), the sender of the text,
+  or the sender of the email. Hail reads their number or address from the
+  conversation; the model never chooses whose tickets to read.
+- Anyone on your Contacts list with both a phone number and an email (a
+  saved contact or a team member) has their tickets from both found and
+  updated, on calls, texts and email. A caller's new ticket goes to their
+  email's Zendesk user, so replies reach their email inbox.
+- They live in `integration_tools`, apart from `tools`: an agent with every
+  built-in tool (`tools: null`) keeps getting new built-in tools.
+  MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
+- Integrations come with the Pro, Business and Enterprise plans.
+- Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
+  using the tools at once.
+- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py),
+  [routes](../../api/hailhq/api/routes/integrations.py).
+
 ## Answer from your documents (knowledge base)
 
 Give an agent your manuals, datasheets, FAQs and part lists. It answers calls, texts and email from them, in the caller's language.
@@ -245,7 +287,7 @@ hail agents update <agent_id> --knowledge
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base is in early access. It is off until Hail support turns it on for your workspace; until then adding documents, search and `knowledge: true` on an agent answer `403`. Listing, reading and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
 
 ### Add a document with the API
 
@@ -288,7 +330,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | Markdown | `text/markdown`                                                           | Paragraphs, `#` headings              |
 | CSV      | `text/csv`                                                                | One piece per row: `Header: value; …` |
 
-Early-access limits per workspace: 10 documents, 20 MB per file, 1,000 pieces. One file gives at most 1,500 pieces whatever the workspace limit; split a larger one. A piece is about 300 to 500 words of text, or one CSV row. Ask Hail support for more.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or one CSV row.
 
 ### What the agent does with it
 
@@ -313,6 +355,9 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
      recorded as `failed`, `end_reason` `no_agent`, and `call.failed` is sent;
    - no credits, or voice suspended: `failed` with `insufficient_funds`
      (or `user_rejected`), and `call.failed`;
+   - too many calls in progress at the same time: `failed` with
+     `too_many_calls` (`too_many_calls_from_caller` when that caller already
+     has calls in progress), and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
    follows `system_prompt` with the agent's tools. With a `first_message`

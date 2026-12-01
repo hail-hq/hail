@@ -13,6 +13,15 @@ _END_REASON_MESSAGES = {
     CallEndReason.INSUFFICIENT_FUNDS.value: (
         "Your balance is empty. Add funds to make and receive calls."
     ),
+    CallEndReason.TOO_MANY_CALLS.value: (
+        "Too many calls were in progress at the same time. "
+        "New calls go through once a call ends. "
+        "To take more calls at once, upgrade your plan."
+    ),
+    CallEndReason.TOO_MANY_CALLS_FROM_CALLER.value: (
+        "This caller already had other calls in progress. "
+        "Their next call goes through once one of those ends."
+    ),
     CallEndReason.NO_AGENT.value: (
         "This number has no active voice agent. "
         "Assign an agent or resume it to answer calls."

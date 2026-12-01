@@ -21,6 +21,10 @@ from hailhq.core.billing import get_balance_cents, monthly_fee_ref
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.carrier_routing import Outcome, carrier
 from hailhq.core.db import org_lock, session_scope
+from hailhq.core.internal_webhook import (
+    notify_number_ready,
+    notify_number_top_up_reminder,
+)
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AccountCredit,
@@ -53,6 +57,11 @@ logger = logging.getLogger(__name__)
 # long. Longer than the slowest carrier check (4 calls of up to 40 s each),
 # so two runs never both file a registration for one number.
 ORDER_CHECK_LEASE = timedelta(minutes=5)
+# A pending order is checked on every reconciler pass (about once a minute)
+# this long after it was placed, until the carrier holds the number; after
+# that, every ``slow_poll_interval`` if the carrier has one
+# (hailhq.core.carrier_routing).
+FAST_POLL_WINDOW = timedelta(hours=1)
 
 # Quotes that expired unused are deleted after this long. Verification reads
 # the carrier from a quote, and collecting documents can take hours.
@@ -60,6 +69,12 @@ QUOTE_RETENTION = timedelta(hours=24)
 # Consumed quotes answer replays of the purchase that used them (idempotency
 # keys live 24h) and are deleted after this long.
 CONSUMED_QUOTE_RETENTION = timedelta(days=7)
+# A Buy click short of credits gets a reminder this long after, if the
+# organization has bought no number since.
+TOP_UP_REMINDER_DELAY = timedelta(hours=1)
+# One organization gets at most one top-up reminder this often. The reminded
+# quote is kept this long, so the purge does not forget it.
+TOP_UP_REMINDER_GAP = timedelta(days=7)
 # Text Postgres reads as a uuid: 32 hex digits, optional hyphens between
 # groups of 4, in braces or not (both braces or neither).
 _UUID_HEX = r"[0-9a-f]{4}(-?[0-9a-f]{4}){7}"
@@ -211,6 +226,10 @@ async def finish_order(
         meta["failure_reason"] = reason or "the carrier did not complete the order"
     number.provisioning_metadata = meta
     await db.commit()
+    if not failed and not await org_is_closed(db, number.organization_id):
+        # The website emails the owners that the number is theirs. A closed
+        # org's number is released by the close step: no email.
+        notify_number_ready(str(number.id))
     if (
         not failed
         and "sms" in number.capabilities
@@ -400,6 +419,23 @@ async def carrier_outcome(number: PhoneNumber) -> Outcome:
     )
 
 
+def _poll_interval(number: PhoneNumber, now: datetime) -> timedelta:
+    """Wait between two checks of a pending order. Short at first, so an
+    order the carrier finishes within minutes turns active on the next
+    reconciler pass. The carrier's slow interval, if it has one, once the
+    carrier holds the number (only a person's review of the registration is
+    left; each check may file that registration) or after
+    ``FAST_POLL_WINDOW`` (the order is stuck, and checking it every minute
+    for days only loads the carrier and the logs)."""
+    c = carrier(number.provider)
+    if c.slow_poll_interval and (
+        number.provisioning_metadata.get("carrier_holds_number")
+        or now - number.created_at > FAST_POLL_WINDOW
+    ):
+        return c.slow_poll_interval
+    return c.poll_interval
+
+
 async def reconcile_order(
     db: AsyncSession, number: PhoneNumber, *, force: bool = False
 ):
@@ -407,7 +443,6 @@ async def reconcile_order(
         return
     org = number.organization_id
     timeout = carrier(number.provider).pending_timeout
-    poll_interval = carrier(number.provider).poll_interval
     # Claim a poll under the org lock, then release it before carrier I/O.
     await org_lock(db, org)
     await db.refresh(number)
@@ -415,6 +450,7 @@ async def reconcile_order(
         await db.commit()
         return
     now = datetime.now(timezone.utc)
+    poll_interval = _poll_interval(number, now)
     last_check = number.provisioning_metadata.get("last_checked_at")
     running = number.provisioning_metadata.get("check_started_at")
     if not force and (
@@ -454,6 +490,12 @@ async def reconcile_order(
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "order_id": order_id,
+        }
+    if state == "pending" and resource_id:
+        # The carrier holds the number: from now on the slow interval.
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "carrier_holds_number": True,
         }
     unfound = (
         state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout
@@ -538,6 +580,15 @@ async def reconcile_order(
             failed=True,
             reason="the carrier has no record of the order",
         )
+    await db.commit()
+
+
+async def _note_short_of_funds(db: AsyncSession, row: NumberOffer) -> None:
+    """Keep the first Buy click that was short of credits on the quote, for
+    the top-up reminder (``remind_short_of_funds``). Commits: the 402 that
+    follows ends the request."""
+    if row.short_of_funds_at is None:
+        row.short_of_funds_at = datetime.now(timezone.utc)
     await db.commit()
 
 
@@ -690,6 +741,7 @@ async def acquire_offer(
     # Cheap check first so an empty balance never costs a carrier round-trip.
     # Re-checked under the lock below, after the slow discovery.
     if billed and (no_funds := await short_of_funds()):
+        await _note_short_of_funds(db, row)
         raise no_funds
     # Hail's rows decide which approvals exist now; the carrier re-check
     # below only confirms they are still valid.
@@ -751,6 +803,7 @@ async def acquire_offer(
         # A concurrent request consumed this quote while we were checking.
         return await db.get(PhoneNumber, row.number_id)
     if billed and (no_funds := await short_of_funds()):
+        await _note_short_of_funds(db, row)
         raise no_funds
     existing = (
         await db.execute(
@@ -1189,6 +1242,12 @@ async def purge_expired_quotes() -> int:
                     and_(
                         NumberOffer.number_id.is_(None),
                         NumberOffer.expires_at < now - QUOTE_RETENTION,
+                        # A reminded quote is what limits the org to one
+                        # top-up reminder per TOP_UP_REMINDER_GAP.
+                        or_(
+                            NumberOffer.reminded_at.is_(None),
+                            NumberOffer.reminded_at < now - TOP_UP_REMINDER_GAP,
+                        ),
                     ),
                     and_(
                         NumberOffer.number_id.is_not(None),
@@ -1199,6 +1258,123 @@ async def purge_expired_quotes() -> int:
         )
         await db.commit()
         return result.rowcount or 0
+
+
+async def remind_short_of_funds() -> None:
+    """Send the top-up reminders that are due. A quote is due when a Buy
+    click on it was short of credits at least ``TOP_UP_REMINDER_DELAY`` ago
+    and it was not bought. Per organization, only its latest such quote is
+    reminded, and only when the org bought no number since that click and
+    got no reminder in the last ``TOP_UP_REMINDER_GAP``; its other waiting
+    quotes are dropped. ``reminded_at`` is committed before the website is
+    asked, so a reminder is sent at most once. Fresh session per org."""
+    now = datetime.now(timezone.utc)
+    async with session_scope() as db:
+        orgs = (
+            (
+                await db.execute(
+                    select(NumberOffer.organization_id)
+                    .where(
+                        NumberOffer.short_of_funds_at.is_not(None),
+                        NumberOffer.reminded_at.is_(None),
+                        NumberOffer.short_of_funds_at <= now - TOP_UP_REMINDER_DELAY,
+                    )
+                    .distinct()
+                    .limit(100)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for org in orgs:
+        try:
+            async with session_scope() as db:
+                await _remind_org(db, org, now)
+        except Exception:
+            logger.warning(
+                "Top-up reminder failed: organization=%s; will retry",
+                org,
+                exc_info=True,
+            )
+
+
+async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
+    await org_lock(db, org)
+    waiting = (
+        (
+            await db.execute(
+                select(NumberOffer)
+                .where(
+                    NumberOffer.organization_id == org,
+                    NumberOffer.short_of_funds_at.is_not(None),
+                    NumberOffer.reminded_at.is_(None),
+                )
+                .order_by(NumberOffer.short_of_funds_at.desc())
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    due = [q for q in waiting if q.short_of_funds_at <= now - TOP_UP_REMINDER_DELAY]
+    if not due:
+        await db.commit()
+        return
+    latest = due[0]
+    bought = (
+        await db.execute(
+            select(PhoneNumber.id)
+            .where(
+                PhoneNumber.organization_id == org,
+                PhoneNumber.created_at >= latest.short_of_funds_at,
+                PhoneNumber.provisioning_state != "failed",
+                # Bought numbers only: a connected phone-system number is
+                # not the purchase the reminder is about.
+                PhoneNumber.provisioning_metadata.has_key("offer"),
+            )
+            .limit(1)
+        )
+    ).first()
+    recent = (
+        await db.execute(
+            select(NumberOffer.id)
+            .where(
+                NumberOffer.organization_id == org,
+                NumberOffer.reminded_at > now - TOP_UP_REMINDER_GAP,
+            )
+            .limit(1)
+        )
+    ).first()
+    send = (
+        latest.number_id is None
+        and not bought
+        and not recent
+        and not await org_is_closed(db, org)
+    )
+    # Every due quote is settled now: the latest one is reminded or dropped,
+    # the older ones are dropped. Quotes not yet due keep waiting.
+    for q in due:
+        if send and q is latest:
+            q.reminded_at = now
+        else:
+            q.short_of_funds_at = None
+    shortfall = 0
+    if send:
+        offer = CarrierOffer.model_validate(latest.offer)
+        need = offer.monthly_cents + offer.setup_cents
+        need -= await plan_number_cents(db, org, offer.monthly_cents)
+        # As in acquire_offer's 402: a verification's open hold pays toward
+        # the purchase. With several approvals the buyer picks one; the
+        # largest hold never asks for more than the purchase needs.
+        approvals = [
+            a.row_id for a in offer.approvals if a.subject_type in offer.subject_types
+        ]
+        holds = await verification_hold.open_holds(db, org, approvals)
+        held = max(holds.values(), default=0)
+        shortfall = max(0, need - (await get_balance_cents(db, org) + held))
+    await db.commit()
+    if send:
+        notify_number_top_up_reminder(str(latest.id), int(shortfall))
 
 
 _sms_services_refreshed = False

@@ -25,6 +25,9 @@ voicebot reads the SIP participant's attributes and calls
 * no live voice agent: ``Call`` failed with ``end_reason = no_agent``;
 * no credits or voice suspended: ``Call`` failed with ``insufficient_funds``
   (or ``user_rejected`` when the channel is suspended);
+* the workspace already has its limit of live calls, or the caller already
+  has ``CALLS_PER_CALLER`` of them (``hailhq.core.plans.call_limit_reached``):
+  ``Call`` failed with ``too_many_calls`` (or ``too_many_calls_from_caller``);
 * otherwise a ``ringing`` ``Call`` plus ``call.received``, and the metadata
   the rest of the voicebot entrypoint already understands.
 
@@ -74,6 +77,7 @@ from hailhq.core.models import (
     OrganizationCallSettings,
     PhoneNumber,
 )
+from hailhq.core.plans import call_limit_reached
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
 from hailhq.core.sip_connections import (
@@ -667,6 +671,21 @@ async def _answer_or_refuse(
         return await _refuse(db, number, attrs, agent, CallEndReason.USER_REJECTED)
     if not await has_funds(db, org_id, "call"):
         return await _refuse(db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS)
+    caller = (
+        attrs.caller
+        if number.provider != PBX
+        and attrs.caller_hidden_reason is None
+        and attrs.caller.startswith("+")
+        else None
+    )
+    # Only the plan pays (has_funds passed on its minutes): the call is priced
+    # below. Calls at once get a quick check without the lock first, so a
+    # call over the limit is refused before the price quote, for that reason.
+    plan_only = quotes_enabled() and await get_balance_cents(db, org_id) <= 0
+    if plan_only:
+        over = await call_limit_reached(db, org_id, caller=caller, lock=False)
+        if over is not None:
+            return await _refuse(db, number, attrs, agent, over.reason)
 
     workspace = await db.get(OrganizationCallSettings, org_id)
     max_duration = (
@@ -685,10 +704,9 @@ async def _answer_or_refuse(
         self_hosted=org_id == SELF_HOSTED_ORG_ID,
     )
     plan_hold = None
-    if quotes_enabled() and await get_balance_cents(db, org_id) <= 0:
-        # Only the plan pays (has_funds passed on its minutes): the call is
-        # cut at the minutes left, and they are set aside, so calls at the
-        # same time share them.
+    if plan_only:
+        # The call is cut at the plan minutes left, and they are set aside,
+        # so calls at the same time share them.
         capped = await _plan_cap(
             db,
             number,
@@ -702,6 +720,14 @@ async def _answer_or_refuse(
                 db, number, attrs, agent, CallEndReason.INSUFFICIENT_FUNDS
             )
         max_duration, plan_hold = capped
+    # Calls at once, last, so the lock is never held over the price quote
+    # above: under the org lock until the call row is committed, so two
+    # calls at the same moment cannot both take the last place. One caller
+    # holds at most CALLS_PER_CALLER of them. Only a shown caller on a
+    # carrier number: a phone system can send one number for every caller.
+    over = await call_limit_reached(db, org_id, caller=caller)
+    if over is not None:
+        return await _refuse(db, number, attrs, agent, over.reason)
     now = datetime.now(timezone.utc)
     call = Call(
         organization_id=org_id,

@@ -29,7 +29,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -61,7 +61,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -93,7 +93,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -125,7 +125,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -143,7 +143,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -163,7 +163,7 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -198,7 +198,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -232,7 +232,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -252,7 +252,7 @@
       "setup_usd": "20.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -285,7 +285,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -322,7 +322,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -357,7 +357,8 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -395,7 +396,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -430,7 +431,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -462,7 +463,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -497,7 +498,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -533,7 +534,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -568,7 +569,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -606,7 +607,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -642,7 +643,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -677,7 +678,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -696,7 +697,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -713,9 +714,9 @@
       "mms": false,
       "verification_required": false,
       "available": true,
-      "notes": "monthly price varies by area: 3.50 to 6.00 USD across 86 areas",
+      "notes": "monthly price varies by area: 3.50 to 6.00 USD across 87 areas",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -733,7 +734,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -767,7 +768,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -799,7 +800,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -818,7 +819,7 @@
       "available": true,
       "notes": "monthly price varies by area: 1.20 to 20.00 USD across 354 areas",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -837,7 +838,7 @@
       "available": true,
       "setup_usd": "5.00",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -873,7 +874,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -907,7 +908,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -944,7 +945,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -980,7 +981,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1017,7 +1018,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1055,7 +1056,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1074,7 +1075,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1092,7 +1093,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1112,7 +1113,7 @@
       "setup_usd": "30.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1144,7 +1145,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1176,7 +1177,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1213,7 +1214,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1251,7 +1252,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1271,7 +1272,7 @@
       "setup_usd": "11.50",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1304,7 +1305,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1324,7 +1325,7 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1360,7 +1361,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1396,7 +1397,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1433,7 +1434,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1451,7 +1452,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1485,7 +1486,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1520,7 +1521,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1552,7 +1553,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1571,7 +1572,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1591,7 +1592,7 @@
       "setup_usd": "12.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1623,7 +1624,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1658,7 +1659,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1694,7 +1695,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1724,7 +1725,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1744,7 +1745,7 @@
       "setup_usd": "55.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1782,7 +1783,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1814,7 +1815,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1853,7 +1854,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1887,7 +1888,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1921,7 +1922,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1955,7 +1956,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -1990,7 +1991,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2021,7 +2022,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2040,7 +2041,7 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2059,7 +2060,7 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2078,7 +2079,7 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2098,7 +2099,7 @@
       "setup_usd": "5.00",
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2130,7 +2131,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2165,7 +2166,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2200,7 +2201,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2237,7 +2238,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2257,7 +2258,7 @@
       "receive_only": true,
       "requirements": null,
       "notes": "carrier lists this type but had no numbers in stock at the last check",
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2289,7 +2290,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2322,7 +2323,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2341,7 +2342,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2373,7 +2374,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2408,7 +2409,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2444,7 +2445,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2481,7 +2482,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2519,7 +2520,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2555,7 +2556,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2590,7 +2591,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2610,7 +2611,7 @@
       "setup_usd": "18.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2646,7 +2647,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2664,7 +2665,7 @@
       "verification_required": true,
       "available": false,
       "setup_usd": "35.00",
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2698,7 +2699,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2731,7 +2732,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2765,7 +2766,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2783,7 +2784,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2801,7 +2802,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2819,7 +2820,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2839,7 +2840,7 @@
       "setup_usd": "20.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2878,7 +2879,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2913,7 +2914,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2931,7 +2932,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2966,7 +2967,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3004,7 +3005,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3046,7 +3047,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3078,7 +3079,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3111,7 +3112,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3129,7 +3130,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3149,7 +3150,7 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3169,7 +3170,7 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3201,7 +3202,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3234,7 +3235,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3269,7 +3270,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3287,7 +3288,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3306,7 +3307,7 @@
       "available": true,
       "setup_usd": "50.00",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3342,7 +3343,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3379,7 +3380,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3410,7 +3411,8 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3442,7 +3444,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3462,7 +3464,7 @@
       "setup_usd": "45.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3497,7 +3499,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3529,7 +3531,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3565,7 +3567,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3583,7 +3585,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3618,7 +3620,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3638,7 +3640,7 @@
       "setup_usd": "8.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3670,7 +3672,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3707,7 +3709,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3741,7 +3743,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3757,11 +3759,10 @@
       "sms": false,
       "mms": false,
       "verification_required": false,
-      "available": false,
+      "available": true,
       "requirements": null,
-      "notes": "not offered by the carrier as of 2026-11-23; kept so held numbers stay billable",
-      "last_verified": "2026-11-23",
-      "last_changed_at": "2026-11-23",
+      "last_verified": "2026-11-30",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
       "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
@@ -3793,7 +3794,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3811,7 +3812,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3844,7 +3845,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3878,7 +3879,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -3894,7 +3895,7 @@
       "sms": false,
       "mms": false,
       "verification_required": true,
-      "available": true,
+      "available": false,
       "requirements": {
         "person": {
           "accepted": true,
@@ -3915,11 +3916,12 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-11-30",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "notes": "not offered by the carrier as of 2026-11-30; kept so held numbers stay billable"
     },
     {
       "country_code": "NO",
@@ -3931,7 +3933,7 @@
       "sms": false,
       "mms": false,
       "verification_required": true,
-      "available": true,
+      "available": false,
       "setup_usd": "55.00",
       "receive_only": true,
       "requirements": {
@@ -3954,11 +3956,12 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-11-30",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "notes": "not offered by the carrier as of 2026-11-30; kept so held numbers stay billable"
     },
     {
       "country_code": "NZ",
@@ -3987,7 +3990,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4007,7 +4010,7 @@
       "setup_usd": "38.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4025,7 +4028,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4060,7 +4063,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4092,7 +4095,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4111,7 +4114,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4144,7 +4147,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4180,7 +4183,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4215,7 +4218,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4250,7 +4253,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4287,7 +4290,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4305,7 +4308,7 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4336,7 +4339,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4368,7 +4371,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4387,7 +4390,7 @@
       "available": false,
       "requirements": null,
       "notes": "not offered by the carrier as of 2026-11-23; kept so held numbers stay billable",
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4418,7 +4421,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4452,7 +4455,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4487,7 +4490,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4507,7 +4510,7 @@
       "setup_usd": "38.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4542,7 +4545,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4577,7 +4580,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4612,7 +4615,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4647,7 +4650,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4683,7 +4686,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4720,7 +4723,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4755,7 +4758,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4785,7 +4788,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4806,7 +4809,7 @@
       "receive_only": true,
       "requirements": null,
       "notes": "carrier lists this type but had no numbers in stock at the last check",
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4842,7 +4845,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4879,7 +4882,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4917,7 +4920,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4936,7 +4939,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -4969,7 +4972,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5002,7 +5005,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5035,7 +5038,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5070,7 +5073,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5102,7 +5105,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5137,7 +5140,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5173,7 +5176,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5209,7 +5212,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5229,7 +5232,7 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5265,7 +5268,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5285,7 +5288,7 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5302,9 +5305,9 @@
       "mms": false,
       "verification_required": false,
       "available": true,
-      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 2172 areas",
+      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 2174 areas",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5323,7 +5326,7 @@
       "available": true,
       "setup_usd": "5.00",
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5360,7 +5363,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5392,7 +5395,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5411,7 +5414,7 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5431,7 +5434,7 @@
       "setup_usd": "38.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5466,7 +5469,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5503,7 +5506,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5540,7 +5543,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5579,7 +5582,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -5615,7 +5618,7 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-11-30",
       "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",

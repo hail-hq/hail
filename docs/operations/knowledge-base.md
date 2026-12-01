@@ -4,7 +4,7 @@ Customers upload documents; agents answer calls, texts and email from them. Publ
 
 ## Turn it on for a paying workspace
 
-Nothing is free: every workspace is off until it has an `organization_knowledge` row. Run from the repo root of the main checkout, with the production `DATABASE_URL` from its `.env`:
+Nothing is free: every workspace is off until it has an `organization_knowledge` row. On Hail's cloud the billing site's plan sync writes it (`source = 'plan'`) while a Pro, Business or Enterprise plan is active, with the plan's total size (`max_total_bytes`), and deletes it when the plan stops (a failed payment or an end). Staff rows (`source = 'staff'`, the default) are never touched by the sync: use one for a workspace without a plan, or for a contract's own size. Run from the repo root of the main checkout, with the production `DATABASE_URL` from its `.env`:
 
 ```bash
 set -a; . ./.env; set +a
@@ -12,25 +12,23 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "INSERT INTO organization_knowledge (organization_id) VALUES ('<org-uuid>');"
 ```
 
-The defaults are the early-access limits: 10 documents, 20 MB per file (`20971520`), 1,000 pieces. Raise one:
+A staff row's defaults: 10 documents, 20 MB per file (`20971520`), 1,000 pieces, no total size. Raise one:
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "UPDATE organization_knowledge SET max_documents = 50, updated_at = now() WHERE organization_id = '<org-uuid>';"
 ```
 
-Planned: when paid plans ship, the limits move from a document count to total size (Pro 100 MB, Business 1 GB, 20 MB per file). The table holds no total size yet; the per-file default is already 20 MB.
-
 Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
-Turn it off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work):
+Turn a staff row off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
-  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>';"
+  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>' AND source = 'staff';"
 ```
 
-Delete everything (files, pieces and the limits row), for example when a plan ends. One function does every full delete (`delete_org_knowledge`; account closure already runs it). By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):
+Delete everything (files, pieces and the limits row). `delete_org_knowledge` does every full delete except a plan's end: it commits each step and deletes files with no lock held. A plan's end uses `delete_ended_plan_knowledge`: the same steps in one transaction under the workspace's knowledge lock, checked again under the lock; a failure after file deletes began raises `PlanEndDeleteFailed` (rows rolled back, some files may be gone). The ingest worker runs it by itself for a closed account. It also deletes the knowledge base of a workspace whose paid plan ended (`ended_plan_knowledge_due`): from an hour after the end was written (`PLAN_END_GRACE`) until a week after the end (`PLAN_END_WINDOW`). When Stripe ended the plan because every card retry failed (`organization_plans.end_reason = 'payment_failed'`, written by the billing site), the files are kept 30 days longer (`PLAN_END_PAYMENT_HOLD`), so a customer who pays gets them back; the week's window then starts at day 30. A plan with no reason recorded is held the same way (the safe side, for example before the billing site writes reasons). All of this applies only when the workspace has no open plan and no `organization_knowledge` row. While Stripe still retries a failed payment the plan stays open, so its files stay; a staff row keeps them too. Turning a workspace off in the week after its plan ended therefore deletes its files: add a staff row first to keep them. The billing site's plan sync takes the workspace's knowledge lock, so a new plan and this delete never overlap. By hand, on the VM, from the deploy directory (where `docker-compose.prod.yml` is):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \
