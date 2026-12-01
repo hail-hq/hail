@@ -176,7 +176,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "d70e03f32074d55cc045bbaedb90ffd49dd1f0760a22995d0ad0be7098ab7fec"
+        "1dda5e77e18e69fd6dc3bae1fc1a5f753ddaed6666f7959dacc39616e1a515c3"
     )
 
 
@@ -389,10 +389,25 @@ def test_email_reply_with_every_tool_is_unchanged():
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "not in the console" in help_text
-    # Sold with plans now, not turned on by support.
+    assert "owners and admins can use Upload files on the Documents page" in help_text
+    assert (
+        "ask an owner or admin to help upload files and update the agent" in help_text
+    )
+    assert "press Reload on that page first" in help_text
+    assert "If the read error persists after Reload" in help_text
+    assert "Documents or its controls are missing" in help_text
+    assert "an owner or admin can contact Hail support to check access" in help_text
+    # Sold with plans now, not turned on by support: off or full is fixed
+    # under the plan.
     assert "Pro, Business and Enterprise" in help_text
     assert "early access" not in help_text
+    assert "updates the card under Usage & billing" in help_text
+    assert "the operator turns documents on" in help_text
+    # The plan step is said once.
+    assert help_text.count("chooses a plan") == 1
+    assert "delete files or move to a bigger plan" in help_text
+    assert "For other settings, if a control is missing or disabled" in help_text
+    assert "turn on Answer from your documents, and press Save" in help_text
 
 
 def test_knowledge_section_quotes_documents_as_data() -> None:
