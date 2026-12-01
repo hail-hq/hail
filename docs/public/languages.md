@@ -19,7 +19,8 @@ Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 4. English.
 
 Hail picks the speech-to-text provider and turn detection for each
-language. The agent's built-in spoken lines, such as the AI line, are said
+language, unless your workspace has an active speech-to-text provider (see
+Auto STT below). The agent's built-in spoken lines, such as the AI line, are said
 in the call's language.
 
 A call's `voice_config` replaces the agent's as one object. So a call that
@@ -28,9 +29,8 @@ voice, set the language on the agent. Or send the agent's `voice_id` with
 the language on `POST /v1/calls`.
 
 An unsupported code is refused with `422`. So is a language that the
-active speech provider or voice in your workspace settings cannot handle
-(speech to text or text to speech), unless fallback is on for that
-provider. With fallback on, Hail uses its own provider for that call
+active speech-to-text or text-to-speech provider in your workspace
+settings cannot handle, unless fallback is on for that provider. With fallback on, Hail uses its own provider for that call
 instead.
 
 | Code | Language   | Auto STT     | Turn detection | TTS fallback |
@@ -88,7 +88,9 @@ What the columns mean:
   speaking. `semantic` is LiveKit's audio turn detector. `STT-adaptive` is
   Speechmatics' end-of-speech detection. `VAD` waits for a gap of silence.
 - **TTS fallback**: `no` means only Cartesia speaks this language, so there
-  is no ElevenLabs backup voice. A saved ElevenLabs voice is refused for it, unless fallback is on.
+  is no ElevenLabs backup voice. An active ElevenLabs provider in your
+  workspace settings is refused for it, unless fallback is on for that
+  provider.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).
