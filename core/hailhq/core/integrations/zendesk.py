@@ -263,19 +263,21 @@ async def _created_by_hail(
 async def linked_user(
     conn: IntegrationConnection, person: Person
 ) -> ZendeskUser | None:
-    """The user Hail made from the email of the workspace's contact for a
-    caller (an email, then a call), so replies reach that email inbox. Only
-    for filing a new ticket: never to read tickets, since a contact's phone
-    may be a shared line. A user with no email (made from a call) is never
-    used: Zendesk could not email the person the replies."""
-    if not person.linked or "@" not in person.linked:
+    """The one Zendesk user with the other detail (email or phone) of the
+    workspace's contact for the person: the same person by another channel.
+    Matched as exactly as the conversation's own detail. The workspace
+    vouches for the link: a shared line saved on one person's contact makes
+    every caller from it that person."""
+    if not person.linked:
         return None
-    raw = await _by_external_id(conn, _external_id_of(person.linked))
-    # Still the contact's email: an address changed since then would send
-    # the replies to someone else.
-    if raw is None or not _same_email(raw.get("email"), Person(email=person.linked)):
-        return None
-    return _user(raw)
+    if "@" in person.linked:
+        # An email is unique in Zendesk: its one user is the person.
+        return (await lookup_user(conn, Person(email=person.linked))).user
+    # A phone may be someone else's main line in Zendesk (an office
+    # switchboard): only the user Hail made for that phone counts.
+    other = Person(phone=person.linked)
+    made = await _created_by_hail(conn, other)
+    return _user(made) if made is not None and _still_theirs(made, other) else None
 
 
 async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
@@ -342,9 +344,28 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Nothing confirmed, or hits left unchecked: only the user Hail made for
     # exactly this person counts, whatever else search returned.
     made = await _created_by_hail(conn, person)
+    if made is not None and not _still_theirs(made, person):
+        # Hail made it for this person, but its email or phone has changed
+        # since: it may be someone else's now.
+        made = None
     if made is not None and (not confirmed or confirmed == {int(made["id"])}):
         return Lookup(_user(made), max(candidates, 1))
     return Lookup(None, candidates)
+
+
+def _still_theirs(made: dict[str, Any], person: Person) -> bool:
+    """A user Hail made for the person still has their email or phone (an
+    agent may have changed it since). A phone Zendesk now marks shared no
+    longer proves who is calling, so it does not count. The phone may be
+    rewritten in national form: Hail's external id already names the
+    caller's country, so those digits cannot be another country's number."""
+    if person.email:
+        return _same_email(made.get("email"), person)
+    return (
+        bool(person.phone)
+        and not made.get("shared_phone_number")
+        and _same_phone(made.get("phone"), person.phone)
+    )
 
 
 def _user(raw: dict[str, Any]) -> ZendeskUser:
@@ -443,7 +464,8 @@ async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUse
         if exc.status != 422 or not _only_taken(exc.body):
             raise
         made = await _created_by_hail(conn, person)
-        if made is None:
+        # The user Hail made, unless its email or phone has changed since.
+        if made is None or not _still_theirs(made, person):
             raise UserExists from exc
         body = {"user": made}
     raw = body["user"]

@@ -270,13 +270,52 @@ def _refusal(exc: nango.NangoError, message: str, where: str) -> str:
 async def _find(
     conn: IntegrationConnection, person: Person, _args: dict, _p: _Progress
 ) -> str:
-    found = await zendesk.lookup_user(conn, person)
-    if found.user is None:
+    found, users = await _person_users(conn, person)
+    if not users:
         return UNSURE_USER_FIND if found.candidates else NO_USER
-    tickets = await zendesk.recent_tickets(conn, found.user.id)
+    tickets: dict[int, zendesk.Ticket] = {}
+    lists = await asyncio.gather(
+        *(zendesk.recent_tickets(conn, user_id) for user_id in users),
+        return_exceptions=True,
+    )
+    for user_id, listed in zip(users, lists, strict=True):
+        if isinstance(listed, BaseException):
+            # The person's own user failing is a failure; a linked one is
+            # skipped, so their own tickets still show.
+            if found.user is None or user_id == found.user.id:
+                raise listed
+            logger.warning("linked Zendesk tickets failed: %s", listed)
+            continue
+        for ticket in listed:
+            tickets[ticket.id] = ticket
     if not tickets:
         return NO_TICKETS
-    return _ticket_lines(tickets)
+    newest = sorted(tickets.values(), key=lambda t: t.updated_at, reverse=True)
+    return _ticket_lines(newest[: zendesk.RECENT_TICKETS])
+
+
+async def _person_users(
+    conn: IntegrationConnection, person: Person
+) -> tuple[zendesk.Lookup, list[int]]:
+    """The person's own lookup, and their Zendesk users: by this
+    conversation's phone or email, and by the other detail of the
+    workspace's contact for them. Both run at once. A failed linked lookup
+    never hides the user found by the person's own detail."""
+    found, linked = await asyncio.gather(
+        zendesk.lookup_user(conn, person),
+        zendesk.linked_user(conn, person),
+        return_exceptions=True,
+    )
+    if isinstance(found, BaseException):
+        raise found
+    users = [found.user.id] if found.user else []
+    if isinstance(linked, BaseException):
+        if not users:
+            raise linked
+        logger.warning("linked Zendesk lookup failed: %s", linked)
+    elif linked is not None and linked.id not in users:
+        users.append(linked.id)
+    return found, users
 
 
 def _text(args: dict, key: str, chars: int) -> str:
@@ -292,14 +331,16 @@ async def _create(
         return "A ticket needs a subject and a description."
     found = await zendesk.lookup_user(conn, person)
     user = found.user
+    if user is None and person.phone:
+        # A caller whose workspace contact has an email: file the ticket on
+        # that email's user, so the replies reach their email inbox. Never
+        # the other way: a phone-only user gets no emailed replies. Checked
+        # before the refusal below, as find and update do.
+        user = await zendesk.linked_user(conn, person)
     if user is None and found.candidates:
         # Several possible accounts, or one under another address: never
         # guess, and never add a second account for the same person.
         return UNSURE_USER
-    if user is None:
-        # The same person by another channel (the workspace's contact links
-        # the two): file the ticket on the user Hail made for them then.
-        user = await zendesk.linked_user(conn, person)
     try:
         if user is None:
             # Safe to retry: a user made before is read back by Hail's
@@ -342,12 +383,11 @@ async def _update(
     note = str(args.get("note") or "").strip()[:4000]
     if not note:
         return "A note needs some text."
-    found = await zendesk.lookup_user(conn, person)
-    if found.user is None and found.candidates:
+    found, users = await _person_users(conn, person)
+    if not users and found.candidates:
         return UNSURE_USER_NOTE
-    user = found.user
-    ticket = await zendesk.get_ticket(conn, ticket_id) if user else None
-    if user is None or ticket is None or ticket.requester_id != user.id:
+    ticket = await zendesk.get_ticket(conn, ticket_id) if users else None
+    if ticket is None or ticket.requester_id not in users:
         return NOT_THEIRS
     if ticket.status == "closed":
         return CLOSED

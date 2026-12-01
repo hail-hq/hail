@@ -51,9 +51,7 @@ class Person:
     # An email whose sender could not be confirmed (no DMARC pass).
     unverified_email: bool = False
     # The other detail (phone or email) of the workspace's contact for this
-    # person. Used only to file a new ticket on the help desk user Hail
-    # made from it; never to read tickets (a contact's phone may be a
-    # shared line).
+    # person: the same person by another channel, as the workspace says.
     linked: str | None = None
 
     @property
@@ -133,29 +131,32 @@ async def _channel_person(
 async def _with_contact(
     db: AsyncSession, organization_id: UUID, person: Person
 ) -> Person:
-    """``person`` with the other detail of the workspace's contact for their
-    phone or email. Contacts are written by the workspace, never by the
-    person, so the added detail is trusted like the workspace's own data.
-    Contacts are unique per phone and per email (lowercased)."""
+    """``person`` with the other detail of the workspace's saved contact for
+    their phone or email. Saved contacts are written by the workspace,
+    never by the person, so the added detail is trusted like the
+    workspace's own data. Team members are left out: a member's phone sits
+    on their login, shared by every workspace they belong to, so another
+    workspace could set it. Contacts are unique per phone and per email;
+    one without the other detail adds nothing."""
     if person.phone:
         match = Contact.phone_e164 == person.phone
     else:
         match = Contact.email == (person.email or "").strip().lower()
-    contact = (
-        (
-            await db.execute(
-                select(Contact)
-                .where(Contact.organization_id == organization_id, match)
-                .limit(1)
+    rows = (
+        await db.execute(
+            select(Contact.name, Contact.phone_e164, Contact.email).where(
+                Contact.organization_id == organization_id, match
             )
         )
-        .scalars()
-        .first()
-    )
-    if contact is None:
-        return person
-    other = contact.email if person.phone else _valid_e164(contact.phone_e164)
-    return replace(person, linked=other or None, name=person.name or contact.name)
+    ).all()
+    if person.phone:
+        others = {str(r.email).strip().lower() if r.email else None for r in rows}
+    else:
+        others = {_valid_e164(r.phone_e164) for r in rows}
+    name = person.name or next((r.name for r in rows if r.name), None)
+    if len(others) != 1 or None in others:
+        return replace(person, name=name)
+    return replace(person, linked=others.pop(), name=name)
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

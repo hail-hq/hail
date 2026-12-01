@@ -255,9 +255,9 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   or the sender of the email. Hail reads their number or address from the
   conversation; the model never chooses whose tickets to read.
 - Save a customer as a contact with both their phone number and email
-  address. When they email first and then call or text, new tickets go
-  to the Zendesk user the agent made from their email, so replies reach
-  their email inbox.
+  address, and the agent finds and adds notes to their tickets from both,
+  on calls, texts and email. A caller's new ticket goes to
+  their email's Zendesk user, so replies reach their email inbox.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
