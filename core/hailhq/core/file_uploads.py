@@ -44,12 +44,16 @@ it, so two PUTs to one link never overwrite each other. (A direct
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import re
 import secrets
+import zlib
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import UUID, uuid4
+from xml.etree import ElementTree
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import MAX_EMAIL_ATTACHMENT_BYTES
@@ -134,6 +138,12 @@ _CONTENT_TYPE = re.compile(
 # A PDF may carry a few bytes before its header; readers accept it within
 # the first KiB.
 _PDF_MARKER_WINDOW = 1024
+_ZIP_SIGNATURE = b"PK\x03\x04"
+_XLSX_TYPES_NAMESPACE = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+_XLSX_WORKBOOK_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+)
+_MAX_XLSX_MANIFEST_BYTES = 1024 * 1024
 
 
 def max_bytes(purpose: str) -> int:
@@ -162,13 +172,60 @@ def _looks_like_text(content: bytes) -> bool:
     return True
 
 
+class _MetadataTreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise ValueError("XLSX package metadata cannot declare a DOCTYPE")
+
+
+def _looks_like_xlsx(content: bytes) -> bool:
+    """Check the package manifest and workbook part without reading cells."""
+    if not content.startswith(_ZIP_SIGNATURE):
+        return False
+    try:
+        with ZipFile(io.BytesIO(content)) as archive:
+            manifest = archive.getinfo("[Content_Types].xml")
+            if (
+                not 0 < manifest.file_size <= _MAX_XLSX_MANIFEST_BYTES
+                or manifest.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
+            ):
+                return False
+            with archive.open(manifest) as member:
+                xml = member.read(_MAX_XLSX_MANIFEST_BYTES + 1)
+            types = ElementTree.fromstring(
+                xml, parser=ElementTree.XMLParser(target=_MetadataTreeBuilder())
+            )
+            if types.tag != f"{_XLSX_TYPES_NAMESPACE}Types":
+                return False
+            workbook = types.find(
+                f"{_XLSX_TYPES_NAMESPACE}Override[@ContentType='{_XLSX_WORKBOOK_TYPE}']"
+            )
+            path = workbook.get("PartName", "") if workbook is not None else ""
+            if not path.startswith("/") or not archive.getinfo(path[1:]).file_size:
+                return False
+            # Opening checks the local ZIP header and member bounds. Leave
+            # the workbook and worksheet data compressed for the viewer.
+            with archive.open(path[1:]):
+                return True
+    except (
+        BadZipFile,
+        EOFError,
+        ElementTree.ParseError,
+        LookupError,
+        RuntimeError,
+        ValueError,
+        zlib.error,
+    ):
+        return False
+
+
 def matches_declared_type(content: bytes, content_type: str) -> bool:
-    """True when the first bytes match the declared type: JPEG, PNG, PDF,
-    DOCX and XLSX (ZIP archives), or UTF-8 text for TXT, Markdown and CSV."""
+    """Match the XLSX package metadata or other types' first bytes."""
     if content_type in KNOWLEDGE_TEXT_TYPES:
         return _looks_like_text(content)
-    if content_type in (DOCX_TYPE, XLSX_TYPE):
-        return content.startswith(b"PK\x03\x04")
+    if content_type == DOCX_TYPE:
+        return content.startswith(_ZIP_SIGNATURE)
+    if content_type == XLSX_TYPE:
+        return _looks_like_xlsx(content)
     if content_type == "application/pdf":
         return b"%PDF-" in content[:_PDF_MARKER_WINDOW]
     if content_type == "image/jpeg":

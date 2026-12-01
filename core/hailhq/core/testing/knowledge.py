@@ -4,6 +4,8 @@ document. The hosted embedding API is never called in tests."""
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 from hailhq.core.knowledge.embed import DIMS, EmbeddingUnavailable
@@ -68,3 +70,48 @@ The NS-BAT-48V-100 battery stores 4.8 kWh. Charge it fully before first use.
 The inverter has a ten year warranty from the date of purchase. Register
 the serial number within 90 days.
 """
+
+
+def make_test_zip(parts: dict[str, str]) -> bytes:
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+        for name, contents in parts.items():
+            archive.writestr(name, contents)
+    return buffer.getvalue()
+
+
+def make_knowledge_xlsx(*, manifest_prefix: str = "") -> bytes:
+    """An XLSX package with one empty worksheet."""
+    package = "http://schemas.openxmlformats.org/package/2006"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    return make_test_zip(
+        {
+            "[Content_Types].xml": (
+                f'{manifest_prefix}<Types xmlns="{package}/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                f'<Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>'
+                f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{mime}.worksheet+xml"/>'
+                "</Types>"
+            ),
+            "_rels/.rels": (
+                f'<Relationships xmlns="{package}/relationships">'
+                f'<Relationship Id="rId1" Type="{office}/officeDocument" Target="xl/workbook.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": (
+                f'<workbook xmlns="{sheet}" xmlns:r="{office}">'
+                '<sheets><sheet name="Parts" sheetId="1" r:id="rId1"/></sheets>'
+                "</workbook>"
+            ),
+            "xl/_rels/workbook.xml.rels": (
+                f'<Relationships xmlns="{package}/relationships">'
+                f'<Relationship Id="rId1" Type="{office}/worksheet" Target="worksheets/sheet1.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/worksheets/sheet1.xml": (
+                f'<worksheet xmlns="{sheet}"><sheetData/></worksheet>'
+            ),
+        }
+    )

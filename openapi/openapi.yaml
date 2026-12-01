@@ -873,7 +873,9 @@ paths:
 
         first bytes are not the declared JPEG, PNG or PDF, or a knowledge
 
-        document that is not its declared PDF, DOCX or UTF-8 text: 422.
+        document that does not match its declared PDF, DOCX, UTF-8 text or
+
+        XLSX type: 422. Hail checks the package metadata for XLSX.
 
 
         For `sms_evidence` the answer also has `url`, the public link to put in
@@ -5555,9 +5557,9 @@ paths:
 
         Call it after the upload (for a multipart upload, after it finished),
 
-        at most 15 minutes after `expires_at`. Hail checks the size, the type
+        at most 15 minutes after `expires_at`. Hail checks the size and type,
 
-        and the first bytes, like an upload link's PUT. On a mismatch the file
+        including the package metadata for XLSX. On a mismatch the file
 
         is deleted (422 or 413). Without room (409) the upload is kept: call
 

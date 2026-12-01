@@ -15,6 +15,7 @@ from hailhq.api.routes import knowledge_uploads
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
 from hailhq.core.file_uploads import MAX_PENDING_LINKS
 from hailhq.core.models import FileUpload, KnowledgeDocument, OrganizationKnowledge
+from hailhq.core.testing.knowledge import make_knowledge_xlsx, make_test_zip
 from sqlalchemy import select, text, update
 
 from .conftest import insert_org_and_key
@@ -45,6 +46,12 @@ class FakeS3:
 
     async def fetch_head(self, key: str, length: int) -> bytes:
         return self.objects[key][0][:length]
+
+    async def fetch_raw(self, key: str, *, max_bytes: int) -> bytes:
+        data = self.objects[key][0]
+        if len(data) > max_bytes:
+            raise ValueError("Object exceeds the storage read limit")
+        return data
 
     async def copy(self, source: str, target: str, content_type: str) -> None:
         self.objects[target] = (self.objects[source][0], content_type)
@@ -151,7 +158,7 @@ async def test_xlsx_direct_upload_keeps_the_original_without_queuing_ingest(
 ) -> None:
     org, _, plain = org_and_key
     await _turn_on(async_session, org)
-    raw = b"PK\x03\x04workbook bytes"
+    raw = make_knowledge_xlsx()
     reservation = await client.post(
         "/v1/knowledge/uploads",
         json={"filename": "parts.xlsx", "content_type": _XLSX, "size_bytes": len(raw)},
@@ -365,6 +372,17 @@ async def test_complete_before_the_file_arrives_keeps_the_upload(
         (_PDF, b"not a pdf at all", _PDF, 0, 422),  # first bytes differ
         ("text/csv", b"a,b\x00c", "text/csv", 0, 422),  # not text
         (_XLSX, b"not a spreadsheet", _XLSX, 0, 422),  # not a ZIP archive
+        pytest.param(
+            _XLSX,
+            make_test_zip({"notes.txt": "Not a workbook"}),
+            _XLSX,
+            0,
+            422,
+            id="unrelated-xlsx-zip",
+        ),
+        pytest.param(
+            _XLSX, make_knowledge_xlsx()[:-22], _XLSX, 0, 422, id="truncated-xlsx"
+        ),
         ("text/markdown", _MD, "text/html", 0, 422),  # stored type differs
     ],
 )

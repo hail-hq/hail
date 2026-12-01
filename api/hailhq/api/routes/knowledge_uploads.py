@@ -19,8 +19,8 @@ bytes go through the API.
    makes the document like ``POST /knowledge/documents``. It first aborts
    any multipart upload still open on the key. The file is then
    copied to a new key no URL was signed for, so a signed PUT still working
-   cannot change it after the checks. Size, type and first bytes are checked
-   on that copy (``matches_declared_type``, the upload link's own check).
+   cannot change it after the checks. Size and type are checked on that
+   copy (``matches_declared_type``, the upload link's own check).
    Any mismatch deletes the files and the reservation. No room (409)
    keeps them, so a retry needs no new upload.
 
@@ -64,6 +64,7 @@ from hailhq.core.file_uploads import (
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
+    XLSX_TYPE,
     delete_upload_objects,
     matches_declared_type,
     object_key,
@@ -104,8 +105,7 @@ _late_sweeps: set[asyncio.Task] = set()
 # S3's smallest part (all but the last); a part number past
 # ceil(size / PART_BYTES) cannot belong to this file.
 PART_BYTES = 5 * 1024 * 1024
-# The first bytes read for the type check (``matches_declared_type`` reads
-# at most 64 KiB).
+# First bytes used to check files other than XLSX.
 _HEAD_BYTES = 64 * 1024
 _STORE_GRACE_MINUTES = int(LINK_SWEEP_GRACE.total_seconds() // 60)
 _UNAVAILABLE = "file uploads are not configured on this server"
@@ -420,8 +420,8 @@ async def complete_knowledge_upload(
     """Check the file the browser stored and add it to the knowledge base.
 
     Call it after the upload (for a multipart upload, after it finished),
-    at most 15 minutes after `expires_at`. Hail checks the size, the type
-    and the first bytes, like an upload link's PUT. On a mismatch the file
+    at most 15 minutes after `expires_at`. Hail checks the size and type,
+    including the package metadata for XLSX. On a mismatch the file
     is deleted (422 or 413). Without room (409) the upload is kept: call
     again after making room. A multipart upload still open on the key is
     cancelled once the file is found. XLSX is immediately `ready` for
@@ -544,8 +544,17 @@ async def _check(
                 loc=["body"],
             )
         )
-    first = await s3.fetch_head(final, _HEAD_BYTES)
-    if not matches_declared_type(first, content_type):
+    if content_type == XLSX_TYPE:
+        # The package directory is near the end. Read only the immutable
+        # copy, up to the exact size already checked above.
+        raw = await s3.fetch_raw(final, max_bytes=size)
+        if len(raw) != size:
+            raise ValueError("the copied file size changed during validation")
+        matches = await asyncio.to_thread(matches_declared_type, raw, content_type)
+    else:
+        first = await s3.fetch_head(final, _HEAD_BYTES)
+        matches = matches_declared_type(first, content_type)
+    if not matches:
         raise _Rejected(
             unprocessable(f"the file does not look like {content_type}", loc=["body"])
         )

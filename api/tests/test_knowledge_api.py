@@ -24,7 +24,11 @@ from hailhq.core.models import (
     OrganizationKnowledge,
     OrganizationMember,
 )
-from hailhq.core.testing.knowledge import FakeEmbedder
+from hailhq.core.testing.knowledge import (
+    FakeEmbedder,
+    make_knowledge_xlsx,
+    make_test_zip,
+)
 from sqlalchemy import select, text, update
 
 from .conftest import insert_org_and_key
@@ -557,7 +561,7 @@ async def test_xlsx_upload_link_creates_a_document_without_search_results(
 ) -> None:
     org, _, plain = org_and_key
     await _turn_on(async_session, org)
-    upload_id = await _upload(client, plain, b"PK\x03\x04workbook bytes", _XLSX)
+    upload_id = await _upload(client, plain, make_knowledge_xlsx(), _XLSX)
     created = await client.post(
         "/v1/knowledge/documents",
         json={"upload_id": upload_id, "name": "Parts"},
@@ -571,6 +575,30 @@ async def test_xlsx_upload_link_creates_a_document_without_search_results(
     )
     assert found.status_code == 200
     assert found.json()["results"] == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(make_test_zip({"notes.txt": "Not a workbook"}), id="zip"),
+        pytest.param(make_knowledge_xlsx()[:-22], id="truncated"),
+        pytest.param(make_knowledge_xlsx(manifest_prefix="<!DOCTYPE Types>"), id="dtd"),
+    ],
+)
+async def test_xlsx_upload_link_rejects_invalid_packages_and_allows_retry(
+    client, async_session, org_and_key, s3, raw
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    link = await _link(client, plain, _XLSX)
+    assert link.status_code == 201
+    parts = urlsplit(link.json()["upload_url"])
+    path = f"{parts.path}?{parts.query}"
+    refused = await client.put(path, content=raw)
+    assert refused.status_code == 422, refused.text
+    s3.put_attachment.assert_not_awaited()
+    retry = await client.put(path, content=make_knowledge_xlsx())
+    assert retry.status_code == 200, retry.text
 
 
 async def test_document_limit(client, async_session, org_and_key, s3) -> None:
