@@ -16,29 +16,29 @@ Why: many businesses run their numbers on a PBX (hosted or on-site) with a VoIP 
 
 This design covers milestone 1. The others stay on the list and get their own design.
 
-| #   | Milestone                                                                                                              | Status                                                                                                                                        |
-| --- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Connect your phone system: calls in and out, handover to extensions                                                    | This design                                                                                                                                   |
-| 2   | Subscription or enterprise pricing for connected numbers, on the Stripe setup                                          | Later, own session. Milestone 1 keeps prices in one config place so this can replace them.                                                    |
-| 3   | Move your number to Hail (porting) into a Hail carrier                                                                 | Later, own session. Research done for Italy: geographic numbers port to DIDWW in 7-14 days; Twilio ports them only from a fixed carrier list. |
-| 4   | SIP server run by Hail (Asterisk): signs in to providers with SIP REGISTER, converts G.729. For customers with no PBX. | Later. Approach 2 below.                                                                                                                      |
-| 5   | Texts on connected numbers: US and Canada landlines through hosted SMS (letter of authorization)                       | Later, only if customers ask. See "Texts".                                                                                                    |
+| # | Milestone | Status |
+|---|---|---|
+| 1 | Connect your phone system: calls in and out, handover to extensions | This design |
+| 2 | Subscription or enterprise pricing for connected numbers, on the Stripe setup | Later, own session. Milestone 1 keeps prices in one config place so this can replace them. |
+| 3 | Move your number to Hail (porting) into a Hail carrier | Later, own session. Research done for Italy: geographic numbers port to DIDWW in 7-14 days; Twilio ports them only from a fixed carrier list. |
+| 4 | SIP server run by Hail (Asterisk): signs in to providers with SIP REGISTER, converts G.729. For customers with no PBX. | Later. Approach 2 below. |
+| 5 | Texts on connected numbers: US and Canada landlines through hosted SMS (letter of authorization) | Later, only if customers ask. See "Texts". |
 
 ## Decisions (owner, 2026-11-18)
 
-| Topic                   | Decision                                                                                                                                                                                                                                                                                              |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Who keeps the line      | The customer's PBX. Hail never signs in (SIP REGISTER) to the customer's provider in milestone 1.                                                                                                                                                                                                     |
-| Direction               | Answer and call out. The agent calls out and hands over through the PBX.                                                                                                                                                                                                                              |
-| How Hail accepts calls  | One LiveKit inbound trunk and one outbound trunk per connection.                                                                                                                                                                                                                                      |
-| Inbound authentication  | SIP digest (username and password Hail generates). Always on.                                                                                                                                                                                                                                         |
-| Handover                | The agent dials the person through the PBX, as today's handover dials through a carrier. The agent comes back when nobody answers.                                                                                                                                                                    |
-| Caller ID on a handover | The original caller's number, when it is `+E.164` or a 1-6 digit extension. Otherwise (anonymous, unreadable) the connected number.                                                                                                                                                                   |
-| Price per minute        | 10¢ a minute, every direction, every country. A handover adds 10¢ a minute for the handover leg, from its answer to its end, on top of the call (20¢ a minute while the person is on the line). Recording adds 1¢ a minute of call length (as today). Each price is one config value, easy to change. |
-| Monthly and setup fee   | $0 in milestone 1. Recurring pricing is milestone 2.                                                                                                                                                                                                                                                  |
-| Ownership check         | Hail calls the claimed number over the public phone network; the call must arrive back on the connection's trunk. Billed as a normal call.                                                                                                                                                            |
-| SMS                     | None in milestone 1.                                                                                                                                                                                                                                                                                  |
-| Porting                 | Milestone 3.                                                                                                                                                                                                                                                                                          |
+| Topic | Decision |
+|---|---|
+| Who keeps the line | The customer's PBX. Hail never signs in (SIP REGISTER) to the customer's provider in milestone 1. |
+| Direction | Answer and call out. The agent calls out and hands over through the PBX. |
+| How Hail accepts calls | One LiveKit inbound trunk and one outbound trunk per connection. |
+| Inbound authentication | SIP digest (username and password Hail generates). Always on. |
+| Handover | The agent dials the person through the PBX, as today's handover dials through a carrier. The agent comes back when nobody answers. |
+| Caller ID on a handover | The original caller's number, when it is `+E.164` or a 1-6 digit extension. Otherwise (anonymous, unreadable) the connected number. |
+| Price per minute | 10¢ a minute, every direction, every country. A handover adds 10¢ a minute for the handover leg, from its answer to its end, on top of the call (20¢ a minute while the person is on the line). Recording adds 1¢ a minute of call length (as today). Each price is one config value, easy to change. |
+| Monthly and setup fee | $0 in milestone 1. Recurring pricing is milestone 2. |
+| Ownership check | Hail calls the claimed number over the public phone network; the call must arrive back on the connection's trunk. Billed as a normal call. |
+| SMS | None in milestone 1. |
+| Porting | Milestone 3. |
 
 ## Approaches considered
 
@@ -74,20 +74,20 @@ This design covers milestone 1. The others stay on the list and get their own de
 
 Full table with file references: kept with the build plan. Summary:
 
-| Feature                                                              | Carrier numbers      | Connected numbers                                                                               |
-| -------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------- |
-| Agent answers inbound calls                                          | Yes                  | Yes                                                                                             |
-| Outbound calls (`POST /v1/calls`)                                    | Yes                  | Yes, through the PBX                                                                            |
-| Handover to a person, cancel handover                                | Yes (E.164 contacts) | Yes: extensions and E.164 contacts, through the PBX                                             |
-| Answering-machine detection, voicemail check on handover             | Yes                  | Yes (no carrier dependency). Risk: a PBX queue or IVR that answers at once looks like a pickup. |
-| Agent sends key presses (`send_dtmf`)                                | Yes                  | Yes, to test per PBX                                                                            |
-| Agent reads caller key presses                                       | No (not built)       | No (same)                                                                                       |
-| Recording, transcripts, `call.*` webhooks, max duration, balance cap | Yes                  | Yes                                                                                             |
-| Leg costs from carrier records                                       | Yes                  | Not needed: cost 0                                                                              |
-| Carrier failure lookups (Twilio call record)                         | Twilio only          | No                                                                                              |
-| Search, quote, buy, renew, release at carrier, dunning, idle release | Yes                  | No: the number is the customer's. "Remove" replaces "Release".                                  |
-| Carrier registration (verification documents)                        | Where required       | No: ownership check instead                                                                     |
-| SMS in and out, text agent, sender ID, US texting registration       | Twilio, Telnyx       | No (milestone 5)                                                                                |
+| Feature | Carrier numbers | Connected numbers |
+|---|---|---|
+| Agent answers inbound calls | Yes | Yes |
+| Outbound calls (`POST /v1/calls`) | Yes | Yes, through the PBX |
+| Handover to a person, cancel handover | Yes (E.164 contacts) | Yes: extensions and E.164 contacts, through the PBX |
+| Answering-machine detection, voicemail check on handover | Yes | Yes (no carrier dependency). Risk: a PBX queue or IVR that answers at once looks like a pickup. |
+| Agent sends key presses (`send_dtmf`) | Yes | Yes, to test per PBX |
+| Agent reads caller key presses | No (not built) | No (same) |
+| Recording, transcripts, `call.*` webhooks, max duration, balance cap | Yes | Yes |
+| Leg costs from carrier records | Yes | Not needed: cost 0 |
+| Carrier failure lookups (Twilio call record) | Twilio only | No |
+| Search, quote, buy, renew, release at carrier, dunning, idle release | Yes | No: the number is the customer's. "Remove" replaces "Release". |
+| Carrier registration (verification documents) | Where required | No: ownership check instead |
+| SMS in and out, text agent, sender ID, US texting registration | Twilio, Telnyx | No (milestone 5) |
 
 ## Texts
 
@@ -103,22 +103,22 @@ Full table with file references: kept with the build plan. Summary:
 
 New table `sip_connections`. Tables checked first: `org_provider_config` holds encrypted BYO keys but only for `llm`/`tts`/`stt` with one row per org, layer and provider, and the voicebot loads every row as pipeline settings; `phone_numbers` holds numbers, not credentials. Neither fits.
 
-| Column                                   | Type                         | Notes                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                     | uuid PK                      |                                                                                                                                                                                                                                                                                                                        |
-| `organization_id`                        | uuid NOT NULL                |                                                                                                                                                                                                                                                                                                                        |
-| `label`                                  | text NOT NULL                | "Main office PBX". 1-80 chars.                                                                                                                                                                                                                                                                                         |
-| `inbound_username`                       | text NOT NULL UNIQUE         | Hail generates it.                                                                                                                                                                                                                                                                                                     |
-| `encrypted_inbound_password`             | text NOT NULL                | Hail generates it. Fernet, `HAIL_PROVIDER_SECRET_KEY`. Text, not bytea: `SecretCipher` returns a `str` token, as `org_provider_config.encrypted_api_key` stores it.                                                                                                                                                    |
-| `pbx_host`                               | text NULL                    | Host or IP Hail dials for outbound and handover. NULL: answer only.                                                                                                                                                                                                                                                    |
-| `pbx_port`                               | int NOT NULL DEFAULT 5060    |                                                                                                                                                                                                                                                                                                                        |
-| `pbx_transport`                          | text NOT NULL DEFAULT 'auto' | CHECK `IN ('auto','udp','tcp','tls')`.                                                                                                                                                                                                                                                                                 |
-| `pbx_username`                           | text NULL                    | Optional (builder call, 2026-11-18): the tested PBX accepts trunk calls by host match only and has no setting to ask for a password. The setup page warns that LiveKit's source IPs are shared with other LiveKit customers, so the PBX must send trunk calls only to its own extensions, never back out to a carrier. |
-| `encrypted_pbx_password`                 | text NULL                    | Same as above.                                                                                                                                                                                                                                                                                                         |
-| `default_region`                         | text NOT NULL                | ISO country, to read national caller numbers.                                                                                                                                                                                                                                                                          |
-| `livekit_inbound_trunk_id`               | text NULL                    | Set once created.                                                                                                                                                                                                                                                                                                      |
-| `livekit_outbound_trunk_id`              | text NULL                    | NULL when `pbx_host` is NULL.                                                                                                                                                                                                                                                                                          |
-| `created_at`, `updated_at`, `deleted_at` | timestamptz                  |                                                                                                                                                                                                                                                                                                                        |
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `organization_id` | uuid NOT NULL | |
+| `label` | text NOT NULL | "Main office PBX". 1-80 chars. |
+| `inbound_username` | text NOT NULL UNIQUE | Hail generates it. |
+| `encrypted_inbound_password` | text NOT NULL | Hail generates it. Fernet, `HAIL_PROVIDER_SECRET_KEY`. Text, not bytea: `SecretCipher` returns a `str` token, as `org_provider_config.encrypted_api_key` stores it. |
+| `pbx_host` | text NULL | Host or IP Hail dials for outbound and handover. NULL: answer only. |
+| `pbx_port` | int NOT NULL DEFAULT 5060 | |
+| `pbx_transport` | text NOT NULL DEFAULT 'auto' | CHECK `IN ('auto','udp','tcp','tls')`. |
+| `pbx_username` | text NULL | Optional (builder call, 2026-11-18): the tested PBX accepts trunk calls by host match only and has no setting to ask for a password. The setup page warns that LiveKit's source IPs are shared with other LiveKit customers, so the PBX must send trunk calls only to its own extensions, never back out to a carrier. |
+| `encrypted_pbx_password` | text NULL | Same as above. |
+| `default_region` | text NOT NULL | ISO country, to read national caller numbers. |
+| `livekit_inbound_trunk_id` | text NULL | Set once created. |
+| `livekit_outbound_trunk_id` | text NULL | NULL when `pbx_host` is NULL. |
+| `created_at`, `updated_at`, `deleted_at` | timestamptz | |
 
 `phone_numbers` changes:
 
@@ -192,14 +192,14 @@ A test call the customer makes through their own PBX proves nothing: they choose
 
 Prices (owner, 2026-11-18). Kept in `hail-website/lib/private-rates.ts` as one `pbx` entry (`PBX_PRICES`: `cents_per_minute`, `handover_cents_per_minute`, `monthly_cents`, `setup_cents`), so milestone 2 or another session can change them in one place.
 
-| Item                                                 | Price                                                                                                            |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Call minute: inbound or outbound                     | 10¢ a minute of call length, every country                                                                       |
+| Item | Price |
+|---|---|
+| Call minute: inbound or outbound | 10¢ a minute of call length, every country |
 | Handover leg on a connected call (owner, 2026-11-18) | +10¢ a minute, from the handover answer to its end, on top of the call minute. An unanswered dial costs nothing. |
-| Recording                                            | +1¢ a minute of call length, as today                                                                            |
-| Ownership check call                                 | Normal outbound call price for the destination                                                                   |
-| Monthly fee per connected number                     | $0                                                                                                               |
-| Setup fee                                            | $0                                                                                                               |
+| Recording | +1¢ a minute of call length, as today |
+| Ownership check call | Normal outbound call price for the destination |
+| Monthly fee per connected number | $0 |
+| Setup fee | $0 |
 
 How it is charged:
 

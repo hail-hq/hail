@@ -30,11 +30,12 @@ Every field on `POST /v1/calls` applies to that call only.
   answers inbound calls, the agent waits for the caller to speak.
 - `llm`: your own model for this call. See [below](#who-runs-the-conversation).
 - `tools`: the built-in tools the agent may use on this call, such as
-  `end_call`, `send_sms` or `send_dtmf`. `[]` allows none. Omitted, the
-  agent's list applies, or every tool your workspace supports. A tool left
-  out of the list is off for the call, including `send_dtmf` and
-  `transfer_call`. The agent's [HTTP tools](agents.md#call-your-api-http-tools)
-  stay on either way.
+  `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
+  tool your workspace supports. A tool left out of the list is off for the
+  call. `[]` keeps only the tools every call has: `end_call`, `send_dtmf`
+  and Hail's settings guide. These stay on whatever the list says. The
+  agent's [HTTP tools](agents.md#call-your-api-http-tools) and
+  [help desk tools](agents.md#use-your-help-desk-zendesk) stay on too.
 - `voice_config`: `voice_id` and `language` (one of the
   [39 languages](languages.md)).
 - `recording_enabled`: `true` or `false` for this call. Omitted, the agent
@@ -44,8 +45,9 @@ Every field on `POST /v1/calls` applies to that call only.
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in
   `system_prompt`.
-  Keys that start with `recording_`, and the key `failure_code`, are
-  reserved and refused with `422`.
+  Keys that start with `recording_` or `pbx_check_`, and the keys
+  `failure_code` and `caller_hidden_reason`, are reserved and refused with
+  `422`.
 - `agent_id`: start from a saved [agent](agents.md). Any field you send on
   the call replaces the agent's value. `voice_config` is replaced as one
   object: to change only the language, send the agent's `voice_id` too.
@@ -81,9 +83,6 @@ speech, and turn taking in all three.
    the conversation as text. Your model returns text and Hail speaks it.
    See [Bring your own LLM](byo-llm.md).
 
-Hail exchanges text with your model. It has no endpoint that streams raw
-call audio to or from your app.
-
 ## How a call ends
 
 - **The agent hangs up.** The `end_call` tool ends the call after the agent
@@ -101,8 +100,7 @@ call audio to or from your app.
   per-call `llm`, Hail says goodbye and ends the call with
   `end_reason=llm_endpoint_failed`. See [failure modes](byo-llm.md#rules-and-failure-modes).
 
-The public API has no endpoint to hang up a call that is in progress.
-Remove `end_call` from `tools` if the agent must never hang up by itself.
+`end_call` is on every call, so the agent can always hang up.
 
 ## What your app hears
 
@@ -126,7 +124,7 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
 ## Phone menus, handover and voicemail
 
 - **Phone menus.** The agent presses keypad keys with `send_dtmf`, at any
-  point in the call, when the call's `tools` allow it. See [answering machine detection and DTMF](architecture.md#answering-machine-detection-and-dtmf).
+  point in the call. See [answering machine detection and DTMF](architecture.md#answering-machine-detection-and-dtmf).
 - **Handover.** With `handover_contacts` set, the agent passes a live call to
   a person with `transfer_call`, when the call's `tools` allow it. See [Hand over to a person](agents.md#hand-over-to-a-person).
 - **Voicemail.** Outbound calls detect voicemail and hang up without a message.

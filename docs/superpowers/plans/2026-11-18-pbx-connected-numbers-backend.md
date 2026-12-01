@@ -53,13 +53,11 @@ Branch: `feat/pbx-connected-numbers`.
 ## Task A1: Migration and models
 
 **Files:**
-
 - Create: `api/migrations/versions/<next>_sip_connections.py`
 - Modify: `core/hailhq/core/models.py` (`Contact` 118-172, `PhoneNumber` 631-775, `CallLeg` 944-1025; new `SipConnection` class after `PhoneNumber`)
 - Test: `api/tests/test_sip_connections_migration.py`, `core/tests/test_models.py`
 
 **Interfaces:**
-
 - Produces: `SipConnection` ORM model (table `sip_connections`); `PhoneNumber.sip_connection_id: Mapped[uuid.UUID | None]`; `Contact.extension: Mapped[str | None]`.
 - `SipConnection` columns, exactly as spec section 1, with two type choices: `encrypted_inbound_password: Mapped[str]` and `encrypted_pbx_password: Mapped[str | None]` are `Text` (Fernet tokens are `str`, as `org_provider_config.encrypted_api_key`).
 - Constraints:
@@ -91,7 +89,7 @@ async def test_sip_connections_migration_round_trip(db):
     assert fk_delete_rule("phone_numbers", "sip_connections") in (b"r", "r")
 ```
 
-ORM constraint tests in `core/tests/test_models.py` (`async_session` fixture):
+  ORM constraint tests in `core/tests/test_models.py` (`async_session` fixture):
 
 ```python
 async def test_pbx_number_needs_connection(async_session):
@@ -134,7 +132,7 @@ async def test_call_leg_accepts_pbx(async_session, pbx_call):
     assert leg.provider == "pbx"
 ```
 
-`pbx_row(e164, sip_connection_id, **over)` and `number_row(...)` are small builders in the test file (provider `pbx`, `capabilities=["voice"]`, `country_code="US"`, `number_type="local"`).
+  `pbx_row(e164, sip_connection_id, **over)` and `number_row(...)` are small builders in the test file (provider `pbx`, `capabilities=["voice"]`, `country_code="US"`, `number_type="local"`).
 
 - [ ] **Step 2: Run them.** `cd api && uv run pytest tests/test_sip_connections_migration.py -v` and `cd core && uv run pytest tests/test_models.py -v`. Expected: FAIL (no file, no columns).
 - [ ] **Step 3: Implement.** Write `<next>_sip_connections.py` (the next free revision after main's head). Docstring: tables checked are `org_provider_config` (BYO keys for `llm`/`tts`/`stt` only, one row per org, layer and provider; the voicebot loads every row as pipeline settings) and `phone_numbers` (numbers, not credentials); neither fits, so a new table. Downgrade reverses each change and fails while `pbx` rows or extension-only contacts exist (the restored CHECKs reject them); say so in the docstring. Mirror every column and constraint in `models.py`.
@@ -150,13 +148,11 @@ git commit -m "feat(db): sip_connections table and pbx number, leg and extension
 ## Task A2: LiveKit trunk functions
 
 **Files:**
-
 - Modify: `core/hailhq/core/livekit.py` (after `remove_inbound_number`, line 216; `create_sip_participant` 138-167)
 - Modify: `docs/public/self-host/livekit-cloud.md` (dispatch rule JSON, lines 90-106)
 - Test: `core/tests/test_livekit.py`
 
 **Interfaces:**
-
 - Produces, on `LiveKitClient`:
 
 ```python
@@ -258,7 +254,6 @@ async def test_create_sip_participant_can_wait_for_answer(client):
   Record each as yes/no in the PR body. If check 1 is "no", stop and report: the trunk design depends on it. If check 2 or 3 is "no", use the fallback and report it in the PR body:
   - The outbound trunk `numbers` becomes the connection's live numbers. Task A7 `add_connected_number` and `remove_connected_number` also update the outbound trunk.
   - Task A11 rule 6: the handover caller ID falls back to the connected number.
-
 - [ ] **Step 5: Docs.** In `docs/public/self-host/livekit-cloud.md`, change the dispatch rule JSON to `"trunk_ids": []` and add two sentences: "An empty list matches every inbound trunk in the project, including the trunks Hail creates for each connected phone system. Keep the LiveKit project for Hail only."
 - [ ] **Step 6: Run.** Same command. Expected: PASS.
 - [ ] **Step 7: Commit.**
@@ -271,13 +266,11 @@ git commit -m "feat(livekit): per-connection SIP trunks that never become a wild
 ## Task A3: Connection helpers in core
 
 **Files:**
-
 - Create: `core/hailhq/core/sip_connections.py`
 - Modify: `core/hailhq/core/carrier_routing.py` (constants, after `DIDWW = "didww"` line 40)
 - Test: `core/tests/test_sip_connections.py`
 
 **Interfaces:**
-
 - Produces in `carrier_routing.py`: `PBX = "pbx"`.
 - Produces in `sip_connections.py`:
 
@@ -356,7 +349,6 @@ git commit -m "feat(core): connected number helpers: credentials, number shape, 
 ## Task A4: Routing by number
 
 **Files:**
-
 - Modify: `core/hailhq/core/carrier_routing.py` (`voice_route` 246-247, `inbound_trunk` 266-267)
 - Modify: `core/hailhq/core/telephony_catalog.py` (`_sms_route_exists` 98-101)
 - Modify: `api/hailhq/api/routes/calls.py` (line 688), `core/hailhq/core/inbound_calls.py` (lines 148-151)
@@ -364,7 +356,6 @@ git commit -m "feat(core): connected number helpers: credentials, number shape, 
 - Test: `core/tests/test_carrier_routing.py`, `core/tests/test_telephony_catalog.py`, `core/tests/test_inbound_calls.py`, `api/tests/test_calls_api.py`
 
 **Interfaces:**
-
 - Consumes: `PBX`, `connection_of` (Task A3).
 - Produces:
 
@@ -409,7 +400,7 @@ async def test_pbx_call_on_other_trunk_is_refused(async_session, active_pbx_numb
     assert out == Rejected("carrier_route_failed")
 ```
 
-In `api/tests/test_calls_api.py`:
+  In `api/tests/test_calls_api.py`:
 
 ```python
 async def test_outbound_call_from_pbx_number_dials_connection_trunk(client, livekit_mock, quote_mock, ...):
@@ -438,14 +429,12 @@ git commit -m "refactor(routing): pick voice and inbound trunks by number, not c
 ## Task A5: Agent routing, default caller ID and the unverified refusal
 
 **Files:**
-
 - Modify: `core/hailhq/core/inbound_routing.py` (`register` 37-67, `unregister` 70-97)
 - Modify: `api/hailhq/api/numbers.py` (`resolve_org_number` 28-52)
 - Modify: `api/hailhq/api/routes/numbers.py` (`_reject_if_released` 214-222)
 - Test: `core/tests/test_inbound_routing.py`, `api/tests/test_numbers_api.py`, `api/tests/test_calls_api.py`
 
 **Interfaces:**
-
 - Consumes: `inbound_trunk(db, number)` (Task A4), `LiveKitClient.add_inbound_number`.
 - `register` for `pbx`: no carrier attach; `await lk.add_inbound_number(trunk, e164)` (a set-add, so a re-add is harmless); stamp `inbound_registered_at`.
 - `unregister` for `pbx`: clear `inbound_registered_at` only. The number stays on the trunk while the row is `unverified` or `active` (spec section 2); a call then gets a `no_agent` refusal the customer can see.
@@ -494,12 +483,10 @@ git commit -m "feat(numbers): route connected numbers on their own trunk; no unc
 ## Task A6: Connection service (create, update, rotate, delete)
 
 **Files:**
-
 - Create: `api/hailhq/api/connected_numbers.py`
 - Test: `api/tests/test_connected_numbers.py`
 
 **Interfaces:**
-
 - Consumes: Task A2 `LiveKitClient` trunk methods, Task A3 helpers, `org_lock` (`hailhq.core.db`).
 - Produces:
 
@@ -623,14 +610,12 @@ git commit -m "feat(api): connection service with per-connection LiveKit trunks"
 ## Task A7: Add and remove a connected number, release branch, 7-day cleanup
 
 **Files:**
-
 - Modify: `api/hailhq/api/connected_numbers.py`
 - Modify: `api/hailhq/api/routes/numbers.py` (`release_org_number` 247-352, before the `CARRIERS` check at 286)
 - Modify: `api/hailhq/api/main.py` (`_order_reconciler_loop` 146-163)
 - Test: `api/tests/test_connected_numbers.py`, `api/tests/test_numbers_api.py`
 
 **Interfaces:**
-
 - Produces:
 
 ```python
@@ -716,7 +701,7 @@ async def test_enable_sms_on_connected_number_is_refused(client, ...):
     assert r.status_code == 422   # no sms capability; never a 500
 ```
 
-Test helpers in the file: `seed_pbx(conn, e164, state, created_at)` inserts a `pbx` row; `state_of(n)` re-reads `provisioning_state`; `count_rows(db, Model, **where)`.
+  Test helpers in the file: `seed_pbx(conn, e164, state, created_at)` inserts a `pbx` row; `state_of(n)` re-reads `provisioning_state`; `count_rows(db, Model, **where)`.
 
 - [ ] **Step 2: Run.** `cd api && uv run pytest tests/test_connected_numbers.py tests/test_numbers_api.py -v`. Expected: FAIL on the new tests.
 - [ ] **Step 3: Implement.**
@@ -732,14 +717,12 @@ git commit -m "feat(api): add, remove and expire connected numbers"
 ## Task A8: Inbound lookup and caller number
 
 **Files:**
-
 - Modify: `core/hailhq/core/sip_connections.py`
 - Modify: `core/hailhq/core/inbound_calls.py` (`open_inbound_call` 137-178)
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`open_inbound_from_room`, `SipAttributes(...)` at 1558-1566)
 - Test: `core/tests/test_sip_connections.py`, `core/tests/test_inbound_calls.py`, `voicebot/tests/test_agent_inbound.py`
 
 **Interfaces:**
-
 - Produces:
 
 ```python
@@ -789,7 +772,7 @@ async def test_carrier_call_caller_still_gets_plus(async_session, twilio_number)
     assert out.metadata["from_e164"] == "+14155550199"
 ```
 
-Voicebot, in `test_agent_inbound.py`:
+  Voicebot, in `test_agent_inbound.py`:
 
 ```python
 def test_sip_attributes_pass_raw_caller_and_plus_dialed():
@@ -798,7 +781,7 @@ def test_sip_attributes_pass_raw_caller_and_plus_dialed():
     assert attrs.dialed == "+14155550100"
 ```
 
-`sip_attributes_of` is the name the builder gives the existing `SipAttributes(...)` construction (lines 1558-1566) once it is a small function; keep the existing name if one exists.
+  `sip_attributes_of` is the name the builder gives the existing `SipAttributes(...)` construction (lines 1558-1566) once it is a small function; keep the existing name if one exists.
 
 - [ ] **Step 2: Run.** `cd core && uv run pytest tests/test_sip_connections.py tests/test_inbound_calls.py -v`; `cd voicebot && uv run pytest tests/test_agent_inbound.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -815,13 +798,11 @@ git commit -m "feat(inbound): answer connected numbers on their trunk; keep exte
 ## Task A9: Zero-cost legs for connected calls
 
 **Files:**
-
 - Modify: `core/hailhq/core/call_legs.py` (`record_call_legs` 61-99)
 - Modify: `docs/operations/call-leg-costs.md` (two lines: `pbx` legs are written `found` at 0; hail-website charges a `pbx` handover leg from its `answered_at` and `left_at`)
 - Test: `core/tests/test_call_legs.py`
 
 **Interfaces:**
-
 - `record_call_legs`: when the call's provider is `PBX`, each row gets `cost_status = "found"`, `cost_usd = Decimal(0)`, `usd_per_minute = Decimal(0)`, `cost_checked_at = now`.
 - Handover price input for Part B: no new column. The voicebot's `LegTracker` (`voicebot/hailhq/voicebot/leg_tracker.py`) already records every SIP leg with `role`, `answered_at` (first `sip.callStatus == "active"`) and `left_at` (or the end time when the leg is still in the room), for any trunk. The call's shutdown writes the legs before `on_call_end` writes the usage event (`voicebot/hailhq/voicebot/agent.py`, the `record_call_legs` call before `on_call_end`), so the rater sees the handover leg when it prices the call. The `pbx` branch must keep `role`, `answered_at` and `left_at` as given.
 
@@ -856,13 +837,11 @@ git commit -m "feat(call-legs): connected calls cost Hail nothing per leg"
 ## Task A10: Extension contacts in handover lists
 
 **Files:**
-
 - Modify: `core/hailhq/core/handover.py` (`HandoverPerson` 140-149, `resolve_people` 220-246, `validate_handover` 249-286, `load_handover` 368-418, `handover_targets` 421-441)
 - Modify: `api/hailhq/api/routes/calls.py` and `core/hailhq/core/inbound_calls.py` (the `handover_targets` calls in the dispatch metadata)
 - Test: `core/tests/test_handover.py`
 
 **Interfaces:**
-
 - Produces:
 
 ```python
@@ -913,7 +892,7 @@ async def test_validate_refuses_contact_without_phone_or_extension(async_session
         await validate_handover(async_session, ORG, items_for(email_only_contact))
 ```
 
-`items_for(contact)` returns `[HandoverItem(contact_id=<the contact's wire id>)]`; the three contacts are `Contact` rows made in the test.
+  `items_for(contact)` returns `[HandoverItem(contact_id=<the contact's wire id>)]`; the three contacts are `Contact` rows made in the test.
 
 - [ ] **Step 2: Run.** `cd core && uv run pytest tests/test_handover.py -v`. Expected: FAIL on the new tests.
 - [ ] **Step 3: Implement.**
@@ -929,13 +908,11 @@ git commit -m "feat(handover): extension contacts on connected calls"
 ## Task A11: Handover through the phone system
 
 **Files:**
-
 - Modify: `api/hailhq/api/routes/internal/agent.py` (`_linked_person` 1795-1810, `agent_handover` 1834-1893)
 - Modify: `core/hailhq/core/carrier_routing.py` (remove `carrier_voice_route` from Task A4)
 - Test: `api/tests/test_internal_agent_handover.py`
 
 **Interfaces:**
-
 - Consumes: `voice_route(db, number)` (Task A4), `HandoverPerson.extension` (Task A10).
 - `agent_handover` rules, in order, for a call with `provider == PBX` (`via_pbx`):
   1. Hail number row: `call.to_number_id` (inbound) or `call.from_number_id` (outbound); missing -> deny `carrier_route_failed`.
@@ -1029,14 +1006,12 @@ git commit -m "feat(handover): dial extensions and numbers through the phone sys
 ## Task A12: Ownership check, inbound side
 
 **Files:**
-
 - Modify: `core/hailhq/core/sip_connections.py` (code hash, code match, check-in-flight helper)
 - Modify: `core/hailhq/core/inbound_calls.py` (new result type; branch where `active_dedicated_number` returns `None`, line 140)
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`open_inbound_from_room` 1535-1580)
 - Test: `core/tests/test_sip_connections.py`, `core/tests/test_inbound_calls.py`, `voicebot/tests/test_agent_inbound.py`
 
 **Interfaces:**
-
 - Consumes: `CHECK_CALL_META`, `CHECK_EVENT_KIND`, `CHECK_WINDOW`, `CHECK_CODE_SECONDS` (Task A3).
 - Produces in `sip_connections.py` (one copy, used by this task and Task A13):
 
@@ -1109,7 +1084,7 @@ def test_only_first_six_digits_count():
     assert check_code_matches("", stored) is False
 ```
 
-Core, in `test_inbound_calls.py` (`unverified_number` is `+14155550100` on a connection with inbound trunk `ST_in_pbx`; `seed_check_call(number, status, requested_at, code="482913")` stores `hash_check_code(code)`):
+  Core, in `test_inbound_calls.py` (`unverified_number` is `+14155550100` on a connection with inbound trunk `ST_in_pbx`; `seed_check_call(number, status, requested_at, code="482913")` stores `hash_check_code(code)`):
 
 ```python
 async def test_check_arrival_on_connection_trunk_does_not_activate_yet(async_session, unverified_number):
@@ -1157,7 +1132,7 @@ async def test_arrival_for_finished_check_is_dropped(async_session, unverified_n
     assert out == Rejected("unknown_number")
 ```
 
-Voicebot, in `test_agent_inbound.py` (`fake_room` emits `sip_dtmf_received` with a `SipDTMF`-like object; `check_ctx` is a fake `JobContext` whose `open_inbound_call` returns `CheckArrived`):
+  Voicebot, in `test_agent_inbound.py` (`fake_room` emits `sip_dtmf_received` with a `SipDTMF`-like object; `check_ctx` is a fake `JobContext` whose `open_inbound_call` returns `CheckArrived`):
 
 ```python
 async def test_collect_check_digits_returns_first_six(fake_room):
@@ -1205,13 +1180,11 @@ git commit -m "feat(inbound): mark a connected number checked when Hail's test c
 ## Task A13: Ownership check, outbound side
 
 **Files:**
-
 - Modify: `api/hailhq/api/connected_numbers.py`
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`entrypoint` 2205+: a dispatch with `pbx_check_send` runs only the code sender)
 - Test: `api/tests/test_connected_numbers.py`, `voicebot/tests/test_pbx_check_sender.py` (new)
 
 **Interfaces:**
-
 - Consumes: `claim_pool_number`, `release_pool_reservation` (`core/hailhq/core/pool.py`), `has_funds` (`hailhq.core.billing`), `sells_in` (`hailhq.core.telephony_catalog`), `check_handover_allowed` (`hailhq.core.compliance_gate`), `voice_route(db, number)`, `LiveKitClient.create_room`, `dispatch_agent`, `create_sip_participant(..., wait_until_answered=True, ringing_timeout_seconds=CHECK_RING_SECONDS)`, `delete_room`, `notify_usage_event_recorded` (`hailhq.core.internal_webhook`); `CHECK_CODE_SECONDS`, `CHECKS_PER_DAY`, `CHECK_WINDOW` (Task A3); `check_in_flight`, `hash_check_code`, `CHECK_CODE_META` (Task A12).
 - Produces in `connected_numbers.py`:
 
@@ -1347,7 +1320,7 @@ async def test_check_of_active_number_does_not_dial(async_session, lk, active_pb
     lk.create_room.assert_not_awaited()
 ```
 
-Voicebot, in `test_pbx_check_sender.py` (`sleeps` records `asyncio.sleep` arguments; `check_ctx` has one SIP participant already `active`):
+  Voicebot, in `test_pbx_check_sender.py` (`sleeps` records `asyncio.sleep` arguments; `check_ctx` has one SIP participant already `active`):
 
 ```python
 async def test_check_sender_sends_code_once(check_ctx, sleeps):
@@ -1384,12 +1357,10 @@ git commit -m "feat(api): ownership check calls the number from a pool line and 
 ## Task A14: Account close
 
 **Files:**
-
 - Modify: `api/hailhq/api/org_close.py` (`_release_numbers` 182-255, `close_org_carrier_items` 434+, module docstring step list)
 - Test: `api/tests/test_org_close.py`
 
 **Interfaces:**
-
 - Consumes: `remove_connected_number`, `delete_connection` (Tasks A6, A7).
 - `_release_numbers`: the row query also selects `provisioning_state == "unverified"`. A `pbx` row is handled before the `CARRIERS` check: `lk is None` counts as `failed` (retried next pass); else `await remove_connected_number(db, lk, number)` and `counts.released += 1`. A `pbx` row is never stored as a refusal.
 - New step after `_release_numbers` in `close_org_carrier_items`:
@@ -1420,7 +1391,7 @@ async def test_close_without_livekit_retries_pbx_later(async_session, verifier, 
     assert "release_refused" not in closed_org_pbx_number.provisioning_metadata
 ```
 
-`_run(session, verifier, lk)` is the file's existing helper; `state_of(n)` re-reads `provisioning_state`.
+  `_run(session, verifier, lk)` is the file's existing helper; `state_of(n)` re-reads `provisioning_state`.
 
 - [ ] **Step 2: Run.** `cd api && uv run pytest tests/test_org_close.py -v`. Expected: FAIL on the new tests.
 - [ ] **Step 3: Implement.**
@@ -1437,14 +1408,12 @@ git commit -m "feat(org-close): remove connected numbers and delete their phone 
 Needed because ops step 3 (6 calls at once on one connection) and the first customer setup happen before the public routes (hail PR 2).
 
 **Files:**
-
 - Create: `api/hailhq/api/connected_numbers_ops.py`
 - Create: `docs/operations/connected-numbers.md`
 - Modify: `CLAUDE.md` (runbook list under "Internal runbooks", one line)
 - Test: `api/tests/test_connected_numbers_ops.py`
 
 **Interfaces:**
-
 - Consumes: every service function of Tasks A6, A7, A13.
 - Produces: `def main(argv: list[str] | None = None) -> int`, run as `python -m hailhq.api.connected_numbers_ops`:
 
@@ -1484,7 +1453,7 @@ def test_bad_region_is_an_argument_error():
     assert main(["create", "--org", ORG, "--label", "Main office", "--region", "usa"]) == 2
 ```
 
-`ops` is `hailhq.api.connected_numbers_ops`; the DB session and LiveKit client it opens are monkeypatched to `AsyncMock()` in a fixture.
+  `ops` is `hailhq.api.connected_numbers_ops`; the DB session and LiveKit client it opens are monkeypatched to `AsyncMock()` in a fixture.
 
 - [ ] **Step 2: Run.** `cd api && uv run pytest tests/test_connected_numbers_ops.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement** the command.
@@ -1496,7 +1465,7 @@ def test_bad_region_is_an_argument_error():
   5. Limits: 5 checks per number per 24 h; `unverified` rows removed after 7 days; the check call is billed as a normal outbound call.
   6. The manual LiveKit probe result from Task A2 step 4.
   7. The 6-calls-at-once test (spec "Order of work" step 3): voicebot CPU stays below 70%, and the LiveKit adaptive interruption requests per minute stay below the project limit (spec "Risks and checks").
-     Add to `CLAUDE.md` after the `voice-llm.md` entry: `[connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check).`
+  Add to `CLAUDE.md` after the `voice-llm.md` entry: `[connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check).`
 - [ ] **Step 5: Run.** `cd api && uv run pytest tests/test_connected_numbers_ops.py -v`. Expected: PASS.
 - [ ] **Step 6: Full suite before the PR.** From the repo root: `uvx ruff==0.16.10 check .`, `uvx black==26.10.0 --check .`; then `cd core && uv run pytest tests -q`, `cd api && uv run pytest tests -q`, `cd voicebot && uv run pytest tests -q`. Expected: all PASS.
 - [ ] **Step 7: Commit.**
@@ -1516,36 +1485,29 @@ Repo: hail-website. Branch: `feat/pbx-connected-number-billing`, from `origin/ma
 ## Task B1: The `pbx` price entry and `voiceCallCents`
 
 **Files:**
-
 - Modify: `lib/private-rates.ts` (new export after `VOICE_PRICES`, line 175; `voiceCallCents` 189-203)
 - Test: `lib/__tests__/private-rates.test.ts`
 
 **Interfaces:**
-
 - Produces:
 
 ```ts
 /** Connected phone systems (hail `phone_numbers.provider = 'pbx'`). One place to change these prices. */
 export const PBX_PRICES = {
-  cents_per_minute: 10, // the call, every direction and country
+  cents_per_minute: 10,          // the call, every direction and country
   handover_cents_per_minute: 10, // each answered handover leg, on top of the call
   monthly_cents: 0,
   setup_cents: 0,
 } as const;
 export const PBX_PROVIDER = "pbx";
-export const isPbx = (provider: string | null | undefined) =>
-  provider === PBX_PROVIDER;
+export const isPbx = (provider: string | null | undefined) => provider === PBX_PROVIDER;
 
 export function voiceCallCents(
   durationMs: number,
-  legs: {
-    cents: number;
-    countryCode: string | null;
-    lineType: string | null;
-  }[],
+  legs: { cents: number; countryCode: string | null; lineType: string | null }[],
   recording: boolean,
   provider?: string,
-): number;
+): number
 // isPbx(provider): roundUpTenthCent(PBX_PRICES.cents_per_minute * minutes + Σ legs.cents + recording surcharge)
 // The pbx leg cents are already customer prices (Task B2 priceLegs): no markup, no minimum.
 ```
@@ -1556,11 +1518,7 @@ export function voiceCallCents(
 
 ```ts
 describe("connected phone system price", () => {
-  const handover = (cents: number) => ({
-    cents,
-    countryCode: null,
-    lineType: null,
-  });
+  const handover = (cents: number) => ({ cents, countryCode: null, lineType: null });
   it("charges 10 cents a minute", () => {
     expect(voiceCallCents(60_000, [], false, "pbx")).toBe(10);
     expect(voiceCallCents(90_000, [], false, "pbx")).toBe(15);
@@ -1581,9 +1539,7 @@ describe("connected phone system price", () => {
     expect(PBX_PRICES.setup_cents).toBe(0);
   });
   it("leaves carrier calls unchanged", () => {
-    expect(voiceCallCents(60_000, [], false, "twilio")).toBe(
-      voiceCallCents(60_000, [], false),
-    );
+    expect(voiceCallCents(60_000, [], false, "twilio")).toBe(voiceCallCents(60_000, [], false));
   });
 });
 ```
@@ -1601,13 +1557,11 @@ git commit -m "feat(billing): connected phone system price, 10 cents a minute pl
 ## Task B2: Rater, estimate and settle for `pbx` calls
 
 **Files:**
-
 - Modify: `lib/voice-cost-rater.ts` (`priceLegs` 147-182, `estimateCallCents` 247-255, `settleOne` call to `voiceCallCents`)
 - Modify: `lib/usage-rater.ts` (voice pricing, lines 117-125)
 - Test: `lib/__tests__/voice-cost-rater.test.ts`, `lib/__tests__/usage-rater-voice.test.ts`
 
 **Interfaces:**
-
 - Consumes: `isPbx`, `PBX_PRICES`, `voiceCallCents(..., provider)` (Task B1).
 - `priceLegs`: when `isPbx(call.provider)`, runs first (before the `table === null` branch) and never calls `tableRate`. Each leg gives `{ cents, countryCode: null, lineType: null, source: "real" }`:
   - `role: "call"`: `cents: 0` (the call minutes are in `voiceCallCents`).
@@ -1621,53 +1575,23 @@ git commit -m "feat(billing): connected phone system price, 10 cents a minute pl
 - [ ] **Step 1: Write the failing tests.** `T0` and `at(seconds)` are the file's existing time helpers.
 
 ```ts
-const PBX_CALL: CallRow = {
-  ...CALL,
-  provider: "pbx",
-  direction: "inbound",
-  from_e164: "101",
-  to_e164: "+14155550100",
-  number_country: "US",
-  number_type: "local",
-};
+const PBX_CALL: CallRow = { ...CALL, provider: "pbx", direction: "inbound",
+  from_e164: "101", to_e164: "+14155550100", number_country: "US", number_type: "local" };
 const pbxLeg = (over: Partial<LegRow> = {}) =>
-  leg({
-    provider: "pbx",
-    direction: "inbound",
-    to_e164: "+14155550100",
-    cost_status: "found",
-    cost_usd: "0",
-    ...over,
-  });
+  leg({ provider: "pbx", direction: "inbound", to_e164: "+14155550100", cost_status: "found", cost_usd: "0", ...over });
 // answered 60 s: at(65) to at(125)
 const pbxHandover = (over: Partial<LegRow> = {}) =>
-  pbxLeg({
-    role: "handover",
-    direction: "outbound",
-    to_e164: "800",
-    joined_at: at(60),
-    answered_at: at(65),
-    left_at: at(125),
-    ...over,
-  });
+  pbxLeg({ role: "handover", direction: "outbound", to_e164: "800", joined_at: at(60),
+           answered_at: at(65), left_at: at(125), ...over });
 
 it("never prices a pbx leg from the rate table", () => {
-  const expected = [
-    { cents: 0, countryCode: null, lineType: null, source: "real" },
-    { cents: 10, countryCode: null, lineType: null, source: "real" },
-  ];
-  expect(
-    priceLegs(TABLE, PBX_CALL, [pbxLeg(), pbxHandover()], 300_000),
-  ).toEqual(expected);
-  expect(priceLegs(null, PBX_CALL, [pbxLeg(), pbxHandover()], 300_000)).toEqual(
-    expected,
-  );
+  const expected = [{ cents: 0, countryCode: null, lineType: null, source: "real" },
+                    { cents: 10, countryCode: null, lineType: null, source: "real" }];
+  expect(priceLegs(TABLE, PBX_CALL, [pbxLeg(), pbxHandover()], 300_000)).toEqual(expected);
+  expect(priceLegs(null, PBX_CALL, [pbxLeg(), pbxHandover()], 300_000)).toEqual(expected);
 });
 it("prices an unanswered pbx handover dial at 0", () => {
-  expect(
-    priceLegs(TABLE, PBX_CALL, [pbxHandover({ answered_at: null })], 300_000)[0]
-      .cents,
-  ).toBe(0);
+  expect(priceLegs(TABLE, PBX_CALL, [pbxHandover({ answered_at: null })], 300_000)[0].cents).toBe(0);
 });
 it("prices a pbx call with no legs without the table", () => {
   expect(priceLegs(TABLE, PBX_CALL, [], 60_000)).toEqual([]);
@@ -1675,112 +1599,50 @@ it("prices a pbx call with no legs without the table", () => {
 });
 it("charges an answered pbx handover 10 cents a minute on top", () => {
   // 2-minute call (20) + 1 answered handover minute (10)
-  expect(
-    estimateCallCents(
-      TABLE,
-      PBX_CALL,
-      [pbxLeg({ left_at: at(125) }), pbxHandover()],
-      120_000,
-      false,
-    ),
-  ).toBe(30);
+  expect(estimateCallCents(TABLE, PBX_CALL, [pbxLeg({ left_at: at(125) }), pbxHandover()], 120_000, false)).toBe(30);
   // recording: + 2 (call length only)
-  expect(
-    estimateCallCents(
-      TABLE,
-      PBX_CALL,
-      [pbxLeg({ left_at: at(125) }), pbxHandover()],
-      120_000,
-      true,
-    ),
-  ).toBe(32);
+  expect(estimateCallCents(TABLE, PBX_CALL, [pbxLeg({ left_at: at(125) }), pbxHandover()], 120_000, true)).toBe(32);
 });
 it("runs an open pbx handover leg to the last leg's end", () => {
   // left_at null; the call leg left at(185): 120 s answered -> 20
-  expect(
-    priceLegs(
-      TABLE,
-      PBX_CALL,
-      [pbxLeg({ left_at: at(185) }), pbxHandover({ left_at: null })],
-      180_000,
-    )[1].cents,
-  ).toBe(20);
+  expect(priceLegs(TABLE, PBX_CALL, [pbxLeg({ left_at: at(185) }), pbxHandover({ left_at: null })], 180_000)[1].cents).toBe(20);
 });
 it("settles a pbx call with no adjustment", async () => {
   // fakeClient gains an optional third argument: the call row its "FROM calls c" query returns.
   // 5-minute call (50) + 1 handover minute (10) = 60
-  const { ledger, settlements } = fakeClient(
-    [candidate("60")],
-    [pbxLeg({ left_at: at(305) }), pbxHandover()],
-    PBX_CALL,
-  );
+  const { ledger, settlements } = fakeClient([candidate("60")], [pbxLeg({ left_at: at(305) }), pbxHandover()], PBX_CALL);
   expect(await settleVoiceCosts()).toEqual({ settled: 1, review: 0 });
   expect(ledger).toEqual([]);
   expect(settlements[0]).toEqual(["ue-1", "org-1", 0, false]);
 });
 ```
 
-In `lib/__tests__/usage-rater-voice.test.ts`. `fakeClient` gains a third argument, the rows its `FROM call_legs` query returns. A `pbx` call always has legs (the voicebot writes them before the usage event), so its usage row is picked even when the table is down (`legs: true`):
+  In `lib/__tests__/usage-rater-voice.test.ts`. `fakeClient` gains a third argument, the rows its `FROM call_legs` query returns. A `pbx` call always has legs (the voicebot writes them before the usage event), so its usage row is picked even when the table is down (`legs: true`):
 
 ```ts
-const PBX_CALL = {
-  ...CALL,
-  provider: "pbx",
-  direction: "inbound",
-  from_e164: "101",
-  to_e164: "+14155550100",
-};
+const PBX_CALL = { ...CALL, provider: "pbx", direction: "inbound", from_e164: "101", to_e164: "+14155550100" };
 const T0 = new Date("2026-11-18T10:00:00Z");
 const at = (s: number) => new Date(T0.getTime() + s * 1000);
-const pbxLegRow = (over = {}) => ({
-  call_id: CALL_ID,
-  role: "call",
-  provider: "pbx",
-  direction: "inbound",
-  to_e164: "+14155550100",
-  joined_at: T0,
-  answered_at: T0,
-  left_at: at(60),
-  cost_status: "found",
-  cost_usd: "0",
-  ...over,
-});
+const pbxLegRow = (over = {}) => ({ call_id: CALL_ID, role: "call", provider: "pbx", direction: "inbound",
+  to_e164: "+14155550100", joined_at: T0, answered_at: T0, left_at: at(60), cost_status: "found", cost_usd: "0", ...over });
 
 it("charges a pbx call the pbx price when the rate table is down", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("", { status: 503 })),
-  );
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
   const { client, debits } = fakeClient(
-    [{ ...voice(`${CALL_ID}:recording-v1`), units: 60_000, legs: true }],
-    [PBX_CALL],
-    [pbxLegRow()],
-  );
+    [{ ...voice(`${CALL_ID}:recording-v1`), units: 60_000, legs: true }], [PBX_CALL], [pbxLegRow()]);
   vi.mocked(pool.connect).mockResolvedValue(client as never);
   await rateUnpricedUsage();
-  expect(debits[0][2]).toBe(-11); // 10 + 1 recording
+  expect(debits[0][2]).toBe(-11);   // 10 + 1 recording
 });
 it("charges a pbx handover on top when the rate table is down", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("", { status: 503 })),
-  );
-  const handover = pbxLegRow({
-    role: "handover",
-    direction: "outbound",
-    to_e164: "800",
-    joined_at: at(0),
-    answered_at: at(0),
-    left_at: at(60),
-  });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+  const handover = pbxLegRow({ role: "handover", direction: "outbound", to_e164: "800",
+                               joined_at: at(0), answered_at: at(0), left_at: at(60) });
   const { client, debits } = fakeClient(
-    [{ ...voice(CALL_ID), units: 60_000, legs: true }],
-    [PBX_CALL],
-    [pbxLegRow(), handover],
-  );
+    [{ ...voice(CALL_ID), units: 60_000, legs: true }], [PBX_CALL], [pbxLegRow(), handover]);
   vi.mocked(pool.connect).mockResolvedValue(client as never);
   await rateUnpricedUsage();
-  expect(debits[0][2]).toBe(-20); // 10 call + 10 handover
+  expect(debits[0][2]).toBe(-20);   // 10 call + 10 handover
 });
 ```
 
@@ -1797,13 +1659,11 @@ git commit -m "feat(billing): rate connected calls and their handovers at the pb
 ## Task B3: Call price quote for `pbx`
 
 **Files:**
-
 - Modify: `lib/voice-cost-rater.ts` (`quoteCallCents` 290-318)
 - Modify: `app/api/internal/voice-rates/quote/route.ts` (`bodySchema` 13-29, the `table === null` 503)
 - Test: `app/api/internal/voice-rates/quote/__tests__/route.test.ts`
 
 **Interfaces:**
-
 - `quoteCallCents(table: VoiceRateRow[] | null, legs, numbers, recording)`: when every leg has `isPbx(leg.carrier)`, return without reading the table:
 
 ```ts
@@ -1813,93 +1673,45 @@ centsPerMinute: voiceCallCents(60_000, legs.slice(1).map(() => (
 centsPerCall: 0,
 ```
 
-So hail holds 10 cents a minute for the call, and 20 cents a minute while a handover person is on the line (11 and 21 with recording). A non-`pbx` quote with `table === null` still throws; the route keeps its 503 for it.
-
+  So hail holds 10 cents a minute for the call, and 20 cents a minute while a handover person is on the line (11 and 21 with recording). A non-`pbx` quote with `table === null` still throws; the route keeps its 503 for it.
 - Route `bodySchema`: `number_e164` accepts E.164, or, only when `carrier === "pbx"`, an extension matching `/^[0-9*#]{1,15}$/` (a zod `superRefine` on the leg). A `pbx`-only quote answers 200 even when `costs/voice.json` cannot be read.
 
 - [ ] **Step 1: Write the failing tests.**
 
 ```ts
-const PBX_MAIN = {
-  direction: "inbound",
-  carrier: "pbx",
-  number_e164: "+14155550100",
-  caller_e164: "101",
-};
-const PBX_HANDOVER = {
-  direction: "outbound",
-  carrier: "pbx",
-  number_e164: "800",
-  caller_e164: "+14155550199",
-};
+const PBX_MAIN = { direction: "inbound", carrier: "pbx", number_e164: "+14155550100", caller_e164: "101" };
+const PBX_HANDOVER = { direction: "outbound", carrier: "pbx", number_e164: "800", caller_e164: "+14155550199" };
 
 it("quotes a pbx call at the pbx price", async () => {
-  const res = await post({
-    organization_id: ORG_ID,
-    recording: false,
-    legs: [PBX_MAIN],
-  });
+  const res = await post({ organization_id: ORG_ID, recording: false, legs: [PBX_MAIN] });
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ cents_per_minute: 10, cents_per_call: 0 });
 });
 it("quotes a pbx handover at 20 cents a minute", async () => {
-  const res = await post({
-    organization_id: ORG_ID,
-    recording: false,
-    legs: [PBX_MAIN, PBX_HANDOVER],
-  });
+  const res = await post({ organization_id: ORG_ID, recording: false, legs: [PBX_MAIN, PBX_HANDOVER] });
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ cents_per_minute: 20, cents_per_call: 0 });
 });
 it("adds recording once per call minute", async () => {
-  expect(
-    await (
-      await post({ organization_id: ORG_ID, recording: true, legs: [PBX_MAIN] })
-    ).json(),
-  ).toEqual({ cents_per_minute: 11, cents_per_call: 0 });
-  expect(
-    await (
-      await post({
-        organization_id: ORG_ID,
-        recording: true,
-        legs: [PBX_MAIN, PBX_HANDOVER],
-      })
-    ).json(),
-  ).toEqual({ cents_per_minute: 21, cents_per_call: 0 });
+  expect(await (await post({ organization_id: ORG_ID, recording: true, legs: [PBX_MAIN] })).json())
+    .toEqual({ cents_per_minute: 11, cents_per_call: 0 });
+  expect(await (await post({ organization_id: ORG_ID, recording: true, legs: [PBX_MAIN, PBX_HANDOVER] })).json())
+    .toEqual({ cents_per_minute: 21, cents_per_call: 0 });
 });
 it("still refuses an extension on a carrier leg", async () => {
-  const res = await post({
-    organization_id: ORG_ID,
-    recording: false,
-    legs: [
-      {
-        direction: "outbound",
-        carrier: "twilio",
-        number_e164: "800",
-        caller_e164: "+14155550100",
-      },
-    ],
-  });
+  const res = await post({ organization_id: ORG_ID, recording: false,
+    legs: [{ direction: "outbound", carrier: "twilio", number_e164: "800", caller_e164: "+14155550100" }] });
   expect(res.status).toBe(400);
 });
 it("quotes pbx without the rate table", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      throw new Error("down");
-    }),
-  );
-  const res = await post({
-    organization_id: ORG_ID,
-    recording: false,
-    legs: [PBX_MAIN, PBX_HANDOVER],
-  });
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }));
+  const res = await post({ organization_id: ORG_ID, recording: false, legs: [PBX_MAIN, PBX_HANDOVER] });
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ cents_per_minute: 20, cents_per_call: 0 });
 });
 ```
 
-Make the rate table fail the way the file's other "table down" test does (it may mock `fetchVoiceRates` instead of `fetch`).
+  Make the rate table fail the way the file's other "table down" test does (it may mock `fetchVoiceRates` instead of `fetch`).
 
 - [ ] **Step 2: Run.** `pnpm vitest run app/api/internal/voice-rates/quote/__tests__/route.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -1915,12 +1727,10 @@ git commit -m "feat(billing): quote connected calls and handovers at the pbx pri
 ## Task B4: Monthly fee rater skips `pbx`
 
 **Files:**
-
 - Modify: `lib/monthly-fee-rater.ts` (number loop after the query, lines 252-272)
 - Test: `lib/__tests__/monthly-fee-rater.test.ts`
 
 **Interfaces:**
-
 - Consumes: `isPbx` (Task B1).
 - The loop skips `isPbx(num.provider)` rows before `numberRenewalCents`: no charge, not counted in `unpriced`. `carriersToFetch` gets the rows without `pbx` rows.
 
@@ -1949,13 +1759,11 @@ git commit -m "fix(billing): no monthly fee run failure on connected numbers"
 ## Task B5: Idle release and dunning skip `pbx`
 
 **Files:**
-
 - Modify: `lib/idle-number-release.ts` (idle query 214-228: add `p.provider` to the select; filter rows in code)
 - Modify: `lib/number-dunning.ts` (number rows 174-180: filter after the query, before the catalog fetch)
 - Test: `lib/__tests__/idle-number-release.test.ts`, `lib/__tests__/number-dunning.test.ts`
 
 **Interfaces:**
-
 - Consumes: `isPbx` (Task B1).
 - Idle release: a `pbx` row is never warned, stored in `number_dunning` or released.
 - Dunning: `pbx` rows are left out before the price lookup, so a workspace with a `pbx` number is not skipped for a missing price, and a `pbx` number is never released for low balance.
@@ -1965,47 +1773,22 @@ git commit -m "fix(billing): no monthly fee run failure on connected numbers"
 ```ts
 // lib/__tests__/idle-number-release.test.ts (window day: 2026-10-24, as the existing warn test)
 it("never warns about or releases a pbx number", async () => {
-  const { queries } = fakeClient({
-    idle: [
-      { organization_id: ORG, id: "n1", e164: "+14155550100", provider: "pbx" },
-    ],
-  });
+  const { queries } = fakeClient({ idle: [{ organization_id: ORG, id: "n1", e164: "+14155550100", provider: "pbx" }] });
   const send = vi.fn();
   const release = vi.fn();
-  const result = await runIdleNumberRelease({
-    now: new Date("2026-10-24T08:30:00Z"),
-    idleDays: 30,
-    send,
-    release,
-  });
+  const result = await runIdleNumberRelease({ now: new Date("2026-10-24T08:30:00Z"), idleDays: 30, send, release });
   expect(result).toMatchObject({ warned: 0, errors: 0 });
   expect(send).not.toHaveBeenCalled();
   expect(release).not.toHaveBeenCalled();
-  expect(
-    queries.some((q) => q.sql.includes("INSERT INTO number_dunning")),
-  ).toBe(false);
+  expect(queries.some((q) => q.sql.includes("INSERT INTO number_dunning"))).toBe(false);
 });
 
 // lib/__tests__/number-dunning.test.ts
 it("ignores pbx numbers in low-balance dunning", async () => {
   fakeClient({
     numbers: [
-      {
-        organization_id: ORG,
-        id: "n1",
-        e164: "+14155550100",
-        provider: "twilio",
-        country_code: "US",
-        number_type: "local",
-      },
-      {
-        organization_id: ORG,
-        id: "n2",
-        e164: "+14155550101",
-        provider: "pbx",
-        country_code: "US",
-        number_type: "local",
-      },
+      { organization_id: ORG, id: "n1", e164: "+14155550100", provider: "twilio", country_code: "US", number_type: "local" },
+      { organization_id: ORG, id: "n2", e164: "+14155550101", provider: "pbx", country_code: "US", number_type: "local" },
     ],
     balances: [{ organization_id: ORG, balance_cents: "0" }],
     dunning: [],
@@ -2022,37 +1805,19 @@ it("does not skip an org whose only extra number is pbx", async () => {
   // the pbx row has number_type "national": no catalog price; it must be dropped before the price lookup
   fakeClient({
     numbers: [
-      {
-        organization_id: ORG,
-        id: "n1",
-        e164: "+14155550100",
-        provider: "twilio",
-        country_code: "US",
-        number_type: "local",
-      },
-      {
-        organization_id: ORG,
-        id: "n2",
-        e164: "+14155550101",
-        provider: "pbx",
-        country_code: "US",
-        number_type: "national",
-      },
+      { organization_id: ORG, id: "n1", e164: "+14155550100", provider: "twilio", country_code: "US", number_type: "local" },
+      { organization_id: ORG, id: "n2", e164: "+14155550101", provider: "pbx", country_code: "US", number_type: "national" },
     ],
     balances: [{ organization_id: ORG, balance_cents: "0" }],
     dunning: [],
     owners: [{ email: "owner@example.com", name: "Sam Lee" }],
   });
-  const result = await runNumberDunning({
-    now: NOW,
-    send: vi.fn(),
-    release: vi.fn(),
-  });
+  const result = await runNumberDunning({ now: NOW, send: vi.fn(), release: vi.fn() });
   expect(result).toMatchObject({ warned: 1, errors: 0 });
 });
 ```
 
-The `numbers` and `idle` fake rows gain a `provider` field (the queries now select `p.provider`); existing rows default to `"twilio"` in `fakeClient`.
+  The `numbers` and `idle` fake rows gain a `provider` field (the queries now select `p.provider`); existing rows default to `"twilio"` in `fakeClient`.
 
 - [ ] **Step 2: Run.** `pnpm vitest run lib/__tests__/idle-number-release.test.ts lib/__tests__/number-dunning.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -2071,17 +1836,17 @@ git commit -m "fix(numbers): idle release and dunning leave connected numbers al
 
 hail PR 2 (public API, OpenAPI, CLI, MCP, docs) calls only these. All live in `api/hailhq/api/connected_numbers.py` unless named.
 
-| Route in spec section 8                                                             | Calls                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/sip-connections`                                                          | `create_connection(db, lk, organization_id=..., label=..., default_region=..., pbx_host=..., pbx_port=..., pbx_transport=..., pbx_username=..., pbx_password=...) -> (SipConnection, password)` |
-| `PATCH /v1/sip-connections/{id}`                                                    | `update_connection(db, lk, connection, label=..., pbx_host=..., ...)` (omitted fields stay `UNSET`)                                                                                             |
-| `POST /v1/sip-connections/{id}/rotate-password`                                     | `rotate_inbound_password(db, lk, connection) -> str`                                                                                                                                            |
-| `DELETE /v1/sip-connections/{id}`                                                   | `delete_connection(db, lk, connection)`                                                                                                                                                         |
-| `POST /v1/sip-connections/{id}/numbers`                                             | `add_connected_number(db, lk, connection, e164) -> PhoneNumber`                                                                                                                                 |
-| `POST /v1/sip-connections/{id}/numbers/{number_id}/verify`                          | `check_connected_number(db, lk, number) -> CheckResult(state, reason, call_id)`                                                                                                                 |
-| `DELETE /v1/sip-connections/{id}/numbers/{number_id}` and `DELETE /v1/numbers/{id}` | `remove_connected_number(db, lk, number)` (already reached through `release_org_number`)                                                                                                        |
-| Error mapping                                                                       | `ConnectedNumberError.code` and `.field` (Task A6 list)                                                                                                                                         |
-| Secrets in responses                                                                | `decrypt_secret` / last 4 characters (Task A3); `SipConnection.inbound_username`                                                                                                                |
-| Contacts with extensions                                                            | `Contact.extension`, `HandoverPerson.extension`; the CHECKs from Task A1 (`ContactCreate`/`ContactPatch` change in plan 2)                                                                      |
+| Route in spec section 8 | Calls |
+|---|---|
+| `POST /v1/sip-connections` | `create_connection(db, lk, organization_id=..., label=..., default_region=..., pbx_host=..., pbx_port=..., pbx_transport=..., pbx_username=..., pbx_password=...) -> (SipConnection, password)` |
+| `PATCH /v1/sip-connections/{id}` | `update_connection(db, lk, connection, label=..., pbx_host=..., ...)` (omitted fields stay `UNSET`) |
+| `POST /v1/sip-connections/{id}/rotate-password` | `rotate_inbound_password(db, lk, connection) -> str` |
+| `DELETE /v1/sip-connections/{id}` | `delete_connection(db, lk, connection)` |
+| `POST /v1/sip-connections/{id}/numbers` | `add_connected_number(db, lk, connection, e164) -> PhoneNumber` |
+| `POST /v1/sip-connections/{id}/numbers/{number_id}/verify` | `check_connected_number(db, lk, number) -> CheckResult(state, reason, call_id)` |
+| `DELETE /v1/sip-connections/{id}/numbers/{number_id}` and `DELETE /v1/numbers/{id}` | `remove_connected_number(db, lk, number)` (already reached through `release_org_number`) |
+| Error mapping | `ConnectedNumberError.code` and `.field` (Task A6 list) |
+| Secrets in responses | `decrypt_secret` / last 4 characters (Task A3); `SipConnection.inbound_username` |
+| Contacts with extensions | `Contact.extension`, `HandoverPerson.extension`; the CHECKs from Task A1 (`ContactCreate`/`ContactPatch` change in plan 2) |
 
 Plan 2 also needs the SIP server host shown to the customer (`<project>.sip.livekit.cloud`). No setting holds it in this plan.

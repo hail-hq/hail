@@ -18,6 +18,11 @@ text-to-speech provider saved in the console, then English. Hail picks the
 speech-to-text provider and turn detection for each language. The agent's
 built-in spoken lines, such as the AI line, are said in the call's language.
 
+A call's `voice_config` replaces the agent's as one object. So a call that
+sets its own language does not use the agent's saved voice. To keep that
+voice, set the language on the agent. Or send the agent's `voice_id` with
+the language on `POST /v1/calls`.
+
 An unsupported code is refused with `422`. So is a language that a speech
 provider you saved in the console cannot handle (speech to text or text to
 speech), unless that provider has fallback on. With fallback on, Hail uses
