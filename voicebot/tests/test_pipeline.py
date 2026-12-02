@@ -21,10 +21,9 @@ from hailhq.voicebot.pipeline import (
     build_session,
     build_stt,
 )
-from livekit.agents import AgentSession, inference
+from livekit.agents import AgentSession, TurnHandlingOptions, inference
 from livekit.agents.llm import FallbackAdapter
 from livekit.agents.stt import FallbackAdapter as stt_fallback
-from livekit.agents.voice.turn import _resolve_endpointing
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
 
@@ -259,23 +258,33 @@ def test_build_session_smoke_constructs_full_pipeline() -> None:
     assert isinstance(session, AgentSession)
 
 
-@pytest.mark.parametrize("language, semantic", [("en", True), ("ru", False)])
-def test_build_session_caps_turn_end_wait(language: str, semantic: bool) -> None:
-    """The longest end-of-turn wait LiveKit uses is Hail's cap, with or
-    without its turn detector, and interruptions still need a word. The
-    filled-in values come from LiveKit's own resolver (private in
-    livekit-agents 1.8.8; this test fails if it moves)."""
+@pytest.mark.parametrize(
+    "language, speechmatics_key, mode",
+    [("en", "", "semantic"), ("ru", "sm-test-placeholder", "stt"), ("ru", "", "vad")],
+)
+def test_build_session_caps_turn_end_wait(
+    monkeypatch: pytest.MonkeyPatch, language: str, speechmatics_key: str, mode: str
+) -> None:
+    """Every turn mode gets Hail's cap on the longest end-of-turn wait, and
+    only that: the shortest wait keeps LiveKit's default. Interruptions
+    still need a word."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "speechmatics_api_key", speechmatics_key)
+    monkeypatch.setattr(settings, "speechmatics_model", "test-model")
     session = build_session(None, MagicMock(), language=language)
     turn_handling = session.options.turn_handling
     detector = turn_handling["turn_detection"]
-    assert isinstance(detector, inference.TurnDetector) is semantic
-    resolved = _resolve_endpointing(
-        turn_handling["endpointing"], turn_detection=detector
-    )
-    assert resolved["max_delay"] == TURN_MAX_DELAY_SECONDS
-    # The shortest wait keeps LiveKit's default for that turn mode.
-    defaults = _resolve_endpointing(None, turn_detection=detector)
-    assert resolved["min_delay"] == defaults["min_delay"]
+    if mode == "semantic":
+        assert isinstance(detector, inference.TurnDetector)
+    else:
+        assert detector == mode
+    assert turn_handling["endpointing"]["max_delay"] == TURN_MAX_DELAY_SECONDS
+    # The shortest wait is LiveKit's default for this turn mode.
+    plain = AgentSession(turn_handling=TurnHandlingOptions(turn_detection=detector))
+    default = plain.options.turn_handling["endpointing"]
+    assert turn_handling["endpointing"]["min_delay"] == default["min_delay"]
+    assert default["max_delay"] > TURN_MAX_DELAY_SECONDS
     assert turn_handling["interruption"]["min_words"] == 1
 
 
