@@ -554,24 +554,28 @@ async def create_call(
                 ),
             )
 
-    # Voice and language gate, reject before any Call row is created. The
-    # workspace's own speech providers must serve the language unless their
-    # fallback is on; a voice the call changes (or a call with no agent that
-    # names both) is checked with its provider, failing open when the
-    # provider does not answer. A call that keeps its agent's saved voice and
-    # language asks no provider: the agent save asks it when an agent that
-    # takes calls gets a new voice or language, or starts taking calls.
-    # Agents saved before this check, or while the provider did not answer,
-    # are not asked again. Failures are cached for idempotent replay like
-    # the other 422 gates.
+    # Voice and language gate, reject before any Call row is created
+    # (hailhq.core.voice_check). The workspace's own speech providers must
+    # serve the language unless their fallback is on. The voice providers are
+    # asked (does the model speak the language, does the voice exist) when
+    # the call changes its agent's saved voice or language, or a call with no
+    # agent sends either; a provider that does not answer lets it through.
+    # A call that keeps its agent's saved pair asks no provider: the agent
+    # save asks when an agent that takes calls gets a new voice or language,
+    # or starts taking calls. Agents saved before this check, or while a
+    # provider did not answer, are not asked again. Failures are cached for
+    # idempotent replay like the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
     pair = (body.voice_config.voice_id, body.voice_config.language)
-    saved_voice = (agent.voice_config or {}) if agent is not None else None
-    ask_provider = None not in pair and (
-        saved_voice is None
-        or pair != (saved_voice.get("voice_id"), saved_voice.get("language"))
-    )
+    if agent is None:
+        ask_provider = pair != (None, None)
+    else:
+        saved_voice = agent.voice_config or {}
+        ask_provider = pair != (
+            saved_voice.get("voice_id"),
+            saved_voice.get("language"),
+        )
     lang = body.voice_config.language or (
         default_tts.params.get("language") if default_tts else None
     )
@@ -582,7 +586,7 @@ async def create_call(
             }
         )
     problem = await check_voice_settings(
-        org_rows, lang, body.voice_config.voice_id if ask_provider else None
+        org_rows, lang, body.voice_config.voice_id, ask_provider=ask_provider
     )
     if problem is not None:
         raise await cache_failure(

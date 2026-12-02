@@ -162,13 +162,13 @@ async def _check_voice(
     db: AsyncSession, organization_id: UUID, voice_id: str | None, language: str | None
 ) -> None:
     """422 when the agent's language or voice cannot work on a call: the same
-    check POST /calls runs (``hailhq.core.voice_check``). The voice provider
-    is asked when both voice_id and language are set; a provider that does
-    not answer lets the save through."""
-    if language is None:
-        return
+    check POST /calls runs (``hailhq.core.voice_check``), with the voice
+    providers asked. No language on the agent: the workspace's, as on a call.
+    A provider that does not answer lets the save through."""
     rows = await load_org_provider_configs(db, organization_id)
-    problem = await check_voice_settings(rows, language, voice_id)
+    if language is None and rows.get("tts") is not None:
+        language = (rows["tts"].params or {}).get("language")
+    problem = await check_voice_settings(rows, language, voice_id, ask_provider=True)
     if problem is not None:
         raise unprocessable(
             problem.message, loc=["body", "voice_config", problem.field]

@@ -290,3 +290,92 @@ def test_elevenlabs_tagalog_uses_the_filipino_provider_code():
     ]
     choices = catalog.elevenlabs_choices(rows, models, "tl", "model-a")
     assert [c["language"] for c in choices] == ["tl"]
+
+
+# --- voice_found / elevenlabs_model_languages (the API's voice check) -------
+# Status codes observed from each provider on 2026-12-02: an unknown voice is
+# 404 at Cartesia and 400 with status "voice_not_found" at ElevenLabs; a bad
+# key is 401 at both.
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "response", "expected"),
+    [
+        (
+            "cartesia",
+            "https://api.cartesia.ai/voices/v1",
+            httpx.Response(200, json={"id": "v1"}),
+            True,
+        ),
+        ("cartesia", "https://api.cartesia.ai/voices/v1", httpx.Response(404), False),
+        (
+            "elevenlabs",
+            "https://api.elevenlabs.io/v1/voices/v1",
+            httpx.Response(200, json={"voice_id": "v1"}),
+            True,
+        ),
+        (
+            "elevenlabs",
+            "https://api.elevenlabs.io/v1/voices/v1",
+            httpx.Response(
+                400,
+                json={
+                    "detail": {"code": "voice_not_found", "status": "voice_not_found"}
+                },
+            ),
+            False,
+        ),
+    ],
+)
+async def test_voice_found(provider, url, response, expected):
+    with respx.mock as mock:
+        mock.get(url).mock(return_value=response)
+        assert await catalog.voice_found(provider, "v1", "key") is expected
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "response"),
+    [
+        ("cartesia", "https://api.cartesia.ai/voices/v1", httpx.Response(401)),
+        ("cartesia", "https://api.cartesia.ai/voices/v1", httpx.Response(503)),
+        ("elevenlabs", "https://api.elevenlabs.io/v1/voices/v1", httpx.Response(401)),
+        (
+            "elevenlabs",
+            "https://api.elevenlabs.io/v1/voices/v1",
+            httpx.Response(400, json={"detail": {"status": "invalid_request"}}),
+        ),
+        ("elevenlabs", "https://api.elevenlabs.io/v1/voices/v1", httpx.Response(400)),
+    ],
+)
+async def test_voice_found_raises_when_the_provider_gives_no_answer(
+    provider, url, response
+):
+    with respx.mock as mock:
+        mock.get(url).mock(return_value=response)
+        with pytest.raises(httpx.HTTPStatusError):
+            await catalog.voice_found(provider, "v1", "key")
+
+
+async def test_voice_found_never_sends_an_unexpected_id():
+    with pytest.raises(ValueError):
+        await catalog.voice_found("cartesia", "../voices", "key")
+
+
+async def test_elevenlabs_model_languages():
+    models = [
+        {
+            "model_id": "m1",
+            "can_do_text_to_speech": True,
+            "languages": [{"language_id": "en"}, {"language_id": "fil"}],
+        },
+        {"model_id": "m2", "can_do_text_to_speech": False, "languages": []},
+    ]
+    with respx.mock as mock:
+        mock.get("https://api.elevenlabs.io/v1/models").mock(
+            return_value=httpx.Response(200, json=models)
+        )
+        assert await catalog.elevenlabs_model_languages("m1", "key") == frozenset(
+            {"en", "tl"}
+        )
+        assert await catalog.elevenlabs_model_languages("m2", "key") == frozenset()
+        assert await catalog.elevenlabs_model_languages("missing", "key") is None

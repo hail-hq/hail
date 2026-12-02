@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from collections import defaultdict
 
@@ -385,3 +386,64 @@ async def validate_voice_language(
         raise ValueError(
             "This voice's support for the language and model could not be verified. Choose a suggested voice or update Advanced."
         )
+
+
+# Voice ids each provider can be asked about. Anything else is never sent in
+# a URL path, and no provider has such a voice.
+VOICE_ID_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def _headers(provider: str, key: str) -> dict[str, str]:
+    if provider == "cartesia":
+        return {"Authorization": f"Bearer {key}", "Cartesia-Version": HEADERS_VERSION}
+    return {"xi-api-key": key}
+
+
+async def voice_found(provider: str, voice_id: str, key: str) -> bool:
+    """Whether ``provider`` has ``voice_id`` for this key.
+
+    False only for the provider's own "no such voice" answer: 404 at
+    Cartesia, 400 with status ``voice_not_found`` at ElevenLabs (both seen on
+    2026-12-02). Any other failure raises ``httpx.HTTPError``: no answer.
+    """
+    if not VOICE_ID_SHAPE.fullmatch(voice_id):
+        raise ValueError("unexpected voice id shape")
+    url = (
+        f"https://api.cartesia.ai/voices/{voice_id}"
+        if provider == "cartesia"
+        else f"https://api.elevenlabs.io/v1/voices/{voice_id}"
+    )
+    async with httpx.AsyncClient(timeout=15, headers=_headers(provider, key)) as c:
+        response = await c.get(url)
+    if response.status_code == 404:
+        return False
+    if response.status_code == 400 and provider == "elevenlabs":
+        try:
+            detail = response.json().get("detail") or {}
+        except ValueError:
+            detail = {}
+        if isinstance(detail, dict) and "voice_not_found" in (
+            detail.get("status"),
+            detail.get("code"),
+        ):
+            return False
+    response.raise_for_status()
+    return True
+
+
+async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | None:
+    """Hail language codes ``model`` speaks, or None when the model is not
+    listed. Raises ``httpx.HTTPError`` when the provider does not answer."""
+    async with httpx.AsyncClient(timeout=15, headers=_headers("elevenlabs", key)) as c:
+        response = await c.get("https://api.elevenlabs.io/v1/models")
+    response.raise_for_status()
+    rows = response.json()
+    row = next(
+        (r for r in rows if isinstance(r, dict) and r.get("model_id") == model), None
+    )
+    if row is None:
+        return None
+    if row.get("can_do_text_to_speech") is not True:
+        return frozenset()
+    codes = {l.get("language_id") for l in row.get("languages") or []}
+    return frozenset(c for c in SUPPORTED_LANGUAGES if elevenlabs_language(c) in codes)

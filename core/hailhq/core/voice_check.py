@@ -1,50 +1,56 @@
 """One check for a voice and a language, before a call or an agent save.
 
 Used by agent create and update (``POST /v1/agents``, ``PATCH
-/v1/agents/{id}``) and by ``POST /v1/calls``. Two parts:
+/v1/agents/{id}``) and by ``POST /v1/calls``. It refuses only what fails on
+a call:
 
 1. The workspace's own speech providers (no network): an active STT or TTS
    row that cannot serve the language needs fallback consent. Same rule the
    voicebot applies when it builds the call (``pipeline.build_tts``,
    ``build_session``).
-2. The voice itself (asks the provider): ``validate_voice_language`` from
-   ``voice_catalog``, with the key and model that will speak the call. A
-   ``voice_id`` goes to the workspace's TTS provider, or, with none (or one
-   that cannot speak the language and fallback on), to each house provider
-   that serves the language. Only a provider that finds the voice and says it
-   cannot speak the language refuses it. A provider that does not answer,
-   errors, or does not know the voice lets it through (fail open), with a
-   warning in the log.
+2. The voice model (``ask_provider``): no model that would speak the call
+   speaks the language.
+3. The voice (``ask_provider`` and a ``voice_id``): no provider that would
+   speak the call has this voice.
+
+Every voice speaks every language its model supports (Cartesia: "Every voice
+can speak every language the model supports"; ElevenLabs keeps a voice's
+character across its model's languages), so a voice is never refused for its
+language. The providers that would speak the call are the workspace's TTS
+provider, plus Hail's own when its fallback is on or it cannot speak the
+language; with no TTS provider, Hail's own providers for the language. A
+provider that does not answer lets the request through (fail open), with a
+warning in the log.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
-import re
 from typing import Literal
 
-import httpx
 from cryptography.fernet import InvalidToken
 from hailhq.core.config import settings
 from hailhq.core.languages import CARTESIA_MODEL_LANGUAGES, SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.secret_cipher import SecretKeyMissing
-from hailhq.core.voice_catalog import validate_voice_language
+from hailhq.core.voice_catalog import (
+    VOICE_ID_SHAPE,
+    elevenlabs_model_languages,
+    voice_found,
+)
 
 __all__ = ["VoiceProblem", "check_voice_settings"]
 
 logger = logging.getLogger(__name__)
 
-# A call or a save waits at most this long for the provider. Longer: let it
+# A call or a save waits at most this long for the providers. Longer: let it
 # through.
 VOICE_CHECK_TIMEOUT_SECONDS = 5.0
 
-# Voice ids the provider lookup accepts (``validate_voice_language``).
-_VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_KNOWN_PROVIDERS = ("cartesia", "elevenlabs")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,6 +59,15 @@ class VoiceProblem:
 
     field: Literal["language", "voice_id"]
     message: str
+
+
+@dataclasses.dataclass(frozen=True)
+class _Speaker:
+    """One provider that would speak the call."""
+
+    provider: str
+    key: str
+    model: str
 
 
 def _provider_problem(
@@ -76,113 +91,130 @@ def _provider_problem(
     return None
 
 
-def _house(provider: str) -> tuple[str, str]:
-    """Hail's own key and model for ``provider``."""
-    if provider == "cartesia":
-        return settings.cartesia_api_key, settings.cartesia_model
-    return settings.eleven_api_key, settings.elevenlabs_model
-
-
-def _candidates(
-    language: str, tts: OrgProviderConfig | None
-) -> list[tuple[str, str, str]]:
-    """(provider, key, model) for each provider that could speak the voice,
-    as ``pipeline.build_tts`` picks them."""
-    speaks = SUPPORTED_LANGUAGES[language].tts
-    if tts is not None and tts.provider in speaks:
-        key = None
-        if tts.encrypted_api_key is not None:
-            try:
-                key = provider_cipher().decrypt(tts.encrypted_api_key)
-            except (InvalidToken, SecretKeyMissing):
-                logger.warning("voice check skipped: workspace voice key unreadable")
-                return []
-        house_key, house_model = _house(tts.provider)
-        model = (tts.params or {}).get("model") or house_model
-        return [(tts.provider, key or house_key, model)]
+def _house(language: str) -> list[_Speaker]:
+    keys = {
+        "cartesia": (settings.cartesia_api_key, settings.cartesia_model),
+        "elevenlabs": (settings.eleven_api_key, settings.elevenlabs_model),
+    }
     return [
-        (provider, *_house(provider))
-        for provider in ("cartesia", "elevenlabs")
-        if provider in speaks
+        _Speaker(p, *keys[p])
+        for p in _KNOWN_PROVIDERS
+        if p in SUPPORTED_LANGUAGES[language].tts and all(keys[p])
     ]
 
 
-def _can_ask(provider: str, key: str, model: str) -> bool:
-    """A lookup whose ``not verified`` answer means the voice, not the setup."""
-    if provider not in ("cartesia", "elevenlabs") or not key or not model:
-        return False
-    if provider == "cartesia":
-        # An unreviewed model has no language list: no answer to trust.
-        return model in settings.cartesia_model_languages or (
-            model in CARTESIA_MODEL_LANGUAGES
-        )
-    return True
-
-
-async def _ask(
-    provider: str, voice_id: str, model: str, key: str, language: str
-) -> Literal["speaks", "cannot", "unknown_voice", "no_answer"]:
-    try:
-        await asyncio.wait_for(
-            validate_voice_language(provider, voice_id, model, key, language),
-            VOICE_CHECK_TIMEOUT_SECONDS,
-        )
-    except json.JSONDecodeError:  # a ValueError, but the provider's fault
-        return "no_answer"
-    except ValueError:
-        return "cannot"
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
-            return "unknown_voice"
-        return "no_answer"
-    except Exception:  # fail open on any provider fault
-        return "no_answer"
-    return "speaks"
-
-
-async def _voice_problem(
-    voice_id: str, language: str, tts: OrgProviderConfig | None
-) -> VoiceProblem | None:
-    if not _VOICE_ID.fullmatch(voice_id):
-        logger.warning("voice check skipped: voice id has an unexpected shape")
-        return None
-    asks = [c for c in _candidates(language, tts) if _can_ask(*c)]
-    if not asks:
-        logger.warning("voice check skipped: no provider to ask")
-        return None
-    answers = await asyncio.gather(
-        *(_ask(p, voice_id, model, key, language) for p, key, model in asks)
+def _speakers(
+    language: str, tts: OrgProviderConfig | None
+) -> tuple[_Speaker | None, list[_Speaker]]:
+    """The workspace's own speaker (or None) and Hail's, as
+    ``pipeline.build_tts`` picks them."""
+    if tts is None:
+        return None, _house(language)
+    if tts.provider not in SUPPORTED_LANGUAGES[language].tts:
+        # Only reachable with fallback on: the house chain speaks.
+        return None, _house(language)
+    house = _house(language) if tts.fallback_enabled else []
+    if tts.provider not in _KNOWN_PROVIDERS:
+        return None, house
+    key = ""
+    if tts.encrypted_api_key is not None:
+        try:
+            key = provider_cipher().decrypt(tts.encrypted_api_key)
+        except (InvalidToken, SecretKeyMissing):
+            logger.warning("voice check: workspace voice key unreadable")
+            return None, house
+    default_key, default_model = {
+        "cartesia": (settings.cartesia_api_key, settings.cartesia_model),
+        "elevenlabs": (settings.eleven_api_key, settings.elevenlabs_model),
+    }[tts.provider]
+    own = _Speaker(
+        tts.provider,
+        key or default_key,
+        (tts.params or {}).get("model") or default_model,
     )
-    by_provider = dict(zip((p for p, _, _ in asks), answers, strict=True))
-    if "speaks" in answers:
-        return None
-    if "no_answer" in answers:
-        logger.warning("voice check skipped: provider did not answer %s", by_provider)
-        return None
-    if "cannot" in answers:
-        return VoiceProblem(
-            "voice_id",
-            f"This voice cannot speak {SUPPORTED_LANGUAGES[language].name}. "
-            "Pick another voice or another language.",
+    return (own if own.key and own.model else None), house
+
+
+async def _model_speaks(speaker: _Speaker, language: str) -> bool | None:
+    """Whether the speaker's model speaks ``language``; None: unknown."""
+    if speaker.provider == "cartesia":
+        allowed = settings.cartesia_model_languages.get(
+            speaker.model, CARTESIA_MODEL_LANGUAGES.get(speaker.model)
         )
-    logger.warning("voice check skipped: voice not found %s", by_provider)
-    return None
+        return None if allowed is None else language in allowed
+    try:
+        languages = await elevenlabs_model_languages(speaker.model, speaker.key)
+    except Exception:  # fail open on any provider fault
+        logger.warning("voice check: voice model list did not answer")
+        return None
+    return None if languages is None else language in languages
+
+
+async def _has_voice(speaker: _Speaker, voice_id: str) -> bool | None:
+    """Whether the speaker has the voice; None: no answer."""
+    try:
+        return await voice_found(speaker.provider, voice_id, speaker.key)
+    except Exception:  # fail open on any provider fault
+        logger.warning("voice check: %s did not answer", speaker.provider)
+        return None
+
+
+async def _ask_providers(
+    language: str, voice_id: str | None, tts: OrgProviderConfig | None
+) -> VoiceProblem | None:
+    name = SUPPORTED_LANGUAGES[language].name
+    own, house = _speakers(language, tts)
+    speakers = [s for s in (own, *house) if s is not None]
+    if not speakers:
+        return None
+    speaks = await asyncio.gather(*(_model_speaks(s, language) for s in speakers))
+    if own is not None and speaks[0] is False and not house:
+        return VoiceProblem(
+            "language",
+            f"Your workspace's voice model cannot speak {name}. Pick another "
+            "language, or change the model in Call settings, Advanced.",
+        )
+    speakers = [s for s, ok in zip(speakers, speaks, strict=True) if ok is not False]
+    if not voice_id or not speakers:
+        return None
+    if not VOICE_ID_SHAPE.fullmatch(voice_id):
+        return _not_found()
+    found = await asyncio.gather(*(_has_voice(s, voice_id) for s in speakers))
+    if True in found:
+        return None
+    if None in found:
+        return None  # a provider did not answer: let it through
+    return _not_found()
+
+
+def _not_found() -> VoiceProblem:
+    return VoiceProblem("voice_id", "We could not find this voice. Pick another voice.")
 
 
 async def check_voice_settings(
     rows: dict[str, OrgProviderConfig],
     language: str | None,
     voice_id: str | None = None,
+    *,
+    ask_provider: bool = False,
 ) -> VoiceProblem | None:
-    """The first problem with speaking ``language`` (in ``voice_id``), or None.
+    """The first reason a call cannot speak ``language`` (in ``voice_id``).
 
     ``rows`` are the workspace's active provider rows by layer
-    (``load_org_provider_configs``). Pass ``voice_id`` only when the provider
-    should be asked about it. No ``language``: nothing to check.
+    (``load_org_provider_configs``). Steps 2 and 3 (see the module) run only
+    with ``ask_provider``; they wait at most ``VOICE_CHECK_TIMEOUT_SECONDS``.
+    No ``language``: nothing to check.
     """
     if language not in SUPPORTED_LANGUAGES:
         return None
     problem = _provider_problem(language, rows.get("tts"), rows.get("stt"))
-    if problem is not None or not voice_id:
+    if problem is not None or not ask_provider:
         return problem
-    return await _voice_problem(voice_id, language, rows.get("tts"))
+    try:
+        return await asyncio.wait_for(
+            _ask_providers(language, voice_id, rows.get("tts")),
+            VOICE_CHECK_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("voice check: providers did not answer in time")
+        return None

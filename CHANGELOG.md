@@ -7,7 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
-- Saving an agent, or placing a call with a new voice or language, returns `422` when the voice cannot speak the language.
+- Saving an agent, or placing a call with a new voice or language, returns `422` when Hail cannot find the voice or the workspace's voice model cannot speak the language.
 
 ### Fixed
 
