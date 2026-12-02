@@ -33,6 +33,7 @@ from hailhq.core.call_flows import (
     MAX_EDGES,
     MAX_NODES,
     MAX_RING_TARGETS,
+    UNCHECKED_PHONE,
     FlowError,
     FlowSaveError,
     InboundNotConfigured,
@@ -174,13 +175,7 @@ async def _target_errors(
             )
             continue
         if phone not in checked:
-            errs.append(
-                FlowError(
-                    key,
-                    f"{person.name}'s phone is not checked yet. "
-                    "Check it with a code first.",
-                )
-            )
+            errs.append(FlowError(key, UNCHECKED_PHONE))
     return errs
 
 

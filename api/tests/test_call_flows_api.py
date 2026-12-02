@@ -28,6 +28,7 @@ from hailhq.core.call_flows import (
     FOREIGN_TARGET,
     NOT_AVAILABLE_YET,
     NOT_AVAILABLE_YET_SETTING,
+    UNCHECKED_PHONE,
 )
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
@@ -687,7 +688,7 @@ async def test_check_targets_unverified_phone(async_session) -> None:
     contact = await _contact(async_session, org_id)
     errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
     assert [e.key for e in errs] == ["ring"]
-    assert "not checked" in errs[0].msg
+    assert errs[0].msg == UNCHECKED_PHONE
 
 
 async def test_check_targets_stopped_check_does_not_count(async_session) -> None:

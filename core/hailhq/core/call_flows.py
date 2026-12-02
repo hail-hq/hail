@@ -381,6 +381,8 @@ MISSING_STEP = (
     "An arrow leads to a step that does not exist. Remove the arrow or add the step."
 )
 DUPLICATE_KEY = "Two steps have the same name. Rename one."
+# The handover contact check on agents uses the same words.
+UNCHECKED_PHONE = "Confirm this phone with a code first."
 
 
 class FlowSaveError(ValueError):
