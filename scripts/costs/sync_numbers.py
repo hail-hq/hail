@@ -880,7 +880,12 @@ def stock_seen(rows: list[dict], skipped: list[str]) -> dict[str, bool]:
         if reason in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK):
             stock.setdefault(key, False)
         elif reason == _DIDWW_STOCKED_UNPRICED or reason.startswith(
-            ("no price from the Pricing API", "non-USD price")
+            (
+                "no price from the Pricing API",
+                "non-USD price",
+                "capabilities not checked",
+                "no dial code known",
+            )
         ):
             # Numbers were on sale; only the price could not be used.
             stock.setdefault(key, True)
@@ -924,6 +929,7 @@ def probe_stock(
             }
             found = "data"
         else:
+            failed.append(f"{key}: stock not checked (no probe for this carrier)")
             continue
         progress(f"{provider} {key} (stock probe)")
         try:
@@ -1776,23 +1782,25 @@ def run_provider(
         cap=len(differs),
     )
     noted = {line.partition(": ")[0] for line in report["no_stock"]}
+    listed_no_stock = sorted(
+        row_key
+        for n in numbers
+        if n.get("in_stock") is False
+        and stock.get(row_key := f"{n['country_code']}:{n['number_type']}") is False
+        # Already listed under the pricing-page or no-stock sections.
+        and row_key not in confirmed
+        and row_key not in differs
+        and row_key not in noted
+    )
     _section(
         summary,
         "Listed with no numbers in stock (still shown on hail.so)",
-        sorted(
-            row_key
-            for n in numbers
-            if n.get("in_stock") is False
-            and stock.get(row_key := f"{n['country_code']}:{n['number_type']}") is False
-            # Already listed under the pricing-page or no-stock sections.
-            and row_key not in confirmed
-            and row_key not in differs
-            and row_key not in noted
-        ),
+        listed_no_stock,
     )
     _section(summary, "Stock not checked", stock_failed)
     _section(summary, "Requirements not refreshed", requirement_errors)
-    # No-stock skips are listed under "Listed with no numbers in stock".
+    # A no-stock skip already listed under "Listed with no numbers in stock"
+    # is not repeated here.
     _section(
         summary,
         "Skipped by the sync",
@@ -1800,6 +1808,7 @@ def run_provider(
             line
             for line in skipped
             if line.partition(": ")[2] not in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK)
+            or line.partition(": ")[0] not in listed_no_stock
         ],
     )
     return True

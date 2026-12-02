@@ -2435,7 +2435,10 @@ def test_probe_stock_asks_each_unanswered_key_once():
     ]
     assert len(asked) == 4
     assert asked[0][0].endswith("/Accounts/AC1/AvailablePhoneNumbers/CZ/National.json")
-    assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == ({}, [])
+    assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == (
+        {},
+        ["DZ:local: stock not checked (no probe for this carrier)"],
+    )
 
 
 def test_probe_stock_stops_after_repeated_failures():
