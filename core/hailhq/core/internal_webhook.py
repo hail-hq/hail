@@ -190,7 +190,9 @@ class CallQuote(NamedTuple):
     plan_minutes_per_minute: Decimal = Decimal(0)
     plan_cents_per_minute: Decimal = Decimal(0)
     # Plan minutes that pay ``cents_per_call`` (a per-call fee); 0 when the
-    # plan never pays it (hailhq.core.call_allowance.fees_from_plan).
+    # plan never pays it (hailhq.core.call_allowance.fees_from_plan). It is
+    # proportional to the fee, so it adds up across lines: a two-line
+    # quote's share less the one-line share is the second line's.
     plan_minutes_per_call: Decimal = Decimal(0)
 
 

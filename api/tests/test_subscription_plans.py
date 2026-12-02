@@ -43,7 +43,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .conftest import insert_org_and_key
-from .test_call_balance_cap import _handover
+from .test_call_balance_cap import _handover, _hold
 from .test_verifications_api import pinned_catalog  # noqa: F401 (autouse fixture)
 
 SECRET = "test-internal-secret"
@@ -407,6 +407,34 @@ async def test_unpriced_handover_needs_credits(
         client, async_session, add_phone_number, 0, timedelta(seconds=30), org=org
     )
     assert data["ok"] is False
+
+
+async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
+    client, async_session, add_phone_number, monkeypatch
+):
+    # Each line: 10¢ a minute (1 plan minute) and a 300¢ fee (40 plan minutes).
+    alone = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
+    both = CallQuote(Decimal(20), Decimal(600), Decimal(2), Decimal(20), Decimal(80))
+
+    async def fake(org, legs, recording):
+        return both if len(legs) == 2 else alone
+
+    monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
+    monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    # The pinned test catalog does not sell the contact's country.
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.sells_in", lambda c: True)
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    await _plan(async_session, org, minutes=600)
+    data, call = await _handover(
+        client, async_session, add_phone_number, 0, timedelta(seconds=90), org=org
+    )
+    assert data["ok"] is True, data
+    hold = await _hold(async_session, call.id)
+    # No credits: the plan pays both fees (80 plan minutes) and the minutes.
+    assert hold.cents == 0
+    assert hold.plan_minutes >= 80
 
 
 # ---------------------------------------------------------------------------
