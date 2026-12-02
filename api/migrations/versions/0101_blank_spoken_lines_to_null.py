@@ -7,7 +7,8 @@ hid the workspace line, because the call settings resolve the agent's line
 first. This sets those values to NULL so stored rows match the API rule.
 
 "Blank" is Python's ``str.strip()`` rule, Unicode spaces included (a
-no-break space, for example), not the database locale's.
+no-break space, for example), not the database locale's. Like the rest of
+Hail, it expects a UTF8 database.
 
 Data only: no table or column changes. Columns: ``agents.first_message``,
 ``agents.ai_disclosure_line`` and ``organization_call_settings.ai_disclosure_line``.
@@ -21,7 +22,6 @@ from __future__ import annotations
 
 import sys
 
-import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0101"
@@ -37,15 +37,15 @@ COLUMNS = (
 
 
 def upgrade() -> None:
-    # Every character str.strip() removes. NUL is left out: Postgres text
-    # cannot hold it.
-    spaces = "".join(c for c in map(chr, range(1, sys.maxunicode + 1)) if c.isspace())
+    # Every character str.strip() removes, written as chr() codes so the SQL
+    # stays printable (the deploy log prints it). NUL is left out: Postgres
+    # text cannot hold it.
+    codes = [n for n in range(1, sys.maxunicode + 1) if chr(n).isspace()]
+    spaces = " || ".join(f"chr({n})" for n in codes)
     for table, column in COLUMNS:
         op.execute(
-            sa.text(
-                f"UPDATE {table} SET {column} = NULL "
-                f"WHERE btrim({column}, :spaces) = ''"
-            ).bindparams(spaces=spaces)
+            f"UPDATE {table} SET {column} = NULL "
+            f"WHERE btrim({column}, {spaces}) = ''"
         )
 
 

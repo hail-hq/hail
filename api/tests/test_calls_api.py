@@ -2021,6 +2021,39 @@ async def test_post_calls_rejects_an_agent_with_voice_off(
     livekit_mock.create_room.assert_not_awaited()
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0"])
+async def test_blank_agent_line_falls_back_to_workspace_line(
+    client, async_session, org_and_key, livekit_mock, add_phone_number, blank
+):
+    from hailhq.core.models import Agent, OrganizationCallSettings
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Recruiter",
+        system_prompt="Screen the candidate.",
+        ai_disclosure_line=blank,
+    )
+    async_session.add(agent)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org_id, ai_disclosure_line="WS.")
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["ai_disclosure_line"] == "WS."
+
+
 async def test_call_snapshots_workspace_recording_retention(
     client, async_session, org_and_key, livekit_mock, add_phone_number
 ):
