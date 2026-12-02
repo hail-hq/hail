@@ -11,7 +11,7 @@ Four kinds of file share one table and one mail-bucket layout:
   read once by ``POST /verifications`` and deleted after; the GC removes any
   left over after ``VERIFICATION_UPLOAD_TTL``.
 * ``knowledge_document``: a file for the workspace's knowledge base (PDF,
-  DOCX, TXT, Markdown, CSV, or XLSX for viewing). Stored under
+  DOCX, TXT, Markdown, CSV or XLSX). Stored under
   ``knowledge-documents/<organization_id>/<id>.<attempt>``; its id works in
   ``POST /knowledge/documents``, which keeps it as long as the document
   lives. The GC removes one never used within ``UNUSED_TTL``.
@@ -93,7 +93,7 @@ VERIFICATION_FILE_TYPES: tuple[str, ...] = (
 )
 VERIFICATION_MAX_FILE_BYTES = 10 * 1024 * 1024
 
-# What the knowledge base accepts. Excel files are stored for viewing.
+# What the knowledge base accepts and reads.
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 KNOWLEDGE_TEXT_TYPES: tuple[str, ...] = ("text/plain", "text/markdown", "text/csv")

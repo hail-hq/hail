@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
 import io
 import json
 import zipfile
 
+import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge.decode import DOCX, DecodeError, decode
+from hailhq.core.knowledge.decode import DOCX, XLSX, DecodeError, decode
 
 
 def make_pdf(pages: list[str]) -> bytes:
@@ -134,13 +136,105 @@ def test_text_must_be_utf8() -> None:
         decode("text/plain", b"a\x00b")
 
 
-def test_csv_rows_become_cards() -> None:
+def test_csv_becomes_one_table() -> None:
     raw = "Part;Name;Price\nNS-BAT-48V-100;Battery;1200\n;;\nNS-WB-02;Wall bracket;\n"
-    rows = decode("text/csv", raw.encode())["rows"]
-    assert rows == [
-        {"r": 1, "t": "Part: NS-BAT-48V-100; Name: Battery; Price: 1200"},
-        {"r": 3, "t": "Part: NS-WB-02; Name: Wall bracket"},
-    ]
+    assert decode("text/csv", raw.encode()) == {
+        "tables": [
+            {
+                "name": None,
+                "header": ["Part", "Name", "Price"],
+                "rows": [
+                    {"r": 2, "c": ["NS-BAT-48V-100", "Battery", "1200"]},
+                    {"r": 4, "c": ["NS-WB-02", "Wall bracket"]},
+                ],
+            }
+        ]
+    }
+
+
+def test_csv_with_no_rows_under_its_header_fails() -> None:
+    with pytest.raises(DecodeError, match="no rows under its header"):
+        decode("text/csv", b"Part,Name\n,\n\n")
+
+
+def _workbook(sheets: dict[str, list[list]]) -> bytes:
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for title, rows in sheets.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_xlsx_reads_every_sheet_as_a_table() -> None:
+    raw = _workbook(
+        {
+            "Serials": [
+                [None, None],
+                ["Serial", "Model"],
+                ["7K42QZB905517", "NS-5000"],
+                [None, None],
+                # Excel dates have no time zone.
+                [1234.0, datetime.datetime(2026, 3, 1)],  # noqa: DTZ001
+            ],
+            "Empty": [["Only a header"]],
+            "Prices": [["Part", "Price", "In stock"], ["NS-WB-02", 19.5, True]],
+        }
+    )
+    assert decode(XLSX, raw) == {
+        "tables": [
+            {
+                "name": "Serials",
+                "header": ["Serial", "Model"],
+                "rows": [
+                    {"r": 3, "c": ["7K42QZB905517", "NS-5000"]},
+                    {"r": 5, "c": ["1234", "2026-03-01"]},
+                ],
+            },
+            {
+                "name": "Prices",
+                "header": ["Part", "Price", "In stock"],
+                "rows": [{"r": 2, "c": ["NS-WB-02", "19.5", "TRUE"]}],
+            },
+        ]
+    }
+
+
+def test_xlsx_rows_are_capped_across_sheets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_CSV_ROWS", 3)
+    raw = _workbook({"A": [["h"], ["1"], ["2"]], "B": [["h"], ["3"], ["4"]]})
+    with pytest.raises(DecodeError, match="more than 3 rows"):
+        decode(XLSX, raw)
+
+
+def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><workbook/>',
+        )
+    with pytest.raises(DecodeError, match="unsupported XML declarations"):
+        decode(XLSX, raw.getvalue())
+
+
+def test_xlsx_unpacked_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_XLSX_XML_BYTES", 1000)
+    raw = _workbook({"A": [["h"], *[[f"row {i}"] for i in range(200)]]})
+    with pytest.raises(DecodeError, match="too large once unpacked"):
+        decode(XLSX, raw)
+
+
+def test_broken_xlsx_is_refused() -> None:
+    with pytest.raises(DecodeError, match="could not be opened"):
+        decode(XLSX, b"PK\x03\x04 not really a zip")
 
 
 def test_text_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,6 +262,14 @@ async def test_child_process_reads_and_reports_errors() -> None:
         max_output=1024 * 1024,
     )
     assert json.loads(out) == {"error": "this file type cannot be read"}
+    out = await run_isolated(
+        "hailhq.core.knowledge.decode",
+        XLSX,
+        stdin=_workbook({"Sheet": [["Serial"], ["7K42QZB905517"]]}),
+        timeout_s=30,
+        max_output=1024 * 1024,
+    )
+    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["7K42QZB905517"]}]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:

@@ -82,7 +82,9 @@ _REFUSED = frozenset({400, 413, 422})
 class EmbeddingUnavailable(RuntimeError):
     """The API failed, timed out or answered something unusable. The
     message names the cause (a status code or an exception type), never
-    text. ``retry_after`` is the server's Retry-After, in seconds.
+    text. ``retry_after`` is the server's wait before a retry, in seconds:
+    its Retry-After header, or the ``retryDelay`` Google puts in the body
+    of a 429. ``status`` is the HTTP status, when there was one.
     ``refused``: the API refused these texts (a 400, 413 or 422, or a zero
     vector), so the same texts will fail again."""
 
@@ -92,10 +94,33 @@ class EmbeddingUnavailable(RuntimeError):
         *,
         retry_after: float | None = None,
         refused: bool = False,
+        status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
         self.refused = refused
+        self.status = status
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """The server's wait before a retry, in seconds: the Retry-After header
+    (seconds), else a ``retryDelay`` such as "59s" in a Google error body
+    (the OpenAI-compatible endpoint can send it there only)."""
+    try:
+        return float(response.headers.get("retry-after", ""))
+    except ValueError:
+        pass
+    try:
+        details = response.json()
+        if isinstance(details, list):
+            details = details[0] if details else {}
+        for item in details.get("error", {}).get("details", []) or []:
+            delay = item.get("retryDelay") if isinstance(item, dict) else None
+            if isinstance(delay, str) and delay.endswith("s"):
+                return float(delay[:-1])
+    except (ValueError, AttributeError, TypeError, IndexError):
+        pass
+    return None
 
 
 @dataclass(frozen=True)
@@ -205,15 +230,11 @@ class Embedder:
             # UnicodeEncodeError), never only network errors.
             raise EmbeddingUnavailable(type(exc).__name__) from None
         if response.status_code != 200:
-            retry_after = None
-            try:
-                retry_after = float(response.headers.get("retry-after", ""))
-            except ValueError:
-                pass
             raise EmbeddingUnavailable(
                 f"HTTP {response.status_code}",
-                retry_after=retry_after,
+                retry_after=_retry_after(response),
                 refused=response.status_code in _REFUSED,
+                status=response.status_code,
             )
         try:
             # Gemini leaves out ``"index": 0`` (a protobuf default).

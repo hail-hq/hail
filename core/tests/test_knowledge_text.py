@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import uuid
+
+import numpy as np
+from hailhq.core.knowledge.index import MemoryIndex, Piece
 from hailhq.core.knowledge.text import (
+    MAX_PIECE_TOKENS,
+    MAX_TABLE_PIECE_CHARS,
+    ROWS_PER_PIECE,
     Block,
     chunk_blocks,
+    chunk_tables,
     compact_id,
     estimate_tokens,
     query_terms,
@@ -150,3 +158,80 @@ def test_estimated_pieces_stay_under_the_model_limit() -> None:
     text = " ".join(["Gewährleistungsbedingungen"] * 2000)
     chunks = chunk_blocks([Block(text)], estimate_tokens)
     assert all(estimate_tokens(c.text) * 3 < 2048 for c in chunks)
+
+
+def _table(n: int, name: str | None = "Serials") -> dict:
+    return {
+        "name": name,
+        "header": ["Serial", "Model"],
+        "rows": [
+            {"r": i + 2, "c": [f"7K{i:04d}QZB{i * 7919 % 1000000:06d}", "NS-5000"]}
+            for i in range(n)
+        ],
+    }
+
+
+def test_tables_are_cut_into_groups_of_rows_with_their_column_names() -> None:
+    chunks = chunk_tables([_table(60)], estimate_tokens)
+    assert [c.csv_row for c in chunks] == [2, 27, 52]
+    for chunk in chunks:
+        lines = chunk.text.split("\n")
+        assert lines[:2] == ["Sheet: Serials", "Columns: Serial | Model"]
+    assert len(chunks[0].text.split("\n")) == 2 + ROWS_PER_PIECE
+    assert chunks[0].text.split("\n")[2] == "Row 2: 7K0000QZB000000 | NS-5000"
+    assert len(chunks[2].text.split("\n")) == 2 + 10
+
+
+def test_a_table_with_no_name_and_unnamed_or_extra_columns() -> None:
+    table = {
+        "name": None,
+        "header": ["Part", ""],
+        "rows": [{"r": 2, "c": ["a", "b", "c"]}],
+    }
+    (chunk,) = chunk_tables([table], estimate_tokens)
+    assert chunk.text == "Columns: Part | Column 2 | Column 3\nRow 2: a | b | c"
+
+
+def test_table_pieces_stay_within_tokens_and_characters() -> None:
+    wide = {
+        "name": None,
+        "header": ["Notes"],
+        "rows": [{"r": i, "c": ["word " * 60]} for i in range(40)],
+    }
+    chunks = chunk_tables([wide], estimate_tokens)
+    assert len(chunks) > 2
+    for chunk in chunks:
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+        assert len(chunk.text) <= MAX_TABLE_PIECE_CHARS
+    long_row = {
+        "name": None,
+        "header": ["Notes"],
+        "rows": [{"r": 2, "c": ["x" * 5000]}],
+    }
+    (alone,) = chunk_tables([long_row], estimate_tokens)
+    assert len(alone.text.split("\n")[1]) == 2000
+
+
+def test_table_chunking_stops_one_piece_past_the_limit() -> None:
+    chunks = chunk_tables([_table(1000)], estimate_tokens, max_pieces=3)
+    assert len(chunks) == 4
+
+
+def test_a_serial_in_a_large_table_is_found_by_keyword() -> None:
+    # 40,000 rows in pieces of 25: the piece holding one serial comes first.
+    chunks = chunk_tables([_table(40_000)], estimate_tokens)
+    assert len(chunks) == 1600
+    pieces = [
+        Piece(
+            id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_name="serials.csv",
+            text=c.text,
+            csv_row=c.csv_row,
+        )
+        for c in chunks
+    ]
+    index = MemoryIndex(pieces, np.zeros((len(pieces), 4), dtype=np.float32))
+    wanted = _table(40_000)["rows"][31_337]["c"][0]
+    hits = index.search(f"seriale {wanted}", None, 3)
+    assert hits and wanted in hits[0].piece.text

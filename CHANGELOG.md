@@ -11,6 +11,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls: the agent answers sooner after the other party stops talking.
+- Documents: Excel (.xlsx) files are read and searchable, sheet by sheet. A table (CSV or Excel) is cut into pieces of up to 25 rows, each with its column names, so a file of up to 100,000 rows can be searched, down to one serial number.
+- Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
 
 ## [0.47.0] (2026-12-02)
 

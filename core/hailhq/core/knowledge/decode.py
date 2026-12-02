@@ -7,7 +7,8 @@ child has no credentials, sets its own CPU and memory limits, and is killed
 when its time is up. It writes JSON on stdout:
 
 * prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``
-* CSV: ``{"rows": [{"r": row number, "t": "Header: value; Header: value"}]}``
+* tables (CSV, Excel): ``{"tables": [{"name": sheet name or null,
+  "header": [column names], "rows": [{"r": row number, "c": [cells]}]}]}``
 
 A file it cannot read gives ``{"error": reason}`` instead, a short reason
 the worker shows the customer (exit status 0, so ``run_isolated`` passes it
@@ -20,21 +21,27 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
   entities. Paragraph styles named Heading or Title are headings; table rows
   are read as "cell | cell".
 * TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings.
-* CSV: one row card per data row, the first row being the header.
+* CSV: one table, the first row being the header.
+* XLSX: one table per worksheet (openpyxl, read only, cached values, no
+  formulas run), its first row with a value being the header. Every part
+  of the package is unpacked with a size cap and refused if it declares a
+  DTD, before openpyxl reads it.
 
-pypdfium2/PDFium are Apache-2.0/BSD (AGPL-compatible). Imports no Hail code
+pypdfium2/PDFium are Apache-2.0/BSD and openpyxl is MIT (AGPL-compatible). Imports no Hail code
 that touches credentials or the network.
 """
 
 from __future__ import annotations
 
 import csv
+import datetime
 import io
 import json
 import sys
 import zipfile
 from xml.etree import ElementTree
 
+import openpyxl
 import pypdfium2 as pdfium
 
 try:
@@ -45,12 +52,17 @@ except ImportError:  # pragma: no cover - not on Linux/macOS
 __all__ = ["DecodeError", "decode"]
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 # The most text one file may give, in UTF-8 bytes.
 MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_PDF_PAGES = 2000
 MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
+# Data rows of one file, all of its tables together.
 MAX_CSV_ROWS = 100_000
+# Unpacked XML of every part of an Excel package together.
+MAX_XLSX_XML_BYTES = 64 * 1024 * 1024
+MAX_SHEETS = 50
 MAX_CSV_COLUMNS = 100
 MAX_CELL_CHARS = 300
 MAX_CARD_CHARS = 2000
@@ -239,7 +251,67 @@ def _docx_text(node) -> str:
     return " ".join(p for p in parts if p)
 
 
-def _csv(raw: bytes, budget: _Budget):
+def _cell(value) -> str:
+    """One cell as text, whitespace collapsed and capped. A whole number
+    stored as a float is written without ".0"; a date without a time is
+    written as a date."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        text = "TRUE" if value else "FALSE"
+    elif isinstance(value, float) and value.is_integer():
+        text = str(int(value))
+    elif isinstance(value, datetime.datetime):
+        text = (
+            value.date().isoformat()
+            if value.time() == datetime.time()
+            else value.isoformat()
+        )
+    elif isinstance(value, (datetime.date, datetime.time)):
+        text = value.isoformat()
+    else:
+        text = str(value)
+    return " ".join(text.split())[:MAX_CELL_CHARS]
+
+
+class _Rows:
+    """The data rows of one file, all of its tables together."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.count = 0
+
+    def add(self) -> None:
+        self.count += 1
+        if self.count > MAX_CSV_ROWS:
+            raise DecodeError(f"the {self.kind} file has more than {MAX_CSV_ROWS} rows")
+
+
+def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | None:
+    """A table from ``lines`` ((row number, raw cells) pairs, in order): the
+    first line with a value is the header, empty lines are left out, and a
+    table with no data row under its header is None."""
+    header: list[str] | None = None
+    rows = []
+    for number, raw in lines:
+        cells = [_cell(v) for v in list(raw)[:MAX_CSV_COLUMNS]]
+        while cells and not cells[-1]:
+            cells.pop()
+        if not cells:
+            continue
+        if header is None:
+            header = cells
+            budget.take(" | ".join(header))
+            continue
+        counter.add()
+        budget.take(" | ".join(cells))
+        rows.append({"r": number, "c": cells})
+    if header is None or not rows:
+        return None
+    return {"name": name, "header": header, "rows": rows}
+
+
+def _csv(raw: bytes, budget: _Budget) -> list[dict]:
     text = _text(raw)
     sample = text[:8192]
     try:
@@ -248,30 +320,74 @@ def _csv(raw: bytes, budget: _Budget):
         dialect = csv.excel
     reader = csv.reader(io.StringIO(text), dialect)
     try:
-        header = next(reader)
-    except StopIteration:
-        raise DecodeError("the CSV file is empty") from None
+        table = _table(None, enumerate(reader, start=1), budget, _Rows("CSV"))
     except csv.Error:
         raise DecodeError("the CSV file could not be read") from None
-    header = [h.strip()[:MAX_CELL_CHARS] for h in header[:MAX_CSV_COLUMNS]]
-    rows = []
+    if table is None:
+        raise DecodeError("the CSV file has no rows under its header")
+    return [table]
+
+
+def _xlsx_checked(raw: bytes) -> None:
+    """Unpack every part with a cap on the real (not declared) sizes, and
+    refuse DTDs, before openpyxl parses anything."""
     try:
-        for number, row in enumerate(reader, start=1):
-            if number > MAX_CSV_ROWS:
-                raise DecodeError(f"the CSV file has more than {MAX_CSV_ROWS} rows")
-            fields = []
-            for index, value in enumerate(row[:MAX_CSV_COLUMNS]):
-                value = " ".join(value.split())[:MAX_CELL_CHARS]
-                if not value:
-                    continue
-                name = header[index] if index < len(header) and header[index] else ""
-                fields.append(f"{name}: {value}" if name else value)
-            if fields:
-                card = "; ".join(fields)[:MAX_CARD_CHARS]
-                rows.append({"r": number, "t": budget.take(card)})
-    except csv.Error:
-        raise DecodeError("the CSV file could not be read") from None
-    return rows
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise DecodeError("the Excel file could not be opened") from None
+    total = 0
+    with archive:
+        infos = archive.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise DecodeError("the Excel file has too many parts")
+        for info in infos:
+            if not info.filename.lower().endswith((".xml", ".rels")):
+                continue
+            with archive.open(info) as part:
+                data = part.read(MAX_XLSX_XML_BYTES - total + 1)
+            total += len(data)
+            if total > MAX_XLSX_XML_BYTES:
+                raise DecodeError("the Excel file is too large once unpacked")
+            if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+                raise DecodeError("the Excel file has unsupported XML declarations")
+
+
+def _xlsx(raw: bytes, budget: _Budget) -> list[dict]:
+    _xlsx_checked(raw)
+    try:
+        book = openpyxl.load_workbook(
+            io.BytesIO(raw), read_only=True, data_only=True, keep_links=False
+        )
+    except Exception:
+        raise DecodeError("the Excel file could not be read") from None
+    counter = _Rows("Excel")
+    tables = []
+    try:
+        sheets = book.worksheets
+        if len(sheets) > MAX_SHEETS:
+            raise DecodeError(f"the Excel file has more than {MAX_SHEETS} sheets")
+        for sheet in sheets:
+            lines = (
+                (number, row)
+                for number, row in enumerate(sheet.iter_rows(values_only=True), start=1)
+            )
+            table = _table(
+                " ".join(str(sheet.title).split())[:MAX_CELL_CHARS] or None,
+                lines,
+                budget,
+                counter,
+            )
+            if table is not None:
+                tables.append(table)
+    except DecodeError:
+        raise
+    except Exception:
+        raise DecodeError("the Excel file could not be read") from None
+    finally:
+        book.close()
+    if not tables:
+        raise DecodeError("the Excel file has no rows under a header")
+    return tables
 
 
 def decode(content_type: str, raw: bytes) -> dict:
@@ -287,10 +403,9 @@ def decode(content_type: str, raw: bytes) -> dict:
             _text(raw), None, budget, markdown=content_type == "text/markdown"
         )
     elif content_type == "text/csv":
-        rows = _csv(raw, budget)
-        if not rows:
-            raise DecodeError("the CSV file has no rows under its header")
-        return {"rows": rows}
+        return {"tables": _csv(raw, budget)}
+    elif content_type == XLSX:
+        return {"tables": _xlsx(raw, budget)}
     else:
         raise DecodeError("this file type cannot be read")
     if not blocks:

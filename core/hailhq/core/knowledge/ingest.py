@@ -10,7 +10,8 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 3. decodes it in a credential-free child process (``decode``, run by
    ``run_isolated`` under CPU, memory and time limits);
 4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated) or
-   takes one piece per CSV row;
+   tables (CSV, Excel) into pieces of up to 25 rows, each with its column
+   names (``text.chunk_tables``);
 5. in one transaction under the workspace's knowledge lock: checks the
    document is still there and still this claim's, checks the workspace's
    piece limit, then under one global lock (``knowledge:global-cap``, held
@@ -113,6 +114,7 @@ from hailhq.core.knowledge.text import (
     Block,
     Chunk,
     chunk_blocks,
+    chunk_tables,
     estimate_tokens,
     terms,
 )
@@ -154,12 +156,18 @@ LEASE = timedelta(minutes=15)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
 # Most pieces one file may give, whatever the workspace limit, so one file
-# never holds the embedding pass for long.
-MAX_DOCUMENT_PIECES = 1500
+# never holds the embedding pass for long: the largest table decode takes
+# (``decode.MAX_CSV_ROWS``, 100,000 rows) at ``ROWS_PER_PIECE`` rows a
+# piece, which is 4 embedding ticks (``EMBED_PER_TICK``).
+MAX_DOCUMENT_PIECES = 4000
 # Pieces embedded in one tick at most; the rest wait for the next tick.
 EMBED_PER_TICK = 1000
 # Waits after an embedding API failure: doubling from the first to the last.
 EMBED_BACKOFF = (30.0, 600.0)
+# Pieces sent in one request after a 429 (a quota counts each piece as a
+# request): halved on each 429 down to this, doubled back to ``BATCH`` on
+# each success.
+EMBED_MIN_BATCH = 10
 # A piece refused alone is tried again after this, in case the refusal was
 # a passing fault or the setting was fixed under the same model.
 REFUSED_RETRY = timedelta(days=1)
@@ -222,6 +230,9 @@ class KnowledgeIngestWorker:
         # failure; ``_embed_failures`` failures in a row so far.
         self._embed_after = 0.0
         self._embed_failures = 0
+        # Pieces per embedding request: smaller after a 429 (see
+        # ``EMBED_MIN_BATCH``).
+        self._embed_batch = BATCH
         # The probe text passed in the current pass: not sent again.
         self._probe_ok = False
 
@@ -318,7 +329,7 @@ class KnowledgeIngestWorker:
             query = (
                 select(queue.c.id, queue.c.text, queue.c.embedding_model)
                 .order_by(queue.c.turn, queue.c.id)
-                .limit(BATCH)
+                .limit(min(BATCH, self._embed_batch))
             )
             async with self._session_factory() as db:
                 rows = (await db.execute(query)).all()
@@ -367,6 +378,7 @@ class KnowledgeIngestWorker:
                 self._back_off(failure, len(rows) - len(pairs) - len(refused))
                 break
             self._embed_failures = 0
+            self._embed_batch = min(BATCH, self._embed_batch * 2)
         if done:
             logger.info("knowledge: embedded %d piece(s)", done)
         return done
@@ -404,6 +416,8 @@ class KnowledgeIngestWorker:
 
     def _back_off(self, exc: EmbeddingUnavailable, pieces: int) -> None:
         self._embed_failures += 1
+        if exc.status == 429:
+            self._embed_batch = max(EMBED_MIN_BATCH, min(BATCH, self._embed_batch) // 2)
         low, high = EMBED_BACKOFF
         doubling = low * 2 ** min(self._embed_failures - 1, 10)
         server = exc.retry_after if exc.retry_after and exc.retry_after > 0 else None
@@ -411,10 +425,11 @@ class KnowledgeIngestWorker:
         self._embed_after = time.monotonic() + wait
         logger.warning(
             "knowledge: embedding API failed (%s); %d piece(s) keep keyword "
-            "search, next try in %.0f s",
+            "search, next try in %.0f s with %d piece(s) a request",
             exc,
             pieces,
             wait,
+            self._embed_batch,
         )
 
     async def _forget_closed_orgs(self) -> None:
@@ -842,11 +857,8 @@ def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
 
 
 def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:
-    if "rows" in decoded:
-        return [
-            Chunk(text=r["t"], csv_row=int(r["r"]))
-            for r in decoded["rows"][: max_pieces + 1]
-        ]
+    if "tables" in decoded:
+        return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
     blocks = [
         Block(text=b["t"], page=b.get("p"), heading=bool(b.get("h")))
         for b in decoded.get("blocks", [])

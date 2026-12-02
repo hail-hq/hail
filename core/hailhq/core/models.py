@@ -2997,8 +2997,7 @@ class KnowledgeDocument(Base):
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
-    (``error`` says why, in words for the customer). XLSX files start
-    ``ready`` for viewing without producing pieces. ``attempts`` and
+    (``error`` says why, in words for the customer). ``attempts`` and
     ``claimed_at`` are the worker's lease: a ``processing`` row whose claim
     is old is taken again. The bytes stay in ``file_uploads``; deleting that
     row deletes this one and its pieces."""

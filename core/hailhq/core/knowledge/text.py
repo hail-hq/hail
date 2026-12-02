@@ -37,10 +37,12 @@ import regex
 __all__ = [
     "MAX_PIECE_TOKENS",
     "OVERLAP_TOKENS",
+    "ROWS_PER_PIECE",
     "TARGET_PIECE_TOKENS",
     "Block",
     "Chunk",
     "chunk_blocks",
+    "chunk_tables",
     "compact_id",
     "estimate_tokens",
     "query_terms",
@@ -363,4 +365,81 @@ def chunk_blocks(
                     return chunks
     if len(current) > carried:
         flush(keep_overlap=False)
+    return chunks
+
+
+# Data rows in one table piece at most: a piece reads as a small table
+# (its column names, then its rows), and a value like a serial number is
+# one rare search word in it.
+ROWS_PER_PIECE = 25
+# Characters of one table piece at most, under the embedding input cap
+# (``embed.MAX_INPUT_CHARS``): the column names line, then the rows.
+MAX_TABLE_PIECE_CHARS = 2800
+_MAX_COLUMNS_LINE = 800
+_MAX_ROW_LINE = 2000
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def chunk_tables(
+    tables: Iterable[dict],
+    count_tokens: Callable[[str], int],
+    *,
+    max_pieces: int | None = None,
+    rows_per_piece: int | None = None,
+    max_tokens: int = MAX_PIECE_TOKENS,
+) -> list[Chunk]:
+    """Cut decoded tables (``decode``: name, header, rows of cells) into
+    pieces of up to ``rows_per_piece`` rows, each starting with the sheet
+    name (when there is one) and the column names, so a piece reads on its
+    own. A piece also stays within ``max_tokens`` and
+    ``MAX_TABLE_PIECE_CHARS``; a row longer than that is a piece alone,
+    cut at ``_MAX_ROW_LINE`` characters. ``csv_row`` is the piece's first
+    row number. Stops after ``max_pieces + 1`` pieces (the caller then
+    refuses the file)."""
+    rows_per_piece = rows_per_piece or ROWS_PER_PIECE
+    chunks: list[Chunk] = []
+    for table in tables:
+        rows = table.get("rows") or []
+        header = list(table.get("header") or [])
+        width = max([len(header), *(len(r["c"]) for r in rows)])
+        names = [
+            (header[i] if i < len(header) and header[i] else f"Column {i + 1}")
+            for i in range(width)
+        ]
+        lead = []
+        if table.get("name"):
+            lead.append(f"Sheet: {table['name']}")
+        lead.append(_clip("Columns: " + " | ".join(names), _MAX_COLUMNS_LINE))
+        prefix = "\n".join(lead)
+        prefix_tokens = count_tokens(prefix)
+        lines: list[str] = []
+        first_row: int | None = None
+        tokens = prefix_tokens
+        chars = len(prefix)
+        for row in rows:
+            line = _clip(f"Row {row['r']}: " + " | ".join(row["c"]), _MAX_ROW_LINE)
+            line_tokens = count_tokens(line)
+            if lines and (
+                len(lines) >= rows_per_piece
+                or tokens + line_tokens > max_tokens
+                or chars + 1 + len(line) > MAX_TABLE_PIECE_CHARS
+            ):
+                chunks.append(
+                    Chunk(text="\n".join([prefix, *lines]), csv_row=first_row)
+                )
+                if max_pieces is not None and len(chunks) > max_pieces:
+                    return chunks
+                lines, tokens, chars = [], prefix_tokens, len(prefix)
+            if not lines:
+                first_row = int(row["r"])
+            lines.append(line)
+            tokens += line_tokens
+            chars += 1 + len(line)
+        if lines:
+            chunks.append(Chunk(text="\n".join([prefix, *lines]), csv_row=first_row))
+            if max_pieces is not None and len(chunks) > max_pieces:
+                return chunks
     return chunks

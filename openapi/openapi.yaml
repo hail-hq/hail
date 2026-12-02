@@ -4916,15 +4916,15 @@ paths:
 
         Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
 
-        before calling this endpoint. XLSX is immediately `ready` for viewing
+        before calling this endpoint. Hail reads PDFs with text, DOCX, TXT,
 
-        and downloading and has zero searchable pieces. Hail indexes PDFs
+        Markdown, CSV and XLSX in the background (a table is cut into pieces
 
-        with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
+        of up to 25 rows, each with its column names). Poll
 
-        background. Poll `GET /v1/knowledge/documents/{id}` until `status`
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        is `ready` or `failed` (`error` says why)."
+        `failed` (`error` says why)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -5583,13 +5583,11 @@ paths:
 
         again after making room. A multipart upload still open on the key is
 
-        cancelled once the file is found. XLSX is immediately `ready` for
+        cancelled once the file is found. Poll
 
-        viewing and downloading and has zero searchable pieces. For other
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
-
-        `ready` or `failed`."
+        `failed`."
       operationId: complete_knowledge_upload
       parameters:
         - name: upload_id
@@ -11371,8 +11369,8 @@ components:
             MIME type, `type/subtype` with no parameters. A `verification_document`
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
-            viewing only), `text/plain`, `text/markdown` or `text/csv`. This type
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. This type
             is stored; the PUT request's own `Content-Type` header is not used.
       type: object
       required:
@@ -12020,8 +12018,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed. XLSX is
-            ready for viewing only. `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed.
+            `failed`: see `error`."
         error:
           anyOf:
             - type: string
@@ -12031,9 +12029,7 @@ components:
         piece_count:
           type: integer
           title: Piece Count
-          description:
-            Searchable pieces made from the file (0 until indexed, always
-            0 for XLSX).
+          description: Searchable pieces made from the file (0 until indexed).
         created_at:
           type: string
           format: date-time
@@ -12205,8 +12201,8 @@ components:
           title: Content Type
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
-            viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. The upload
             must send this type."
         size_bytes:
           type: integer
