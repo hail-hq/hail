@@ -4,6 +4,23 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.47.0] (2026-12-02)
+
+Calls open with one greeting after the AI line. The CLI and MCP server
+describe the greeting the same way.
+
+Component versions cut alongside this release:
+**`cli-v0.42.1`** (Homebrew + GitHub Releases), MCP registry **0.6.1**.
+No database migration.
+
+### Changed
+
+- Calls open with one greeting: the agent leaves out a second hello after the AI line.
+
+### Fixed
+
+- Handover: the person who answers the handover phone no longer hears the end of a sentence meant for the caller.
+
 ## [0.46.0] (2026-12-01)
 
 Documents: upload Excel workbooks and view them in the console, and get an
@@ -64,7 +81,6 @@ migrations (call limits, integration connections).
 ### Changed
 
 - Knowledge base: help, errors and docs say it comes with the Pro, Business and Enterprise plans, instead of early access turned on by support.
-- Calls open with one greeting: the agent leaves out a second hello after the AI line.
 - Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
