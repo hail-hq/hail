@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 
@@ -59,6 +60,9 @@ type numberAcquireFlags struct {
 	areaCode   string
 	city       string
 	region     string
+	contains   string
+	endsWith   string
+	e164       string
 	quoteID    string
 	sms        bool
 	voice      bool
@@ -91,6 +95,12 @@ Examples:
 
   # A local number in Phoenix, Arizona (--region is optional):
   hail numbers acquire --country US --city Phoenix --region AZ
+
+  # A local number in the 415 area code that ends with 2026:
+  hail numbers acquire --country US --area-code 415 --ends-with 2026
+
+  # One exact number again, after its quote expired:
+  hail numbers acquire --country US --e164 +14155550123
 
   # A US toll-free number:
   hail numbers acquire --country US --type toll_free
@@ -206,6 +216,7 @@ func quotesHint(f *numberAcquireFlags, typeKnown bool) string {
 	hint := "hail numbers quotes --country " + f.country + " --type " + numberType
 	for _, flag := range []struct{ name, value string }{
 		{"--area-code", f.areaCode}, {"--city", f.city}, {"--region", f.region},
+		{"--contains", f.contains}, {"--ends-with", f.endsWith}, {"--e164", f.e164},
 	} {
 		if flag.value != "" {
 			hint += " " + flag.name + " " + shellQuote(flag.value)
@@ -229,7 +240,7 @@ func shellQuote(v string) string {
 }
 
 // requestQuotes asks POST /numbers/quotes for live offers matching the
-// country, type, place and capability flags.
+// country, type, place, digit and capability flags.
 func requestQuotes(ctx context.Context, opts *Options, f *numberAcquireFlags) (*client.NumberQuotesResponse, error) {
 	caps := []client.NumberQuoteRequestCapabilities{
 		client.NumberQuoteRequestCapabilities("voice"),
@@ -242,16 +253,6 @@ func requestQuotes(ctx context.Context, opts *Options, f *numberAcquireFlags) (*
 		caps = caps[1:]
 	}
 	nt := client.NumberQuoteRequestNumberType(f.numberType)
-	var areaCode, city, region *string
-	if f.areaCode != "" {
-		areaCode = &f.areaCode
-	}
-	if f.city != "" {
-		city = &f.city
-	}
-	if f.region != "" {
-		region = &f.region
-	}
 	apiClient, err := opts.newClient()
 	if err != nil {
 		return nil, err
@@ -262,9 +263,12 @@ func requestQuotes(ctx context.Context, opts *Options, f *numberAcquireFlags) (*
 			CountryCode:  f.country,
 			NumberType:   &nt,
 			Capabilities: caps,
-			AreaCode:     areaCode,
-			City:         city,
-			Region:       region,
+			AreaCode:     strPtr(f.areaCode),
+			City:         strPtr(f.city),
+			Region:       strPtr(f.region),
+			Contains:     strPtr(f.contains),
+			EndsWith:     strPtr(f.endsWith),
+			E164:         strPtr(f.e164),
 		},
 	)
 	if err != nil {
@@ -302,6 +306,12 @@ func cheapestQuoteID(ctx context.Context, opts *Options, f *numberAcquireFlags, 
 		if best == nil || o.MonthlyCents+o.SetupCents < best.MonthlyCents+best.SetupCents {
 			best = o
 		}
+	}
+	if len(quotes.Offers) == 0 && f.e164 != "" {
+		return openapi_types.UUID{}, fmt.Errorf("%s is no longer available; search again without --e164", f.e164)
+	}
+	if len(quotes.Offers) == 0 && (f.contains != "" || f.endsWith != "") {
+		return openapi_types.UUID{}, fmt.Errorf("no free number in %s (%s) has those digits now; try other digits", f.country, f.numberType)
 	}
 	if best == nil && allByRequest {
 		return openapi_types.UUID{}, fmt.Errorf("numbers in %s (%s) are set up by our team, not bought through the API; ask support for one", f.country, f.numberType)
@@ -345,6 +355,8 @@ company, and state. Pass an approved one's id to
 Examples:
   hail numbers quotes --country US
   hail numbers quotes --country GB --type mobile
+  hail numbers quotes --country US --area-code 415 --ends-with 2026
+  hail numbers quotes --country GB --city London --contains 777
   hail numbers quotes --country GB --type mobile --json`,
 		Args:    cobra.NoArgs,
 		PreRunE: requireMarkedFlags,
@@ -364,6 +376,9 @@ func addQuoteFlags(cmd *cobra.Command, f *numberAcquireFlags) {
 	cmd.Flags().StringVar(&f.areaCode, "area-code", "", "Area code or first digits of the number, as dialed in the country (e.g. 020, 480)")
 	cmd.Flags().StringVar(&f.city, "city", "", "City name (e.g. London)")
 	cmd.Flags().StringVar(&f.region, "region", "", "Optional, with --city: US state or CA province code (e.g. AZ)")
+	cmd.Flags().StringVar(&f.contains, "contains", "", "2 to 10 digits the number has anywhere after the country code (e.g. 777). Not with --ends-with")
+	cmd.Flags().StringVar(&f.endsWith, "ends-with", "", "2 to 10 digits the number ends with (e.g. 2026). Not with --contains")
+	cmd.Flags().StringVar(&f.e164, "e164", "", "One exact number to quote again (e.g. +14155550123), with the same --type and --voice-only or --sms-only as before. Use it alone, without --area-code, --city, --contains or --ends-with")
 	cmd.Flags().BoolVar(&f.voice, "voice-only", false, "Require voice only (default: voice and SMS)")
 	cmd.Flags().BoolVar(&f.sms, "sms-only", false, "Require SMS only (default: voice and SMS)")
 	cmd.MarkFlagRequired("country")
@@ -382,8 +397,24 @@ func checkQuoteFlags(cmd *cobra.Command, f *numberAcquireFlags) error {
 	if f.voice && f.sms {
 		return helpAndFail(cmd, "--voice-only and --sms-only cannot be combined")
 	}
+	for _, flag := range []struct{ name, value, example string }{
+		{"--contains", f.contains, "777"}, {"--ends-with", f.endsWith, "2026"},
+	} {
+		if flag.value != "" && !searchDigits.MatchString(flag.value) {
+			return helpAndFail(cmd, flag.name+" must be 2 to 10 digits, such as "+flag.example+". Leave out spaces, dashes and the country code")
+		}
+	}
+	if f.contains != "" && f.endsWith != "" {
+		return helpAndFail(cmd, "send --contains or --ends-with, not both. Search with one of them")
+	}
+	if f.e164 != "" && (f.areaCode != "" || f.city != "" || f.contains != "" || f.endsWith != "") {
+		return helpAndFail(cmd, "send --e164 alone, without --area-code, --city, --contains or --ends-with. To search for other numbers, leave out --e164")
+	}
 	return nil
 }
+
+// searchDigits is the shape of --contains and --ends-with, as the API takes it.
+var searchDigits = regexp.MustCompile(`^[0-9]{2,10}$`)
 
 func runNumberQuotes(ctx context.Context, cmd *cobra.Command, opts *Options, f *numberAcquireFlags) error {
 	if err := checkQuoteFlags(cmd, f); err != nil {
