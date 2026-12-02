@@ -248,7 +248,7 @@ def quote(monkeypatch):
             Decimal(10), Decimal(0), Decimal(1), Decimal(10)
         )
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         return Quote.price
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -371,7 +371,7 @@ def inbound(monkeypatch):
         )
         quotes = 0
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         Inbound.quotes += 1
         return Inbound.price
 

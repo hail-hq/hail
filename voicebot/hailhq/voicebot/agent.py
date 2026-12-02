@@ -41,7 +41,6 @@ from hailhq.core.agent_tools import transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
-from hailhq.core.billing import RECORDING_USAGE_REF_SUFFIX
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
 from hailhq.core.call_legs import record_call_legs
@@ -72,7 +71,6 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
-from hailhq.core.recordings import recording_capture_confirmed
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
@@ -2406,12 +2404,9 @@ async def on_call_end(
                 # Egress writes recording metadata independently.
                 **failure_values,
             )
-            # Use the recording state at the terminal write. An Egress
-            # update can commit after the initial read.
-            .returning(Call.metadata_)
         )
-        finalized_metadata = result.scalar_one_or_none()
-        if finalized_metadata is not None:
+        transitioned = (result.rowcount or 0) > 0
+        if transitioned:
             # Terminal state_change so observers see the full lifecycle, not
             # just queued→dialing. Same transaction as the status UPDATE, they
             # commit atomically. `prior_status` is whatever the row held coming
@@ -2474,19 +2469,16 @@ async def on_call_end(
         #     row predating `answered_at`, or the `recording_duration_ms`
         #     fallback above, is still billed rather than silently free.
         # A genuine no-answer satisfies neither and stays unbilled. An
-        # already-terminal row was billed, or
+        # already-terminal row (transitioned is False) was billed, or
         # deliberately not, by whoever closed it first.
         billable = answered_at is not None or final_status == "completed"
-        if finalized_metadata is not None and billable and duration_ms > 0:
+        if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
                 organization_id=organization_id,
                 channel="voice",
                 units=duration_ms,
-                ref=(
-                    f"{call_id}{RECORDING_USAGE_REF_SUFFIX}"
-                    if recording_capture_confirmed(finalized_metadata)
-                    else str(call_id)
-                ),
+                # Recording is included in the call price.
+                ref=str(call_id),
             )
             session.add(usage)
             await session.flush()

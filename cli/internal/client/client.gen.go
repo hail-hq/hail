@@ -2154,7 +2154,7 @@ type CallCreate struct {
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
 	RecipientConsent bool `json:"recipient_consent"`
 
-	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Hail adds the recording fee when capture is confirmed at call end.
+	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Recording is included in the call price.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid.

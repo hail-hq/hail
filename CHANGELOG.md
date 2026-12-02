@@ -8,6 +8,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
 
+### Changed
+
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
+
+### Fixed
+
+- A late recording update no longer undoes a failed or finished recording, and an upload that ends after a recording was deleted is removed too.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server

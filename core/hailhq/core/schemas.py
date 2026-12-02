@@ -299,8 +299,8 @@ class CallCreate(ConsentAttestationMixin):
             "Best-effort audio recording for this call. True enables recording "
             "and false disables it, overriding the agent and workspace. "
             "Null inherits the agent, then the workspace. "
-            "Recording failure never prevents the call. Hail adds the recording "
-            "fee when capture is confirmed at call end."
+            "Recording failure never prevents the call. Recording is included "
+            "in the call price."
         ),
     )
     ai_disclosure: bool = Field(

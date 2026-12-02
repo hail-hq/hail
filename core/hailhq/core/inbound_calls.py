@@ -614,7 +614,6 @@ async def _plan_cap(
     org_id: UUID,
     attrs: SipAttributes,
     max_duration: int,
-    recording: bool,
 ) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
     """The time limit of a call that only the plan pays for (the balance is
     0 or below), and the hold that sets its minutes aside (cents, until,
@@ -632,7 +631,6 @@ async def _plan_cap(
                 "caller_e164": attrs.caller or "",
             }
         ],
-        recording,
     )
     if quote is None:
         logger.warning("inbound call price unknown for org %s; no credits", org_id)
@@ -713,7 +711,6 @@ async def _answer_or_refuse(
             org_id,
             attrs,
             max_duration,
-            bool(recording_meta.get("recording_enabled")),
         )
         if capped is None:
             return await _refuse(

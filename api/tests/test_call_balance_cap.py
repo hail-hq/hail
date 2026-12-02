@@ -51,7 +51,7 @@ def quote(monkeypatch):
         price: tuple[Decimal, Decimal] | None = (Decimal(40), Decimal(0))
         legs: ClassVar[list] = []
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         Quote.legs.append(legs)
         return CallQuote(*Quote.price) if Quote.price else None
 
@@ -261,7 +261,8 @@ async def test_ended_call_hold_stops_counting(async_session, quote):
             organization_id=org,
             channel="voice",
             units=600_000 if name == "unpriced_long" else 60_000,
-            # Any ':suffix' after the call id matches, as the rater parses it.
+            # Any ":suffix" after the call id matches, as the rater parses it
+            # (rows from before recording was included end in :recording-v1).
             ref={
                 "debited": f"{calls[name][0].id}:recording-v1",
                 "unpriced": f"{calls[name][0].id}:some-later-suffix",
@@ -599,7 +600,7 @@ async def test_handover_counts_earlier_attempts(
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         # The call alone 10¢ a minute; both lines 20¢ plus the second
         # line's per-call fee.
         return CallQuote(Decimal(10 * len(legs)), Decimal(fee * (len(legs) - 1)))
@@ -663,7 +664,7 @@ async def test_priced_handover_counts_an_earlier_unpriced_dial(
     )
     assert data["max_seconds"] is None
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         # The call alone 10¢ a minute; both lines 20¢.
         return CallQuote(Decimal(10 * len(legs)), Decimal(0))
 

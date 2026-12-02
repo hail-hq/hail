@@ -10,7 +10,7 @@ import boto3
 from hailhq.core.config import settings
 from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
-from sqlalchemy import ColumnElement, cast, func, update
+from sqlalchemy import ColumnElement, cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,9 +34,8 @@ def recording_call_metadata(
     """Snapshot the recording decision and retention onto a new ``Call``.
 
     The deploy flag gates every path: a workspace that records on a deploy
-    that later turned recording off is neither recorded nor charged the
-    recording rate. An explicit per-call/agent choice wins; otherwise
-    recording is on unless the workspace turned it off. A self-hosted deploy
+    that later turned recording off is not recorded. An explicit
+    per-call/agent choice wins; otherwise recording is on unless the workspace turned it off. A self-hosted deploy
     (shared key) consents through the flag alone. Old calls keep their
     snapshot when the workspace changes.
     """
@@ -58,14 +57,6 @@ def recording_retention_days(call: Call) -> int:
     """Use the call snapshot; changing workspace settings never changes old audio."""
     days = (call.metadata_ or {}).get("recording_retention_days")
     return days if type(days) is int and days in (7, 30, 365) else 365
-
-
-def recording_capture_confirmed(meta: dict) -> bool:
-    """Whether Egress confirmed capture without a known failure."""
-    status = meta.get("recording_status")
-    return status in ("recording", "ready") or (
-        status == "processing" and meta.get("recording_was_active") is True
-    )
 
 
 _storage = None
@@ -125,12 +116,19 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         or info.room_name != call.livekit_room
     ):
         return
-    if meta.get("recording_status") == "erased":
+    # The caller's row can be older than an erasure or a webhook that
+    # finished the recording, so read the status under a row lock.
+    status = await db.scalar(
+        select(Call.metadata_["recording_status"].astext)
+        .where(Call.id == call.id)
+        .with_for_update()
+    )
+    if status == "erased":
         # Uploads can finish after a deletion request. Remove that object too.
         if info.status in EGRESS_TERMINAL:
             await delete_recording(call)
         return
-    if meta.get("recording_status") in {"ready", "failed"}:
+    if status in {"ready", "failed"}:
         return
     file = info.file_results[0] if info.file_results else None
     started = (file.started_at if file and file.started_at else info.started_at) / 1e9
@@ -141,9 +139,6 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         values["recording_status"] = "starting"
     elif info.status == api.EGRESS_ACTIVE:
         values["recording_status"] = "recording"
-        # Keep evidence of capture through EGRESS_ENDING. LiveKit can set
-        # started_at while Egress is still starting, before it records.
-        values["recording_was_active"] = True
     elif info.status in {api.EGRESS_COMPLETE, api.EGRESS_LIMIT_REACHED}:
         if (
             file

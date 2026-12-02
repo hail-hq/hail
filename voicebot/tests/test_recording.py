@@ -67,19 +67,20 @@ async def test_exhausted_capacity_keeps_call_and_base_charge(
 
 
 @pytest.mark.parametrize(
-    "statuses,recording",
+    "statuses",
     [
-        ([api.EGRESS_STARTING], False),
-        ([api.EGRESS_ACTIVE], True),
-        ([api.EGRESS_ACTIVE, api.EGRESS_ENDING], True),
-        ([api.EGRESS_STARTING, api.EGRESS_ENDING], False),
-        ([api.EGRESS_ACTIVE, api.EGRESS_FAILED], False),
-        ([api.EGRESS_COMPLETE], True),
+        [api.EGRESS_STARTING],
+        [api.EGRESS_ACTIVE],
+        [api.EGRESS_ACTIVE, api.EGRESS_ENDING],
+        [api.EGRESS_ACTIVE, api.EGRESS_FAILED],
+        [api.EGRESS_COMPLETE],
     ],
 )
-async def test_call_charge_requires_confirmed_capture(
-    async_session, monkeypatch, statuses, recording
+async def test_recording_never_changes_the_call_charge(
+    async_session, monkeypatch, statuses
 ):
+    """Recording is included in the call price: whatever Egress reports,
+    before or after call end, the call has one usage row on its bare id."""
     monkeypatch.setattr(settings, "hail_recording_enabled", True)
     call_id = await _make_call_row(async_session)
     call = await async_session.get(Call, call_id)
@@ -108,37 +109,36 @@ async def test_call_charge_requires_confirmed_capture(
     )
     await start_recording(call_id, call.livekit_room, lk)
     await async_session.refresh(call)
+
+    # Real order: the call ends first, Egress reports after.
+    await on_call_end(call_id, call.livekit_room)
     for info in updates[1:]:
         await apply_egress_info(async_session, call, info)
     await async_session.commit()
 
-    await on_call_end(call_id, call.livekit_room)
-
     row = (await async_session.scalars(select(UsageEvent))).one()
-    assert row.ref == (f"{call_id}:recording-v1" if recording else str(call_id))
+    assert row.ref == str(call_id)
     assert row.units >= 30_000
 
 
 @pytest.mark.parametrize(
-    "current_status,stale_status,expected_status,recording",
+    "current_status,stale_status,expected_status",
     [
-        (api.EGRESS_FAILED, api.EGRESS_ACTIVE, "failed", False),
-        (api.EGRESS_FAILED, api.EGRESS_COMPLETE, "failed", False),
-        (api.EGRESS_ACTIVE, api.EGRESS_STARTING, "recording", True),
+        (api.EGRESS_FAILED, api.EGRESS_ACTIVE, "failed"),
+        (api.EGRESS_FAILED, api.EGRESS_COMPLETE, "failed"),
+        (api.EGRESS_ACTIVE, api.EGRESS_STARTING, "recording"),
     ],
 )
-async def test_stale_egress_update_preserves_recording_charge(
+async def test_stale_egress_update_keeps_recording_status(
     async_session,
     session_factory,
     current_status,
     stale_status,
     expected_status,
-    recording,
 ):
     call_id = await _make_call_row(async_session)
     call = await async_session.get(Call, call_id)
     call.livekit_room = f"hail-{call_id}"
-    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
     call.metadata_ = {
         "recording_enabled": True,
         "recording_status": "starting",
@@ -172,12 +172,53 @@ async def test_stale_egress_update_preserves_recording_charge(
     )
     await async_session.commit()
 
-    await on_call_end(call_id, call.livekit_room)
-
-    row = (await async_session.scalars(select(UsageEvent))).one()
-    assert row.ref == (f"{call_id}:recording-v1" if recording else str(call_id))
     await async_session.refresh(call)
     assert call.recording_status == expected_status
+    assert call.recording_s3_key is None
+
+
+async def test_upload_after_erasure_deletes_object_from_stale_snapshot(
+    async_session, session_factory, monkeypatch
+):
+    """The caller's row predates the erasure: the finished upload is still
+    deleted, not left in the bucket."""
+    from unittest.mock import Mock
+
+    from hailhq.core.recordings import delete_recording
+
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "recording",
+        "recording_egress_id": "egress-1",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+
+    async with session_factory() as eraser:
+        await delete_recording(await eraser.get(Call, call_id))
+        await eraser.commit()
+    assert storage.delete_object.call_count == 1
+
+    await apply_egress_info(
+        async_session,
+        call,
+        api.EgressInfo(
+            egress_id="egress-1",
+            room_name=call.livekit_room,
+            status=api.EGRESS_COMPLETE,
+            file_results=[api.FileInfo(size=12000, duration=30_000_000_000)],
+        ),
+    )
+    await async_session.commit()
+
+    assert storage.delete_object.call_count == 2
+    await async_session.refresh(call)
+    assert call.recording_status == "erased"
     assert call.recording_s3_key is None
 
 
