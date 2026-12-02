@@ -117,17 +117,19 @@ Tables checked before adding new ones:
 
 - CHECK: `agent_id` only on `agent`; `ring_seconds` NOT NULL exactly on `ring`.
 - Partial unique index on `(flow_id) WHERE kind = 'start'`.
+- UNIQUE `(flow_id, id)`, so edges can point at a node of their own flow
+  only (below).
 - An `agent` node whose agent was deleted refuses the call with `no_agent`,
   as a number with no agent does today.
 
 ### `call_flow_edges`
 
-| Column    | Type          | Rule                                                |
-| --------- | ------------- | --------------------------------------------------- |
-| `flow_id` | uuid NOT NULL | FK `call_flows(id) ON DELETE CASCADE`               |
-| `from_id` | uuid NOT NULL | FK `call_flow_nodes(id) ON DELETE CASCADE`          |
-| `to_id`   | uuid NOT NULL | FK `call_flow_nodes(id) ON DELETE CASCADE`          |
-| `kind`    | text NOT NULL | CHECK `IN ('next','handover','no_answer','failed')` |
+| Column    | Type          | Rule                                                                       |
+| --------- | ------------- | -------------------------------------------------------------------------- |
+| `flow_id` | uuid NOT NULL | FK `call_flows(id) ON DELETE CASCADE`                                      |
+| `from_id` | uuid NOT NULL | FK `(flow_id, from_id)` → `call_flow_nodes(flow_id, id)` ON DELETE CASCADE |
+| `to_id`   | uuid NOT NULL | FK `(flow_id, to_id)` → `call_flow_nodes(flow_id, id)` ON DELETE CASCADE   |
+| `kind`    | text NOT NULL | CHECK `IN ('next','handover','no_answer','failed')`                        |
 
 - PK `(from_id, kind)`: one edge of each kind per node.
 - The API checks the graph rules above. The database checks only what a
@@ -144,14 +146,18 @@ Tables checked before adding new ones:
 | `position`   | smallint NOT NULL |                                                     |
 
 - CHECK: exactly one of `contact_id`, `user_id`.
+- The contact must be in the flow's workspace and the user a member of
+  it, checked on save and at each dial.
 - The phone is read from the contact or the member at call time, as for
   handover contacts.
+- A target is **dialable** when its contact or member is still in the
+  workspace and its current phone has a verified, not stopped
+  `phone_checks` row.
 - Deleting a contact removes its targets. A member who leaves the
   workspace is skipped at call time (`user_id` has no FK, as for handover
-  contacts). A `ring` node left with no target acts as a failed ring.
+  contacts). A `ring` node with no dialable target acts as a failed ring.
   `GET` marks such a node `needs_targets: true`, so the console can ask
-  for a fix. Both events re-check the number's inbound registration
-  (below).
+  for a fix.
 
 ### `phone_checks`: proof the workspace can answer a phone
 
@@ -207,6 +213,11 @@ a contact's or a member's (owner decisions, 2026-12-01 and 2026-12-02):
   - either way, it returns 409 when the number has a flow that is not a
     plain `start → agent`, so it never overwrites a flow the customer
     drew. The error says to use the call flow route.
+- PR 2 lists every hail reader of `voice_agent_id` and moves each guard
+  that means "this number is in use" to "this number has a call flow".
+  Known ones:
+  - the SMS trial pool move refuses a number with a call flow;
+  - releasing a number, and moving it into the pool, delete its flow.
 - The column is dropped in a later PR, once nothing reads it. PR 2 opens
   the issue that names it.
 - `sms_agent_id` does not change.
@@ -217,13 +228,14 @@ Today a number is registered for inbound calls (`inbound_routing.register`,
 `inbound_registered_at`) only while it has a voice agent, and deleting the
 agent unregisters it. With flows, a number is registered while its flow
 **can answer**: some path from `start` reaches an `agent` node that has a
-live agent, or a forward ring with at least one target, without first
-passing an `agent` node with no agent.
+live agent, or a forward ring with at least one dialable target, without
+first passing an `agent` node with no agent.
 
 - Saving a flow registers or unregisters the number by that rule.
 - Deleting the flow unregisters it.
-- Deleting an agent, deleting a contact, and a member leaving the
-  workspace re-check the rule for every flow they touch.
+- These re-check the rule for every flow they touch: deleting an agent,
+  deleting a contact, a member leaving the workspace, a contact's or
+  member's phone changing, and a phone check being stopped.
 
 ### Other column changes
 
@@ -247,7 +259,8 @@ passing an `agent` node with no agent.
     voicebot can run it.
 - `DELETE /v1/numbers/{id}/call-flow`: the number is unregistered, as a
   number with no agent is today.
-- Save checks, per target phone:
+- Save checks, per target:
+  - The contact is in the workspace, or the user is a member of it.
   - The workspace sells calls to its country (`sells_in`).
   - The phone passes the compliance gate (`check_handover_allowed`:
     suppression, DNC, premium rate).
@@ -257,11 +270,15 @@ passing an `agent` node with no agent.
   `voice_enabled`, the same as `route_number` today.
 - Phone checks (signed in):
   - `POST /v1/phone-checks` (`phone_e164`, `method`, `language`) sends a
-    code. Before each send: `sells_in`, the compliance gate (premium
-    rate, DNC, suppression), and the phone is not a Hail number.
+    code. A code is a new outbound text or call, so it passes the same
+    gates as one: `check_sms_allowed` for `sms`, the outbound call gate
+    of `POST /v1/calls` for `call` (both include a suspended channel and
+    the velocity cap), `has_funds`, `sells_in`, and the phone is not a
+    Hail number.
   - Send limits: 5 codes per phone per workspace per 24 hours, and 10
     codes per phone across all workspaces per 24 hours (counted from the
-    `send_log` of every row with that `phone_e164`).
+    `send_log` of every row with that `phone_e164`). A workspace sends
+    codes to at most 20 different phones per 24 hours.
   - `POST /v1/phone-checks/{id}/confirm` (`code`) verifies it. 5 wrong
     codes end the code.
   - `GET /v1/phone-checks` lists them. `DELETE /v1/phone-checks/{id}`
@@ -290,9 +307,12 @@ passing an `agent` node with no agent.
   rings. The caller hears ringback (`play_dialtone`).
 - **Handover ring**: the node's targets from the snapshot replace the
   agent's handover contacts for this call.
-  - `handover_targets` keeps its parameters (`on_call_e164`, `via_pbx`)
-    and gains a keyword `only` (the snapshot's contact and member ids).
-    `_linked_person` accepts an id only when it is in that list.
+  - Today `handover_targets`, `_linked_person` and `_link_row_exists`
+    read the agent's `agent_handover_contacts` rows. Each gains a keyword
+    `flow_targets` (the snapshot's contact and member ids). When it is
+    set, they resolve people from that list instead of the agent's rows,
+    with the same workspace check. `handover_targets` keeps
+    `on_call_e164` and `via_pbx`.
   - The internal `/handover` request carries that list from the job
     metadata.
   - The tool dials the one target the caller asked for, as today, with
@@ -300,8 +320,11 @@ passing an `agent` node with no agent.
 - **Dial-time checks**: before each forward or handover dial, the
   voicebot repeats the save checks on the target's current phone:
   verified `phone_checks` row, not a Hail number, `sells_in`, compliance
-  gate. A target that fails is skipped and logged. A contact or member
-  phone edited after the save is therefore never dialed unchecked.
+  gate, and the workspace check. A target that fails is skipped and
+  logged. A contact or member phone edited after the save is therefore
+  never dialed unchecked. A phone system extension (`via_pbx`) skips
+  these checks, at save and at dial, as it skips the compliance gate
+  today.
 - **Caller ID** on a forward leg is the Hail number. The person gets the
   caller's number by text and email while it rings, as with a handover.
 - **Destination country**: every forward and handover leg sets the
@@ -314,9 +337,12 @@ passing an `agent` node with no agent.
     forward rings are skipped: the node takes its `failed` edge, else the
     call hangs up. A call placed by an agent from such a number is
     skipped too; that is the cost of this guard.
-  - A workspace dials one phone through forward rings at most 3 times in
-    60 seconds. A 4th dial counts as `failed` for that target. This stops
-    a loop where the caller ID is the forwarding phone.
+  - A phone that is already on a live forward leg, from any workspace,
+    is not dialed by another forward ring: that target counts as
+    `failed`. Each pass of a loop keeps its legs bridged, so the second
+    pass finds the phone still on the first and stops there, whatever
+    caller ID the carriers show and however many workspaces the loop
+    crosses.
 - **Limits**: the inbound call counts once toward the workspace's live
   call limit, whatever it rings. Before anyone answers, the call's max
   duration is the agent's when an agent runs, else the workspace setting,
@@ -359,7 +385,12 @@ passing an `agent` node with no agent.
   - a `ring` node is refused until PR 3
   - version conflict (409)
   - a deleted agent, a deleted contact (`needs_targets`), a member who left
-  - a Hail number as target, an unverified or stopped target
+  - a Hail number as target, an unverified or stopped target, a contact
+    or member of another workspace
+  - an edge to a node of another flow is refused by the database
+  - phone check sends: a suspended channel, no funds, the 20-phone cap
+  - SMS trial pool move refused with a flow; release deletes the flow
+  - registration re-checked when a phone check stops or a phone changes
   - handover contacts: a new one needs a verified phone; one that existed
     at the migration keeps working; an extension needs none
   - phone check: both send limits, wrong code limit, expiry, the gates
@@ -373,10 +404,13 @@ passing an `agent` node with no agent.
   - forward ring first: answered, no answer then agent, busy then `end`,
     silent mailbox
   - 2 targets at once: first answer wins, the other leg is removed
-  - handover ring: `transfer_call` offers only the snapshot's targets
+  - handover ring: `transfer_call` offers and dials the snapshot's
+    targets, also those that are not the agent's handover contacts
+  - a connected phone system agent still hands over to an extension
   - a save during a live call does not change that call
   - a target whose phone changed after the save is skipped
-  - both loop guards
+  - both loop guards, including a loop across 2 workspaces where the
+    carriers show the forwarding phone's number
   - leg roles, `call.forwarded`
   - holds and plan minutes for N dials
   - the destination country on each dial
