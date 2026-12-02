@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
 ## [0.46.0] (2026-12-01)
 
 Documents: upload Excel workbooks and view them in the console, and get an
