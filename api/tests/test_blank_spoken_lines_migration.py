@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import uuid
 from pathlib import Path
 
@@ -78,3 +79,23 @@ async def test_blank_greetings_and_ai_lines_become_null(db, monkeypatch):
             org_blank: None,
             org_text: "An AI assistant for {org}.",
         }
+
+
+def test_offline_sql_is_printable(monkeypatch):
+    """The deploy prints ``alembic upgrade head --sql``: no raw control or
+    Unicode space characters in it."""
+    out = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": out}
+    )
+    monkeypatch.setattr(migration, "op", Operations(context))
+    migration.upgrade()
+    sql = out.getvalue()
+    assert sql.isascii()
+    assert all(c.isprintable() or c == "\n" for c in sql)
+    for table, column in (
+        ("agents", "first_message"),
+        ("agents", "ai_disclosure_line"),
+        ("organization_call_settings", "ai_disclosure_line"),
+    ):
+        assert f"UPDATE {table} SET {column} = NULL WHERE btrim({column}," in sql

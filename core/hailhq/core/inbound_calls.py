@@ -698,7 +698,7 @@ async def _answer_or_refuse(
         or settings.hail_voice_max_duration_seconds
     )
     # A blank agent line must not hide the workspace line.
-    disclosure_line = blank_to_none(agent.ai_disclosure_line) or (
+    disclosure_line = blank_to_none(agent.ai_disclosure_line) or blank_to_none(
         workspace.ai_disclosure_line if workspace else None
     )
     recording_meta = recording_call_metadata(

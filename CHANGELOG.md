@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- A greeting or AI line of only spaces now counts as not set, and the workspace AI line is used.
+- A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
 
 ## [0.47.0] (2026-12-02)
 

@@ -17,10 +17,12 @@ import httpx
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    Agent,
     ApiKey,
     AuditLog,
     Call,
     CallEvent,
+    OrganizationCallSettings,
     OrgProviderConfig,
     PhoneNumber,
     SipConnection,
@@ -2021,12 +2023,10 @@ async def test_post_calls_rejects_an_agent_with_voice_off(
     livekit_mock.create_room.assert_not_awaited()
 
 
-@pytest.mark.parametrize("blank", ["", "   ", "\u00a0"])
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
 async def test_blank_agent_line_falls_back_to_workspace_line(
     client, async_session, org_and_key, livekit_mock, add_phone_number, blank
 ):
-    from hailhq.core.models import Agent, OrganizationCallSettings
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     agent = Agent(
