@@ -705,6 +705,9 @@ async def quote_numbers(
     area_code: str | None = None,
     city: str | None = None,
     region: str | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    e164: str | None = None,
 ) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "country_code": country_code,
@@ -718,6 +721,12 @@ async def quote_numbers(
         fields["city"] = city
     if region is not None:
         fields["region"] = region
+    if contains is not None:
+        fields["contains"] = contains
+    if ends_with is not None:
+        fields["ends_with"] = ends_with
+    if e164 is not None:
+        fields["e164"] = e164
     try:
         return _without_carrier(await client.quote_numbers(**fields))
     except ValidationError as exc:
@@ -3506,6 +3515,31 @@ def register_tools(
                 "to tell apart cities with the same name. Omitted: any region."
             ),
         ] = None,
+        contains: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "contains"),
+            _d(
+                "Digits the number has anywhere after the country code, such as "
+                "``777``. Not combinable with ``ends_with``. Omitted: any digits."
+            ),
+        ] = None,
+        ends_with: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "ends_with"),
+            _d(
+                "Digits the number ends with, such as ``2026``. Not combinable "
+                "with ``contains``. Omitted: any ending."
+            ),
+        ] = None,
+        e164: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "e164"),
+            _d(
+                "One exact number to quote again, such as ``+14155550123`` from "
+                "an expired quote. Not combinable with area_code, city, contains "
+                "or ends_with. An empty offers list means the number is taken."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Compare available phone numbers and their prices without buying or charging.
 
@@ -3535,6 +3569,9 @@ def register_tools(
                     area_code=area_code,
                     city=city,
                     region=region,
+                    contains=contains,
+                    ends_with=ends_with,
+                    e164=e164,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}

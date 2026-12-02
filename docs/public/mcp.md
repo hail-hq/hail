@@ -106,6 +106,9 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 ### Getting a number over MCP
 
 1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+
+   To pick a number by its digits, add `ends_with` or `contains` (2 to 10 digits, one of the two), alone or with `area_code` or `city`: `{"country_code": "US", "number_type": "local", "area_code": "415", "ends_with": "2026"}`. A search returns a longer list. No offers means no free number has those digits now. To quote a number again after its quote expired, send only its `e164`, for example `{"country_code": "US", "number_type": "local", "e164": "+14155550123"}`. No offers means someone else took it.
+
 2. `acquire_number`: copy `quote_id`, `country_code` and `number_type` from the offer. Set `confirm_total_cents` to `monthly_cents + setup_cents`. For an offer with `monthly_cents: 115` and `setup_cents: 50`:
 
    ```json
