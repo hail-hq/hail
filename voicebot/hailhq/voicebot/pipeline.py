@@ -930,8 +930,8 @@ def build_session(
         llm=build_llm(llm_cfg, org_cfgs.get("llm"), retry_on_chunk_sent=True),
         turn_handling=TurnHandlingOptions(
             turn_detection=turn_detection,
-            # Only the setting that differs from the SDK defaults: a transcribed
-            # word, not VAD energy alone, is needed to interrupt the agent.
+            # A transcribed word, not VAD energy alone, stops the agent. Short
+            # sounds said over it never reach this check: see short_speech.py.
             interruption={"min_words": 1},
         ),
     )

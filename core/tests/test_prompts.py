@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 
 import pytest
 from hailhq.core import prompts
+from hailhq.core.agent_tools import list_contacts, read_email, send_email, send_sms
 from hailhq.core.agent_tools.send_email import SELF_RECIPIENT
+from hailhq.core.agent_tools.spec import fit_descriptions
 
 
 def test_framing_leads_and_instructions_follow() -> None:
@@ -42,6 +44,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "Do not invent a console menu for" in guide  # HTTP tools
+    assert "opens Integrations in the" in guide  # Zendesk
+    assert "turn on the Zendesk tools under Tools" in guide
 
 
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
@@ -150,15 +154,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "9d3cfa6c40e03f696bff169884718a670482829d61bdec8cb7231ded68e4fa52",
+    (None, None): "5f36dbffcca6610c7d2cd4b2944e10a3d588baabc175c113aad0022e7c6f5afe",
     (None, "inbound"): (
-        "54675424df2c5d9c9c6a7e211f166fd83aaf8be38acbc01c084c927b9fc4ca93"
+        "0f78e86dce3310676fbe8c8002407245e3dd5708579eb4e9abe50275a5171213"
     ),
     ("Be kind.", None): (
-        "656057cf6e43f33771c73bc1d4aee1c5cb862b1a4713a49a057f8c7ea04469c1"
+        "512075bdd08cbfcea4011c2746a9297d9979bf91e578c6304bddb9ae26f2ee22"
     ),
     ("Be kind.", "inbound"): (
-        "f849abfde4b790926e7339319db3a4d92b82f73196fe572fca4abe2ee63e911d"
+        "00e928685d19ad86e5a5b4f2f21eb5f57f499032504ac05b0f40bac2a4e0a4c4"
     ),
 }
 
@@ -172,7 +176,13 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "bc88d1a24fb6b25d598ce4d9e4e4e5c312194852c50d9a3290b095199990066a"
+        "315f0381186b96baa682c0ee42a4fafb7cafb83a652083a56ee750790c237e85"
+    )
+    assert _sha(prompts.greeting_fit_instructions(True)) == (
+        "4febd2cfa2b265837d77a29a73b77c9a3f762e0d4e29c21f2cd20e287ef32fc4"
+    )
+    assert _sha(prompts.greeting_fit_instructions(False)) == (
+        "6566e7875b25f9e7ca7730cde5aa0499d0370fe25117f758d8cee0b8ef69b49f"
     )
 
 
@@ -347,10 +357,63 @@ def test_onboarding_voice_help_names_the_optional_trial_settings():
     assert "next conversation" in guide
 
 
+_EMAIL_RUN_SPECS = (
+    read_email.SPEC,
+    list_contacts.EMAIL_RUN_SPEC,
+    send_email.EMAIL_RUN_SPEC,
+    send_sms.EMAIL_RUN_SPEC,
+)
+_EMAIL_RUN_NAMES = [s.name for s in _EMAIL_RUN_SPECS]
+
+
+@pytest.mark.parametrize(
+    "have",
+    [
+        [],  # a retry after a send gets no tools
+        *[[n for n in _EMAIL_RUN_NAMES if n != gone] for gone in _EMAIL_RUN_NAMES],
+    ],
+)
+def test_email_reply_names_no_tool_the_run_lacks(have):
+    """The email prompt and the run's tool descriptions name only tools the
+    run has: a missing tool's name would end up in the reply as text."""
+    specs = fit_descriptions([s for s in _EMAIL_RUN_SPECS if s.name in have])
+    texts = [
+        prompts.build_email_instructions("Answer mail.", tool_names=have),
+        *(s.description for s in specs),
+    ]
+    for text in texts:
+        for name in set(_EMAIL_RUN_NAMES) - set(have):
+            assert name not in text, (name, text[:80])
+
+
+def test_email_reply_with_every_tool_is_unchanged():
+    assert prompts.build_email_instructions(
+        "Answer mail.", tool_names=_EMAIL_RUN_NAMES
+    ) == prompts.build_email_instructions("Answer mail.")
+
+
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "not in the console" in help_text
+    assert "owners and admins can use Upload files on the Documents page" in help_text
+    assert (
+        "ask an owner or admin to help upload files and update the agent" in help_text
+    )
+    assert "press Reload on that page first" in help_text
+    assert "If the read error persists after Reload" in help_text
+    assert "Documents or its controls are missing" in help_text
+    assert "an owner or admin can contact Hail support to check access" in help_text
+    # Sold with plans now, not turned on by support: off or full is fixed
+    # under the plan.
+    assert "Pro, Business and Enterprise" in help_text
+    assert "early access" not in help_text
+    assert "updates the card under Usage & billing" in help_text
+    assert "the operator turns documents on" in help_text
+    # The plan step is said once.
+    assert help_text.count("chooses a plan") == 1
+    assert "delete files or move to a bigger plan" in help_text
+    assert "For other settings, if a control is missing or disabled" in help_text
+    assert "turn on Answer from your documents, and press Save" in help_text
 
 
 def test_knowledge_section_quotes_documents_as_data() -> None:

@@ -136,9 +136,10 @@ class Carrier:
     async_orders: bool
     # Live inventory: (org, country, number type, capabilities, exact e164,
     # national digits the number starts with, city, US/CA state code, the
-    # org's approved Hail verifications for this carrier, newest first).
-    # The carrier only confirms each approval is still valid; it never finds
-    # one Hail has no row for.
+    # org's approved Hail verifications for this carrier, newest first,
+    # national digits the number contains, digits it ends with, the most
+    # offers to return). The carrier only confirms each approval is still
+    # valid; it never finds one Hail has no row for.
     offers: Callable[
         [
             UUID,
@@ -150,6 +151,9 @@ class Carrier:
             str | None,
             str | None,
             list[Approval],
+            str | None,
+            str | None,
+            int,
         ],
         Awaitable[list[CarrierOffer]],
     ]
@@ -174,9 +178,17 @@ class Carrier:
     # purchase, which takes days; the others answer within minutes.
     pending_timeout: timedelta = timedelta(hours=2)
     # How long the reconciler waits between two checks of one pending
-    # order. DIDWW answers "pending" for days while a person reviews the
-    # registration, so it is asked far less often.
-    poll_interval: timedelta = timedelta(seconds=15)
+    # order: once a minute, the pace of its loop (SWEEP_INTERVAL_SECONDS in
+    # hailhq.api.main). Every carrier finishes a plain order within minutes,
+    # and the load is one carrier lookup per pending order per minute.
+    poll_interval: timedelta = timedelta(minutes=1)
+    # The wait once the carrier holds the number, or the order is older
+    # than an hour (FAST_POLL_WINDOW in hailhq.api.number_orders). DIDWW
+    # answers "pending" for days while a person reviews the end-user
+    # registration, and its timeout is 7 days, so it is asked far less often
+    # then. Only DIDWW needs it today; the others fail an order after 2
+    # hours. None: keep ``poll_interval``.
+    slow_poll_interval: timedelta | None = None
     # Take back an approved end-user registration the carrier rejected after
     # the purchase: (offer, org). Returns the carrier's reason, if any. None
     # for a carrier that never rejects after the purchase.
@@ -235,7 +247,7 @@ CARRIERS: dict[str, Carrier] = {
         detach_inbound=didww.detach_inbound_number,
         leg_costs=didww.leg_costs,
         pending_timeout=timedelta(days=7),
-        poll_interval=timedelta(minutes=15),
+        slow_poll_interval=timedelta(minutes=15),
         revoke_registration=didww.revoke,
     ),
 }

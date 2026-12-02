@@ -988,7 +988,8 @@ class _AgentsResource:
 
 class _KnowledgeResource:
     """``client.knowledge.*`` — documents your agents answer calls, texts
-    and email from. Off until Hail turns it on for the workspace (403)."""
+    and email from. Comes with the Pro, Business and Enterprise plans on
+    Hail's cloud; a self-hosted Hail's operator turns it on (403 without)."""
 
     def __init__(self, http: _HailHTTP) -> None:
         self._http = http
@@ -1001,10 +1002,12 @@ class _KnowledgeResource:
         content_type: str,
         name: str | None = None,
     ) -> KnowledgeDocumentResponse:
-        """Upload a file (PDF with text, DOCX, TXT, Markdown or CSV) and add
-        it. Three requests: an upload link (``POST /uploads``), the PUT of
-        the bytes, then ``POST /knowledge/documents``. The document starts
-        ``pending``; poll :meth:`get_document` until ``ready`` or ``failed``."""
+        """Upload a file and add it to the knowledge base. Three requests:
+        an upload link (``POST /uploads``), the PUT of the bytes, then
+        ``POST /knowledge/documents``. XLSX is ``ready`` for viewing with
+        zero searchable pieces. PDF with text, DOCX, TXT, Markdown and CSV
+        start ``pending``. Poll :meth:`get_document` until ``ready`` or
+        ``failed``."""
         link = await self._http.request(
             "POST",
             "/uploads",

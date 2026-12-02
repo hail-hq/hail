@@ -4,6 +4,93 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
+
+## [0.47.0] (2026-12-02)
+
+Calls open with one greeting after the AI line. The CLI and MCP server
+describe the greeting the same way.
+
+Component versions cut alongside this release:
+**`cli-v0.42.1`** (Homebrew + GitHub Releases), MCP registry **0.6.1**.
+No database migration.
+
+### Changed
+
+- Calls open with one greeting: the agent leaves out a second hello after the AI line.
+
+### Fixed
+
+- Handover: the person who answers the handover phone no longer hears the end of a sentence meant for the caller.
+
+## [0.46.0] (2026-12-01)
+
+Documents: upload Excel workbooks and view them in the console, and get an
+email when a number you bought is active. The CLI, SDK and MCP server take
+Excel files.
+
+Component versions cut alongside this release:
+**`cli-v0.42.0`** (Homebrew + GitHub Releases), **`sdk-v0.29.0`** (PyPI),
+MCP registry **0.6.0**. Two database migrations (plan end reason, number top-up reminder).
+
+### Added
+
+- Documents: upload Excel (.xlsx) workbooks to your knowledge base and view them in the console. In the API, SDK, CLI and MCP.
+- Numbers: the workspace owners get an email when a number they bought is active, and a reminder an hour after a purchase that needed more credits.
+
+### Fixed
+
+- Zendesk: team members on the Contacts list (any role) link their phone and email like saved contacts.
+
+### Changed
+
+- Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email.
+
+## [0.45.0] (2026-12-01)
+
+Documents: open the original file of any knowledge document, and sort
+documents with tags. The CLI, SDK and MCP server catch up with the 0.44.0
+plan wording and Zendesk tools.
+
+Component versions cut alongside this release:
+**`cli-v0.41.0`** (Homebrew + GitHub Releases), **`sdk-v0.28.0`** (PyPI),
+MCP registry **0.5.0**. One database migration (document tags).
+
+### Added
+
+- Documents: open a knowledge document's original file, and tag documents (for example by brand) to sort them. In the API, SDK and CLI.
+- MCP: `create_agent` and `update_agent` take `integration_tools`, to turn on a connected integration's tools (such as Zendesk) for an agent.
+
+### Changed
+
+- Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
+- Zendesk sign-in now returns through your own API domain.
+- CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
+
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
+### Added
+
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
+- Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
+
+### Changed
+
+- Knowledge base: help, errors and docs say it comes with the Pro, Business and Enterprise plans, instead of early access turned on by support.
+- Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
+- Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
+- Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+- Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
+
 ## [0.43.0] (2026-11-28)
 
 Subscription plans: the call minutes, texts, emails and numbers a plan

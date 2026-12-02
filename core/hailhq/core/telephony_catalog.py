@@ -191,6 +191,15 @@ def sells_in(country_code: str, provider: str = "auto") -> bool:
     return False
 
 
+def catalog_countries() -> frozenset[str]:
+    """Every country with a catalog row at any carrier the API buys from:
+    the countries Hail sells numbers in as their own country. Built from
+    ``_load``, so its cache (and a test's ``cache_clear``) applies."""
+    from hailhq.core.number_offers import PROVIDERS
+
+    return frozenset(cc for name in PROVIDERS for cc, _ in _load(name))
+
+
 def by_request_row(country_code: str, number_type: str, provider: str) -> dict | None:
     """``provider``'s catalog row for this kind of number when the carrier
     sells it by request only (support orders it by hand), else None."""
