@@ -36,23 +36,28 @@ A flow is a small directed graph with no cycles.
 
 Node kinds:
 
-| Kind    | Settings                                              | Outgoing edges                       |
-| ------- | ----------------------------------------------------- | ------------------------------------ |
-| `start` | none; exactly one per flow                            | exactly one, kind `next`             |
-| `agent` | `agent_id` (a voice agent of the workspace)           | at most one, kind `handover`         |
-| `ring`  | 1 to 5 targets, rung at once; `ring_seconds` 10 to 60 | `no_answer`, `failed`, each optional |
-| `end`   | none (hang up)                                        | none                                 |
+| Kind    | Settings                                    | Outgoing edges               |
+| ------- | ------------------------------------------- | ---------------------------- |
+| `start` | none; exactly one per flow                  | exactly one, kind `next`     |
+| `agent` | `agent_id` (a voice agent of the workspace) | at most one, kind `handover` |
+| `ring`  | 1 to 5 targets; `ring_seconds` 10 to 60     | see below                    |
+| `end`   | none (hang up)                              | none                         |
+
+A `ring` node is one of 2 kinds, set by its parent edges:
+
+- **Handover ring**: exactly one parent edge, of kind `handover`, and no
+  outgoing edges. Its targets are the people the agent may hand over to.
+  The agent dials the one the caller asks for. When nobody answers, the
+  caller goes back to the agent, as today.
+- **Forward ring**: no `handover` parent edge. All its targets ring at
+  once. Optional outgoing edges `no_answer` and `failed`; a missing one
+  means hang up.
 
 Rules (the API refuses a flow that breaks one, with a 422 that names the
 node `key`):
 
 - Every node is reachable from `start`. At most 10 nodes.
-- A missing `no_answer` or `failed` edge means hang up.
-- A `ring` node is either a **handover ring** or a **forward ring**:
-  - A handover ring has exactly one parent edge, of kind `handover`, and
-    no outgoing edges. When nobody answers, the caller goes back to the
-    agent, as today.
-  - A forward ring has no `handover` parent edge.
+- A `ring` node is a handover ring or a forward ring, never both.
 - An `agent` node with no `handover` edge uses the agent's own handover
   contacts, as today.
 - `no_answer` covers no pickup within `ring_seconds` and a pickup that
@@ -107,6 +112,8 @@ Tables checked before adding new ones:
 
 - CHECK: `agent_id` only on `agent`; `ring_seconds` NOT NULL exactly on `ring`.
 - Partial unique index on `(flow_id) WHERE kind = 'start'`.
+- A save keeps the `key` of every node it keeps, so a live call can still
+  find its node by `key` after the flow is saved again.
 - An `agent` node whose agent was deleted refuses the call with `no_agent`,
   as a number with no agent does today.
 
@@ -138,32 +145,39 @@ Tables checked before adding new ones:
   handover contacts.
 - Deleting a contact removes its targets. A member who leaves the
   workspace is skipped at call time (`user_id` has no FK, as for handover
-  contacts). A `ring` node left with no target follows its `failed` edge.
+  contacts). A `ring` node left with no target acts as a failed ring.
   `GET` marks such a node `needs_targets: true`, so the console can ask
   for a fix.
 
 ### `email_forward_targets` gets phones
 
 Proof that the workspace can answer a phone before Hail forwards calls to
-it. Every phone needs it once, a contact's or a member's (owner decision,
-2026-12-01).
+it. Every flow target phone needs it once, a contact's or a member's
+(owner decision, 2026-12-01).
 
 New columns:
 
-| Column          | Type                        | Rule                                                                 |
-| --------------- | --------------------------- | -------------------------------------------------------------------- |
-| `channel`       | text NOT NULL default email | CHECK `IN ('email','phone')`                                         |
-| `method`        | text NULL                   | CHECK `IN ('sms','call')`; NOT NULL exactly when `channel = 'phone'` |
-| `code_attempts` | smallint NOT NULL default 0 | 5 wrong codes end the code                                           |
-| `send_log`      | jsonb NOT NULL default `[]` | send times; at most 5 code sends per phone per 24 hours              |
+| Column            | Type                        | Rule                                                                 |
+| ----------------- | --------------------------- | -------------------------------------------------------------------- |
+| `channel`         | text NOT NULL default email | CHECK `IN ('email','phone')`                                         |
+| `method`          | text NULL                   | CHECK `IN ('sms','call')`; NOT NULL exactly when `channel = 'phone'` |
+| `code_hash`       | text NULL                   | phone only; no unique index                                          |
+| `code_expires_at` | timestamptz NULL            | phone only; 10 minutes after sending                                 |
+| `code_attempts`   | smallint NOT NULL default 0 | 5 wrong codes end the code                                           |
+| `send_log`        | jsonb NOT NULL default `[]` | code send times                                                      |
 
 - A phone row keeps its E.164 in `address`, with a CHECK on the E.164
   format when `channel = 'phone'`. The existing uniqueness of
   `(organization_id, address)` covers it.
-- The code's hash and expiry use the existing `token_hash` and
-  `token_expires_at` (10 minutes for a phone code). `status`,
-  `verified_at` and the `stopped` fields keep their meaning: a stopped
-  phone is never dialed.
+- **Phone codes never use the email token columns.** A phone row keeps
+  `token_hash` null, so the global unique index on `token_hash` and the
+  public email confirm link (`confirm_target`) never see it.
+  `confirm_target` also filters on `channel = 'email'`. A phone code is
+  checked only by the signed-in phone check route below.
+- `code_hash` is an HMAC of the code, the row id and a server secret, so
+  a 6-digit code cannot be looked up from its hash.
+- `status`, `verified_at` and the `stopped` fields keep their meaning: a
+  stopped phone is never dialed.
 - `sms` sends a 6-digit code by text. `call` places a short call that
   reads the code twice, for phones that cannot get texts. The spoken line
   is one of the voicebot's translated spoken lines; the request names the
@@ -178,10 +192,15 @@ New columns:
   nothing changes for callers.
 - Until PR 3 and the billing site stop reading the column, every flow
   write also writes `voice_agent_id`: the agent of the `start → agent`
-  edge, else null. A `PATCH /v1/numbers/{id}` with `voice_agent_id` writes
-  the 1-node flow and the column together. So the MCP `route_number` tool,
-  the CLI and the console keep working, and the voicebot keeps reading the
-  right agent before PR 3.
+  edge, else null. So the voicebot keeps reading the right agent before
+  PR 3.
+- `PATCH /v1/numbers/{id}` with `voice_agent_id` (the MCP `route_number`
+  tool, the CLI, the console today):
+  - an agent id writes the 1-node flow `start → agent`;
+  - null deletes the flow;
+  - either way, it returns 409 when the number has a flow that is not a
+    plain `start → agent`, so it never overwrites a flow the customer
+    drew. The error says to use the call flow route.
 - The column is dropped in a later PR, once nothing reads it. PR 2 opens
   the issue that names it.
 - `sms_agent_id` does not change.
@@ -190,11 +209,14 @@ New columns:
 
 Today a number is registered for inbound calls (`inbound_routing.register`,
 `inbound_registered_at`) only while it has a voice agent, and deleting the
-agent unregisters it. With flows:
+agent unregisters it. With flows, a number is registered while its flow
+**can answer**: some path from `start` reaches an `agent` node that has a
+live agent, or a forward ring, without first passing an `agent` node with
+no agent.
 
-- Saving any flow registers the number. Deleting the flow unregisters it.
-- Deleting an agent unregisters only numbers whose flow is `start → agent`
-  with that agent. A flow that can still ring a phone stays registered.
+- Saving a flow registers or unregisters the number by that rule.
+- Deleting the flow unregisters it.
+- Deleting an agent re-checks the rule for every flow that used it.
 
 ### Other column changes
 
@@ -216,8 +238,8 @@ agent unregisters it. With flows:
   - Until PR 3 is deployed, PR 2 refuses `ring` nodes (422, "not
     available yet"). PR 3 lifts it, so a flow can only be saved when the
     voicebot can run it.
-- `DELETE /v1/numbers/{id}/call-flow`: calls are refused with `no_agent`,
-  as with no agent today.
+- `DELETE /v1/numbers/{id}/call-flow`: the number is unregistered, as a
+  number with no agent is today.
 - Save checks, per target phone:
   - The workspace sells calls to its country (`sells_in`).
   - The phone passes the compliance gate (`check_handover_allowed`:
@@ -227,9 +249,16 @@ agent unregisters it. With flows:
   - The phone is not a Hail number of any workspace.
 - Save checks, per agent node: the agent is in the workspace and
   `voice_enabled`, the same as `route_number` today.
-- `POST /v1/phone-checks` (`phone_e164`, `method`, `language`) sends a
-  code. `POST /v1/phone-checks/{id}/confirm` (`code`) verifies it.
-  `GET /v1/phone-checks` lists them.
+- Phone checks (signed in):
+  - `POST /v1/phone-checks` (`phone_e164`, `method`, `language`) sends a
+    code. Before each send: `sells_in`, the compliance gate (premium
+    rate, DNC, suppression), and the phone is not a Hail number.
+  - Send limits: 5 codes per phone per workspace per 24 hours, and 10
+    codes per phone across all workspaces per 24 hours (counted from the
+    `send_log` of every row with that `address`).
+  - `POST /v1/phone-checks/{id}/confirm` (`code`) verifies it. 5 wrong
+    codes end the code.
+  - `GET /v1/phone-checks` lists them.
 - Connected phone system numbers: v1 allows only `start → agent`. Their
   outbound path belongs to the customer's system.
 - Regenerate `openapi/openapi.yaml` and the CLI client in the same PR.
@@ -241,6 +270,10 @@ agent unregisters it. With flows:
 - Dispatch does not change: every inbound call to a registered number
   reaches the voicebot. It reads the flow in `open_inbound_call` and walks
   it from `start`.
+- **The call keeps the flow it started with.** The voicebot loads the flow
+  (nodes, edges, targets, version) into the call's job metadata at the
+  start, as it does with the agent's settings today. A save during the
+  call changes only later calls.
 - **`agent` node**: today's path. The agent session starts when the walk
   reaches the node, so `ring → agent` starts it after the ring fails.
 - **Forward ring**: the voicebot dials every target at once with the
@@ -248,24 +281,31 @@ agent unregisters it. With flows:
   connected; the others are removed. No STT, LLM or TTS runs while it
   rings. The caller hears ringback (`play_dialtone`).
 - **Handover ring**: the node's targets replace the agent's handover
-  contacts for this call. `handover_targets` and `_linked_person` read
-  them from the node, so `transfer_call` offers and accepts them. The tool
-  dials the one target the caller asked for, as today, with the node's
-  `ring_seconds` in place of `HANDOVER_RING_SECONDS`.
-- **Dial-time checks**: before each dial, the voicebot repeats the save
-  checks on the target's current phone: verified phone row, not a Hail
-  number, `sells_in`, compliance gate. A target that fails is skipped and
-  logged. A contact or member phone edited after the save is therefore
-  never dialed unchecked.
+  contacts for this call.
+  - `handover_targets(db, agent_id, *, node_key=None, flow_id=None)` and
+    `_linked_person` take the node, and read its targets instead of
+    `agent_handover_contacts`.
+  - The internal `/handover` request carries the node `key` and flow id
+    from the job metadata. A node `key` that no longer exists falls back
+    to the agent's own handover contacts.
+  - The tool dials the one target the caller asked for, as today, with
+    the node's `ring_seconds` in place of `HANDOVER_RING_SECONDS`.
+- **Dial-time checks**: before each forward or handover-ring dial, the
+  voicebot repeats the save checks on the target's current phone:
+  verified phone row, not a Hail number, `sells_in`, compliance gate. A
+  target that fails is skipped and logged. A contact or member phone
+  edited after the save is therefore never dialed unchecked.
 - **Caller ID** on a forward leg is the Hail number. The person gets the
   caller's number by text and email while it rings, as with a handover.
 - **Destination country**: every forward and handover leg sets the
   LiveKit `destination` country of the target. The leg then starts in the
   region nearest the target, not where the voicebot runs.
-- **Loop guard**: a call whose caller is a Hail number of any workspace
-  skips forward rings: it takes the node's `failed` edge, else it hangs up.
-  Forward legs show a Hail number as caller ID, so a phone that forwards
-  back into Hail, in this workspace or another, cannot loop.
+- **Loop guard**: a forward leg shows a Hail number as caller ID. So a
+  call whose caller is a Hail number whose own flow has a forward ring
+  skips forward rings: it takes the node's `failed` edge, else it hangs
+  up. A phone that forwards back into Hail, in this workspace or another,
+  cannot loop. Calls from other Hail numbers (an agent placing a call)
+  ring as usual.
 - **Limits**: the inbound call counts once toward the workspace's live
   call limit, whatever it rings. Before anyone answers, the call's max
   duration is the agent's when an agent runs, else the workspace setting,
@@ -308,17 +348,23 @@ agent unregisters it. With flows:
   - version conflict (409)
   - a deleted agent, a deleted contact (`needs_targets`), a member who left
   - a Hail number as target, an unverified or stopped target
-  - phone check: send limit, wrong code limit, expiry
+  - phone check: both send limits, wrong code limit, expiry, the gates
+    before a send
+  - a phone code posted to the email confirm link is refused
   - the `voice_agent_id` migration both ways, and the column kept in sync
-  - `route_number` writes the 1-node flow
-  - registration: a ring flow registers, a deleted flow unregisters
+  - `route_number`: writes the 1-node flow, null deletes it, 409 on a
+    drawn flow
+  - registration: each case of the "can answer" rule
 - PR 3:
   - forward ring first: answered, no answer then agent, busy then `end`,
     silent mailbox
   - 2 targets at once: first answer wins, the other leg is removed
-  - handover ring: `transfer_call` offers the node's targets
+  - handover ring: `transfer_call` offers the node's targets; a removed
+    node falls back to the agent's contacts
+  - a save during a live call does not change that call
   - a target whose phone changed after the save is skipped
-  - loop guard, from this workspace and from another
+  - loop guard: from a forwarding Hail number (this and another
+    workspace) and from a Hail number that only places calls
   - leg roles, `call.forwarded`
   - holds and plan minutes for N dials
   - the destination country on each dial
