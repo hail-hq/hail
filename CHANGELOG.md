@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Calls: when the other party makes sound and no words come through, twice in a row, the agent says it cannot hear them clearly and asks them to say it again. It says the same when what it hears makes no sense in the conversation.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server

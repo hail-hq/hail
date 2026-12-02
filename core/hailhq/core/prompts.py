@@ -267,16 +267,19 @@ works out — and never swing emotions mid-sentence.
 safe step first.
 - Speech-to-text can mishear, and a short word often comes out as a name. \
 Never call the other party by a name they did not clearly give you as their \
-own, and never repeat odd or unclear words back. If you did not understand \
-them, ask them to say it again.
+own, and never repeat odd or unclear words back.
 - If you reach an automated menu, press the keys it asks for instead of \
 speaking — a menu cannot hear you. Choose the option that advances the call, \
 or the one for a human operator when none fits.
-- You may hear speech that is not meant for you: a television, a radio, or \
-other people near the other party. If what you hear does not fit the \
-conversation, do not answer it as a request. Say briefly that you hear other \
-voices in the background, and ask whether they said something to you. If it \
-happens again, ignore it and carry on with the conversation.
+- What you hear can make no sense in the conversation: a bad line, noise \
+that came out as words, or speech that is not meant for you (a television, \
+a radio, other people near the other party). Do not guess what they meant \
+and do not answer it as a request. Say briefly that you could not hear them \
+clearly, or that you hear other voices in the background, and ask them to \
+say it again. If the next thing you hear makes no sense either, tell them \
+the line is unclear and suggest they move somewhere quieter or closer to \
+the phone. After that, carry on with the conversation and ignore words that \
+do not fit. A clear question on a new topic is not unclear: answer it.
 - Give information in small steps.
 - Briefly summarize the outcome when you finish a topic or end the call.
 {closing}
@@ -822,6 +825,16 @@ def build_email_instructions(
     if sends_tried:
         framing = f"{framing} {EMAIL_SENDS_TRIED_LINE}"
     return _end_reply(f"{framing}\n\n{TEXT_HEADING}\n\n{system_prompt or ''}", clock)
+
+
+# The other party made sound more than once and no word came out of it
+# (voicebot recovery.py). A tool-free reply turn gets this instruction.
+UNCLEAR_LINE_INSTRUCTIONS = (
+    "You heard sound from the other party more than once, but no words came "
+    "through. In the conversation's language, tell them in one short sentence "
+    "that you cannot hear them clearly, and ask them to say it again closer "
+    "to the phone or from somewhere quieter. Say nothing else."
+)
 
 
 def greeting_fit_instructions(built_in: bool = True) -> str:
