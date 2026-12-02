@@ -1,11 +1,39 @@
-"""Call flow graph rules. Pure functions: no database, no network."""
+"""Call flows: the graph rules, storage, and inbound registration.
+
+The graph rules (``check_graph``, ``can_answer``...) are pure functions. The
+storage functions below take a session; the caller holds the org lock and
+commits.
+"""
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core import inbound_routing
+from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
+from hailhq.core.handover import pbx_extension, resolve_people
+from hailhq.core.livekit import LiveKitClient
+from hailhq.core.models import (
+    Agent,
+    CallFlow,
+    CallFlowEdge,
+    CallFlowNode,
+    CallFlowTarget,
+    PhoneNumber,
+)
+from hailhq.core.phone_checks import verified_phones
+from hailhq.core.schemas import (
+    FlowEdgeIn,
+    FlowIn,
+    FlowNodeIn,
+    FlowNodeOut,
+    FlowOut,
+)
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_NODES = 10
 MAX_RING_TARGETS = 5
@@ -329,3 +357,387 @@ def check_graph(flow: FlowIn) -> list[FlowError]:
     if flow.recording_enabled and not FLOW_RECORDING_ENABLED:
         errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     return errs
+
+
+# ---------------------------------------------------------------------------
+# Storage and inbound registration.
+# ---------------------------------------------------------------------------
+
+DEFAULT_ANSWER_CHECK = "press_1"
+BAD_TARGET_ID = (
+    "A person to ring has an unknown id. Choose them again from your contacts."
+)
+
+
+class InboundNotConfigured(Exception):
+    """The number's registration must change, but this server has no
+    LiveKit settings. Routes answer 503."""
+
+    def __init__(self) -> None:
+        super().__init__("inbound calls are not configured on this server")
+
+
+def agent_flow(agent_id: UUID) -> FlowIn:
+    """Template 1, "AI agent answers": ``start -> agent``."""
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="agent", kind="agent", agent_id=agent_id),
+        ],
+        edges=[FlowEdgeIn(from_key="start", to_key="agent", kind="next")],
+    )
+
+
+def _parse_target(wire: str) -> tuple[Literal["contact", "member"], UUID]:
+    try:
+        return parse_contact_id(wire)
+    except ValueError as exc:
+        raise ValueError(BAD_TARGET_ID) from exc
+
+
+async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> CallFlow:
+    """Write ``flow`` as the number's whole flow: version 1 on create, +1 on
+    each save. Also writes ``number.voice_agent_id``.
+
+    The caller holds the org lock, compared the version and ran
+    ``check_graph``. Raises ValueError on a malformed target id or an edge
+    to a missing step, before anything is written."""
+    targets = {n.key: [_parse_target(w) for w in n.targets] for n in flow.nodes}
+    keys = {n.key for n in flow.nodes}
+    for e in flow.edges:
+        if e.from_key not in keys or e.to_key not in keys:
+            raise ValueError(
+                "An arrow leads to a step that does not exist. Remove the arrow or add the step."
+            )
+
+    row = (
+        await db.execute(
+            select(CallFlow)
+            .where(CallFlow.phone_number_id == number.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = CallFlow(
+            organization_id=number.organization_id,
+            phone_number_id=number.id,
+            version=1,
+        )
+        db.add(row)
+    else:
+        # The database cascade removes the edges and targets.
+        await db.execute(delete(CallFlowNode).where(CallFlowNode.flow_id == row.id))
+        row.version += 1
+        row.updated_at = datetime.now(UTC)
+    row.layout = flow.layout
+    row.show_caller_number = flow.show_caller_number
+    row.recording_enabled = flow.recording_enabled
+    row.language = flow.language
+    await db.flush()
+
+    node_ids: dict[str, UUID] = {}
+    for node in flow.nodes:
+        node_id = uuid4()
+        node_ids[node.key] = node_id
+        db.add(
+            CallFlowNode(
+                id=node_id,
+                flow_id=row.id,
+                key=node.key,
+                kind=node.kind,
+                agent_id=node.agent_id,
+                ring_seconds=node.ring_seconds,
+                answer_check=(
+                    node.answer_check or DEFAULT_ANSWER_CHECK
+                    if node.kind == "ring"
+                    else node.answer_check
+                ),
+            )
+        )
+    await db.flush()
+    for e in flow.edges:
+        db.add(
+            CallFlowEdge(
+                flow_id=row.id,
+                from_id=node_ids[e.from_key],
+                to_id=node_ids[e.to_key],
+                kind=e.kind,
+            )
+        )
+    for key, parsed in targets.items():
+        for position, (kind, value) in enumerate(parsed):
+            db.add(
+                CallFlowTarget(
+                    node_id=node_ids[key],
+                    contact_id=value if kind == "contact" else None,
+                    user_id=value if kind == "member" else None,
+                    position=position,
+                )
+            )
+    number.voice_agent_id = start_agent(flow)
+    await db.flush()
+    return row
+
+
+async def delete_flow(db: AsyncSession, number: PhoneNumber) -> bool:
+    """Remove the number's flow and its agent. True when there was one."""
+    result = await db.execute(
+        delete(CallFlow).where(CallFlow.phone_number_id == number.id)
+    )
+    number.voice_agent_id = None
+    await db.flush()
+    return bool(result.rowcount)
+
+
+async def dialable_targets(
+    db: AsyncSession, organization_id: UUID, wire_ids: Iterable[str]
+) -> list[str]:
+    """The targets Hail can ring, in input order: the person is a contact or
+    member of the workspace, and their current phone has a verified, not
+    stopped check. A contact with only a phone system extension counts:
+    its phone system passed its own check."""
+    wires = list(wire_ids)
+    people = await resolve_people(db, organization_id, wires)
+    phones = {p.phone_e164 for p in people.values() if p.phone_e164}
+    checked = await verified_phones(db, organization_id, phones)
+    kept: list[str] = []
+    for wire in wires:
+        try:
+            person = people.get(contact_wire_id(*parse_contact_id(wire)))
+        except ValueError:
+            continue
+        if person is None:
+            continue
+        if person.phone_e164:
+            if person.phone_e164 in checked:
+                kept.append(wire)
+        elif pbx_extension(person.extension):
+            kept.append(wire)
+    return kept
+
+
+async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
+    """The number's flow, or None. Nodes come sorted by key, edges by their
+    step and kind; targets keep their order. A ring step with no target
+    Hail can ring has ``needs_targets``."""
+    row = (
+        await db.execute(
+            select(CallFlow)
+            .where(CallFlow.phone_number_id == number_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    # populate_existing: the database clears a deleted agent's id.
+    nodes = (
+        (
+            await db.execute(
+                select(CallFlowNode)
+                .where(CallFlowNode.flow_id == row.id)
+                .order_by(CallFlowNode.key)
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    keys = {n.id: n.key for n in nodes}
+    edges = (
+        (await db.execute(select(CallFlowEdge).where(CallFlowEdge.flow_id == row.id)))
+        .scalars()
+        .all()
+    )
+    wires: dict[UUID, list[str]] = defaultdict(list)
+    if keys:
+        for t in (
+            await db.execute(
+                select(CallFlowTarget)
+                .where(CallFlowTarget.node_id.in_(keys))
+                .order_by(CallFlowTarget.node_id, CallFlowTarget.position)
+            )
+        ).scalars():
+            wires[t.node_id].append(
+                contact_wire_id("contact", t.contact_id)
+                if t.contact_id is not None
+                else contact_wire_id("member", t.user_id)
+            )
+    dialable = set(
+        await dialable_targets(
+            db, row.organization_id, [w for ws in wires.values() for w in ws]
+        )
+    )
+    return FlowOut(
+        nodes=[
+            FlowNodeOut(
+                key=n.key,
+                kind=n.kind,
+                agent_id=n.agent_id,
+                ring_seconds=n.ring_seconds,
+                answer_check=n.answer_check,
+                targets=wires[n.id],
+                needs_targets=n.kind == "ring"
+                and not any(w in dialable for w in wires[n.id]),
+            )
+            for n in nodes
+        ],
+        edges=sorted(
+            (
+                FlowEdgeIn(from_key=keys[e.from_id], to_key=keys[e.to_id], kind=e.kind)
+                for e in edges
+            ),
+            key=lambda e: (e.from_key, e.kind),
+        ),
+        layout=row.layout,
+        show_caller_number=row.show_caller_number,
+        recording_enabled=row.recording_enabled,
+        language=row.language,
+        version=row.version,
+    )
+
+
+async def refresh_registration(
+    db: AsyncSession, lk: LiveKitClient | None, number: PhoneNumber
+) -> None:
+    """Register the number for inbound calls while its flow can answer,
+    else unregister it. An agent step can answer while its agent row
+    exists. ``lk`` may be None only when nothing changes: else this raises
+    :class:`InboundNotConfigured`. :class:`inbound_routing.InboundRoutingError`
+    passes through."""
+    flow = await load_flow(db, number.id)
+    want = False
+    if flow is not None:
+        agent_ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
+        live: set[UUID] = set()
+        if agent_ids:
+            live = set(
+                (
+                    await db.execute(
+                        select(Agent.id).where(
+                            Agent.id.in_(agent_ids),
+                            Agent.organization_id == number.organization_id,
+                        )
+                    )
+                ).scalars()
+            )
+        rings = {n.key for n in flow.nodes if n.kind == "ring" and not n.needs_targets}
+        want = can_answer(flow, live, rings)
+    if want == (number.inbound_registered_at is not None):
+        return
+    if lk is None:
+        raise InboundNotConfigured()
+    if want:
+        await inbound_routing.register(db, lk, number)
+    else:
+        await inbound_routing.unregister(db, lk, number)
+
+
+async def numbers_using(
+    db: AsyncSession,
+    *,
+    organization_id: UUID,
+    agent_id: UUID | None = None,
+    contact_id: UUID | None = None,
+    user_id: UUID | None = None,
+    phone_e164: str | None = None,
+) -> list[UUID]:
+    """Ids of the workspace's numbers whose flow uses the agent, the
+    contact, the member, or a person with that phone.
+
+    Call it before deleting an agent or a contact: the database then clears
+    the node's agent and removes the contact's targets, so nothing matches
+    after."""
+    found: set[UUID] = set()
+    base = (
+        select(CallFlow.phone_number_id)
+        .join(CallFlowNode, CallFlowNode.flow_id == CallFlow.id)
+        .where(CallFlow.organization_id == organization_id)
+    )
+    with_targets = base.join(CallFlowTarget, CallFlowTarget.node_id == CallFlowNode.id)
+    if agent_id is not None:
+        found.update(
+            (await db.execute(base.where(CallFlowNode.agent_id == agent_id))).scalars()
+        )
+    if contact_id is not None:
+        found.update(
+            (
+                await db.execute(
+                    with_targets.where(CallFlowTarget.contact_id == contact_id)
+                )
+            ).scalars()
+        )
+    if user_id is not None:
+        found.update(
+            (
+                await db.execute(with_targets.where(CallFlowTarget.user_id == user_id))
+            ).scalars()
+        )
+    if phone_e164 is not None:
+        rows = (
+            await db.execute(
+                with_targets.add_columns(
+                    CallFlowTarget.contact_id, CallFlowTarget.user_id
+                )
+            )
+        ).all()
+        uses = [
+            (
+                number_id,
+                (
+                    contact_wire_id("contact", cid)
+                    if cid is not None
+                    else contact_wire_id("member", uid)
+                ),
+            )
+            for number_id, cid, uid in rows
+        ]
+        people = await resolve_people(db, organization_id, [w for _, w in uses])
+        for number_id, wire in uses:
+            person = people.get(wire)
+            if person is not None and person.phone_e164 == phone_e164:
+                found.add(number_id)
+    return sorted(found)
+
+
+async def refresh_number_ids(
+    db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
+) -> None:
+    """:func:`refresh_registration` for each number, in id order."""
+    ids = list(number_ids)
+    if not ids:
+        return
+    numbers = (
+        await db.execute(
+            select(PhoneNumber)
+            .where(PhoneNumber.id.in_(ids))
+            .order_by(PhoneNumber.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalars()
+    for number in numbers.all():
+        await refresh_registration(db, lk, number)
+
+
+async def refresh_numbers(
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    *,
+    agent_id: UUID | None = None,
+    contact_id: UUID | None = None,
+    user_id: UUID | None = None,
+    phone_e164: str | None = None,
+    organization_id: UUID,
+) -> None:
+    """Re-check registration for every number of the workspace whose flow
+    uses the agent, contact, member or phone. For a deleted agent or
+    contact, call :func:`numbers_using` before the delete and
+    :func:`refresh_number_ids` after it."""
+    ids = await numbers_using(
+        db,
+        organization_id=organization_id,
+        agent_id=agent_id,
+        contact_id=contact_id,
+        user_id=user_id,
+        phone_e164=phone_e164,
+    )
+    await refresh_number_ids(db, lk, ids)

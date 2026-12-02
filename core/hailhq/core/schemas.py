@@ -4878,3 +4878,20 @@ class FlowIn(BaseModel):
         default=None,
         description="The version you last read. Hail refuses the save if the flow changed since.",
     )
+
+
+class FlowNodeOut(FlowNodeIn):
+    needs_targets: bool = Field(
+        default=False,
+        description=(
+            "True on a `ring` step with no one Hail can ring: each person left the "
+            "workspace, or their phone is not checked. Add or check a person."
+        ),
+    )
+
+
+class FlowOut(FlowIn):
+    nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
+    version: int = Field(
+        description="The flow's version. Send it back with your next save."
+    )

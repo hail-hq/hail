@@ -1,0 +1,456 @@
+"""Call flow storage and inbound registration (hailhq.core.call_flows)."""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+from hailhq.core import call_flows, carrier_routing
+from hailhq.core.config import settings
+from hailhq.core.models import (
+    Agent,
+    CallFlow,
+    CallFlowNode,
+    CallFlowTarget,
+    Contact,
+    PhoneCheck,
+    PhoneNumber,
+)
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.testing.fixtures import seed_member
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .conftest import insert_org_and_key
+
+CONTACT_PHONE = "+14155550111"
+MEMBER_PHONE = "+14155550122"
+
+
+@pytest.fixture()
+async def org_id(async_session: AsyncSession) -> uuid.UUID:
+    org_id, _key, _plain = await insert_org_and_key(async_session)
+    return org_id
+
+
+@pytest.fixture()
+def inbound_hooks(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Twilio inbound configured, carrier hooks mocked."""
+    monkeypatch.setattr(settings, "livekit_twilio_sip_inbound_trunk_id", "ST_in_tw")
+    attach, detach = AsyncMock(), AsyncMock()
+    monkeypatch.setitem(
+        carrier_routing.CARRIERS,
+        "twilio",
+        dataclasses.replace(
+            carrier_routing.CARRIERS["twilio"],
+            attach_inbound=attach,
+            detach_inbound=detach,
+        ),
+    )
+    return {"attach": attach, "detach": detach}
+
+
+@pytest.fixture()
+async def number(async_session: AsyncSession, org_id, add_phone_number) -> PhoneNumber:
+    return await add_phone_number(async_session, org_id, e164="+14155550100")
+
+
+async def _agent(session: AsyncSession, org_id: uuid.UUID) -> Agent:
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Help the caller.",
+        first_message="Hi.",
+        ai_disclosure=False,
+        ai_disclosure_line="AI for {org}.",
+        voice_config={"voice_id": "v9"},
+        tools=["end_call"],
+        max_duration_seconds=900,
+    )
+    session.add(agent)
+    await session.commit()
+    return agent
+
+
+async def _contact(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    phone: str | None = CONTACT_PHONE,
+    extension: str | None = None,
+) -> Contact:
+    row = Contact(
+        organization_id=org_id, name="Sam Lee", phone_e164=phone, extension=extension
+    )
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def _check(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    phone: str,
+    *,
+    stopped: bool = False,
+) -> PhoneCheck:
+    now = datetime.now(timezone.utc)
+    row = PhoneCheck(
+        organization_id=org_id,
+        phone_e164=phone,
+        method="sms",
+        verified_at=now,
+        stopped_at=now if stopped else None,
+    )
+    session.add(row)
+    await session.commit()
+    return row
+
+
+def _ring_flow(targets: list[str]) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(
+                key="ring",
+                kind="ring",
+                ring_seconds=20,
+                answer_check="press_1",
+                targets=targets,
+            ),
+            FlowNodeIn(key="end", kind="end"),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="ring", kind="next"),
+            FlowEdgeIn(from_key="ring", to_key="end", kind="no_answer"),
+            FlowEdgeIn(from_key="ring", to_key="end", kind="failed"),
+        ],
+    )
+
+
+def _end_flow() -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="end", kind="end"),
+        ],
+        edges=[FlowEdgeIn(from_key="start", to_key="end", kind="next")],
+    )
+
+
+def _sorted(flow) -> dict:
+    data = flow.model_dump(exclude={"version"})
+    data["nodes"] = sorted(
+        ({k: v for k, v in n.items() if k != "needs_targets"} for n in data["nodes"]),
+        key=lambda n: n["key"],
+    )
+    data["edges"] = sorted(data["edges"], key=lambda e: (e["from_key"], e["kind"]))
+    return data
+
+
+async def test_round_trip_and_version(async_session, org_id, number) -> None:
+    agent = await _agent(async_session, org_id)
+    contact = await _contact(async_session, org_id)
+    member = await seed_member(
+        async_session, org_id, name="Kai Park", email="kai@example.com"
+    )
+    flow = FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="desk", kind="agent", agent_id=agent.id),
+            FlowNodeIn(
+                key="people",
+                kind="ring",
+                ring_seconds=25,
+                answer_check="press_1",
+                targets=[f"member:{member}", str(contact.id)],
+            ),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="desk", kind="next"),
+            FlowEdgeIn(from_key="desk", to_key="people", kind="handover"),
+        ],
+        layout={"desk": {"x": 10, "y": 20}},
+        language="de",
+    )
+    saved = await call_flows.replace_flow(async_session, number, flow)
+    await async_session.commit()
+    assert saved.version == 1
+    assert number.voice_agent_id == agent.id
+
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    assert out.version == 1
+    assert _sorted(out) == _sorted(flow)
+    # Targets keep their order.
+    people = next(n for n in out.nodes if n.key == "people")
+    assert people.targets == [f"member:{member}", str(contact.id)]
+
+    await call_flows.replace_flow(async_session, number, flow)
+    await async_session.commit()
+    again = await call_flows.load_flow(async_session, number.id)
+    assert again is not None and again.version == 2
+    # The old rows were replaced, not added to.
+    nodes = await async_session.scalar(
+        select(func.count())
+        .select_from(CallFlowNode)
+        .where(CallFlowNode.flow_id == saved.id)
+    )
+    assert nodes == 3
+
+
+async def test_load_flow_none_without_flow(async_session, number) -> None:
+    assert await call_flows.load_flow(async_session, number.id) is None
+
+
+async def test_answer_check_defaults_to_press_1(async_session, org_id, number) -> None:
+    contact = await _contact(async_session, org_id)
+    flow = _ring_flow([str(contact.id)])
+    flow.nodes[1].answer_check = None
+    await call_flows.replace_flow(async_session, number, flow)
+    await async_session.commit()
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    assert next(n for n in out.nodes if n.kind == "ring").answer_check == "press_1"
+
+
+async def test_voice_agent_id_follows_start_agent(
+    async_session, org_id, number
+) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    assert number.voice_agent_id == agent.id
+    await call_flows.replace_flow(async_session, number, _end_flow())
+    assert number.voice_agent_id is None
+
+
+async def test_delete_flow_clears_voice_agent(async_session, org_id, number) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await async_session.commit()
+    assert await call_flows.delete_flow(async_session, number) is True
+    await async_session.commit()
+    assert number.voice_agent_id is None
+    assert await call_flows.load_flow(async_session, number.id) is None
+    assert await call_flows.delete_flow(async_session, number) is False
+
+
+async def test_agent_flow_is_plain() -> None:
+    agent_id = uuid.uuid4()
+    flow = call_flows.agent_flow(agent_id)
+    assert call_flows.is_plain_agent_flow(flow)
+    assert call_flows.start_agent(flow) == agent_id
+    assert call_flows.check_graph(flow) == []
+
+
+async def test_edge_to_missing_step_refused(async_session, number) -> None:
+    flow = _end_flow()
+    flow.edges.append(FlowEdgeIn(from_key="start", to_key="gone", kind="next"))
+    with pytest.raises(ValueError):
+        await call_flows.replace_flow(async_session, number, flow)
+    rows = await async_session.scalar(
+        select(func.count())
+        .select_from(CallFlow)
+        .where(CallFlow.phone_number_id == number.id)
+    )
+    assert rows == 0
+
+
+@pytest.mark.parametrize("bad", ["not-a-uuid", "member:nope", ""])
+async def test_bad_target_id_refused(async_session, org_id, number, bad) -> None:
+    with pytest.raises(ValueError):
+        await call_flows.replace_flow(async_session, number, _ring_flow([bad]))
+
+
+async def test_agent_flow_registers_then_unregisters_after_agent_delete(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    assert number.inbound_registered_at is not None
+    inbound_hooks["attach"].assert_awaited_once()
+    livekit_mock.add_inbound_number.assert_awaited_once_with("ST_in_tw", "+14155550100")
+
+    # Found before the delete: the FK clears the node's agent.
+    found = await call_flows.numbers_using(
+        async_session, organization_id=org_id, agent_id=agent.id
+    )
+    assert found == [number.id]
+    await async_session.execute(delete(Agent).where(Agent.id == agent.id))
+    await async_session.commit()
+    await call_flows.refresh_number_ids(async_session, livekit_mock, found)
+    await async_session.commit()
+    await async_session.refresh(number)
+    assert number.inbound_registered_at is None
+    inbound_hooks["detach"].assert_awaited_once()
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    # The database cleared the deleted agent's id; load_flow sees it.
+    assert next(n for n in out.nodes if n.kind == "agent").agent_id is None
+    livekit_mock.remove_inbound_number.assert_any_await("ST_in_tw", "+14155550100")
+
+
+async def test_no_flow_unregisters(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await call_flows.delete_flow(async_session, number)
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    assert number.inbound_registered_at is None
+
+
+async def test_ring_with_stopped_check_needs_targets_and_unregisters(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    contact = await _contact(async_session, org_id)
+    check = await _check(async_session, org_id, CONTACT_PHONE)
+    await call_flows.replace_flow(async_session, number, _ring_flow([str(contact.id)]))
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    assert number.inbound_registered_at is not None
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    ring = next(n for n in out.nodes if n.kind == "ring")
+    assert ring.needs_targets is False
+
+    check.stopped_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    ring = next(n for n in out.nodes if n.kind == "ring")
+    assert ring.needs_targets is True
+    assert all(not n.needs_targets for n in out.nodes if n.kind != "ring")
+    await call_flows.refresh_numbers(
+        async_session, livekit_mock, phone_e164=CONTACT_PHONE, organization_id=org_id
+    )
+    await async_session.commit()
+    assert number.inbound_registered_at is None
+
+
+async def test_dialable_targets(async_session, org_id) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    verified = await _contact(async_session, org_id)
+    await _check(async_session, org_id, CONTACT_PHONE)
+    unchecked = await _contact(async_session, org_id, phone="+14155550133")
+    extension_only = await _contact(async_session, org_id, phone=None, extension="204")
+    foreign = await _contact(async_session, other_org)
+    member = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await _check(async_session, org_id, MEMBER_PHONE)
+    no_phone_member = await seed_member(
+        async_session, org_id, name="Ana Ruiz", email="ana@example.com"
+    )
+    wire = [
+        f"member:{member}",
+        str(unchecked.id),
+        str(verified.id),
+        str(extension_only.id),
+        str(foreign.id),
+        f"member:{no_phone_member}",
+        f"member:{uuid.uuid4()}",
+        "garbage",
+    ]
+    kept = await call_flows.dialable_targets(async_session, org_id, wire)
+    assert kept == [f"member:{member}", str(verified.id), str(extension_only.id)]
+
+
+async def test_refresh_numbers_finds_flows_by_target(
+    async_session, org_id, number, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    other_number = await add_phone_number(async_session, org_id, e164="+14155550199")
+    contact = await _contact(async_session, org_id)
+    member = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await call_flows.replace_flow(async_session, number, _ring_flow([str(contact.id)]))
+    await call_flows.replace_flow(
+        async_session, other_number, _ring_flow([f"member:{member}"])
+    )
+    await async_session.commit()
+
+    assert await call_flows.numbers_using(
+        async_session, organization_id=org_id, contact_id=contact.id
+    ) == [number.id]
+    assert await call_flows.numbers_using(
+        async_session, organization_id=org_id, user_id=member
+    ) == [other_number.id]
+    assert await call_flows.numbers_using(
+        async_session, organization_id=org_id, phone_e164=MEMBER_PHONE
+    ) == [other_number.id]
+    # Another workspace's flows are never touched.
+    assert (
+        await call_flows.numbers_using(
+            async_session, organization_id=uuid.uuid4(), contact_id=contact.id
+        )
+        == []
+    )
+
+    # The member's phone gets a check: the flow can now answer.
+    await _check(async_session, org_id, MEMBER_PHONE)
+    await call_flows.refresh_numbers(
+        async_session, livekit_mock, user_id=member, organization_id=org_id
+    )
+    await async_session.commit()
+    assert other_number.inbound_registered_at is not None
+    assert number.inbound_registered_at is None
+
+
+async def test_refresh_without_livekit(async_session, org_id, number) -> None:
+    agent = await _agent(async_session, org_id)
+    # No change needed: an unregistered number with no flow.
+    await call_flows.refresh_registration(async_session, None, number)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    with pytest.raises(call_flows.InboundNotConfigured):
+        await call_flows.refresh_registration(async_session, None, number)
+
+
+async def test_target_rows_stored_by_kind(async_session, org_id, number) -> None:
+    contact = await _contact(async_session, org_id)
+    member = await seed_member(
+        async_session, org_id, name="Kai Park", email="kai@example.com"
+    )
+    await call_flows.replace_flow(
+        async_session, number, _ring_flow([str(contact.id), f"member:{member}"])
+    )
+    await async_session.commit()
+    rows = (
+        await async_session.execute(
+            select(
+                CallFlowTarget.contact_id,
+                CallFlowTarget.user_id,
+                CallFlowTarget.position,
+            )
+            .join(CallFlowNode, CallFlowNode.id == CallFlowTarget.node_id)
+            .join(CallFlow, CallFlow.id == CallFlowNode.flow_id)
+            .where(CallFlow.phone_number_id == number.id)
+            .order_by(CallFlowTarget.position)
+        )
+    ).all()
+    assert rows == [(contact.id, None, 0), (None, member, 1)]
