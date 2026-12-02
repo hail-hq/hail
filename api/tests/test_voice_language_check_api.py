@@ -198,6 +198,63 @@ async def test_unchanged_voice_config_does_not_block_an_unrelated_edit(
     assert r.status_code == 200, r.text
 
 
+async def test_turning_calls_on_checks_the_saved_voice(
+    client: httpx.AsyncClient, org, monkeypatch
+) -> None:
+    _, headers = org
+    _provider(monkeypatch)
+    created = await client.post(
+        "/agents",
+        json={**_agent_body(voice_id="voice-1", language="fr"), "voice_enabled": False},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    check = _provider(monkeypatch, ValueError("not verified"))
+    r = await client.patch(
+        f"/agents/{created.json()['id']}",
+        json={"voice_enabled": True},
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "voice_config", "voice_id"]
+    check.assert_awaited_once()
+
+
+async def test_legacy_voice_keys_do_not_block_an_unrelated_edit(
+    client: httpx.AsyncClient, async_session: AsyncSession, org, monkeypatch
+) -> None:
+    org_id, headers = org
+    check = _provider(monkeypatch, ValueError("not verified"))
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "voice-1", "language": "th", "retired_setting": 1},
+    )
+    async_session.add(agent)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="elevenlabs",
+            params={},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    await async_session.commit()
+    r = await client.patch(
+        f"/agents/{agent.id}",
+        json={
+            "name": "Reception",
+            "voice_config": {"voice_id": "voice-1", "language": "th"},
+        },
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    check.assert_not_awaited()
+
+
 async def _saved_agent(async_session: AsyncSession, org_id) -> Agent:
     agent = Agent(
         organization_id=org_id,

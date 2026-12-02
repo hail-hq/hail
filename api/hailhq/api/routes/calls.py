@@ -559,9 +559,10 @@ async def create_call(
     # fallback is on; a voice the call changes (or a call with no agent that
     # names both) is checked with its provider, failing open when the
     # provider does not answer. A call that keeps its agent's saved voice and
-    # language asks no provider: a save that changes them asks it (agents
-    # saved before this check, or saved while the provider did not answer,
-    # are not asked again). Failures are cached for idempotent replay like
+    # language asks no provider: the agent save asks it when an agent that
+    # takes calls gets a new voice or language, or starts taking calls.
+    # Agents saved before this check, or while the provider did not answer,
+    # are not asked again. Failures are cached for idempotent replay like
     # the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
