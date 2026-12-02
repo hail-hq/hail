@@ -540,7 +540,13 @@ def test_hidden_out_of_stock_rows_are_not_sent_for_papers(tmp_path, monkeypatch)
         n["country_code"]: n
         for n in json.loads((tmp_path / "didww.json").read_text())["numbers"]
     }
-    assert out["FR"] == {**fr, "last_verified": "2026-11-04"}
+    # Out of stock today: recorded, nothing else moves.
+    assert out["FR"] == {
+        **fr,
+        "last_verified": "2026-11-04",
+        "in_stock": False,
+        "stock_checked_at": "2026-11-04",
+    }
     assert out["DE"]["verification_required"] is True
     assert out["DE"]["requirements"] == {"person": {"accepted": True, "items": []}}
     assert sync.NO_STOCK not in out["DE"]
@@ -1762,7 +1768,12 @@ def test_unobserved_row_needing_verification_gets_a_block(tmp_path, monkeypatch)
     )
     assert {c[0] for c in calls} == {"CH"}
     got = {k: v for k, v in rows["CH:local"].items() if k != "requirements"}
-    assert got == {**prev, "last_changed_at": "2026-11-04"}
+    assert got == {
+        **prev,
+        "last_changed_at": "2026-11-04",
+        "in_stock": False,
+        "stock_checked_at": "2026-11-04",
+    }
     assert rows["CH:local"]["requirements"]["person"]["items"] == ["id_document"]
     text = "\n".join(summary)
     assert "CH:local (not observed, only requirements refreshed): none ->" in text
@@ -1801,7 +1812,11 @@ def test_only_unobserved_rows_need_verification_and_no_plugin(tmp_path, monkeypa
         {"DE:local"},
     )
     assert rows["DE:local"]["usd_per_month"] == "2.00"  # prices still synced
-    assert rows["CH:local"] == prev
+    assert rows["CH:local"] == {
+        **prev,
+        "in_stock": False,
+        "stock_checked_at": "2026-11-04",
+    }
     assert (
         "twilio: 1 rows not observed this run kept their papers: "
         "verification is not configured"
@@ -2303,3 +2318,107 @@ def test_schema_lists_every_paper_category():
     walk(schema)
     assert len(enums) == 1
     assert [c for c in LABELS if c != "other" and c not in enums[0]] == []
+
+
+# -- Stock ------------------------------------------------------------------------
+
+
+def test_stock_seen_reads_rows_and_no_stock_skips():
+    rows = [
+        {"country_code": "DE", "number_type": "local"},
+        {"country_code": "FR", "number_type": "mobile", sync.NO_STOCK: True},
+    ]
+    skipped = [
+        "DZ:local: no numbers offered to this account",
+        "BZ:toll_free: no numbers in stock",
+        "PT:mobile: no price from the Pricing API",
+    ]
+    assert sync.stock_seen(rows, skipped) == {
+        "DE:local": True,
+        "FR:mobile": False,
+        "DZ:local": False,
+        "BZ:toll_free": False,
+    }
+
+
+def test_mark_stock_touches_only_rows_the_carrier_answered_about():
+    numbers = [
+        {
+            "country_code": "DZ",
+            "number_type": "local",
+            "available": True,
+            "usd_per_month": "33.00",
+            "last_changed_at": "2026-11-02",
+        },
+        {"country_code": "GB", "number_type": "local", "available": True},
+    ]
+    sync.mark_stock(numbers, {"DZ:local": False}, "2026-12-07")
+    # The row stays available at its price: stock is recorded, not acted on.
+    assert numbers[0] == {
+        "country_code": "DZ",
+        "number_type": "local",
+        "available": True,
+        "usd_per_month": "33.00",
+        "last_changed_at": "2026-11-02",
+        "in_stock": False,
+        "stock_checked_at": "2026-12-07",
+    }
+    assert "in_stock" not in numbers[1]
+
+
+def test_schema_needs_a_check_date_with_stock():
+    import jsonschema
+
+    schema = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "costs"
+            / "schema"
+            / "numbers.schema.json"
+        ).read_text()
+    )
+    number = schema["$defs"]["number"]
+    assert number["dependentRequired"] == {
+        "in_stock": ["stock_checked_at"],
+        "stock_checked_at": ["in_stock"],
+    }
+    assert {"in_stock", "stock_checked_at"} <= set(number["properties"])
+    validator = jsonschema.Draft202012Validator({**number, "$defs": schema["$defs"]})
+    row = json.loads(
+        (Path(__file__).resolve().parents[2] / "costs" / "twilio.json").read_text()
+    )["numbers"][0]
+    assert not list(
+        validator.iter_errors(
+            {**row, "in_stock": True, "stock_checked_at": "2026-12-07"}
+        )
+    )
+    assert list(validator.iter_errors({**row, "in_stock": True}))
+
+
+def test_probe_stock_asks_each_unanswered_key_once():
+    import requests as rq
+
+    asked = []
+
+    class FakeHttp:
+        def get(self, url, params=None):
+            asked.append((url, params))
+            if "/UG/" in url:
+                resp = rq.Response()
+                resp.status_code = 404
+                raise rq.HTTPError(response=resp)
+            if "/CZ/" in url:
+                raise rq.exceptions.RetryError("down")
+            return {"available_phone_numbers": [{}] if "/ZA/" in url else []}
+
+    stock = sync.probe_stock(
+        FakeHttp(),
+        "twilio",
+        {"DZ:local", "ZA:local", "UG:toll_free", "CZ:national", "XX:shared_cost"},
+        "AC1",
+    )
+    # 404: no such type there, so no stock; a failed request stays unanswered.
+    assert stock == {"DZ:local": False, "ZA:local": True, "UG:toll_free": False}
+    assert len(asked) == 4
+    assert asked[0][0].endswith("/Accounts/AC1/AvailablePhoneNumbers/CZ/National.json")
+    assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == {}
