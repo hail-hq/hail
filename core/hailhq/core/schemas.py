@@ -365,7 +365,9 @@ class CallCreate(ConsentAttestationMixin):
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
-            "explicitly on this request wins. Satisfies the system_prompt "
+            "explicitly on this request wins. voice_config is combined "
+            "field by field: a call that sends only language keeps the "
+            "agent's voice_id. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),

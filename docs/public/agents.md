@@ -26,6 +26,10 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
   -d '{"to": "+14155550100", "agent_id": "a1b2...", "recipient_consent": true}'
 ```
 
+A call with `agent_id` uses the agent's settings for every field it leaves
+out. `voice_config` is combined field by field: a call that sends only
+`{"language": "es"}` keeps the agent's `voice_id`.
+
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow

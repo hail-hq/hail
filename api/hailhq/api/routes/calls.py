@@ -116,16 +116,24 @@ _AGENT_FIELDS = (
 
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
-    (even to its default value) wins; everything else comes from the agent."""
+    (even to its default value) wins; everything else comes from the agent.
+
+    ``voice_config`` merges one level deeper, field by field: a call that
+    sends only ``language`` keeps the agent's ``voice_id``, and a call that
+    sends only ``voice_id`` keeps the agent's language."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
-        if field in sent:
-            continue
         value = getattr(agent, field)
         if field == "voice_config":
-            value = VoiceConfig.model_validate(value or {})
-        update[field] = value
+            update[field] = VoiceConfig.model_validate(
+                {
+                    **(value or {}),
+                    **body.voice_config.model_dump(mode="json", exclude_unset=True),
+                }
+            )
+        elif field not in sent:
+            update[field] = value
     return body.model_copy(update=update)
 
 

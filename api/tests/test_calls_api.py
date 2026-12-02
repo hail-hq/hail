@@ -1953,6 +1953,119 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert livekit_mock.create_room.await_count == 2
 
 
+async def test_post_calls_with_agent_merges_voice_config_field_by_field(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "agent-voice", "language": "fr"},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+    headers = {"Authorization": f"Bearer {plain}"}
+
+    async def dispatched(voice_config: dict) -> dict:
+        resp = await client.post(
+            "/calls",
+            json={
+                "to": "+14155559999",
+                "recipient_consent": True,
+                "agent_id": str(agent.id),
+                "voice_config": voice_config,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 201, resp.text
+        return livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
+
+    # A per-call language keeps the agent's voice.
+    vc = await dispatched({"language": "de"})
+    assert (vc["voice_id"], vc["language"]) == ("agent-voice", "de")
+    # A per-call voice wins and keeps the agent's language.
+    vc = await dispatched({"voice_id": "call-voice"})
+    assert (vc["voice_id"], vc["language"]) == ("call-voice", "fr")
+
+
+async def test_post_calls_without_agent_keeps_only_the_sent_voice(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "voice_config": {"language": "de"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    vc = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
+    assert (vc["voice_id"], vc["language"]) == (None, "de")
+
+
+async def test_post_calls_checks_the_agent_language_kept_by_the_merge(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A call that sends only a voice keeps the agent's language, so the
+    workspace provider check runs on that language."""
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="elevenlabs",
+            params={},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"language": "th"},  # cartesia-only language
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {"voice_id": "call-voice"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    livekit_mock.dispatch_agent.assert_not_awaited()
+
+
 async def test_post_calls_rejects_a_paused_agent(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
