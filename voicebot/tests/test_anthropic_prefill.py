@@ -95,7 +95,7 @@ def _record_requests(llm: Any, requests: list[dict]) -> None:
         ("global.anthropic.claude-sonnet-5-5-v1:0", "assistant", INJECTED),
         ("eu.anthropic.claude-opus-5-5", "assistant", INJECTED),
         ("eu.anthropic.claude-sonnet-4-6", "assistant", INJECTED),
-        # A model with no table entry gets the trailing user turn.
+        # An unknown future model id gets the same trailing user turn.
         ("eu.anthropic.claude-sonnet-6", "assistant", INJECTED),
         ("eu.anthropic.claude-haiku-5-5", "tool_result", TOOL_RESULT_END),
         ("eu.anthropic.claude-haiku-5-5", "user", USER_END),
