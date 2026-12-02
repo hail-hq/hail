@@ -115,12 +115,13 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
 
 4. **Call flows (an agent, a phone, or both).** Spec: [docs/superpowers/specs/2026-12-01-call-routing-design.md](docs/superpowers/specs/2026-12-01-call-routing-design.md). Each PR merges after the one before it is deployed:
-   1. hail: flow tables, API and phone checks.
-   2. hail: the voicebot runs the flow.
-   3. hail: docs, MCP, CLI and SDK.
-   4. hail-website: the rater prices forward legs (needs step 2 deployed). The flow editor needs only step 1 deployed; onboarding follows the editor.
+   1. hail-website: the rater and the price quote count a `forward` leg like a `handover` leg. Nothing changes while no `forward` leg exists, so it ships first.
+   2. hail: flow tables, API and phone checks. The API refuses `ring` nodes.
+   3. hail: the voicebot runs the flow and the API allows `ring` nodes.
+   4. hail: docs, MCP, CLI and SDK.
+   5. hail-website: the flow editor, then onboarding. Needs step 3 deployed.
 
-   The site never offers "ring my phone" before the voicebot can run it.
+   Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 
 ## Public structured data
 
