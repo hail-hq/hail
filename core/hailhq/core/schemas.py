@@ -953,23 +953,23 @@ class NumberQuoteRequest(BaseModel):
         )
         if not isinstance(v, str) or not E164.fullmatch(v):
             raise bad_format
+        # The calling code only. The phone number library files shared
+        # ranges under one country (CA toll-free under US), and carriers sell
+        # new ranges before it lists them. A number of another country that
+        # shares the code just finds no offer.
+        country = info.data.get("country_code")
+        wrong_country = ValueError(
+            f"e164 is not a phone number in {country}. "
+            "Check the digits, or send the country_code of that number"
+        )
         try:
             number = phonenumbers.parse(v, None)
         except phonenumbers.NumberParseException:
-            raise bad_format from None
-        # The calling code always; the country only when the phone number
-        # library knows the range (carriers sell new ranges before it lists
-        # them). US and CA share +1, GB and JE share +44.
-        country = info.data.get("country_code")
-        region = phonenumbers.region_code_for_number(number)
-        if country and (
-            number.country_code != phonenumbers.country_code_for_region(country)
-            or (region not in (None, "ZZ", "001") and region != country)
+            raise wrong_country from None
+        if country and number.country_code != phonenumbers.country_code_for_region(
+            country
         ):
-            raise ValueError(
-                f"e164 is not a number in {country}. "
-                "Send the country_code of that number"
-            )
+            raise wrong_country
         return v
 
     @field_validator("contains", "ends_with", mode="before")
@@ -998,20 +998,6 @@ class NumberQuoteRequest(BaseModel):
             raise ValueError(
                 "send contains or ends_with, not both. Search with one of them"
             )
-        # Carriers search by area code and digits together only in the US and
-        # Canada, with a full 3-digit area code. Elsewhere one of the two
-        # would be checked on a few random numbers from the whole country,
-        # and a real match would look like no stock.
-        if (
-            self.area_code is not None
-            and (self.contains is not None or self.ends_with is not None)
-            and (self.country_code not in ("US", "CA") or len(self.area_code) < 3)
-        ):
-            raise ValueError(
-                "send area_code with contains or ends_with only for US and CA "
-                "numbers, with a 3-digit area code. Elsewhere, search with "
-                "city and the digits, or with the digits alone"
-            )
         # One exact number is not a search: a filter next to it would either
         # be ignored or hide that number.
         if self.e164 is not None and any(
@@ -1021,6 +1007,21 @@ class NumberQuoteRequest(BaseModel):
             raise ValueError(
                 "send e164 alone, without area_code, city, contains or ends_with. "
                 "To search for other numbers, leave out e164"
+            )
+        # Only in the US and Canada, with a full 3-digit area code, can
+        # carriers filter by area code and digits at once (the contains-only
+        # carrier still checks the area code on its results). Elsewhere one of
+        # the two would be checked on a few random numbers from the whole
+        # country, and a real match would look like no stock.
+        if (
+            self.area_code is not None
+            and (self.contains is not None or self.ends_with is not None)
+            and (self.country_code not in ("US", "CA") or len(self.area_code) < 3)
+        ):
+            raise ValueError(
+                "send area_code with contains or ends_with only for US and CA "
+                "numbers, with a 3-digit area code. Elsewhere, search with "
+                "city and the digits, or with the digits alone"
             )
         return self
 

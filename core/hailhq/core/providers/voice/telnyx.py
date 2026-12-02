@@ -324,8 +324,8 @@ async def telnyx_offers(
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
     # wanted; a skipped number falls to the next. A few at a time, so a
-    # longer list is not one lookup after another, and no burst (a search of
-    # every number type runs four of these at once).
+    # longer list is not one lookup after another. The cap is per number
+    # type: a search of every type runs four of these at once.
     at_once = asyncio.Semaphore(3)
 
     async def rules_for(q: NumberQuote) -> list[dict]:

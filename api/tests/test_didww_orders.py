@@ -1111,6 +1111,31 @@ async def test_quotes_pass_the_digit_search_and_count_to_every_carrier(
             assert call.kwargs[field] == search.get(field)
 
 
+async def test_quotes_take_a_shared_range_number_for_its_quoted_country(
+    client, org_and_key, monkeypatch
+):
+    """A toll-free number sold in Canada shares its +1 range with the US. A
+    quote for it again under CA must go through, not 422."""
+    _, _, key = org_and_key
+    discover = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={
+            "country_code": "CA",
+            "number_type": "toll_free",
+            "capabilities": ["voice"],
+            "e164": "+18335550123",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert discover.await_args.kwargs["e164"] == "+18335550123"
+
+
 async def test_quotes_with_no_matching_number_are_an_empty_list(
     client, org_and_key, monkeypatch
 ):
@@ -1163,11 +1188,13 @@ async def test_quotes_with_no_matching_number_are_an_empty_list(
             "send contains or ends_with, not both",
         ),
         ({"e164": "4805550123"}, ["body", "e164"], "E.164 format"),
-        ({"e164": "+447911123456"}, ["body", "e164"], "e164 is not a number in US"),
+        (
+            {"e164": "+447911123456"},
+            ["body", "e164"],
+            "e164 is not a phone number in US",
+        ),
         # A well-formed number no country uses: a 422, never a crash.
-        ({"e164": "+999123456"}, ["body", "e164"], "E.164 format"),
-        # Same +1 calling code, but a Canadian area code.
-        ({"e164": "+14165550123"}, ["body", "e164"], "e164 is not a number in US"),
+        ({"e164": "+999123456"}, ["body", "e164"], "e164 is not a phone number in US"),
         (
             {"area_code": "41", "ends_with": "2026"},
             ["body"],
