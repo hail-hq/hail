@@ -67,21 +67,25 @@ node `key`):
   covers busy, a carrier refusal, a target that fails a dial-time check,
   and a node with no targets left.
 
-Flow settings (owner decisions, 2026-12-02), one value per flow:
+Settings (owner decisions, 2026-12-02): `answer_check` is set on each
+`ring` node; the others are one value per flow.
 
 - `answer_check` on each `ring` node: how Hail knows a person, not a
   voicemail box, picked up.
   - `press_1` (default): the person hears "Call from <caller number>.
     Press 1 to take it." No 1 within `ANSWER_KEY_SECONDS` (10) means
     voicemail or a missed call: that target counts as `no_answer`.
+    The 10 seconds start at pickup, after `ring_seconds` stopped.
   - `detect` (advanced): Hail listens to the greeting and decides,
-    without a key press.
+    without a key press. The API refuses it (422, "not available yet")
+    until PR 3 has measured it (below).
 - `show_caller_number` (default off): the ringing phone shows the
   caller's number instead of the Hail number. The console shows a
   warning with a small diagram: carriers may refuse a number the
   workspace does not own, or mark it as less trusted ("Spam likely").
-- `recording_enabled` (default off): record the parts of the call no
-  agent covers. The caller hears a recording notice first.
+- `recording_enabled` (default off): record the whole call, also the
+  parts no agent is on. The caller and each person who picks up hear a
+  recording notice first.
 - `language`: the language of the lines the flow speaks itself (the
   answer check prompt, the recording notice). One of the supported
   languages, default `en`.
@@ -274,7 +278,8 @@ first passing an `agent` node with no agent.
 ## API
 
 - `GET /v1/numbers/{id}/call-flow`: the flow with its nodes, edges,
-  targets, layout and version. A number with no flow returns 404.
+  targets, layout, settings (`show_caller_number`, `recording_enabled`,
+  `language`) and version. A number with no flow returns 404.
 - `PUT /v1/numbers/{id}/call-flow`: replaces the whole flow. Body: nodes
   (by `key`), edges, targets, layout, the flow settings
   (`show_caller_number`, `recording_enabled`, `language`), and the
@@ -329,9 +334,13 @@ first passing an `agent` node with no agent.
 - **`agent` node**: today's path. The agent session starts when the walk
   reaches the node, so `ring → agent` starts it after the ring fails.
 - **Forward ring**: the voicebot dials every target at once with the
-  handover bridge. The first to answer (after the silence check) is
-  connected; the others are removed. No STT, LLM or TTS runs while it
-  rings. The caller hears ringback (`play_dialtone`).
+  handover bridge. The first to pass the answer check (below) is
+  connected; the others are removed. No STT, LLM or TTS runs for the
+  caller while it rings; the caller hears ringback (`play_dialtone`).
+  Each answered target leg plays the `press_1` prompt (a spoken line) or
+  runs the `detect` classifier (speech to text and a model). Their cost
+  is in the call price: a forwarded minute is priced like any call
+  minute, with no cheaper "no AI" rate.
 - **Handover ring**: the node's targets from the snapshot replace the
   agent's handover contacts for this call.
   - Today `handover_targets`, `_linked_person` and `_link_row_exists`
@@ -363,6 +372,8 @@ first passing an `agent` node with no agent.
     first target to press 1 is connected; the others are removed. PR 3
     first proves with a probe that LiveKit can hold the 2 lines apart
     (track subscription controls) and reads the key (`sip_dtmf_received`).
+    The silence check does not run on a `press_1` leg: the person is
+    quiet while listening, and the key press replaces it.
   - `detect`: the target's leg runs the answering machine classifier
     that outbound AI calls use today (`hailhq.voicebot.amd`). A person:
     connected. Voicemail or unavailable: that target counts as
@@ -370,7 +381,8 @@ first passing an `agent` node with no agent.
     still applies.
   - One classifier for every kind of call (outbound AI calls, forward,
     handover). The owner wants it accurate: PR 3 measures it on test
-    calls to real mailboxes and to people before `detect` is offered.
+    calls to real mailboxes and to people, writes the result in its PR,
+    and only then lifts the API's refusal of `detect`.
 - **Caller ID** on a forward or handover leg the flow dials:
   - `show_caller_number` off (default): the Hail number. The person
     hears the caller's number in the `press_1` prompt, and gets it by text
@@ -379,14 +391,19 @@ first passing an `agent` node with no agent.
     setup (one carrier needs a header that ties the leg to the inbound
     call; another needs caller number pass-through on the outbound
     trunk). When the carrier refuses the leg, Hail redials it once with
-    the Hail number. A hidden caller always gets the Hail number. PR 3
+    the Hail number. A refused dial is never billed, so the redial uses
+    its hold and adds no dial; it rings for what is left of the node's
+    `ring_seconds`. A hidden caller always gets the Hail number. PR 3
     makes one test call per carrier; a carrier with no passing test
     always uses the Hail number.
-- **Recording**: the call is recorded when the flow's
-  `recording_enabled` is on, or when an agent that runs has recording
-  on (as today). With the flow switch on, the voicebot answers, plays
-  the recording notice (a new translated spoken line, in the flow's
-  `language`), then starts the recording. Each recorded minute pays the
+- **Recording**: the whole call is recorded when the flow's
+  `recording_enabled` is on, whatever the agent's own setting. With the
+  switch off, an agent with recording on records its call, as today.
+  With the switch on, the voicebot answers, plays the recording notice
+  (a new translated spoken line, in the flow's `language`), then starts
+  the recording. Each person who picks up hears the notice too before
+  the 2 lines are joined: inside the `press_1` prompt, or after a
+  `detect` verdict of a person. Each recorded minute pays the
   recording price, as today. The owner plans a later PR that folds the
   recording price into the call price, so the switch becomes a privacy
   choice only.
@@ -463,9 +480,10 @@ first passing an `agent` node with no agent.
     drawn flow
   - registration: each case of the "can answer" rule, including a ring
     node that lost its last target
-  - flow settings saved and returned; `answer_check` defaults to
-    `press_1`; an unknown language is refused
+  - flow settings saved and returned; an unknown language is refused
 - PR 3:
+  - `answer_check` defaults to `press_1`; `detect` refused until the
+    measurement is in
   - forward ring first: answered, no answer then agent, busy then `end`,
     silent mailbox
   - `press_1`: 1 pressed connects; no key in time is `no_answer`; the
@@ -475,8 +493,10 @@ first passing an `agent` node with no agent.
     verdict connects
   - caller number: on presents the caller's number; a carrier refusal
     redials with the Hail number; a hidden caller gets the Hail number
-  - recording switch: notice first, then the recording; off records
-    nothing when no agent records
+  - recording switch: notice to the caller and to the person who picks
+    up, then the recording; on records an agent whose own setting is
+    off; off records nothing when no agent records
+  - a caller number redial keeps one hold and the node's ring time
   - 2 targets at once: first answer wins, the other leg is removed
   - handover ring: `transfer_call` offers and dials the snapshot's
     targets, also those that are not the agent's handover contacts
