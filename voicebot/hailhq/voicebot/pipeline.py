@@ -277,6 +277,10 @@ def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.L
     context that texts and emails do not have. ``store=False`` keeps OpenAI
     from saving the conversation, as Chat Completions does by default. Every
     other OpenAI-compatible endpoint stays on Chat Completions."""
+    if not api_key:
+        # The Responses client does not check the key, and the SDK would
+        # fall back to the OPENAI_API_KEY env var (Hail's own key).
+        raise ProviderKeyError("OpenAI llm config is missing api_key")
     if is_openai_api(base_url):
         return openai_plugin.responses.LLM(
             model=model,

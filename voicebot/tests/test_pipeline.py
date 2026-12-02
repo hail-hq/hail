@@ -15,7 +15,13 @@ import json
 
 import httpx2 as httpx
 import pytest
-from hailhq.voicebot.pipeline import ResolvedLayer, build_llm, build_session, build_stt
+from hailhq.voicebot.pipeline import (
+    ProviderKeyError,
+    ResolvedLayer,
+    build_llm,
+    build_session,
+    build_stt,
+)
 from livekit.agents import AgentSession
 from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
@@ -908,3 +914,13 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     ]
     assert len(eleven) == 2
     assert {inst._opts.language.language for inst in eleven} == {"fil"}
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://api.openai.com/v1", "https://compatible.example/v1"]
+)
+def test_openai_config_without_key_fails_at_setup(base_url) -> None:
+    """An empty key must stop the call when it is built, never fall back to
+    the voicebot's own OPENAI_API_KEY or fail on every turn."""
+    with pytest.raises(ProviderKeyError):
+        build_llm({"base_url": base_url, "model": "gpt-4.1", "api_key": ""})
