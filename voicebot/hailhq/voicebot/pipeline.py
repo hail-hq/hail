@@ -74,7 +74,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
-from hailhq.core.providers.llm.thinking import base_model_id, thinking_off
+from hailhq.core.providers.llm.thinking import accepts_prefill, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
     AgentSession,
@@ -219,15 +219,9 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
     return llm_cfg
 
 
-_ANTHROPIC_MODELS_WITHOUT_PREFILL = (
-    "claude-haiku-5-5",
-    "claude-sonnet-5-5",
-    "claude-opus-5-5",
-)
-
-
 class _AnthropicChatContext(agents_llm.ChatContext):
-    """Use LiveKit's existing no-prefill renderer for Claude 5.5."""
+    """Ends the request with a user turn when it would end with an
+    assistant one (LiveKit's own renderer option)."""
 
     def to_provider_format(self, format: str, **kwargs: Any) -> tuple[list[dict], Any]:
         if format == "anthropic":
@@ -235,7 +229,23 @@ class _AnthropicChatContext(agents_llm.ChatContext):
         return super().to_provider_format(format, **kwargs)
 
 
-class _FastAnthropicLLM(anthropic_plugin.LLM):
+class _AnthropicLLM(anthropic_plugin.LLM):
+    """Claude 4.6 and later reject a request that ends with an assistant
+    message (prefill), and an interrupted reply ends the call's context.
+    Every model not in ``PREFILL_OK`` gets a trailing user turn. Used by the
+    house chain and by a workspace's own Anthropic key."""
+
+    def chat(
+        self, *, chat_ctx: agents_llm.ChatContext, **kwargs: Any
+    ) -> anthropic_plugin.LLMStream:
+        if not accepts_prefill(self.model):
+            # A copy for this request only: other providers and the live
+            # conversation keep the original context.
+            chat_ctx = _AnthropicChatContext(chat_ctx.items.copy())
+        return super().chat(chat_ctx=chat_ctx, **kwargs)
+
+
+class _FastAnthropicLLM(_AnthropicLLM):
     """Thinking off where the model allows it, and low effort on every
     request: a voice turn needs the first word fast, and the call's turns
     are short. Sonnet 5.5 still thinks between tool calls; the plugin drops
@@ -249,23 +259,13 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
             return
         await super()._prewarm_impl()
 
-    def chat(
-        self,
-        *,
-        chat_ctx: agents_llm.ChatContext,
-        extra_kwargs: Any = NOT_GIVEN,
-        **kwargs: Any,
-    ) -> anthropic_plugin.LLMStream:
+    def chat(self, *, extra_kwargs: Any = NOT_GIVEN, **kwargs: Any) -> Any:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
         thinking = thinking_off(self.model)
         if thinking is not None:
             extra.setdefault("thinking", thinking)
         extra.setdefault("output_config", {"effort": "low"})
-        if base_model_id(self.model) in _ANTHROPIC_MODELS_WITHOUT_PREFILL:
-            # Apply this to the request only. Other providers and the live
-            # conversation keep the original context.
-            chat_ctx = _AnthropicChatContext(chat_ctx.items.copy())
-        return super().chat(chat_ctx=chat_ctx, extra_kwargs=extra, **kwargs)
+        return super().chat(extra_kwargs=extra, **kwargs)
 
 
 def house_anthropic_ready() -> bool:
@@ -526,7 +526,7 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             kwargs["api_key"] = org.api_key
         elif not settings.anthropic_api_key:
             raise ProviderKeyError("no org or house anthropic key available")
-        return anthropic_plugin.LLM(**kwargs)
+        return _AnthropicLLM(**kwargs)
     if org.provider == "google":
         kwargs = {"model": model}
         if org.api_key is not None:
