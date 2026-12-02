@@ -1,0 +1,78 @@
+import importlib.util
+import uuid
+from pathlib import Path
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import text
+
+pytestmark = pytest.mark.recreate_schema
+
+spec = importlib.util.spec_from_file_location(
+    "blank_spoken_lines_migration",
+    Path(__file__).parents[1]
+    / "migrations/versions/0101_blank_spoken_lines_to_null.py",
+)
+migration = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(migration)
+
+
+async def test_blank_greetings_and_ai_lines_become_null(db, monkeypatch):
+    org_blank, org_text = uuid.uuid4(), uuid.uuid4()
+    async with db.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO agents (organization_id, name, system_prompt, "
+                "first_message, ai_disclosure_line) VALUES "
+                "(:blank, 'a', 'x', '   ', E' \\t\\n'), "
+                "(:blank, 'b', 'x', '', ''), "
+                "(:text, 'c', 'x', ' Hi! ', 'This call uses an AI assistant.')"
+            ),
+            {"blank": org_blank, "text": org_text},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO organization_call_settings "
+                "(organization_id, ai_disclosure_line) VALUES "
+                "(:blank, '  '), (:text, 'An AI assistant for {org}.')"
+            ),
+            {"blank": org_blank, "text": org_text},
+        )
+
+        def go(sync):
+            monkeypatch.setattr(
+                migration, "op", Operations(MigrationContext.configure(sync))
+            )
+            migration.upgrade()
+
+        await connection.run_sync(go)
+
+        agents = (
+            await connection.execute(
+                text(
+                    "SELECT name, first_message, ai_disclosure_line FROM agents "
+                    "WHERE organization_id IN (:blank, :text) ORDER BY name"
+                ),
+                {"blank": org_blank, "text": org_text},
+            )
+        ).all()
+        assert [tuple(r) for r in agents] == [
+            ("a", None, None),
+            ("b", None, None),
+            ("c", " Hi! ", "This call uses an AI assistant."),
+        ]
+        lines = (
+            await connection.execute(
+                text(
+                    "SELECT organization_id, ai_disclosure_line "
+                    "FROM organization_call_settings "
+                    "WHERE organization_id IN (:blank, :text)"
+                ),
+                {"blank": org_blank, "text": org_text},
+            )
+        ).all()
+        assert dict(lines) == {
+            org_blank: None,
+            org_text: "An AI assistant for {org}.",
+        }

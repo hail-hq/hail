@@ -49,6 +49,16 @@ def _e164_or_error(v: str | None) -> str | None:
     return v
 
 
+def blank_to_none(v: str | None) -> str | None:
+    """A spoken line that is empty or only spaces is not set. Shared by the
+    greeting (``first_message``) and AI line (``ai_disclosure_line``) fields,
+    and by the voicebot for values saved before this rule. Other text is kept
+    as written."""
+    if v is None or not v.strip():
+        return None
+    return v
+
+
 # --------------------------------------------------------------------------- #
 # Cursor codec.
 #
@@ -289,7 +299,8 @@ class CallCreate(ConsentAttestationMixin):
             "Opening line the agent speaks first, after the AI line. It is "
             "said as written, except that a hello the AI line already said is "
             "usually left out (not on your own model). "
-            "Omitted: the agent waits for the callee to speak first."
+            "Omitted, empty or only spaces: the agent waits for the callee to "
+            "speak first."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -372,6 +383,7 @@ class CallCreate(ConsentAttestationMixin):
     )
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)
+    _blank_lines = field_validator("first_message")(blank_to_none)
 
     @model_validator(mode="after")
     def _prompt_or_llm(self):
@@ -1663,8 +1675,8 @@ class AgentCreate(BaseModel):
             "Opening line spoken after the AI line. It is said as written, "
             "except that a hello the AI line already said is usually left out "
             "(not on your own model). On inbound calls with the default AI "
-            "line, that line goes after its first sentence. Omitted: the "
-            "agent waits for the other side to speak first."
+            "line, that line goes after its first sentence. Omitted, empty or "
+            "only spaces: the agent waits for the other side to speak first."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -1685,8 +1697,9 @@ class AgentCreate(BaseModel):
         max_length=_AGENT_LINE_MAX,
         description=(
             "The AI line this agent speaks. '{org}' is replaced by the "
-            "organization's name. Omitted: the workspace line, else Hail's "
-            "built-in line for the call's direction."
+            "organization's name. Omitted, empty or only spaces: the "
+            "workspace line, else Hail's built-in line for the call's "
+            "direction."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -1774,6 +1787,8 @@ class AgentCreate(BaseModel):
             raise ValueError("name must not be blank")
         return v
 
+    _blank_lines = field_validator("first_message", "ai_disclosure_line")(blank_to_none)
+
     @model_validator(mode="after")
     def _http_tool_names(self):
         _unique_tool_names(self.http_tools)
@@ -1797,7 +1812,8 @@ class AgentUpdate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "New opening line; null makes the agent wait for the other side. "
+            "New opening line; null, empty or only spaces makes the agent "
+            "wait for the other side. "
             "A hello the AI line already said is usually left out (not on "
             "your own model)."
         ),
@@ -1812,7 +1828,7 @@ class AgentUpdate(BaseModel):
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
-        description="New AI line template ('{org}' = organization name); null returns to the workspace line.",
+        description="New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.",
     )
     voice_config: VoiceConfig | None = Field(
         default=None, description="New TTS voice and language settings."
@@ -1875,6 +1891,8 @@ class AgentUpdate(BaseModel):
             "of the tool with the same name."
         ),
     )
+
+    _blank_lines = field_validator("first_message", "ai_disclosure_line")(blank_to_none)
 
     @model_validator(mode="after")
     def _http_tool_names(self):

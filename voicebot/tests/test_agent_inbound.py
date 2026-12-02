@@ -421,6 +421,24 @@ async def test_inbound_without_first_message_waits_for_the_caller() -> None:
     assert session.generate_reply_calls == []
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n "])
+async def test_inbound_blank_first_message_is_no_first_message(blank) -> None:
+    """A greeting saved as only spaces is no greeting: the AI line alone,
+    with no stray "." before it, then the agent waits."""
+    from hailhq.voicebot.agent import speak_greeting
+
+    from ._fakes import FakeAnnouncingSession
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {"direction": "inbound", "org_name": "Acme", "first_message": blank}
+    )
+    assert session.say_calls == [
+        ("Hi, this is an AI assistant answering on behalf of Acme.", True)
+    ]
+    assert session.generate_reply_calls == []
+
+
 async def _call_row(session, caller="+33612345678", with_agent=True):
     org = uuid.uuid4()
     agent = Agent(organization_id=org, name="a", system_prompt="x")

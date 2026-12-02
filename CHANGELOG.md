@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- An agent greeting or AI line saved as only spaces now counts as not set, so calls open cleanly.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server
