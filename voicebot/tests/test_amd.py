@@ -742,6 +742,10 @@ async def _drive_entrypoint(
     async def _fake_run_amd(_session: object, _call_id: UUID, **kwargs):
         return amd_result
 
+    async def _no_fit(*_args: object, **_kwargs: object) -> None:
+        return None  # no model request from a test: the line is said as written
+
+    monkeypatch.setattr(agent_mod, "fit_first_message", _no_fit)
     monkeypatch.setattr(agent_mod, "resolve_org_configs", _no_org_cfgs)
     monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
     if not real_amd_models:

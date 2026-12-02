@@ -286,8 +286,10 @@ class CallCreate(ConsentAttestationMixin):
     first_message: str | None = Field(
         default=None,
         description=(
-            "Opening line the agent speaks first. Omitted: the agent waits "
-            "for the callee to speak first."
+            "Opening line the agent speaks first, after the AI line. It is "
+            "said as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). "
+            "Omitted: the agent waits for the callee to speak first."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -1657,7 +1659,13 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line spoken after the AI line. Omitted: the agent waits for the other side to speak first.",
+        description=(
+            "Opening line spoken after the AI line. It is said as written, "
+            "except that a hello the AI line already said is usually left out "
+            "(not on your own model). On inbound calls with the default AI "
+            "line, that line goes after its first sentence. Omitted: the "
+            "agent waits for the other side to speak first."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1788,7 +1796,11 @@ class AgentUpdate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="New opening line; null makes the agent wait for the other side.",
+        description=(
+            "New opening line; null makes the agent wait for the other side. "
+            "A hello the AI line already said is usually left out (not on "
+            "your own model)."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,

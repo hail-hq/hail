@@ -8384,8 +8384,11 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line spoken after the AI line. Omitted: the agent
-            waits for the other side to speak first."
+            "Opening line spoken after the AI line. It is said as written,
+            except that a hello the AI line already said is usually left out (not
+            on your own model). On inbound calls with the default AI line, that line
+            goes after its first sentence. Omitted: the agent waits for the other
+            side to speak first."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8708,7 +8711,10 @@ components:
               maxLength: 1000
             - type: "null"
           title: First Message
-          description: New opening line; null makes the agent wait for the other side.
+          description:
+            New opening line; null makes the agent wait for the other side.
+            A hello the AI line already said is usually left out (not on your own
+            model).
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8929,8 +8935,10 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line the agent speaks first. Omitted: the agent waits
-            for the callee to speak first."
+            "Opening line the agent speaks first, after the AI line. It
+            is said as written, except that a hello the AI line already said is usually
+            left out (not on your own model). Omitted: the agent waits for the callee
+            to speak first."
         recording_enabled:
           anyOf:
             - type: boolean

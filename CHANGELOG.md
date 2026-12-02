@@ -8,6 +8,23 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
 
+## [0.47.0] (2026-12-02)
+
+Calls open with one greeting after the AI line. The CLI and MCP server
+describe the greeting the same way.
+
+Component versions cut alongside this release:
+**`cli-v0.42.1`** (Homebrew + GitHub Releases), MCP registry **0.6.1**.
+No database migration.
+
+### Changed
+
+- Calls open with one greeting: the agent leaves out a second hello after the AI line.
+
+### Fixed
+
+- Handover: the person who answers the handover phone no longer hears the end of a sentence meant for the caller.
+
 ## [0.46.0] (2026-12-01)
 
 Documents: upload Excel workbooks and view them in the console, and get an
