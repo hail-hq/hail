@@ -79,7 +79,7 @@ known footguns), see [docs/public/self-host/operations.md](docs/public/self-host
 picking up this codebase: read it before making any infra-shaped change.**
 
 Internal runbooks (not published) live in `docs/operations/`:
-[number-order-failures.md](docs/operations/number-order-failures.md) (carrier error references, account restrictions, and safe reconciliation),
+[number-order-failures.md](docs/operations/number-order-failures.md) (carrier error references, account restrictions, safe reconciliation, and the number ready and top-up reminder emails),
 [carrier-verification.md](docs/operations/carrier-verification.md) (verification states, background pass, cancel rules; [Document check (AI read)](docs/operations/carrier-verification.md#document-check-ai-read): model setting, 30 reads/day cap, open pricing decision),
 [number-catalog-sync.md](docs/operations/number-catalog-sync.md) (the `costs/<carrier>.json` files, weekly sync, secrets, purchase gate),
 [voice-rate-sync.md](docs/operations/voice-rate-sync.md) (carrier call rates in `costs/voice.json`, weekly sync),
@@ -93,7 +93,8 @@ Internal runbooks (not published) live in `docs/operations/`:
 [sms-trial-numbers.md](docs/operations/sms-trial-numbers.md) (the pool numbers that send US trial texts: mark, unmark, move, readiness),
 [connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
 [3cx-field-notes.md](docs/operations/3cx-field-notes.md) (what a 3CX V20 admin enters to send calls to Hail, and how to read its failures),
-[knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, the hosted embedding model and changing it, the size alert).
+[knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, the hosted embedding model and changing it, the size alert),
+[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand).
 
 ## Order of work
 
@@ -107,11 +108,21 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    1. hail: carrier call rates in `costs/voice.json` and the weekly sync.
    2. hail: the real carrier cost of each call leg.
    3. hail-website: the rater that charges from those costs.
-   4. hail, then hail-website: plain call forwarding (no agent).
+   4. Plain call forwarding (no agent): ships as call flows, in the order of step 4 below.
    5. hail-website: the pricing copy ("from" a price per minute).
 
    The copy (step 5) never ships before the rater (step 3) is live. Otherwise the site shows prices Hail does not charge.
    Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
+
+4. **Call flows (an agent, a phone, or both).** Details in the call routing design spec. Each PR merges after the one before it is deployed:
+   1. hail-website: the rater and the price quote count a `forward` leg like a `handover` leg. Nothing changes while no `forward` leg exists, so it ships first.
+   2. hail: flow tables, API and phone checks. The API refuses `ring` nodes.
+   3. hail-website: every page that reads a number's `voice_agent_id` reads the call flow instead.
+   4. hail: the voicebot runs the flow and the API allows `ring` nodes.
+   5. hail: docs, MCP, CLI and SDK.
+   6. hail-website: the flow editor, then onboarding. Needs step 4 deployed.
+
+   Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 
 ## Public structured data
 

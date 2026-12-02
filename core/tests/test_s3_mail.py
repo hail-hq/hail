@@ -28,6 +28,26 @@ def test_fetch_raw_returns_bytes():
     stub.get_object.assert_called_with(Bucket="hail-inbound", Key="raw/abc")
 
 
+def test_inspect_file_streams_to_a_seekable_copy():
+    data = b"x" * (2 * 1024 * 1024) + b"tail"
+    body = MagicMock(wraps=io.BytesIO(data))
+    stub = MagicMock()
+    stub.get_object.return_value = {"Body": body, "ContentLength": len(data)}
+    client = S3MailClient(client=stub, bucket="hail-inbound")
+
+    def inspect(file):
+        assert not isinstance(file, io.BytesIO)
+        file.seek(-4, io.SEEK_END)
+        return file.read(4)
+
+    result = asyncio.run(
+        client.inspect_file("copies/report", size=len(data), inspect=inspect)
+    )
+    assert result == b"tail"
+    assert all(0 < call.args[0] <= 1024 * 1024 for call in body.read.call_args_list)
+    body.close.assert_called_once()
+
+
 def test_put_attachment_writes():
     stub = _stub_client(b"")
     client = S3MailClient(client=stub, bucket="hail-inbound")
@@ -50,6 +70,31 @@ def test_presign_returns_url():
     stub.generate_presigned_url.assert_called_with(
         "get_object",
         Params={"Bucket": "hail-inbound", "Key": "raw/abc"},
+        ExpiresIn=300,
+    )
+
+
+def test_presign_get_sets_signed_download_headers():
+    stub = _stub_client(b"")
+    client = S3MailClient(client=stub, bucket="hail-inbound")
+    asyncio.run(
+        client.presign_get(
+            "knowledge-documents/org/manual",
+            ttl_seconds=300,
+            response_content_type="application/pdf",
+            response_content_disposition="attachment; filename*=UTF-8''manual.pdf",
+            response_cache_control="no-store",
+        )
+    )
+    stub.generate_presigned_url.assert_called_once_with(
+        "get_object",
+        Params={
+            "Bucket": "hail-inbound",
+            "Key": "knowledge-documents/org/manual",
+            "ResponseContentType": "application/pdf",
+            "ResponseContentDisposition": "attachment; filename*=UTF-8''manual.pdf",
+            "ResponseCacheControl": "no-store",
+        },
         ExpiresIn=300,
     )
 

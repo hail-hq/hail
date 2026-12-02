@@ -24,6 +24,7 @@ from hailhq.core.sms_evidence import (
     public_evidence_base,
     sniff_evidence_type,
 )
+from hailhq.core.testing.knowledge import make_test_zip
 from sqlalchemy import select
 
 
@@ -58,6 +59,118 @@ from sqlalchemy import select
 )
 def test_matches_declared_type(content: bytes, content_type: str, ok: bool) -> None:
     assert matches_declared_type(content, content_type) is ok
+
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_XLSX_MAIN = f"{_XLSX_MIME}.main+xml"
+_TRANSITIONAL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+_PACKAGE = "http://schemas.openxmlformats.org/package/2006"
+
+
+@pytest.mark.parametrize(
+    ("target", "relationship_type", "mode", "types", "valid"),
+    [
+        (
+            "/xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/Workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/XL/workbook.XML" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/XL/WORKBOOK.XML" ContentType="{_XLSX_MAIN}"/><Override PartName="/xl/workbook.xml" ContentType="application/xml"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="application/xml"/><Override PartName="/XL/WORKBOOK.XML" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "./xl/workbook.xml",
+            _STRICT,
+            "Internal",
+            f'<Default Extension="XML" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "External",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "xl/other.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Default Extension="xml" ContentType="{_XLSX_MAIN}"/><Override PartName="/xl/workbook.xml" ContentType="application/xml"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+    ],
+)
+def test_xlsx_type_applies_to_the_root_workbook(
+    target, relationship_type, mode, types, valid
+):
+    raw = make_test_zip(
+        {
+            "[Content_Types].xml": f'<Types xmlns="{_PACKAGE}/content-types">{types}</Types>',
+            "_rels/.rels": (
+                f'<Relationships xmlns="{_PACKAGE}/relationships">'
+                f'<Relationship Type="{relationship_type}/officeDocument" Target="{target}" TargetMode="{mode}"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": "<workbook/>",
+            "xl/other.xml": "<not-workbook/>",
+        }
+    )
+    assert matches_declared_type(raw, _XLSX_MIME) is valid
+
+
+def test_xlsx_metadata_part_names_ignore_case() -> None:
+    raw = make_test_zip(
+        {
+            "[CONTENT_TYPES].XML": (
+                f'<Types xmlns="{_PACKAGE}/content-types">'
+                f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>'
+                "</Types>"
+            ),
+            "_RELS/.RELS": (
+                f'<Relationships xmlns="{_PACKAGE}/relationships">'
+                f'<Relationship Type="{_TRANSITIONAL}/officeDocument" Target="xl/workbook.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": "<workbook/>",
+        }
+    )
+    assert matches_declared_type(raw, _XLSX_MIME) is True
 
 
 def test_object_key_by_purpose() -> None:

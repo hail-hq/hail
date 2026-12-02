@@ -51,6 +51,7 @@ from hail.models import (
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
     KnowledgeDocumentStatus,
+    KnowledgeDocumentTagResponse,
     KnowledgeSearchResponse,
     KnowledgeSearchResult,
     LLMConfig,
@@ -76,7 +77,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.27.0"
+__version__ = "0.29.0"
 
 __all__ = [
     # helpers
@@ -125,6 +126,7 @@ __all__ = [
     "KnowledgeDocumentListResponse",
     "KnowledgeDocumentResponse",
     "KnowledgeDocumentStatus",
+    "KnowledgeDocumentTagResponse",
     "KnowledgeSearchResponse",
     "KnowledgeSearchResult",
     "LLMConfig",

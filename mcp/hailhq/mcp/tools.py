@@ -705,6 +705,9 @@ async def quote_numbers(
     area_code: str | None = None,
     city: str | None = None,
     region: str | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    e164: str | None = None,
 ) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "country_code": country_code,
@@ -718,6 +721,12 @@ async def quote_numbers(
         fields["city"] = city
     if region is not None:
         fields["region"] = region
+    if contains is not None:
+        fields["contains"] = contains
+    if ends_with is not None:
+        fields["ends_with"] = ends_with
+    if e164 is not None:
+        fields["e164"] = e164
     try:
         return _without_carrier(await client.quote_numbers(**fields))
     except ValidationError as exc:
@@ -2315,8 +2324,10 @@ _AGENT_PROMPT = _d(
     "Instructions that define the agent's behavior on calls, texts and email replies."
 )
 _AGENT_FIRST_MESSAGE = _d(
-    "Greeting spoken after the AI disclosure. Without one, an inbound agent "
-    "waits for the caller."
+    "Greeting spoken after the AI disclosure, as written, except that a hello "
+    "the disclosure already said is usually left out (not on a customer's "
+    "own model, workspace or per call). Without one, an inbound agent waits "
+    "for the caller."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_RECORDING = _d(
@@ -2355,6 +2366,12 @@ _AGENT_SMS_ENABLED = _d(
 )
 _AGENT_EMAIL_ENABLED = _d(
     "Whether this agent replies to mail on addresses routed to it."
+)
+_AGENT_INTEGRATION_TOOLS = _d(
+    "Tools of the workspace's connected tools to turn on for this agent, "
+    "for example zendesk_find_tickets, zendesk_create_ticket and "
+    "zendesk_update_ticket. Separate from ``tools``. They work once the "
+    "integration is connected in the console (Integrations)."
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
@@ -2450,8 +2467,10 @@ def register_tools(
         first_message: Annotated[
             str | None,
             _d(
-                "Line spoken on pickup. Without it, the agent reacts to the "
-                "answer or silence."
+                "Line spoken on pickup, after the AI notice, as written, except "
+                "that a hello the notice already said is usually left out "
+                "(not on a customer's own model, workspace or per call). "
+                "Without it, the agent reacts to the answer or silence."
             ),
         ] = None,
         language: Annotated[
@@ -2749,8 +2768,8 @@ def register_tools(
         SMS evidence must be a JPG, PNG or PDF of the given ``content_type``, up to 10 MB.
         Its upload response has a public ``url`` for an ``*_evidence_url`` field.
         Carrier reviewers open it without signing in, so remove personal information first.
-        A knowledge document is a PDF with text, DOCX, TXT, Markdown or CSV, up
-        to the workspace's file limit (``max_bytes``).
+        A knowledge document is a PDF with text, DOCX, TXT, Markdown, CSV, or
+        XLSX for viewing. It can be up to the workspace's file limit (``max_bytes``).
         Returns ``id``, ``upload_url``, ``expires_at`` (15 minutes), ``max_bytes``
         and a ready ``curl`` line with a ``'FILE_PATH'`` placeholder for the
         file's absolute path.
@@ -3270,6 +3289,7 @@ def register_tools(
         sms_enabled: Annotated[bool, _AGENT_SMS_ENABLED] = True,
         email_enabled: Annotated[bool, _AGENT_EMAIL_ENABLED] = True,
         knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = False,
+        integration_tools: Annotated[list[str] | None, _AGENT_INTEGRATION_TOOLS] = None,
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
@@ -3298,6 +3318,8 @@ def register_tools(
         }
         if knowledge:
             fields["knowledge"] = True
+        if integration_tools is not None:
+            fields["integration_tools"] = integration_tools
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:
@@ -3493,6 +3515,35 @@ def register_tools(
                 "to tell apart cities with the same name. Omitted: any region."
             ),
         ] = None,
+        contains: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "contains"),
+            _d(
+                "Digits the number has anywhere after the country code, such as "
+                "``777``. Not combinable with ``ends_with``, or with area_code "
+                "outside the US and Canada. Omitted: any digits."
+            ),
+        ] = None,
+        ends_with: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "ends_with"),
+            _d(
+                "Digits the number ends with, such as ``2026``. Not combinable "
+                "with ``contains``, or with area_code outside the US and Canada. "
+                "Omitted: any ending."
+            ),
+        ] = None,
+        e164: Annotated[
+            str | None,
+            *_rules(NumberQuoteRequest, "e164"),
+            _d(
+                "One exact number to quote again, such as ``+14155550123`` from "
+                "an expired quote, with the same capabilities and number_type as "
+                "that quote. Not combinable with area_code, city, contains or "
+                "ends_with. An empty offers list means the number is no longer "
+                "available."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Compare available phone numbers and their prices without buying or charging.
 
@@ -3522,6 +3573,9 @@ def register_tools(
                     area_code=area_code,
                     city=city,
                     region=region,
+                    contains=contains,
+                    ends_with=ends_with,
+                    e164=e164,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}
@@ -4446,6 +4500,7 @@ def register_tools(
         sms_enabled: Annotated[bool | None, _AGENT_SMS_ENABLED] = None,
         email_enabled: Annotated[bool | None, _AGENT_EMAIL_ENABLED] = None,
         knowledge: Annotated[bool | None, _AGENT_KNOWLEDGE] = None,
+        integration_tools: Annotated[list[str] | None, _AGENT_INTEGRATION_TOOLS] = None,
         status: Annotated[
             AgentStatus | None,
             _d("``paused`` stops the agent answering; ``live`` turns it back on."),
@@ -4504,6 +4559,7 @@ def register_tools(
                             "sms_enabled": sms_enabled,
                             "email_enabled": email_enabled,
                             "knowledge": knowledge,
+                            "integration_tools": integration_tools,
                             "status": status,
                             "handover_contacts": handover_contacts,
                             "http_tools": http_tools,
@@ -4573,13 +4629,15 @@ def register_tools(
     ) -> dict[str, Any]:
         """Add an uploaded file to the workspace's knowledge base.
 
-        Agents with ``knowledge`` on answer calls, texts and email from it.
-        Hail reads the file in the background: the document is ``pending``,
-        then ``ready`` or ``failed`` (see ``error``); check it with
-        ``get_knowledge_document``. PDF with text (no scans), DOCX, TXT,
-        Markdown and CSV (one piece per row) are read.
-        The knowledge base is off until Hail support turns it on for the
-        workspace (listing, reading and deleting documents still work).
+        Hail indexes PDF with text, DOCX, TXT, Markdown and CSV (one piece
+        per row) for agents with ``knowledge`` on. These formats start
+        ``pending``. Check ``get_knowledge_document`` for ``ready`` or
+        ``failed`` (see ``error``). XLSX is immediately ``ready`` for
+        viewing and downloading and has zero searchable pieces.
+        The knowledge base comes with the Pro, Business and Enterprise plans
+        on Hail's cloud (a self-hosted Hail's operator turns it on); without
+        it, adding returns an error (listing, reading and deleting documents
+        still work).
         Returns the document or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
@@ -4635,7 +4693,8 @@ def register_tools(
         document_id: Annotated[str, _d("The document's ``id``.")],
     ) -> dict[str, Any]:
         """Get one knowledge document: ``status`` (``pending``, ``processing``,
-        ``ready``, ``failed``), ``error`` and ``piece_count``."""
+        ``ready``, ``failed``), ``error`` and ``piece_count``. XLSX is
+        ``ready`` for viewing with zero searchable pieces."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await get_knowledge_document(
