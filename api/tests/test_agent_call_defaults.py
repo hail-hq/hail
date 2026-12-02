@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import uuid
 
-from hailhq.api.routes.calls import apply_agent_defaults
+import pytest
+from hailhq.api.routes.calls import InvalidAgentVoice, apply_agent_defaults
 from hailhq.core.models import Agent
 from hailhq.core.schemas import CallCreate
 
@@ -83,3 +84,23 @@ def test_agent_without_voice_settings_takes_the_call_fields() -> None:
     merged = apply_agent_defaults(_call(voice_config={"language": "de"}), _agent({}))
     assert merged.voice_config.voice_id is None
     assert merged.voice_config.language == "de"
+
+
+def test_unknown_keys_in_the_saved_agent_voice_are_ignored() -> None:
+    """A key the voice settings no longer have must not break the call."""
+    agent = _agent({"voice_id": "agent-voice", "retired_setting": "x"})
+    merged = apply_agent_defaults(_call(voice_config={"language": "de"}), agent)
+    assert merged.voice_config.voice_id == "agent-voice"
+    assert merged.voice_config.language == "de"
+
+
+def test_call_language_replaces_an_invalid_saved_language() -> None:
+    agent = _agent({"voice_id": "agent-voice", "language": "xx"})
+    merged = apply_agent_defaults(_call(voice_config={"language": "de"}), agent)
+    assert merged.voice_config.language == "de"
+
+
+def test_invalid_saved_agent_voice_raises_a_clear_error() -> None:
+    agent = _agent({"voice_id": "agent-voice", "language": "xx"})
+    with pytest.raises(InvalidAgentVoice):
+        apply_agent_defaults(_call(), agent)

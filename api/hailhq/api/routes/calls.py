@@ -94,6 +94,7 @@ from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,6 +115,17 @@ _AGENT_FIELDS = (
 )
 
 
+class InvalidAgentVoice(Exception):
+    """The saved agent's voice settings, combined with the call's, are not
+    valid (for example a language Hail no longer supports)."""
+
+
+_INVALID_AGENT_VOICE = (
+    "This agent's saved voice settings are no longer valid. Update the "
+    "agent's language and voice, then place the call again."
+)
+
+
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
@@ -126,12 +138,20 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     for field in _AGENT_FIELDS:
         value = getattr(agent, field)
         if field == "voice_config":
-            update[field] = VoiceConfig.model_validate(
-                {
-                    **(value or {}),
-                    **body.voice_config.model_dump(mode="json", exclude_unset=True),
-                }
-            )
+            # Keys the voice settings no longer have are ignored, so an old
+            # agent row never breaks a call.
+            saved = {
+                k: v for k, v in (value or {}).items() if k in VoiceConfig.model_fields
+            }
+            try:
+                update[field] = VoiceConfig.model_validate(
+                    {
+                        **saved,
+                        **body.voice_config.model_dump(mode="json", exclude_unset=True),
+                    }
+                )
+            except ValidationError as exc:
+                raise InvalidAgentVoice from exc
         elif field not in sent:
             update[field] = value
     return body.model_copy(update=update)
@@ -456,7 +476,13 @@ async def create_call(
                     detail="agent does not answer calls",
                 ),
             )
-        body = apply_agent_defaults(body, agent)
+        try:
+            body = apply_agent_defaults(body, agent)
+        except InvalidAgentVoice:
+            raise await cache_failure(
+                idem,
+                unprocessable(_INVALID_AGENT_VOICE, loc=["body", "agent_id"]),
+            ) from None
 
     # SSRF guard for a per-call BYO llm.base_url, the full resolving check
     # (DNS + private/loopback/link-local/reserved address rejection), off the

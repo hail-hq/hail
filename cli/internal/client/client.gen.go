@@ -4826,7 +4826,7 @@ type VoiceConfig struct {
 	// Vad Voice-activity-detection engine. Currently only 'silero'.
 	Vad *string `json:"vad,omitempty"`
 
-	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the organization's or environment's default voice.
+	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the saved agent's voice when the call uses agent_id, else the organization's or environment's default voice. Null on a call with agent_id: the organization's or environment's default voice.
 	VoiceId *string `json:"voice_id,omitempty"`
 }
 

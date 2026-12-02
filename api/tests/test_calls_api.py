@@ -1996,6 +1996,40 @@ async def test_post_calls_with_agent_merges_voice_config_field_by_field(
     assert (vc["voice_id"], vc["language"]) == ("call-voice", "fr")
 
 
+async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "agent-voice", "language": "xx"},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "agent_id"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
+
+
 async def test_post_calls_without_agent_keeps_only_the_sent_voice(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
