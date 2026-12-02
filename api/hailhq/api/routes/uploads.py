@@ -55,6 +55,7 @@ from hailhq.core.file_uploads import (
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
+    XLSX_TYPE,
     hash_token,
     matches_declared_type,
     max_bytes,
@@ -445,7 +446,8 @@ async def put_file_upload(
     again. The file stored first stays, and counts toward the 100.
     Empty body: 422. A verification document or SMS evidence file whose
     first bytes are not the declared JPEG, PNG or PDF, or a knowledge
-    document that is not its declared PDF, DOCX or UTF-8 text: 422.
+    document that does not match its declared PDF, DOCX, UTF-8 text or
+    XLSX type: 422. Hail checks the package metadata for XLSX.
 
     For `sms_evidence` the answer also has `url`, the public link to put in
     an `*_evidence_url` field. An organization that already keeps 100
@@ -578,8 +580,16 @@ async def _store(
     if purpose in (
         "verification_document",
         "knowledge_document",
-    ) and not matches_declared_type(payload, content_type):
-        raise unprocessable(f"the file does not look like {content_type}", loc=["body"])
+    ):
+        matches = (
+            await asyncio.to_thread(matches_declared_type, payload, content_type)
+            if content_type == XLSX_TYPE
+            else matches_declared_type(payload, content_type)
+        )
+        if not matches:
+            raise unprocessable(
+                f"the file does not look like {content_type}", loc=["body"]
+            )
     if base is not None:
         # The evidence route's own check: the file must start with the
         # signature, so the public link never serves another type.

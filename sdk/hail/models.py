@@ -1044,8 +1044,9 @@ class KnowledgeDocumentTagResponse(BaseModel):
 
 
 class KnowledgeDocumentResponse(BaseModel):
-    """A knowledge base document (``/knowledge/documents``). Poll until
-    ``status`` is ``ready`` (agents answer from it) or ``failed``
+    """A knowledge base document (``/knowledge/documents``). XLSX is
+    ``ready`` for viewing with zero searchable pieces. For other formats,
+    poll until ``status`` is ``ready`` (agents answer from it) or ``failed``
     (``error`` says why)."""
 
     model_config = ConfigDict(from_attributes=True)

@@ -288,9 +288,11 @@ class CallCreate(ConsentAttestationMixin):
         default=None,
         description=(
             "Opening line, spoken after the AI disclosure line when it is "
-            "on. Omitted: the saved agent's first_message "
-            "when agent_id is set; otherwise the agent's model usually writes "
-            "a short opening after pickup."
+            "on. It is said as written, except that a hello the AI line "
+            "already said is usually left out (not on your own model). "
+            "Omitted: the saved agent's first_message when agent_id is set; "
+            "otherwise the agent's model usually writes a short opening "
+            "after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -1662,7 +1664,17 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line. The AI line, when it is on, comes first. On a call the agent answers with no AI line set on the agent or workspace, a short built-in AI line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.",
+        description=(
+            "Opening line. The AI line, when it is on, comes first. It is said "
+            "as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). On a call the agent "
+            "answers with no AI line set on the agent or workspace, a short "
+            "built-in AI line, in the call's language, goes after the "
+            "greeting's first sentence (or first, when the greeting is one "
+            "question). Omitted: on a call the agent answers, it speaks the AI "
+            "line when it is on, then waits for the caller; on a call it "
+            "places, its model usually writes a short opening after pickup."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1793,7 +1805,13 @@ class AgentUpdate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="New opening line, placed with the AI line as on POST /agents; null removes it. Then, on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.",
+        description=(
+            "New opening line, placed with the AI line as on POST /agents. A "
+            "hello the AI line already said is usually left out (not on your "
+            "own model). null removes it: on calls it answers, the agent then "
+            "waits for the caller after the AI line; on calls it places, its "
+            "model usually writes an opening."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -3207,6 +3225,7 @@ class FileUploadCreate(BaseModel):
             "`image/png` or `application/pdf` only. A `knowledge_document` takes "
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
             "`text/plain`, `text/markdown` or `text/csv`. This type is "
             "stored; the PUT request's own `Content-Type` header is not used."
         )
@@ -4445,6 +4464,7 @@ class KnowledgeUploadCreate(BaseModel):
         description=(
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
             "`text/plain`, `text/markdown` or `text/csv`. The upload must "
             "send this type."
         )
@@ -4618,14 +4638,15 @@ class KnowledgeDocumentResponse(BaseModel):
     status: KnowledgeDocumentStatus = Field(
         description=(
             "`pending`: waiting to be read. `processing`: being read and "
-            "indexed. `ready`: agents answer from it. `failed`: see `error`."
+            "indexed. `ready`: available to open, and searchable if indexed. "
+            "XLSX is ready for viewing only. `failed`: see `error`."
         )
     )
     error: str | None = Field(
         description="Why the document failed, in plain words. Null otherwise."
     )
     piece_count: int = Field(
-        description="Searchable pieces made from the file (0 until ready)."
+        description="Searchable pieces made from the file (0 until indexed, always 0 for XLSX)."
     )
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")

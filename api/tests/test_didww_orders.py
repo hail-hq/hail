@@ -638,21 +638,21 @@ async def _pending_didww(db, org, monkeypatch, state):
     return number, outcome
 
 
-async def test_reconcile_asks_didww_every_fifteen_seconds_in_the_first_hour(
+async def test_reconcile_asks_didww_every_minute_in_the_first_hour(
     async_session, org_and_key, monkeypatch
 ):
     """DIDWW finishes most orders a minute after the purchase. In the first
-    hour the next check comes within seconds, so a finished order shows
-    active at once instead of 15 minutes later."""
+    hour the next check comes a minute later, so a finished order shows
+    active within about a minute instead of 15 minutes later."""
     org, _, _ = org_and_key
     number, outcome = await _pending_didww(
         async_session, org, monkeypatch, ("pending", None, ORDER)
     )
-    await _mark_checked(async_session, number, ago=timedelta(seconds=14))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=59))
     await reconcile_order(async_session, number)
     outcome.assert_not_awaited()
     outcome.return_value = ("active", DID, ORDER)
-    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=61))
     await reconcile_order(async_session, number)
     outcome.assert_awaited_once()
     await async_session.refresh(number)
@@ -668,7 +668,7 @@ async def test_reconcile_still_asks_didww_soon_just_before_the_hour(
         async_session, org, monkeypatch, ("pending", None, ORDER)
     )
     await _age(async_session, number, timedelta(minutes=59))
-    await _mark_checked(async_session, number, ago=timedelta(seconds=16))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=61))
     await reconcile_order(async_session, number)
     outcome.assert_awaited_once()
 
@@ -678,7 +678,7 @@ async def test_reconcile_asks_didww_every_fifteen_minutes_once_it_holds_the_did_
     async_session, org_and_key, monkeypatch, did
 ):
     """A registration waits days at DIDWW, and an order DIDWW never
-    finishes waits for the 7-day timeout. Every 15 s would be thousands of
+    finishes waits for the 7-day timeout. Every minute would be thousands of
     calls per number that all answer "pending"."""
     org, _, _ = org_and_key
     number, outcome = await _pending_didww(

@@ -15,6 +15,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -38,6 +39,7 @@ from hailhq.core.prompts import (
     fit_to_tools,
     other_party_section,
 )
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -46,10 +48,12 @@ from hailhq.voicebot.agent import (
     VOICE_PREAMBLE,
     _sanitize_tts_stream,
     attach_event_handlers,
+    blends_greeting,
     build_instructions,
     build_tools_safely,
     disconnect_reason_to_status,
     entrypoint,
+    fit_first_message,
     handle_sip_disconnect,
     is_sip_answer_signal,
     make_agent_bridge,
@@ -1126,6 +1130,207 @@ async def test_speak_greeting_first_message_suppresses_generated_opening() -> No
     assert session.generate_reply_calls == []
 
 
+# --- one greeting: the first message fitted to the AI notice -----------------
+
+
+async def test_a_ready_fit_is_said_with_the_notice_in_one_turn() -> None:
+    """The notice word for word, then the fitted line, as one turn that can
+    be talked over, exactly like the line as written."""
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {"first_message": "Hi, about your order."},
+        fitted=lambda: "About your order.",
+    )
+    assert session.say_calls == [(f"{AI_DISCLOSURE_LINE} About your order.", True)]
+    assert session.generate_reply_calls == []
+
+
+async def test_without_a_ready_fit_the_line_is_said_as_written() -> None:
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {"first_message": "Hi, about your order."}, fitted=lambda: None
+    )
+    assert session.say_calls == [(f"{AI_DISCLOSURE_LINE} Hi, about your order.", True)]
+
+
+async def test_a_fit_is_used_after_a_phone_menu_and_with_a_custom_ai_line() -> None:
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "direction": "inbound",
+            "first_message": "Hi, thanks for calling.",
+            "ai_disclosure_line": "Hello, this is an AI assistant.",
+        },
+        generate_opening=False,
+        fitted=lambda: "Thanks for calling.",
+    )
+    assert session.say_calls == [
+        ("Hello, this is an AI assistant. Thanks for calling.", True)
+    ]
+
+
+async def test_the_inbound_built_in_greeting_ignores_a_fit() -> None:
+    """There the short AI line goes inside the greeting, as written."""
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "direction": "inbound",
+            "org_name": "Acme",
+            "first_message": "How can I help?",
+        },
+        fitted=lambda: "wrong",
+    )
+    assert session.say_calls == [
+        ("I'm an AI assistant for Acme. How can I help?", False)
+    ]
+
+
+async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -> None:
+    """A custom AI line that cannot be spoken falls back to the built-in one,
+    so the call opens exactly like an agent with the built-in line."""
+    metadata = {
+        "direction": "inbound",
+        "org_name": "Acme",
+        "first_message": "How can I help?",
+        "ai_disclosure_line": "[note] This call uses an AI assistant.",
+    }
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, metadata, fitted=lambda: "wrong")
+    assert session.say_calls == [
+        ("I'm an AI assistant for Acme. How can I help?", False)
+    ]
+    assert not blends_greeting(metadata)
+
+
+def test_which_calls_get_a_fit() -> None:
+    custom = {"ai_disclosure_line": "This call uses an AI assistant."}
+    line = {"first_message": "Hi, thanks for calling."}
+    assert blends_greeting({"direction": "outbound", **line})
+    assert blends_greeting({"direction": "inbound", **custom, **line})
+    # The built-in inbound line goes inside the greeting.
+    assert not blends_greeting({"direction": "inbound", **line})
+    assert not blends_greeting({"direction": "outbound"})
+    assert not blends_greeting({**line, "ai_disclosure": False})
+    # A customer's own model: their line is not sent to Hail's model.
+    assert not blends_greeting(line, house_model=False)
+
+
+async def _fit(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    line: str = 'Hi, we got your "urgent" request.',
+) -> tuple[Any, list]:
+    seen: list = []
+
+    async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        seen.append((llm, messages))
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
+            await asyncio.sleep(3600)
+        return answer
+
+    monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
+    monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
+    monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
+    return await fit_first_message(line, AI_DISCLOSURE_LINE, True), seen
+
+
+async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text, seen = await _fit(monkeypatch, ' We got your "urgent" request. ')
+    assert text == 'We got your "urgent" request.'
+    llm, messages = seen[0]
+    # No call or workspace model: the house chain.
+    assert llm == ("house", (None, None))
+    # The texts are data in their own message, never part of the instruction.
+    assert json.loads(messages[1]["content"]) == {
+        "introduction": AI_DISCLOSURE_LINE,
+        "opening_line": 'Hi, we got your "urgent" request.',
+    }
+    assert "urgent" not in messages[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RuntimeError("model down"),
+        None,  # slower than the limit
+        "   ",
+        'Hi there, we got your "urgent" request, and one more thing.',
+        "Your request.",  # shorter, but not the line's own words
+        'We got your "urgent"',  # cut off before the end
+        "Sorry, I cannot help.",
+    ],
+    ids=["error", "slow", "empty", "longer", "reworded", "cut off", "refusal"],
+)
+async def test_a_bad_fit_falls_back_to_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    text, _ = await _fit(monkeypatch, answer)
+    assert text is None
+
+
+_SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "calling about your appointment."),
+        (_SAM, "Northgate Dental, calling about your appointment."),
+        (_SAM, "ointment."),
+        (_SAM, "appointment."),
+        (
+            "Hi this is Sam calling about your appointment.",
+            "Calling about your appointment.",
+        ),
+        ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
+    ],
+    ids=[
+        "two clauses",
+        "past the name",
+        "inside a word",
+        "last word",
+        "4 words",
+        "cjk",
+    ],
+)
+async def test_a_fit_may_leave_out_only_a_short_greeting(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    """The answer is the end of the line, but it leaves out more than a
+    greeting, or cuts through a word: the line is said as written."""
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text is None
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "This is Sam from Northgate Dental, calling about your appointment."),
+        (
+            "Good morning, Mrs. Smith, this is Sam.",
+            "Mrs. Smith, this is Sam.",
+        ),
+        ("Hi there! Your order is ready.", "Your order is ready."),
+        ("Guten Tag, hier ist Sam.", "Hier ist Sam."),
+        ("你好，我是小王。", "我是小王。"),
+        ("Hi, thanks for calling.", "Hi, thanks for calling."),
+    ],
+    ids=["hi", "good morning", "hi there", "guten tag", "cjk", "nothing left out"],
+)
+async def test_a_fit_that_leaves_out_the_greeting_is_used(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text == answer
+
+
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:
     """The AMD pickup transcript flows into the opening instructions; silence
     (None/blank) gets the not-said-anything variant."""
@@ -1685,6 +1890,73 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert state["connected"] is True
 
 
+async def test_bridge_pickup_mutes_the_agent_track() -> None:
+    """A sentence for the caller can be playing when the phone picks up
+    (the caller spoke while it rang). Turning output off does not stop it,
+    so the bridge mutes the agent's audio track; video is left alone."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert ctx.room.local_participant.audio_track.calls == ["mute"]
+    assert ctx.room.local_participant.video_track.calls == []
+
+
+async def test_bridge_give_back_unmutes_the_agent_track() -> None:
+    """A silent line gives the caller back: the agent's track is unmuted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+
+    async def _silent(_identity: str) -> bool:
+        return False
+
+    out = await make_agent_bridge(  # type: ignore[arg-type]
+        ctx, session, CALL_ID, state, watch=_silent
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    assert out.outcome == "no_answer"
+    assert ctx.room.local_participant.audio_track.calls == ["mute", "unmute"]
+    assert session.output.enabled == [False, True]
+
+
+@pytest.mark.parametrize("flag", ["cancelled", "soft_cap_fired"])
+async def test_bridge_pickup_keeps_speech_meant_for_both(flag: str) -> None:
+    """At pickup the track stays on for the reply to a caller who asked to
+    stop (they get the call back) and for a soft cap announcing to both."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+
+    async def _dial(_req):
+        state[flag] = True
+
+    ctx.api.sip.create_sip_participant.side_effect = _dial
+    await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert "mute" not in ctx.room.local_participant.audio_track.calls
+
+
+async def test_bridge_pickup_survives_a_track_mute_error() -> None:
+    """A track that cannot be muted is logged; the agent is still muted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+
+    def _broken() -> None:
+        raise RuntimeError("ffi")
+
+    ctx.room.local_participant.audio_track.mute = _broken  # type: ignore[method-assign]
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert session.output.enabled == [False]
+
+
 @pytest.mark.parametrize(
     "status,expected", [(486, "busy"), (480, "no_answer"), (500, "failed")]
 )
@@ -2031,6 +2303,8 @@ async def test_soft_cap_while_ringing_ends_both_legs() -> None:
     )
     # Output is on while ringing; turning it on again is a no-op in the SDK.
     assert session.output.enabled == [True]
+    # The track too: a contact who picked up may have muted it.
+    assert ctx.room.local_participant.audio_track.calls == ["unmute"]
     assert session.said == [SPOKEN_LINES["en"].soft_cap]
     assert fired == [True]
     assert state["ending"] is True

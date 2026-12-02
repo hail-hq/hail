@@ -1,7 +1,7 @@
 """S3 client wrapper for mail MIME + attachment objects.
 
-boto3 is sync; every call is dropped into ``asyncio.to_thread`` so
-FastAPI handlers can ``await`` without blocking the event loop. Same
+boto3 is sync; calls run in worker threads so FastAPI handlers can
+``await`` without blocking the event loop. Same
 pattern as ``SesEmailProvider``. Backs both inbound (raw MIME + parsed
 attachments) and outbound (uploaded attachment) storage in one bucket.
 """
@@ -9,7 +9,11 @@ attachments) and outbound (uploaded attachment) storage in one bucket.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from tempfile import TemporaryFile
+from typing import Any, BinaryIO, TypeVar
 
 import boto3
 from botocore.config import Config
@@ -17,6 +21,11 @@ from botocore.exceptions import ClientError
 from hailhq.core.config import settings
 
 __all__ = ["S3MailClient", "build_default_client"]
+
+_T = TypeVar("_T")
+_INSPECTION_CHUNK_BYTES = 1024 * 1024
+# A running inspection keeps its slot even if its request is cancelled.
+_FILE_INSPECTIONS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="s3-inspect")
 
 
 def build_default_client() -> Any:
@@ -58,6 +67,41 @@ class S3MailClient:
                 body.close()
 
         return await asyncio.to_thread(_do)
+
+    async def inspect_file(
+        self, key: str, *, size: int, inspect: Callable[[BinaryIO], _T]
+    ) -> _T:
+        """Stream exactly ``size`` bytes to a temporary seekable file for inspection."""
+        if size < 0:
+            raise ValueError("The expected storage size must be nonnegative")
+
+        def _do() -> _T:
+            resp = self._client.get_object(Bucket=self._bucket, Key=key)
+            body = resp["Body"]
+            try:
+                if resp.get("ContentLength", size) != size:
+                    raise ValueError("Object does not match the expected storage size")
+                with TemporaryFile() as file:
+                    remaining = size
+                    while chunk := body.read(
+                        min(_INSPECTION_CHUNK_BYTES, remaining + 1)
+                    ):
+                        if len(chunk) > remaining:
+                            raise ValueError("Object exceeds the expected storage size")
+                        file.write(chunk)
+                        remaining -= len(chunk)
+                    if remaining:
+                        raise ValueError(
+                            "Object is smaller than the expected storage size"
+                        )
+                    file.seek(0)
+                    return inspect(file)
+            finally:
+                body.close()
+
+        return await asyncio.get_running_loop().run_in_executor(
+            _FILE_INSPECTIONS, copy_context().run, _do
+        )
 
     async def put_attachment(
         self, key: str, payload: bytes, content_type: str, *, encrypt: bool = False

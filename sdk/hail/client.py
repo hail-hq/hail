@@ -1005,10 +1005,12 @@ class _KnowledgeResource:
         content_type: str,
         name: str | None = None,
     ) -> KnowledgeDocumentResponse:
-        """Upload a file (PDF with text, DOCX, TXT, Markdown or CSV) and add
-        it. Three requests: an upload link (``POST /uploads``), the PUT of
-        the bytes, then ``POST /knowledge/documents``. The document starts
-        ``pending``; poll :meth:`get_document` until ``ready`` or ``failed``."""
+        """Upload a file and add it to the knowledge base. Three requests:
+        an upload link (``POST /uploads``), the PUT of the bytes, then
+        ``POST /knowledge/documents``. XLSX is ``ready`` for viewing with
+        zero searchable pieces. PDF with text, DOCX, TXT, Markdown and CSV
+        start ``pending``. Poll :meth:`get_document` until ``ready`` or
+        ``failed``."""
         link = await self._http.request(
             "POST",
             "/uploads",

@@ -312,7 +312,7 @@ curl -s "$HAIL_API_URL/v1/knowledge/documents" \
 # → {"id": "<document_id>", "status": "pending", ...}
 ```
 
-Poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, delete and search.
+XLSX is immediately `ready` for viewing and downloading, with zero searchable pieces. For other formats, poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, delete and search.
 
 ### Add a document from a browser
 
@@ -320,7 +320,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 
 1. `POST /v1/knowledge/uploads` with `{"filename", "content_type", "size_bytes"}` reserves a storage `key` (15 minutes).
 2. For each storage request, call `POST /v1/knowledge/uploads/{id}/sign` with `{"method", "s3_upload_id", "part_number"}`. It returns `{"url", "key", "headers"}`. Send the request to `url` with those `headers`. It signs a whole-file `PUT`, plus the multipart steps: start, part, list, finish, cancel. Each body must have its exact size: `size_bytes` for a whole-file `PUT`, 5 MiB per part (the last part takes the rest). In Uppy, set `getChunkSize` to `5 * 1024 * 1024`.
-3. `POST /v1/knowledge/uploads/{id}/complete` checks the stored file's size, type and first bytes, then answers like `POST /v1/knowledge/documents`. A file that does not match is deleted (`422`).
+3. `POST /v1/knowledge/uploads/{id}/complete` checks the stored file's size and type, including the package metadata for XLSX. It returns the new document or deletes the file if it does not match (`422`).
 
 `DELETE /v1/knowledge/uploads/{id}` cancels an upload. One never completed is deleted by itself after it expires. Self-hosting: list your web origins in `HAIL_ASSET_ALLOWED_ORIGINS`, then run `terragrunt apply`. This sets the bucket's CORS rules.
 
@@ -331,6 +331,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | Text     | `text/plain`                                                              | Paragraphs                            |
 | Markdown | `text/markdown`                                                           | Paragraphs, `#` headings              |
 | CSV      | `text/csv`                                                                | One piece per row: `Header: value; …` |
+| Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Original workbook for viewing         |
 
 How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or one CSV row.
 
@@ -362,7 +363,8 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
      has calls in progress), and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
-   follows `system_prompt` with the agent's tools. With a `first_message`
+   follows `system_prompt` with the agent's tools. With a custom AI line, a hello
+   that line already said can be left out of `first_message`. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
    sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
    the rest. `call.answered` and

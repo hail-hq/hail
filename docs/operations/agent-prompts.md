@@ -45,6 +45,33 @@ Use synthetic conversations; do not commit customer transcripts or recordings.
 String tests check prompt composition and required guidance, not model compliance.
 Live behavior needs a separately authorized test call or a synthetic model evaluation.
 
+## Opening line
+
+Hail says the AI notice and the greeting (`first_message`, "Greeting" in the
+console) as one spoken turn. When both greet, the person would hear two
+hellos, so Hail's own model fits the greeting to the notice before the agent
+speaks: it returns the line without the greeting the notice already gave,
+and every other word as written. The prompt is `greeting_fit_instructions`
+in `core/hailhq/core/prompts.py`; the call is `fit_first_message` in
+`voicebot/hailhq/voicebot/agent.py`.
+
+- The model call starts when the call is set up, so on a call Hail places it
+  runs while the phone rings.
+- The agent never waits for it. A fit that is not ready when the agent
+  speaks is cancelled, and the line is said as written. The same holds when
+  the model fails, returns nothing, returns more than the line, or leaves
+  out more than one short greeting clause (a few words, cut between words).
+- The notice and the line go to the model as JSON strings in their own
+  message, and the model has no tools.
+- With a custom AI line the model first judges whether that line greets. If
+  it does not, the greeting keeps its hello.
+- No fit: inbound calls with the default AI line (it goes after the
+  greeting's first sentence), calls without an AI notice, and calls on a
+  customer's own model (a per-call `llm`, or any workspace model setting),
+  so their line never goes to a model they did not choose.
+- An inbound call is answered at once, so its fit is often not ready and the
+  line is said as written.
+
 ## Closing calls
 
 Outbound conversational calls (tests, feedback, and welcome calls) finish the

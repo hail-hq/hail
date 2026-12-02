@@ -873,7 +873,9 @@ paths:
 
         first bytes are not the declared JPEG, PNG or PDF, or a knowledge
 
-        document that is not its declared PDF, DOCX or UTF-8 text: 422.
+        document that does not match its declared PDF, DOCX, UTF-8 text or
+
+        XLSX type: 422. Hail checks the package metadata for XLSX.
 
 
         For `sms_evidence` the answer also has `url`, the public link to put in
@@ -4894,15 +4896,17 @@ paths:
       description: "Add an uploaded file to the knowledge base.
 
 
-        The file must be a `knowledge_document` upload (`POST /v1/uploads`)
+        Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
 
-        whose bytes were sent. Hail reads it in the background: poll
+        before calling this endpoint. XLSX is immediately `ready` for viewing
 
-        `GET /v1/knowledge/documents/{id}` until `status` is `ready` (agents
+        and downloading and has zero searchable pieces. Hail indexes PDFs
 
-        answer from it) or `failed` (`error` says why). PDF (text only, no
+        with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
 
-        scans), DOCX, TXT, Markdown and CSV (one piece per row) are read."
+        background. Poll `GET /v1/knowledge/documents/{id}` until `status`
+
+        is `ready` or `failed` (`error` says why)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -5309,14 +5313,13 @@ paths:
         - knowledge
       summary: Search Knowledge
       description:
-        "Search the workspace's ready documents, the way its agents do:
-        by
+        "Search the workspace's indexed content by meaning and by words,
 
-        meaning (a multilingual model, so a question in one language finds a
+        the same way its agents do. A multilingual model matches across
 
-        document in another) and by words (IDs and part numbers match however
+        languages. Keyword search matches IDs and part numbers across spacing
 
-        they are spaced or dashed), merged by rank. Returns the best pieces."
+        and dashes. Returns the best pieces after merging the ranks."
       operationId: search_knowledge
       parameters:
         - name: authorization
@@ -5554,19 +5557,21 @@ paths:
 
         Call it after the upload (for a multipart upload, after it finished),
 
-        at most 15 minutes after `expires_at`. Hail checks the size, the type
+        at most 15 minutes after `expires_at`. Hail checks the size and type,
 
-        and the first bytes, like an upload link's PUT. On a mismatch the file
+        including the package metadata for XLSX. On a mismatch the file
 
         is deleted (422 or 413). Without room (409) the upload is kept: call
 
         again after making room. A multipart upload still open on the key is
 
-        cancelled once the file is found. Then it works like `POST /v1/knowledge/documents`:
+        cancelled once the file is found. XLSX is immediately `ready` for
 
-        poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+        viewing and downloading and has zero searchable pieces. For other
 
-        `failed`."
+        formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
+
+        `ready` or `failed`."
       operationId: complete_knowledge_upload
       parameters:
         - name: upload_id
@@ -8379,13 +8384,14 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line. The AI line, when it is on, comes first. On
-            a call the agent answers with no AI line set on the agent or workspace,
-            a short built-in AI line, in the call's language, goes after the greeting's
-            first sentence (or first, when the greeting is one question). Omitted:
-            on a call the agent answers, it speaks the AI line when it is on, then
-            waits for the caller; on a call it places, its model usually writes a
-            short opening after pickup."
+            "Opening line. The AI line, when it is on, comes first. It
+            is said as written, except that a hello the AI line already said is usually
+            left out (not on your own model). On a call the agent answers with no
+            AI line set on the agent or workspace, a short built-in AI line, in the
+            call's language, goes after the greeting's first sentence (or first,
+            when the greeting is one question). Omitted: on a call the agent answers,
+            it speaks the AI line when it is on, then waits for the caller; on a call
+            it places, its model usually writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8713,9 +8719,11 @@ components:
             - type: "null"
           title: First Message
           description:
-            New opening line, placed with the AI line as on POST /agents;
-            null removes it. Then, on calls it answers, the agent waits for the caller
-            after the AI line; on calls it places, its model usually writes an opening.
+            "New opening line, placed with the AI line as on POST /agents.
+            A hello the AI line already said is usually left out (not on your own
+            model). null removes it: on calls it answers, the agent then waits for
+            the caller after the AI line; on calls it places, its model usually writes
+            an opening."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8938,8 +8946,10 @@ components:
           title: First Message
           description:
             "Opening line, spoken after the AI disclosure line when it
-            is on. Omitted: the saved agent's first_message when agent_id is set;
-            otherwise the agent's model usually writes a short opening after pickup."
+            is on. It is said as written, except that a hello the AI line already
+            said is usually left out (not on your own model). Omitted: the saved agent's
+            first_message when agent_id is set; otherwise the agent's model usually
+            writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -11357,8 +11367,9 @@ components:
             MIME type, `type/subtype` with no parameters. A `verification_document`
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
-            PUT request's own `Content-Type` header is not used.
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. This type
+            is stored; the PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -12005,7 +12016,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: agents answer from it. `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. XLSX is
+            ready for viewing only. `failed`: see `error`."
         error:
           anyOf:
             - type: string
@@ -12015,7 +12027,9 @@ components:
         piece_count:
           type: integer
           title: Piece Count
-          description: Searchable pieces made from the file (0 until ready).
+          description:
+            Searchable pieces made from the file (0 until indexed, always
+            0 for XLSX).
         created_at:
           type: string
           format: date-time
@@ -12187,8 +12201,9 @@ components:
           title: Content Type
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
-            type."
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
+            viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload
+            must send this type."
         size_bytes:
           type: integer
           minimum: 1.0
