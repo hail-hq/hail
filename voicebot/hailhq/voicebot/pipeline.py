@@ -117,6 +117,11 @@ from livekit.plugins import (
 
 logger = logging.getLogger("hailhq.voicebot")
 
+# The longest wait after the other party stops, when the turn detector is not
+# sure they are done. LiveKit's default (2.5 s) plus the reply time left a
+# silence so long that people said "hello?" again, which restarted the wait.
+MAX_TURN_WAIT_SECONDS = 1.0
+
 __all__ = [
     "ProviderKeyError",
     "ResolvedLayer",
@@ -920,10 +925,15 @@ def build_session(
         stt=build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
         tts=build_tts(org_cfgs.get("tts"), voice_id_override, language),
         llm=build_llm(llm_cfg, org_cfgs.get("llm"), retry_on_chunk_sent=True),
-        turn_handling=TurnHandlingOptions(
-            turn_detection=turn_detection,
-            # A transcribed word, not VAD energy alone, stops the agent. Short
-            # sounds said over it never reach this check: see short_speech.py.
-            interruption={"min_words": 1},
-        ),
+        turn_handling=turn_handling(turn_detection),
+    )
+
+
+def turn_handling(turn_detection: Any) -> TurnHandlingOptions:
+    return TurnHandlingOptions(
+        turn_detection=turn_detection,
+        endpointing={"max_delay": MAX_TURN_WAIT_SECONDS},
+        # A transcribed word, not VAD energy alone, stops the agent. Short
+        # sounds said over it never reach this check: see short_speech.py.
+        interruption={"min_words": 1},
     )
