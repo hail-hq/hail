@@ -1935,7 +1935,7 @@ type AgentCreate struct {
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line spoken after the AI line. Omitted: the agent waits for the other side to speak first.
+	// FirstMessage Opening line spoken after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On inbound calls with the default AI line, that line goes after its first sentence. Omitted: the agent waits for the other side to speak first.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -2070,7 +2070,7 @@ type AgentUpdate struct {
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage New opening line; null makes the agent wait for the other side.
+	// FirstMessage New opening line; null makes the agent wait for the other side. A hello the AI line already said is usually left out (not on your own model).
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -2136,7 +2136,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line the agent speaks first. Omitted: the agent waits for the callee to speak first.
+	// FirstMessage Opening line the agent speaks first, after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the agent waits for the callee to speak first.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
@@ -3214,7 +3214,7 @@ type FieldSpecKind string
 
 // FileUploadCreate Body of “POST /uploads“: what the file is for, and its name and type.
 type FileUploadCreate struct {
-	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
+	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3456,13 +3456,13 @@ type KnowledgeDocumentResponse struct {
 	// Name Display name.
 	Name string `json:"name"`
 
-	// PieceCount Searchable pieces made from the file (0 until ready).
+	// PieceCount Searchable pieces made from the file (0 until indexed, always 0 for XLSX).
 	PieceCount int `json:"piece_count"`
 
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
 	// Tags Assigned tags, ordered by type.
@@ -3472,7 +3472,7 @@ type KnowledgeDocumentResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: agents answer from it. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
@@ -3538,7 +3538,7 @@ type KnowledgeUploadComplete struct {
 // KnowledgeUploadCreate Body of “POST /knowledge/uploads“: the file a browser will send
 // straight to storage.
 type KnowledgeUploadCreate struct {
-	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
+	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.

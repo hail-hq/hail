@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents, number_prefix
+from hailhq.core.carrier_offer import (
+    FILTERED_FETCH,
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+    number_prefix,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.twilio import _TWILIO_TO_SUBJECT
 from hailhq.core.providers.voice.base import (
@@ -185,6 +192,10 @@ def _place_name(name: str | None) -> str | None:
     return name.title() if name.isupper() else name
 
 
+# Offers in a plain look, when the caller asks for no count.
+_USUAL_OFFERS = 3
+
+
 async def twilio_offers(
     org: UUID,
     country: str,
@@ -195,6 +206,9 @@ async def twilio_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     """Live Twilio inventory. ``approvals`` are the org's approved Hail
     verifications; one counts while its bundle is still approved at Twilio
@@ -204,6 +218,22 @@ async def twilio_offers(
     approvals = approvals or []
 
     prefix = number_prefix(country, area_code) if area_code else None
+    # One "contains" pattern per search: "+..." anchors the start, "...$" the
+    # end and "%...%" matches anywhere; no wildcard may sit between digits,
+    # so a start and an end never fit in one pattern. A digit search wins
+    # the pattern; the area code then goes in AreaCode (US/CA only) or is
+    # checked below.
+    pattern = e164 or (
+        f"{ends_with}$" if ends_with else f"%{contains}%" if contains else prefix
+    )
+    nanp_area = (
+        {"area_code": area_code[:3]}
+        if (contains or ends_with)
+        and area_code
+        and len(area_code) >= 3
+        and country in ("US", "CA")
+        else {}
+    )
 
     def discover():
         api = _order_client()
@@ -212,11 +242,17 @@ async def twilio_offers(
             return []
         try:
             inventory = inventory_api.list(
-                # "contains" may also match mid-number; a bigger page leaves
-                # enough numbers that start with the prefix (DIDWW does the same).
-                limit=30 if prefix else 3,
+                # A pattern may also match where it should not (mid-number,
+                # or across the country code); a bigger page leaves enough
+                # numbers after the checks below (DIDWW does the same).
+                limit=(
+                    FILTERED_FETCH
+                    if prefix or contains or ends_with
+                    else count or _USUAL_OFFERS
+                ),
                 **{f"{c}_enabled": True for c in capabilities},
-                **({"contains": e164 or prefix} if e164 or prefix else {}),
+                **({"contains": pattern} if pattern else {}),
+                **nanp_area,
                 **({"in_locality": city} if city else {}),
                 **({"in_region": region} if region else {}),
             )
@@ -239,6 +275,11 @@ async def twilio_offers(
         if prefix:
             # "contains" may also match mid-number.
             inventory = [n for n in inventory if n.phone_number.startswith(prefix)]
+        inventory = [
+            n for n in inventory if has_digits(n.phone_number, contains, ends_with)
+        ]
+        if count:
+            inventory = inventory[:count]
         if not inventory:
             return []
         pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
@@ -391,6 +432,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await twilio_offers(
         org,
@@ -402,6 +446,9 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
     )
 
 

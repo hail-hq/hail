@@ -20,6 +20,7 @@ from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.languages import Language
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
+from hailhq.core.telephony_catalog import catalog_countries
 from hailhq.core.webhook_events import WebhookEventType
 from pydantic import (
     AliasChoices,
@@ -286,8 +287,10 @@ class CallCreate(ConsentAttestationMixin):
     first_message: str | None = Field(
         default=None,
         description=(
-            "Opening line the agent speaks first. Omitted: the agent waits "
-            "for the callee to speak first."
+            "Opening line the agent speaks first, after the AI line. It is "
+            "said as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). "
+            "Omitted: the agent waits for the callee to speak first."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -863,6 +866,21 @@ class NumberQuoteRequest(BaseModel):
         pattern=r"^[A-Za-z]{2}$",
         description="Optional, with city: a US state or Canadian province code, such as AZ. GET /numbers/regions lists the codes.",
     )
+    e164: str | None = Field(
+        default=None,
+        pattern=r"^\+[1-9][0-9]{1,14}$",
+        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must be a number of country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.",
+    )
+    contains: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2,10}$",
+        description="2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
+    )
+    ends_with: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2,10}$",
+        description="2 to 10 digits the number ends with, such as 2026. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
+    )
     subject_type: Literal["person", "business"] | None = Field(
         default=None,
         description="Who the number is for: 'person' (you) or 'business' (your company). Offers that do not accept that subject are left out, the rest are ranked for it, and each offer lists its `paperwork`. Omit to get every offer as before.",
@@ -925,11 +943,106 @@ class NumberQuoteRequest(BaseModel):
             )
         return v
 
+    @field_validator("e164", mode="before")
+    @classmethod
+    def _one_number(cls, v: Any, info: ValidationInfo) -> Any:
+        # Before the pattern, so a bad value gets this message, not the regex.
+        if v is None:
+            return None
+        bad_format = ValueError(
+            "use the full number in E.164 format for e164, such as +14155550123"
+        )
+        if not isinstance(v, str) or not E164.fullmatch(v):
+            raise bad_format
+        # The calling code always. The country too, but only for a place or
+        # mobile number the phone number library files under another country
+        # Hail sells on its own (+1 416 is Canada: send CA). These pass:
+        # shared ranges (Canadian toll-free is filed under US), ranges the
+        # library does not list yet (carriers sell new ranges first), and
+        # territories Hail does not sell on their own, which a carrier may
+        # list under the parent country (Guam under US, Jersey under GB).
+        country = info.data.get("country_code")
+        try:
+            number = phonenumbers.parse(v, None)
+        except phonenumbers.NumberParseException:
+            raise ValueError(
+                "e164 is not a phone number. Check the digits and send the full "
+                "number in E.164 format, such as +14155550123"
+            ) from None
+        if not country:
+            return v
+        wrong_country = ValueError(
+            f"e164 is not a phone number in {country}. "
+            "Send the country_code of that number"
+        )
+        if number.country_code != phonenumbers.country_code_for_region(country):
+            raise wrong_country
+        region = phonenumbers.region_code_for_number(number)
+        if (
+            region not in (None, "ZZ", "001", country)
+            and region in catalog_countries()
+            and phonenumbers.number_type(number)
+            in (
+                phonenumbers.PhoneNumberType.FIXED_LINE,
+                phonenumbers.PhoneNumberType.MOBILE,
+                phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+            )
+            and not phonenumbers.is_valid_number_for_region(number, country)
+        ):
+            raise wrong_country
+        return v
+
+    @field_validator("contains", "ends_with", mode="before")
+    @classmethod
+    def _digits_only(cls, v: Any, info: ValidationInfo) -> Any:
+        # Runs before the pattern, so a bad value gets this message, not the
+        # regex. The pattern stays for the schema (OpenAPI, MCP tool).
+        if v is None:
+            return None
+        if not isinstance(v, str) or not re.fullmatch(r"[0-9]{2,10}", v):
+            example = "777" if info.field_name == "contains" else "2026"
+            raise ValueError(
+                f"use 2 to 10 digits for {info.field_name}, such as {example}. "
+                "Leave out spaces, dashes and the country code"
+            )
+        return v
+
     @model_validator(mode="after")
     def _region_needs_city(self) -> "NumberQuoteRequest":
         # region narrows a city to one state; a state alone is not a search.
         if self.region is not None and self.city is None:
             raise ValueError("send region with a city")
+        # A carrier's number pattern holds one digit search: it cannot say
+        # "has 777 and ends with 2026" at once.
+        if self.contains is not None and self.ends_with is not None:
+            raise ValueError(
+                "send contains or ends_with, not both. Search with one of them"
+            )
+        # One exact number is not a search: a filter next to it would either
+        # be ignored or hide that number.
+        if self.e164 is not None and any(
+            v is not None
+            for v in (self.area_code, self.city, self.contains, self.ends_with)
+        ):
+            raise ValueError(
+                "send e164 alone, without area_code, city, contains or ends_with. "
+                "To search for other numbers, leave out e164"
+            )
+        # Only in the US and Canada, with a full 3-digit area code, can
+        # carriers filter by area code and digits at once (the contains-only
+        # carrier still checks the area code on its results). Elsewhere one of
+        # the two would be checked on a few random numbers from the whole
+        # country, and a real match would look like no stock.
+        if (
+            self.area_code is not None
+            and (self.contains is not None or self.ends_with is not None)
+            and (self.country_code not in ("US", "CA") or len(self.area_code) < 3)
+        ):
+            raise ValueError(
+                "send area_code with contains or ends_with only for US and CA "
+                "numbers, with a 3-digit area code. Elsewhere, search with "
+                "city and the digits, or with the digits alone"
+            )
         return self
 
 
@@ -1657,7 +1770,13 @@ class AgentCreate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="Opening line spoken after the AI line. Omitted: the agent waits for the other side to speak first.",
+        description=(
+            "Opening line spoken after the AI line. It is said as written, "
+            "except that a hello the AI line already said is usually left out "
+            "(not on your own model). On inbound calls with the default AI "
+            "line, that line goes after its first sentence. Omitted: the "
+            "agent waits for the other side to speak first."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -1788,7 +1907,11 @@ class AgentUpdate(BaseModel):
     first_message: str | None = Field(
         default=None,
         max_length=1000,
-        description="New opening line; null makes the agent wait for the other side.",
+        description=(
+            "New opening line; null makes the agent wait for the other side. "
+            "A hello the AI line already said is usually left out (not on "
+            "your own model)."
+        ),
     )
     recording_enabled: bool | None = Field(
         default=None,
@@ -3199,6 +3322,7 @@ class FileUploadCreate(BaseModel):
             "`image/png` or `application/pdf` only. A `knowledge_document` takes "
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
             "`text/plain`, `text/markdown` or `text/csv`. This type is "
             "stored; the PUT request's own `Content-Type` header is not used."
         )
@@ -4437,6 +4561,7 @@ class KnowledgeUploadCreate(BaseModel):
         description=(
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
             "`text/plain`, `text/markdown` or `text/csv`. The upload must "
             "send this type."
         )
@@ -4610,14 +4735,15 @@ class KnowledgeDocumentResponse(BaseModel):
     status: KnowledgeDocumentStatus = Field(
         description=(
             "`pending`: waiting to be read. `processing`: being read and "
-            "indexed. `ready`: agents answer from it. `failed`: see `error`."
+            "indexed. `ready`: available to open, and searchable if indexed. "
+            "XLSX is ready for viewing only. `failed`: see `error`."
         )
     )
     error: str | None = Field(
         description="Why the document failed, in plain words. Null otherwise."
     )
     piece_count: int = Field(
-        description="Searchable pieces made from the file (0 until ready)."
+        description="Searchable pieces made from the file (0 until indexed, always 0 for XLSX)."
     )
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
