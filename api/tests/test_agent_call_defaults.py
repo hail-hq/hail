@@ -102,5 +102,6 @@ def test_call_language_replaces_an_invalid_saved_language() -> None:
 
 def test_invalid_saved_agent_voice_raises_a_clear_error() -> None:
     agent = _agent({"voice_id": "agent-voice", "language": "xx"})
-    with pytest.raises(InvalidAgentVoice):
+    with pytest.raises(InvalidAgentVoice) as exc:
         apply_agent_defaults(_call(), agent)
+    assert exc.value.fields == ["language"]

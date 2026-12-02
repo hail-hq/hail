@@ -2027,6 +2027,7 @@ async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"][0]["loc"] == ["body", "agent_id"]
+    assert "(language)" in resp.json()["detail"][0]["msg"]
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 

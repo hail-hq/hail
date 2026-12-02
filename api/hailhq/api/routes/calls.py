@@ -119,11 +119,18 @@ class InvalidAgentVoice(Exception):
     """The saved agent's voice settings, combined with the call's, are not
     valid (for example a language Hail no longer supports)."""
 
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(", ".join(fields))
+        self.fields = fields
 
-_INVALID_AGENT_VOICE = (
-    "This agent's saved voice settings are no longer valid. Update the "
-    "agent's language and voice, then place the call again."
-)
+
+def _invalid_agent_voice(fields: list[str]) -> str:
+    return (
+        "This agent's saved voice settings have a value Hail no longer "
+        f"accepts ({', '.join(fields)}). Update the agent's voice_config "
+        "with PATCH /v1/agents/{id}, or send those fields in voice_config "
+        "on this call."
+    )
 
 
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
@@ -138,11 +145,16 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     for field in _AGENT_FIELDS:
         value = getattr(agent, field)
         if field == "voice_config":
-            # Keys the voice settings no longer have are ignored, so an old
-            # agent row never breaks a call.
+            # Keys the voice settings no longer have are dropped; a value
+            # they no longer accept raises InvalidAgentVoice (a 422).
             saved = {
                 k: v for k, v in (value or {}).items() if k in VoiceConfig.model_fields
             }
+            dropped = sorted(set(value or {}) - set(saved))
+            if dropped:
+                logger.warning(
+                    "agent %s voice_config: ignored keys %s", agent.id, dropped
+                )
             try:
                 update[field] = VoiceConfig.model_validate(
                     {
@@ -151,7 +163,13 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
                     }
                 )
             except ValidationError as exc:
-                raise InvalidAgentVoice from exc
+                fields = sorted(
+                    {".".join(str(p) for p in e["loc"]) for e in exc.errors()}
+                )
+                logger.warning(
+                    "agent %s voice_config not valid: %s", agent.id, exc.errors()
+                )
+                raise InvalidAgentVoice(fields) from exc
         elif field not in sent:
             update[field] = value
     return body.model_copy(update=update)
@@ -478,10 +496,12 @@ async def create_call(
             )
         try:
             body = apply_agent_defaults(body, agent)
-        except InvalidAgentVoice:
+        except InvalidAgentVoice as exc:
             raise await cache_failure(
                 idem,
-                unprocessable(_INVALID_AGENT_VOICE, loc=["body", "agent_id"]),
+                unprocessable(
+                    _invalid_agent_voice(exc.fields), loc=["body", "agent_id"]
+                ),
             ) from None
 
     # SSRF guard for a per-call BYO llm.base_url, the full resolving check
