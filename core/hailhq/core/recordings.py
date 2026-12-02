@@ -10,7 +10,7 @@ import boto3
 from hailhq.core.config import settings
 from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
-from sqlalchemy import ColumnElement, cast, func, select, update
+from sqlalchemy import ColumnElement, cast, func, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,9 +35,10 @@ def recording_call_metadata(
 
     The deploy flag gates every path: a workspace that records on a deploy
     that later turned recording off is not recorded. An explicit
-    per-call/agent choice wins; otherwise recording is on unless the workspace turned it off. A self-hosted deploy
-    (shared key) consents through the flag alone. Old calls keep their
-    snapshot when the workspace changes.
+    per-call/agent choice wins; otherwise recording is on unless the
+    workspace turned it off. A self-hosted deploy (shared key) consents
+    through the flag alone. Old calls keep their snapshot when the workspace
+    changes.
     """
     permitted: bool | None = (
         True if self_hosted else (workspace.recording_enabled if workspace else None)
@@ -81,6 +82,9 @@ def _recording_transition_allowed(next_status: str) -> ColumnElement[bool]:
     if next_status == "starting":
         # A delayed start response can arrive after capture has begun.
         blocked += ("recording", "processing")
+    elif next_status == "recording":
+        # A delayed ACTIVE can arrive after Egress started ending.
+        blocked += ("processing",)
     status = Call.metadata_["recording_status"].astext
     return func.coalesce(status, "").not_in(blocked)
 
@@ -117,12 +121,11 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
     ):
         return
     # The caller's row can be older than an erasure or a webhook that
-    # finished the recording, so read the status under a row lock.
-    status = await db.scalar(
-        select(Call.metadata_["recording_status"].astext)
-        .where(Call.id == call.id)
-        .with_for_update()
-    )
+    # finished the recording, so reload it under a row lock. delete_recording
+    # then writes back current metadata, never an old copy.
+    await db.refresh(call, with_for_update=True)
+    meta = call.metadata_ or {}
+    status = meta.get("recording_status")
     if status == "erased":
         # Uploads can finish after a deletion request. Remove that object too.
         if info.status in EGRESS_TERMINAL:

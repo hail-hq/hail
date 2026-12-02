@@ -3,12 +3,17 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.models import Call, UsageEvent
-from hailhq.core.recordings import apply_egress_info, recording_enabled
+from hailhq.core.recordings import (
+    apply_egress_info,
+    delete_recording,
+    recording_enabled,
+    recording_state,
+)
 from hailhq.voicebot.agent import on_call_end
 from hailhq.voicebot.recording import start_recording, stop_recording
 from livekit import api
@@ -127,6 +132,7 @@ async def test_recording_never_changes_the_call_charge(
         (api.EGRESS_FAILED, api.EGRESS_ACTIVE, "failed"),
         (api.EGRESS_FAILED, api.EGRESS_COMPLETE, "failed"),
         (api.EGRESS_ACTIVE, api.EGRESS_STARTING, "recording"),
+        (api.EGRESS_ENDING, api.EGRESS_ACTIVE, "processing"),
     ],
 )
 async def test_stale_egress_update_keeps_recording_status(
@@ -182,10 +188,6 @@ async def test_upload_after_erasure_deletes_object_from_stale_snapshot(
 ):
     """The caller's row predates the erasure: the finished upload is still
     deleted, not left in the bucket."""
-    from unittest.mock import Mock
-
-    from hailhq.core.recordings import delete_recording
-
     storage = Mock()
     monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
     call_id = await _make_call_row(async_session)
@@ -265,10 +267,6 @@ async def test_completed_recording_does_not_replace_call_status(async_session):
 
 
 async def test_late_upload_cannot_restore_erased_recording(async_session, monkeypatch):
-    from unittest.mock import Mock
-
-    from hailhq.core.recordings import delete_recording, recording_state
-
     storage = Mock()
     monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
     call_id = await _make_call_row(async_session)
