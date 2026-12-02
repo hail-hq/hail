@@ -658,7 +658,8 @@ async def create_call(
         or (org_call_settings.max_duration_seconds if org_call_settings else None)
         or settings.hail_voice_max_duration_seconds
     )
-    # A blank agent line must not hide the workspace line.
+    # A blank line (agent or workspace) counts as not set, so a blank agent
+    # line never hides the workspace line.
     ai_disclosure_line = blank_to_none(
         agent.ai_disclosure_line if agent else None
     ) or blank_to_none(

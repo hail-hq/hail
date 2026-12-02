@@ -382,6 +382,19 @@ async def test_blank_agent_line_falls_back_to_workspace_line(
     assert outcome.metadata["ai_disclosure_line"] == "WS."
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_workspace_line_counts_as_not_set(async_session, blank) -> None:
+    org, agent, _number = await _seed(async_session)
+    agent.ai_disclosure_line = "  "
+    async_session.add(
+        OrganizationCallSettings(organization_id=org, ai_disclosure_line=blank)
+    )
+    await async_session.commit()
+    outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, inbound_calls.Accepted)
+    assert outcome.metadata["ai_disclosure_line"] is None
+
+
 async def test_service_default_cap_when_nothing_is_set(async_session) -> None:
     _org, agent, _number = await _seed(async_session)
     agent.max_duration_seconds = None
