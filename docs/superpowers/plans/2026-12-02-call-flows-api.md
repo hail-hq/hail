@@ -12,6 +12,10 @@
 
 ## Global Constraints
 
+- The code never reaches anything the workspace can read: no `Sms` row body, no `Call` metadata, transcript, event or webhook. Only its hash is stored.
+- `HANDOVER_PHONE_CHECK_ENABLED = False` (owner decision, 2026-12-02): the handover code rule is built and tested but off until the console has a code step.
+- `show_caller_number: true` and `recording_enabled: true` are refused with 422 "not available yet" until PR 3 runs them.
+- A flow's agent "can answer" when the agent row exists (deleted agents are the only change hail re-checks; pause and `voice_enabled` are checked at call time, as today).
 - `ring` nodes are refused with 422 "not available yet" (constant `RING_NODES_ENABLED = False`). `answer_check: detect` is refused the same way (`DETECT_ENABLED = False`).
 - Graph limits: at most 10 nodes; 1 to 5 targets per `ring`; `ring_seconds` 10 to 60; no cycles; every node reachable from `start`.
 - Phone check: 6-digit code; HMAC keyed from `HAIL_PROVIDER_SECRET_KEY` with its own label; expires 10 minutes after sending; 5 wrong codes end the code.
@@ -31,6 +35,7 @@
 3. A resend of a code does not reset the daily budget, and a wrong code after a resend still counts toward the 5 tries of the new code only. Test in Task 4.
 4. `PATCH /v1/numbers/{id}` with the same agent twice, or null on a number with no flow, succeeds and changes nothing. Test in Task 7.
 5. An agent edit that keeps an existing handover contact whose phone has no check still saves (only new contacts need a check). Test in Task 8.
+6. `PATCH /v1/numbers/{id}` with only `sms_agent_id` leaves the flow untouched. Test in Task 7.
 
 ---
 
@@ -52,7 +57,7 @@
   - `test_edge_to_other_flow_refused`: inserting an edge whose `to_id` is a node of another flow raises `IntegrityError`.
   - `test_downgrade_then_upgrade` round trip, and `call_legs` accepts `role = 'forward'` after upgrade.
 - [ ] **Step 2: Run** `cd api && uv run --frozen pytest tests/test_call_flows_migration.py -v`. Expected: FAIL (module or tables missing).
-- [ ] **Step 3: Write the models and the migration.** Raw SQL with `op.execute`, as `0092_sip_connections.py`. The docstring names the tables checked first (copy the spec's list). The data move is `INSERT … SELECT` and must run on an empty database (`test_migrations.py::test_fresh_db_upgrade_head`).
+- [ ] **Step 3: Write the models and the migration.** Raw SQL with `op.execute`, as `0092_sip_connections.py`. The docstring names the tables checked first (copy the spec's list). The data move is `INSERT … SELECT` and must run on an empty database (`test_migrations.py::test_fresh_db_upgrade_head`). The `existing` rows read `users` and `members`, which a self-host may lack: guard each read with `to_regclass(...) IS NOT NULL` in a `DO` block.
 - [ ] **Step 4: Run** the test file and `uv run --frozen pytest tests/test_migrations.py -v`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(db): call flow and phone check tables`.
 
@@ -94,11 +99,11 @@
   - `replace_flow(db, number: PhoneNumber, flow: FlowIn) -> CallFlow`: deletes and re-inserts nodes, edges and targets, bumps `version`, writes `number.voice_agent_id = start_agent(flow)`. Caller holds the lock and compares the version.
   - `delete_flow(db, number) -> bool`: removes it, sets `voice_agent_id = None`.
   - `agent_flow(agent_id: UUID) -> FlowIn`: template 1.
-  - `refresh_registration(db, lk: LiveKitClient | None, number) -> None`: registers when `can_answer`, else unregisters; a live agent is `status == 'live' and voice_enabled`; a dialable ring has a target that `dialable_targets` keeps.
+  - `refresh_registration(db, lk: LiveKitClient | None, number) -> None`: registers when `can_answer`, else unregisters; an agent node can answer when its agent row exists; a dialable ring has a target that `dialable_targets` keeps.
   - `refresh_numbers(db, lk, *, agent_id=None, contact_id=None, user_id=None, phone_e164=None, organization_id: UUID) -> None`: finds the flows that use the agent or target, or whose targets have that phone, and calls `refresh_registration` for each number.
   - `dialable_targets(db, organization_id, wire_ids: list[str]) -> list[str]`: keeps targets whose person is in the workspace and whose current phone has a verified, not stopped check.
 
-- [ ] **Step 1: Write failing tests:** `replace_flow` round trip with `load_flow`; `version` +1; `voice_agent_id` set then cleared by a `start → end` flow; `delete_flow` clears it; `refresh_registration` calls `register` for a live agent and `unregister` after the agent is paused (use `livekit_mock`); a ring flow inserted directly (bypassing the refusal) with a stopped check gets `needs_targets: true` and unregisters.
+- [ ] **Step 1: Write failing tests:** `replace_flow` round trip with `load_flow`; `version` +1; `voice_agent_id` set then cleared by a `start → end` flow; `delete_flow` clears it; `refresh_registration` calls `register` for an agent node and `unregister` after the agent row is deleted (use `livekit_mock`); a ring flow inserted directly (bypassing the refusal) with a stopped check gets `needs_targets: true` and unregisters.
 - [ ] **Step 2: Run** `cd api && uv run --frozen pytest tests/test_call_flows_store.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.
@@ -141,12 +146,12 @@
   - `POST /v1/phone-checks` body `{phone_e164, method: "sms"|"call", language: Language = "en"}` → 201 `PhoneCheckResponse {id, phone_e164, method, status: "pending"|"verified"|"stopped", verified_at, created_at}`.
   - `POST /v1/phone-checks/{id}/confirm` body `{code}` → 200 `PhoneCheckResponse`; wrong code 422 with tries left; expired 422.
   - `GET /v1/phone-checks` → list. `DELETE /v1/phone-checks/{id}` → 200 stopped.
-- Gates before a send: `has_funds`, `sells_in(country_of(phone))`, not a Hail number; `sms`: `check_sms_allowed`; `call`: `check_channel_suspended(…, "voice")` then `check_call_allowed`. A denial is 403 with the gate's reason in plain words.
-- Sender for `sms`: `resolve_sender(phone, None, settings.sender_id_sms_carrier)` alphanumeric → `HAIL`; else US or CA → `trial_sender`; else 422 "Texts to this country cannot carry a code. Use a call instead." The text is an `Sms` row (`metadata={"system_kind": "phone_check"}`) sent with `deliver_sms(db, sms, billable=True)`.
-- The call: metadata `{"call_id", "phone_check_code": code, "phone_check_language": language}`. The voicebot reads `spoken_lines(language).phone_check_code.format(code=" ".join(code))` twice with `session.say`, as `play_check_line`, then hangs up. English line: `"Your Hail code is {code}. Again: {code}. Goodbye."`.
+- Gates before a send (the call gate has no suspension check, so add `check_channel_suspended(db, org_id, "voice")` for `call`): `has_funds`, `sells_in(country_of(phone))`, not a Hail number; `sms`: `check_sms_allowed`; `call`: `check_channel_suspended(…, "voice")` then `check_call_allowed`. A denial is 403 with the gate's reason in plain words.
+- Sender for `sms`: `resolve_sender(phone, None, settings.sender_id_sms_carrier)` alphanumeric → `HAIL`; else US or CA → `trial_sender`; else 422 "Texts to this country cannot carry a code. Use a call instead." Send with the carrier adapter directly, as `routes/sms_trial.py` `start_sms_trial_phone` does: no `Sms` row. Bill it with one `UsageEvent` of channel `sms`, shaped like the one `deliver_sms` writes for one text, `ref = f"phone_check:{check.id}:{len(send_log)}"`.
+- The call: the `Call` row metadata holds only `phone_check_call: str(check.id)` plus the billing keys; it is hidden from call lists and webhooks the same way the pbx check call is (find how `CHECK_CALL_META` calls are excluded). The code travels only in the dispatch metadata to the voicebot: `{"call_id", "phone_check_code": code, "phone_check_language": language}`. The voicebot branch writes no transcript and no events. The voicebot reads `spoken_lines(language).phone_check_code.format(code=" ".join(code))` twice with `session.say`, as `play_check_line`, then hangs up. English line: `"Your Hail code is {code}. Again: {code}. Goodbye."`.
 - Audit: `phone_check.verify` on confirm, `phone_check.stop` on delete (`write_audit_log`, `actor_of`).
 
-- [ ] **Step 1: Write failing tests:** sms to a sender-name country uses `HAIL`; to a US phone uses the trial number; to a country with neither gives 422; call places one SIP participant with the code metadata; each gate denial; 429 with `Retry-After` on a budget; confirm happy path writes the audit row; wrong code 422 commits the try count; delete stops; another workspace's check gives 404; every language has `phone_check_code` with `{code}`; the voicebot branch says the line twice and never starts an agent session.
+- [ ] **Step 1: Write failing tests:** sms to a sender-name country uses `HAIL`; to a US phone uses the trial number; to a country with neither gives 422; call places one SIP participant with the code metadata; each gate denial; 429 with `Retry-After` on a budget; confirm happy path writes the audit row; wrong code 422 commits the try count; delete stops; another workspace's check gives 404; every language has `phone_check_code` with `{code}`; the code appears in no `Sms` row, `Call` row, call event or webhook payload; the voicebot branch says the line twice and never starts an agent session.
 - [ ] **Step 2: Run** `cd api && uv run --frozen pytest tests/test_phone_checks_api.py -v` and `cd voicebot && uv run --frozen pytest tests/test_spoken_lines.py tests/test_agent.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.
@@ -168,7 +173,7 @@
 - Save checks: per agent node, the agent is in the workspace and `voice_enabled` (as `route_number`); the number has the `voice` capability; a `pbx` number (`sip_connection_id` set) accepts only nodes `start` and `agent` with one `next` edge; per target (unreachable while rings are refused, but coded): person in the workspace, `sells_in`, `check_handover_allowed`, verified check, not a Hail number; an extension skips the phone checks.
 - Declare 404, 409, 422, 502, 503 in `responses=`.
 
-- [ ] **Step 1: Write failing tests:** GET 404; PUT template 1 then GET; PUT `start → end` unregisters and clears `voice_agent_id`; a ring node 422 "not available yet"; several broken rules give several `detail` items; stale version 409; 2 concurrent PUTs with the same version (`asyncio.gather` on 2 sessions) give one 200 and one 409; registration failure rolls back (flow unchanged) with 502; a paused agent saves but does not register; an agent of another workspace 404/422; DELETE unregisters; audit rows written.
+- [ ] **Step 1: Write failing tests:** GET 404; PUT template 1 then GET; `show_caller_number: true` or `recording_enabled: true` 422 "not available yet"; PUT `start → end` unregisters and clears `voice_agent_id`; a ring node 422 "not available yet"; several broken rules give several `detail` items; stale version 409; 2 concurrent PUTs with the same version (`asyncio.gather` on 2 sessions) give one 200 and one 409; registration failure rolls back (flow unchanged) with 502; a paused agent saves and registers (pause is checked at call time); an agent of another workspace 404/422; DELETE unregisters; audit rows written.
 - [ ] **Step 2: Run** `cd api && uv run --frozen pytest tests/test_call_flows_api.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.
@@ -186,7 +191,7 @@
 - `delete_agent`: after the FK sets `agent_id` null, `refresh_numbers(agent_id=…)` for the numbers whose flows used it (find them before the delete).
 - `sms_trial_pool.move`: refuse a number with a call flow (`TrialPoolError`), and delete its flow when it moves.
 
-- [ ] **Step 1: Write failing tests:** PATCH with an agent creates template 1; PATCH null deletes it; PATCH on a `start → end` flow, or on a flow with a handover ring inserted directly, gives 409 and changes nothing; same agent twice is a no-op; release deletes the flow; deleting the agent of a flow unregisters the number; pool move refuses a number with a flow.
+- [ ] **Step 1: Write failing tests:** PATCH with only `sms_agent_id` leaves the flow untouched; PATCH with an agent creates template 1; PATCH null deletes it; PATCH on a `start → end` flow, or on a flow with a handover ring inserted directly, gives 409 and changes nothing; same agent twice is a no-op; release deletes the flow; deleting the agent of a flow unregisters the number; pool move refuses a number with a flow.
 - [ ] **Step 2: Run** the new and existing test files. Expected: new FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `cd api && uv run --frozen pytest tests/test_numbers_routing_flow.py tests/test_agents_api.py -k "route or delete or flow" -v` and the full numbers tests. Expected: PASS.
@@ -199,7 +204,7 @@
 - Test: `api/tests/test_agents_api.py`, `api/tests/test_contacts_api.py`, `api/tests/test_call_flows_store.py`
 
 **Interfaces:**
-- `validate_handover`: for each item not in `unchanged` whose person has a phone (not an extension only), `verified_phones` must contain it, else `HandoverInvalid("Confirm this phone with a code first.", index=i)`. Same message as the flow save check.
+- `validate_handover`: when `HANDOVER_PHONE_CHECK_ENABLED` (constant in `core/hailhq/core/handover.py`, `False`), for each item not in `unchanged` whose person has a phone (not an extension only), `verified_phones` must contain it, else `HandoverInvalid("Confirm this phone with a code first.", index=i)`. Same message as the flow save check. Tests patch the constant to `True`; one test checks that with `False` a new contact with no check saves.
 - Each phone or membership change point calls `refresh_numbers(..., contact_id=… | user_id=… | phone_e164=…)`. A member leaving the workspace has no hook in hail (the website owns membership): it is caught at call time, and the PR body says so.
 
 - [ ] **Step 1: Write failing tests:** a new handover contact without a check 422 at its index; with a verified check 200; an existing contact without a check kept on PATCH 200; an extension-only contact 200; a contact phone change and a check stop unregister a number whose only ring target used it (flow inserted directly).
