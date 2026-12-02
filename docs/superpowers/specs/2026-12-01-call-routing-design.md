@@ -155,22 +155,30 @@ Tables checked before adding new ones:
 
 ### `phone_checks`: proof the workspace can answer a phone
 
-Every flow target phone needs a verified check once, a contact's or a
-member's (owner decision, 2026-12-01).
+Every phone Hail forwards or hands a call to needs a verified check once,
+a contact's or a member's (owner decisions, 2026-12-01 and 2026-12-02):
 
-| Column                     | Type                        | Rule                                                |
-| -------------------------- | --------------------------- | --------------------------------------------------- |
-| `id`                       | uuid PK                     |                                                     |
-| `organization_id`          | uuid NOT NULL               |                                                     |
-| `phone_e164`               | text NOT NULL               | E.164 CHECK; UNIQUE `(organization_id, phone_e164)` |
-| `method`                   | text NOT NULL               | CHECK `IN ('sms','call')`; the last method used     |
-| `code_hash`                | text NULL                   | HMAC of the code, the row id and a server secret    |
-| `code_expires_at`          | timestamptz NULL            | 10 minutes after sending                            |
-| `code_attempts`            | smallint NOT NULL default 0 | 5 wrong codes end the code                          |
-| `send_log`                 | jsonb NOT NULL default `[]` | code send times                                     |
-| `verified_at`              | timestamptz NULL            |                                                     |
-| `stopped_at`               | timestamptz NULL            | a stopped phone is never dialed                     |
-| `created_at`, `updated_at` | timestamptz                 |                                                     |
+- every call flow target;
+- every agent handover contact added after PR 2 is deployed;
+- not the handover contacts that exist when PR 2 is deployed: the PR 2
+  migration writes a verified row with `method = 'existing'` for each of
+  their phones;
+- not a phone system extension: Hail dials it through the customer's own
+  system, whose connection passed its own check (`sip_connections`).
+
+| Column                     | Type                        | Rule                                                       |
+| -------------------------- | --------------------------- | ---------------------------------------------------------- |
+| `id`                       | uuid PK                     |                                                            |
+| `organization_id`          | uuid NOT NULL               |                                                            |
+| `phone_e164`               | text NOT NULL               | E.164 CHECK; UNIQUE `(organization_id, phone_e164)`        |
+| `method`                   | text NOT NULL               | CHECK `IN ('sms','call','existing')`; the last method used |
+| `code_hash`                | text NULL                   | HMAC of the code, the row id and a server secret           |
+| `code_expires_at`          | timestamptz NULL            | 10 minutes after sending                                   |
+| `code_attempts`            | smallint NOT NULL default 0 | 5 wrong codes end the code                                 |
+| `send_log`                 | jsonb NOT NULL default `[]` | code send times                                            |
+| `verified_at`              | timestamptz NULL            |                                                            |
+| `stopped_at`               | timestamptz NULL            | a stopped phone is never dialed                            |
+| `created_at`, `updated_at` | timestamptz                 |                                                            |
 
 - No unique index on `code_hash`, and no route finds a row by its code.
   A code is checked only on its own row, by the signed-in confirm route.
@@ -180,7 +188,10 @@ member's (owner decision, 2026-12-01).
   language.
 - The code text and call are charged like any other text and call.
 - The check is per phone, not per contact. A contact whose phone changes
-  needs a new check.
+  needs a new check, also a contact that existed before PR 2.
+- Adding a handover contact (`PUT` of an agent's handover contacts)
+  refuses a phone with no verified row, with the same 422 as a flow
+  target.
 
 ### `phone_numbers.voice_agent_id`
 
@@ -286,7 +297,7 @@ passing an `agent` node with no agent.
     metadata.
   - The tool dials the one target the caller asked for, as today, with
     the node's `ring_seconds` in place of `HANDOVER_RING_SECONDS`.
-- **Dial-time checks**: before each forward or handover-ring dial, the
+- **Dial-time checks**: before each forward or handover dial, the
   voicebot repeats the save checks on the target's current phone:
   verified `phone_checks` row, not a Hail number, `sells_in`, compliance
   gate. A target that fails is skipped and logged. A contact or member
@@ -349,6 +360,8 @@ passing an `agent` node with no agent.
   - version conflict (409)
   - a deleted agent, a deleted contact (`needs_targets`), a member who left
   - a Hail number as target, an unverified or stopped target
+  - handover contacts: a new one needs a verified phone; one that existed
+    at the migration keeps working; an extension needs none
   - phone check: both send limits, wrong code limit, expiry, the gates
     before a send
   - the `voice_agent_id` migration both ways, and the column kept in sync
