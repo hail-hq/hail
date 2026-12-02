@@ -175,15 +175,15 @@ class AMDModels:
     async def aclose_transcription(self) -> None:
         # Never close the session's conversation layers.
         owned, self.owned = self.owned, []
-        await _close_all(owned)
+        await close_models(owned)
 
     async def aclose(self) -> None:
         await self.aclose_transcription()
         classifiers, self.classifiers = self.classifiers, []
-        await _close_all(classifiers)
+        await close_models(classifiers)
 
 
-async def _close_all(models: list) -> None:
+async def close_models(models: list) -> None:
     for model in models:
         try:
             await model.aclose()

@@ -1,0 +1,362 @@
+"""Hold: the agent stays quiet while the other party looks something up.
+
+The model calls ``wait_for_other_party`` when someone asks it to wait. While
+holding, conversation recovery is paused and nothing prompts the agent:
+
+- Words end the hold, except a recorded hold or queue announcement, which
+  the remote-speech classifier labels ``machine-ivr``.
+- A voice with no words (``QUIET_VOICE_SECONDS`` up to ``MUSIC_SECONDS``)
+  ends the hold: the agent says it can't quite hear them.
+- Audio with no words for ``MUSIC_SECONDS`` or longer is hold music. It
+  keeps the hold, and later wordless audio in that hold is music too.
+- VAD splits music and chatter into bursts: bursts less than ``GAP_SECONDS``
+  apart are one stretch, judged once it ends. Only wordless audio counts
+  toward music, so pauses between short noises do not. Any transcript,
+  interim or final, makes its burst speech: one stray word in a long run of
+  music does not hide the music, but any words keep a stretch from being a
+  quiet voice.
+- After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
+  still there, and normal recovery resumes.
+- A prompt that cannot be spoken yet because the agent is talking is retried
+  on the next check, for up to ``PENDING_SECONDS``; after that the hold ends
+  and normal recovery takes over. Audio or words from the other party drop
+  it. When the agent may not speak at all (a handover
+  contact is on the line), the hold ends without a prompt.
+
+Prompts are instructions, so the model speaks them in the call's language
+(like :mod:`hailhq.voicebot.recovery`).
+https://docs.livekit.io/reference/agents/events/
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from collections.abc import Callable
+from uuid import UUID
+
+from hailhq.voicebot.ivr import try_classify_remote_speech
+from livekit.agents import AgentSession
+from livekit.agents.llm import LLM
+from livekit.agents.voice.amd import AMDCategory
+
+logger = logging.getLogger("hailhq.voicebot")
+
+# Silence on the line before the agent checks in once.
+HOLD_SECONDS = 120.0
+# Wordless audio this long is a person speaking too softly to transcribe.
+QUIET_VOICE_SECONDS = 2.0
+# Wordless audio this long is music, not a person.
+MUSIC_SECONDS = 10.0
+# Bursts closer than this are one stretch of audio. It is also the time a
+# late transcript gets after the audio ends.
+GAP_SECONDS = 2.5
+# A transcript this soon after a new burst starts belongs to the burst before
+# it: speech-to-text lags the audio.
+STT_LAG_SECONDS = 1.0
+# A stretch this long (pauses included) is music when at least this share of
+# it is wordless audio: choppy music is, spaced clicks are not.
+MUSIC_AUDIO_SHARE = 0.5
+# A prompt put off while the agent talks is dropped after this long: by then
+# it no longer fits the conversation.
+PENDING_SECONDS = 10.0
+# How often a quiet voice is judged again while speech-to-text still has
+# words in progress, before the stretch is left to the turn.
+PENDING_WORDS_RETRIES = 3
+
+CANT_HEAR = (
+    "In the conversation's language, briefly tell them you can't quite hear "
+    "them and ask them to speak up. One sentence."
+)
+CHECK_IN = (
+    "They asked you to wait and the line has been silent since. In the "
+    "conversation's language, briefly ask whether they are still there. One "
+    "short sentence."
+)
+# Added to the turn that ends a hold with words.
+HOLD_ENDED_NOTE = (
+    "You were waiting on hold. Talk with someone else and background voices "
+    "are normal during a hold: do not mention them or ask about them. If these "
+    "words were not meant for you, use wait_for_other_party again and say "
+    "nothing."
+)
+
+
+class Hold:
+    def __init__(
+        self,
+        session: AgentSession,
+        *,
+        classifier: Callable[[], LLM | None] = lambda: None,
+        can_speak: Callable[[], bool] = lambda: True,
+        words_pending: Callable[[], bool] = lambda: False,
+        call_id: UUID | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._session = session
+        self._classifier = classifier
+        self._can_speak = can_speak
+        self._words_pending = words_pending
+        # A prompt waiting for the agent to be free to speak.
+        self._pending: str | None = None
+        self._pending_since = 0.0
+        self._words_retries = 0
+        # Set while no classification runs, so aclose can wait before the
+        # classifier is closed.
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._checks = 0
+        self._call_id = call_id
+        self._clock = clock
+        self.active = False
+        self._music = False
+        self._last_audio = clock()
+        # One VAD burst of audio, and the stretch of bursts it belongs to.
+        self._burst_started: float | None = None
+        self._burst_words_at: float | None = None
+        self._last_end = -math.inf
+        # Wordless seconds of the last burst; a late transcript takes them back.
+        self._last_wordless = 0.0
+        self._stretch_started: float | None = None
+        self._stretch_words = False
+        self._stretch_wordless = 0.0
+        self._task: asyncio.Task[None] | None = None
+        self._settle_task: asyncio.Task[None] | None = None
+        self._closed = False
+
+        @session.on("user_state_changed")
+        def on_user_state(event) -> None:
+            self._on_user_state(event.new_state)
+
+        @session.on("user_input_transcribed")
+        def on_transcript(event) -> None:
+            if event.transcript.strip():
+                self._on_words()
+
+        @session.on("close")
+        def on_close(_event) -> None:
+            self._closed = True
+            self.active = False
+            for task in (self._task, self._settle_task):
+                if task is not None:
+                    task.cancel()
+
+    async def start(self) -> None:
+        """The ``wait_for_other_party`` tool: hold from now."""
+        if self._closed:
+            return
+        now = self._clock()
+        self.active = True
+        self._music = False
+        self._pending = None
+        self._last_audio = now
+        # Audio before the hold (their "please hold") is not part of it. If
+        # they are still talking, that is talk, not a quiet voice; it only
+        # counts as music if it runs on without words for MUSIC_SECONDS.
+        ongoing = self._burst_started is not None
+        if ongoing:
+            self._burst_started = now
+            self._burst_words_at: float | None = None
+        self._stretch_started = now if ongoing else None
+        self._stretch_words = ongoing
+        self._stretch_wordless = 0.0
+        self._last_wordless = 0.0
+        self._last_end = -math.inf
+        self._words_retries = 0
+        if self._settle_task is not None:
+            self._settle_task.cancel()
+        # Get the classifier ready now, not inside the first held turn: an
+        # inbound call builds its own on first use.
+        try:
+            self._classifier()
+        except Exception:
+            logger.exception("call_id=%s hold classifier unavailable", self._call_id)
+        logger.info("call_id=%s holding", self._call_id)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run(), name="hold")
+
+    def stop(self) -> None:
+        """End the hold without a prompt (a person just answered)."""
+        self.active = False
+        self._pending = None
+
+    async def keep_holding(self, text: str) -> bool:
+        """Words arrived while holding. True keeps the hold (a recorded
+        announcement); False ends it so the agent answers."""
+        if not self.active:
+            return False
+        self._last_audio = self._clock()
+        self._pending = None
+        if text.strip():
+            self._checks += 1
+            self._idle.clear()
+            try:
+                llm = self._classifier()
+                category = (
+                    await try_classify_remote_speech(llm, text)
+                    if llm is not None
+                    else None
+                )
+            finally:
+                self._checks -= 1
+                if self._checks == 0:
+                    self._idle.set()
+            if category == AMDCategory.MACHINE_IVR and self.active:
+                self._music = True
+                return True
+        self.active = False
+        return False
+
+    def _on_words(self) -> None:
+        """Any transcript, interim or final: this audio has words."""
+        now = self._clock()
+        self._last_audio = now
+        self._pending = None
+        if self._stretch_started is None:
+            return
+        if self._burst_started is not None:
+            self._burst_words_at = now
+            self._stretch_words = True
+            if (
+                now - self._burst_started <= STT_LAG_SECONDS
+                and self._burst_started - self._last_end <= GAP_SECONDS
+            ):
+                # Late words of the burst just before this one.
+                self._stretch_wordless -= self._last_wordless
+                self._last_wordless = 0.0
+        elif now - self._last_end <= GAP_SECONDS:
+            # A late transcript of the burst that just ended.
+            self._stretch_words = True
+            self._stretch_wordless -= self._last_wordless
+            self._last_wordless = 0.0
+
+    def _on_user_state(self, state: str | None) -> None:
+        now = self._clock()
+        if state == "speaking":
+            # They are talking: a prompt put off earlier no longer fits.
+            self._pending = None
+            pending = self._settle_task is not None and not self._settle_task.done()
+            if pending:
+                self._settle_task.cancel()
+            if self._stretch_started is None or now - self._last_end > GAP_SECONDS:
+                if pending:
+                    # The last stretch is over (its timer ran late): judge it now.
+                    self._decide()
+                self._stretch_started = now
+                self._stretch_words = False
+                self._stretch_wordless = 0.0
+                self._words_retries = 0
+            self._burst_started = self._last_audio = now
+            self._burst_words_at: float | None = None
+            return
+        if self._burst_started is None:
+            return
+        length = now - self._burst_started
+        self._burst_started = None
+        self._last_end = self._last_audio = now
+        # Only the audio after the burst's last words is wordless: one stray
+        # word early in a long run of music does not hide the music.
+        words_at = self._burst_words_at
+        self._last_wordless = length if words_at is None else max(0.0, now - words_at)
+        self._stretch_wordless += self._last_wordless
+        if self.active:
+            self._settle_task = asyncio.create_task(self._settle(now))
+
+    async def _settle(self, ended: float) -> None:
+        """Judge a stretch of audio once it is over: more audio can continue
+        it, and a late transcript can still come."""
+        await asyncio.sleep(GAP_SECONDS)
+        if self._burst_started is None and self._last_end <= ended:
+            self._decide()
+
+    def _decide(self) -> None:
+        if not self.active or self._stretch_started is None:
+            return
+        span = self._last_end - self._stretch_started
+        if self._stretch_wordless >= MUSIC_SECONDS or (
+            span >= MUSIC_SECONDS and self._stretch_wordless >= MUSIC_AUDIO_SHARE * span
+        ):
+            self._music = True
+            return
+        if self._music or self._stretch_words:
+            return  # words: the turn itself ends or keeps the hold
+        if self._stretch_wordless < QUIET_VOICE_SECONDS:
+            return
+        if self._words_pending():
+            # Speech-to-text has words it has not finished: judge again soon,
+            # by when the turn itself may have ended or kept the hold. Words
+            # still in progress after that belong to the turn: no prompt.
+            if self._words_retries < PENDING_WORDS_RETRIES:
+                self._words_retries += 1
+                self._settle_task = asyncio.create_task(self._settle(self._last_end))
+            return
+        self._words_retries = 0
+        logger.info("call_id=%s hold ended: voice without words", self._call_id)
+        self._prompt(CANT_HEAR)
+
+    async def _run(self) -> None:
+        while not self._closed:
+            await asyncio.sleep(1.0)
+            try:
+                self.check()
+            except Exception:
+                logger.exception("call_id=%s hold check failed", self._call_id)
+
+    def check(self) -> None:
+        if not self.active:
+            return
+        if self._burst_started is not None:
+            self._last_audio = self._clock()
+            self._pending = None
+            return
+        if self._pending is not None:
+            if self._clock() - self._pending_since > PENDING_SECONDS:
+                # Too late for this prompt: end the hold, so normal recovery
+                # takes over instead of another full hold of silence.
+                logger.info("call_id=%s hold prompt dropped: too late", self._call_id)
+                self.active = False
+                self._pending = None
+                return
+            self._prompt(self._pending)
+            return
+        if self._clock() - self._last_audio < HOLD_SECONDS:
+            return
+        logger.info("call_id=%s hold timed out; checking in", self._call_id)
+        self._prompt(CHECK_IN)
+
+    def _prompt(self, instructions: str) -> None:
+        """End the hold with ``instructions``. While the agent is talking,
+        keep the hold and let :meth:`check` try again; when the agent may not
+        speak at all, end the hold without a prompt."""
+        if self._closed:
+            return
+        if not self._can_speak():
+            self.active = False
+            self._pending = None
+            return
+        if self._session.agent_state == "speaking":
+            if self._pending != instructions:
+                self._pending = instructions
+                self._pending_since = self._clock()
+            return
+        self._say(instructions)
+        self.active = False
+        self._pending = None
+
+    def _say(self, instructions: str) -> None:
+        # Instructions, never a bare reply: a reply request that ends with the
+        # agent's own line is refused by Claude models (no prefill).
+        self._session.generate_reply(instructions=instructions, tool_choice="none")
+
+    async def aclose(self) -> None:
+        self._closed = True
+        self.active = False
+        tasks = [t for t in (self._task, self._settle_task) if t is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # The caller closes the classifier next. A running check ends within
+        # the classifier's own time cap.
+        await self._idle.wait()

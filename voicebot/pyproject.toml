@@ -9,6 +9,8 @@ dependencies = [
     "hailhq-core[knowledge]",
     "asyncpg>=0.30",
     "sqlalchemy[asyncio]>=2.1.5",
+    # Spelled phone numbers keep their country code apart (spell.py).
+    "phonenumbers>=9.0.39",
     # google-auth needs post-quantum TLS support from grpcio 1.83 (April 2027).
     "grpcio>=1.83",
     "livekit==1.1.20",
