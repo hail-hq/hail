@@ -346,6 +346,17 @@ async def org_and_key(
 
 
 @pytest.fixture(autouse=True)
+def no_house_voice_keys(monkeypatch: pytest.MonkeyPatch):
+    """The voice check (hailhq.core.voice_check) asks the voice provider only
+    with a key. Tests never call a real provider, even with keys in .env;
+    a test that needs a key sets one and mocks the provider."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "cartesia_api_key", "")
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+
+
+@pytest.fixture(autouse=True)
 def twilio_trunk_configured(monkeypatch: pytest.MonkeyPatch):
     """POST /calls refuses to dial a carrier with no LiveKit trunk. Tests
     never set .env, so give the default (Twilio) carrier a trunk id."""

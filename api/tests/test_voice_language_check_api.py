@@ -144,6 +144,60 @@ async def test_agent_save_with_a_workspace_provider_that_cannot_speak_it_422(
     check.assert_not_awaited()
 
 
+async def test_agent_that_takes_no_calls_is_not_checked(
+    client: httpx.AsyncClient, async_session: AsyncSession, org, monkeypatch
+) -> None:
+    org_id, headers = org
+    check = _provider(monkeypatch, ValueError("not verified"))
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="elevenlabs",
+            params={},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    await async_session.commit()
+    r = await client.post(
+        "/agents",
+        json={**_agent_body(voice_id="voice-1", language="th"), "voice_enabled": False},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    check.assert_not_awaited()
+
+
+async def test_unchanged_voice_config_does_not_block_an_unrelated_edit(
+    client: httpx.AsyncClient, async_session: AsyncSession, org, monkeypatch
+) -> None:
+    org_id, headers = org
+    _provider(monkeypatch)
+    created = await client.post(
+        "/agents", json=_agent_body(language="th"), headers=headers
+    )
+    assert created.status_code == 201, created.text
+    # The workspace then picks a voice provider that cannot speak Thai.
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="elevenlabs",
+            params={},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    await async_session.commit()
+    r = await client.patch(
+        f"/agents/{created.json()['id']}",
+        json={"name": "Reception", "voice_config": {"language": "th"}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+
 async def _saved_agent(async_session: AsyncSession, org_id) -> Agent:
     agent = Agent(
         organization_id=org_id,

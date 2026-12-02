@@ -124,12 +124,12 @@ class InvalidAgentVoice(Exception):
         self.fields = fields
 
 
-def _invalid_agent_voice(fields: list[str]) -> str:
+def _invalid_agent_voice(agent_id: UUID, fields: list[str]) -> str:
     return (
         "This agent's saved voice settings have a value Hail no longer "
         f"accepts ({', '.join(fields)}). Update the agent's voice_config "
-        "with PATCH /v1/agents/{id}, or send those fields in voice_config "
-        "on this call."
+        f"with PATCH /v1/agents/{agent_id}, or send those fields in "
+        "voice_config on this call."
     )
 
 
@@ -500,7 +500,8 @@ async def create_call(
             raise await cache_failure(
                 idem,
                 unprocessable(
-                    _invalid_agent_voice(exc.fields), loc=["body", "agent_id"]
+                    _invalid_agent_voice(agent.id, exc.fields),
+                    loc=["body", "agent_id"],
                 ),
             ) from None
 
@@ -558,8 +559,10 @@ async def create_call(
     # fallback is on; a voice the call changes (or a call with no agent that
     # names both) is checked with its provider, failing open when the
     # provider does not answer. A call that keeps its agent's saved voice and
-    # language asks no provider: the agent save checked them. Failures are
-    # cached for idempotent replay like the other 422 gates.
+    # language asks no provider: a save that changes them asks it (agents
+    # saved before this check, or saved while the provider did not answer,
+    # are not asked again). Failures are cached for idempotent replay like
+    # the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
     pair = (body.voice_config.voice_id, body.voice_config.language)

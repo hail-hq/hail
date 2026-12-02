@@ -263,7 +263,8 @@ async def create_agent(
     _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
-    await _check_voice(db, principal.organization_id, body.voice_config)
+    if body.voice_enabled:
+        await _check_voice(db, principal.organization_id, body.voice_config)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -401,13 +402,20 @@ async def update_agent(
     if "voice_config" in changes:
         changes["voice_config"] = body.voice_config.model_dump(mode="json")
         saved = agent.voice_config or {}
-        await _check_voice(
-            db,
-            principal.organization_id,
-            body.voice_config,
-            ask_provider=(body.voice_config.voice_id, body.voice_config.language)
-            != (saved.get("voice_id"), saved.get("language")),
-        )
+        # An unchanged voice_config (the console sends it on every save) is
+        # not checked again: a later workspace change must not block an
+        # unrelated edit. An agent that takes no calls is not checked.
+        if (
+            changes.get("voice_enabled", agent.voice_enabled)
+            and changes["voice_config"] != saved
+        ):
+            await _check_voice(
+                db,
+                principal.organization_id,
+                body.voice_config,
+                ask_provider=(body.voice_config.voice_id, body.voice_config.language)
+                != (saved.get("voice_id"), saved.get("language")),
+            )
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.
         await _check_knowledge_on(db, principal.organization_id)
