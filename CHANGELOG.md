@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
+
 ### Changed
 
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.

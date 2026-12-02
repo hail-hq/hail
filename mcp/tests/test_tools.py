@@ -1783,6 +1783,26 @@ async def test_quote_numbers_sends_city_and_region(client: HailClient) -> None:
     assert (body["city"], body["region"]) == ("Phoenix", "AZ")
 
 
+@respx.mock
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"contains": "777"},
+        {"ends_with": "2026", "area_code": "415"},
+        {"e164": "+14155550123"},
+    ],
+)
+async def test_quote_numbers_sends_digit_search(
+    client: HailClient, search: dict
+) -> None:
+    route = respx.post(f"{_BASE_URL}/numbers/quotes").mock(
+        return_value=httpx.Response(200, json=_quotes_response())
+    )
+    await tools.quote_numbers(client=client, country_code="US", **search)
+    body = json.loads(route.calls[0].request.read())
+    assert {k: body[k] for k in search} == search
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -1791,6 +1811,13 @@ async def test_quote_numbers_sends_city_and_region(client: HailClient) -> None:
         {"country_code": "US", "capabilities": ["fax"]},
         {"country_code": "US", "area_code": "4-80"},
         {"country_code": "US", "region": "AZ"},
+        {"country_code": "US", "contains": "7"},
+        {"country_code": "US", "ends_with": "20-26"},
+        {"country_code": "US", "contains": "77", "ends_with": "26"},
+        {"country_code": "US", "e164": "+447911123456"},
+        {"country_code": "US", "e164": "+14155550123", "city": "Austin"},
+        {"country_code": "US", "e164": "+999123456"},
+        {"country_code": "GB", "area_code": "20", "contains": "777"},
     ],
 )
 async def test_quote_numbers_validation_errors_surface(
