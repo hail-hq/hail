@@ -1,6 +1,7 @@
 """Telnyx number inventory discovery, order placement, order lookup, release
 and call costs."""
 
+import asyncio
 import logging
 import re
 from decimal import Decimal
@@ -9,7 +10,13 @@ from uuid import UUID
 
 import httpx
 import phonenumbers
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents
+from hailhq.core.carrier_offer import (
+    FILTERED_FETCH,
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.telnyx import (
     TelnyxClient,
@@ -86,6 +93,8 @@ class TelnyxNumberDiscovery:
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,
+        contains: str | None = None,
+        ends_with: str | None = None,
     ) -> list[NumberQuote]:
         country_code = country_code.upper()
         if (
@@ -114,6 +123,21 @@ class TelnyxNumberDiscovery:
                 params["filter[national_destination_code]"] = national[:3]
                 national = national[3:]
             params["filter[phone_number][ends_with]"] = national
+        elif contains or ends_with:
+            digits = contains or ends_with
+            # With a national destination code, Telnyx matches patterns on
+            # the 7 subscriber digits only, so "contains" then misses digits
+            # that run into the area code. A longer search is checked on the
+            # results below.
+            if (
+                country_code in ("US", "CA")
+                and area_code
+                and len(area_code) >= 3
+                and len(digits) <= 7
+            ):
+                params["filter[national_destination_code]"] = area_code[:3]
+            key = "contains" if contains else "ends_with"
+            params[f"filter[phone_number][{key}]"] = digits
         elif area_code:
             if country_code in ("US", "CA") and len(area_code) >= 3:
                 # Telnyx applies number patterns to the subscriber digits
@@ -173,6 +197,8 @@ class TelnyxNumberDiscovery:
                 phonenumbers.parse(item["phone_number"], None)
             ).startswith(area_code):
                 continue
+            if not has_digits(item["phone_number"], contains, ends_with):
+                continue
             available = {feature["name"] for feature in item.get("features", [])}
             if item.get("best_effort") or not requested <= available:
                 continue
@@ -214,6 +240,9 @@ async def telnyx_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     """Live Telnyx inventory. ``approvals`` are the org's approved Hail
     verifications; one counts while its requirement group is still approved
@@ -246,11 +275,15 @@ async def telnyx_offers(
         country,
         kind,
         capabilities,
-        limit=3,
+        # A digit search drops some numbers itself (an area code outside
+        # US/CA, a pattern longer than the subscriber digits): ask for more.
+        limit=FILTERED_FETCH if contains or ends_with else count or 3,
         e164=e164,
         area_code=area_code,
         city=city,
         region=region,
+        contains=contains,
+        ends_with=ends_with,
     )
     if not quotes:
         return []
@@ -283,82 +316,118 @@ async def telnyx_offers(
         ]
     # Any approved group answers which rules are left; they are kind-blind.
     group = next(iter(valid), None)
-    results = []
-    for q in quotes:
-        monthly_cents = cents(q.monthly_cost)
-        # Only USD offers with a positive monthly price count; a zero or
-        # sub-cent price must skip this offer, not fail the whole carrier.
-        if q.currency != "USD" or monthly_cents <= 0:
-            continue
+    # Only USD offers with a positive monthly price count; a zero or
+    # sub-cent price must skip this offer, not fail the whole carrier.
+    priced = [(q, cents(q.monthly_cost)) for q in quotes]
+    priced = [(q, m) for q, m in priced if q.currency == "USD" and m > 0]
+    # A plain look (no count) keeps one offer, as before.
+    wanted = count or 1
+    # One rules lookup per number, only for as many numbers as are still
+    # wanted; a skipped number falls to the next. A few at a time, so a
+    # longer list is not one lookup after another. The cap is per number
+    # type: a search of every type runs four of these at once.
+    at_once = asyncio.Semaphore(3)
+
+    async def rules_for(q: NumberQuote) -> list[dict]:
         params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
         if group:
             params["filter[requirement_group_id]"] = group.verification_id
-        rules = (await api.request("GET", "/regulatory_requirements", params=params))[
-            "data"
-        ]
-        # An empty answer is Telnyx saying this number has no ordering rules
-        # (US and CA local, for example): the offer is ready. A non-empty
-        # answer that names another country or type is unknown coverage, not
-        # an exemption.
-        matched = [
-            r
-            for r in rules
-            if r.get("country_code") == country
-            and r.get("phone_number_type") == kind
-            and r.get("action") == "ordering"
-        ]
-        if rules and not matched:
-            continue
-        requirements = [r for rule in matched for r in rule["regulatory_requirements"]]
-        subjects = sorted(subject_types_for(requirements))
-        if company_only:
-            # subject_types_for always allows a business.
-            subjects = ["business"]
-            # No rules and no group would sell a company-only number to
-            # anyone: unknown, not an exemption.
-            if not requirements and not group:
+        async with at_once:
+            return (
+                await api.request("GET", "/regulatory_requirements", params=params)
+            )["data"]
+
+    def offers_from_rules(batch, all_rules) -> list[CarrierOffer]:
+        out = []
+        for (q, monthly_cents), rules in zip(batch, all_rules):
+            # An empty answer is Telnyx saying this number has no ordering rules
+            # (US and CA local, for example): the offer is ready. A non-empty
+            # answer that names another country or type is unknown coverage, not
+            # an exemption.
+            matched = [
+                r
+                for r in rules
+                if r.get("country_code") == country
+                and r.get("phone_number_type") == kind
+                and r.get("action") == "ordering"
+            ]
+            if rules and not matched:
                 continue
-        labels = [
-            r.get("name") or r.get("field_type") or "Verification" for r in requirements
-        ]
-        results.append(
-            CarrierOffer(
-                provider="telnyx",
-                e164=q.e164,
-                country_code=country,
-                number_type=kind,
-                capabilities=sorted(set(q.capabilities) & set(capabilities) & routable),
-                **monthly_price("telnyx", monthly_cents, capabilities),
-                setup_cents=cents(q.upfront_cost),
-                readiness=(
-                    "ready" if not requirements or group else "verification_required"
-                ),
-                regulatory_friction=(
-                    "none"
-                    if not requirements or group
-                    else (
-                        "documents"
-                        if any(r.get("field_type") == "document" for r in requirements)
+            requirements = [
+                r for rule in matched for r in rule["regulatory_requirements"]
+            ]
+            subjects = sorted(subject_types_for(requirements))
+            if company_only:
+                # subject_types_for always allows a business.
+                subjects = ["business"]
+                # No rules and no group would sell a company-only number to
+                # anyone: unknown, not an exemption.
+                if not requirements and not group:
+                    continue
+            labels = [
+                r.get("name") or r.get("field_type") or "Verification"
+                for r in requirements
+            ]
+            out.append(
+                CarrierOffer(
+                    provider="telnyx",
+                    e164=q.e164,
+                    country_code=country,
+                    number_type=kind,
+                    capabilities=sorted(
+                        set(q.capabilities) & set(capabilities) & routable
+                    ),
+                    **monthly_price("telnyx", monthly_cents, capabilities),
+                    setup_cents=cents(q.upfront_cost),
+                    readiness=(
+                        "ready"
+                        if not requirements or group
+                        else "verification_required"
+                    ),
+                    regulatory_friction=(
+                        "none"
+                        if not requirements or group
                         else (
-                            "information"
-                            if all(
-                                r.get("field_type") in {"textual", "address"}
-                                for r in requirements
+                            "documents"
+                            if any(
+                                r.get("field_type") == "document" for r in requirements
                             )
-                            else "unknown"
+                            else (
+                                "information"
+                                if all(
+                                    r.get("field_type") in {"textual", "address"}
+                                    for r in requirements
+                                )
+                                else "unknown"
+                            )
                         )
-                    )
-                ),
-                requirements=labels,
-                # With a group passed, Telnyx may list no rules left; the
-                # number still needs that group at purchase.
-                subject_types=subjects if requirements or group else [],
-                approvals=valid if requirements or group else [],
-                locality=q.locality,
-                region=q.region,
+                    ),
+                    requirements=labels,
+                    # With a group passed, Telnyx may list no rules left; the
+                    # number still needs that group at purchase.
+                    subject_types=subjects if requirements or group else [],
+                    approvals=valid if requirements or group else [],
+                    locality=q.locality,
+                    region=q.region,
+                )
             )
+        return out
+
+    results: list[CarrierOffer] = []
+    while priced and len(results) < wanted:
+        batch, priced = (
+            priced[: wanted - len(results)],
+            priced[wanted - len(results) :],
         )
-        break  # One offer per carrier; a skipped result falls to the next.
+        # Every lookup finishes before a failure is raised: none is left
+        # running after this carrier is marked unavailable.
+        all_rules = await asyncio.gather(
+            *(rules_for(q) for q, _ in batch), return_exceptions=True
+        )
+        for outcome in all_rules:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        results.extend(offers_from_rules(batch, all_rules))
     return results
 
 
@@ -489,6 +558,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await telnyx_offers(
         org,
@@ -501,6 +573,9 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
     )
 
 

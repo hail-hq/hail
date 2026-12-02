@@ -7,7 +7,11 @@ import logging
 from uuid import UUID
 
 from hailhq.core import telephony_catalog
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents
+from hailhq.core.carrier_offer import (
+    Approval,
+    CarrierOffer,
+    cents,
+)
 from hailhq.core.carrier_routing import CARRIERS, carrier
 from hailhq.core.schemas import NumberType
 
@@ -78,10 +82,15 @@ async def discover_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: dict[str, list[Approval]] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> tuple[list[CarrierOffer], list[str]]:
     """Live offers from ``providers`` (every carrier by default) and the
     carriers whose lookup failed. ``approvals`` is the org's approved Hail
-    verifications per carrier (``approved_handles``)."""
+    verifications per carrier (``approved_handles``). ``contains`` and
+    ``ends_with`` are national digits every offer must have; ``count`` is the
+    most offers each carrier returns (None: its usual few)."""
     asked = [
         p
         for p in PROVIDERS
@@ -100,6 +109,9 @@ async def discover_offers(
                 city,
                 region,
                 approvals.get(p, []),
+                contains,
+                ends_with,
+                count,
             )
             for p in asked
         ),
