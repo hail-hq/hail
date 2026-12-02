@@ -432,7 +432,8 @@ async def voice_found(provider: str, voice_id: str, key: str) -> bool:
 async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | None:
     """Hail language codes ``model`` speaks, or None when the model is not
     listed or its capability is not stated. Raises ``httpx.HTTPError`` when the
-    provider does not answer. The list is kept 15 minutes per key."""
+    provider does not answer, ``ValueError`` when its answer is not a model
+    list. The list is kept 15 minutes per key."""
     fingerprint = hashlib.sha256(key.encode()).hexdigest()
     cached = _model_cache.get(fingerprint)
     if cached and time.monotonic() - cached[0] < 900:
@@ -446,6 +447,7 @@ async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | N
         rows = response.json()
         if not isinstance(rows, list):
             raise ValueError("Invalid model catalogue")
+        _model_cache.pop(fingerprint, None)  # a refreshed entry moves to the end
         _model_cache[fingerprint] = (time.monotonic(), rows)
         if len(_model_cache) > 8:
             del _model_cache[next(iter(_model_cache))]

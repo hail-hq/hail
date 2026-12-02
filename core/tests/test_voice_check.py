@@ -250,7 +250,7 @@ async def test_voice_id_no_provider_accepts_is_refused(monkeypatch, models) -> N
     found.assert_not_awaited()
 
 
-# --- review round 5 ---------------------------------------------------------
+# --- no language, and which provider has the voice ---------------------------
 
 
 async def test_voice_with_no_language_is_still_looked_up(monkeypatch, models) -> None:
@@ -298,3 +298,42 @@ async def test_voice_only_in_the_workspace_account_blames_the_model(
     problem = await _ask({"tts": row}, "fr", "cloned-voice")
     assert problem is not None and problem.field == "language"
     assert ("elevenlabs", "own-key") in calls
+
+
+@pytest.mark.parametrize(
+    ("own_has_it", "house_has_it", "expected"),
+    [
+        (True, False, "language"),  # only the workspace model, which lacks it
+        (False, True, None),  # the house chain speaks it
+        (False, False, "voice_id"),
+    ],
+)
+async def test_which_provider_has_the_voice_decides(
+    monkeypatch, models, own_has_it, house_has_it, expected
+) -> None:
+    monkeypatch.setattr(settings, "cartesia_model_languages", {"custom": ["en"]})
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+    found = AsyncMock(side_effect=[own_has_it, house_has_it])
+    monkeypatch.setattr(voice_check, "voice_found", found)
+    rows = {"tts": _row("tts", "cartesia", fallback=True, model="custom")}
+    problem = await _ask(rows, "fr", "voice-1")
+    assert (problem.field if problem else None) == expected
+    assert found.await_count == 2
+
+
+async def test_voice_only_at_a_house_model_that_lacks_it_is_not_found(
+    monkeypatch, models
+) -> None:
+    """No workspace voice provider: never point at a workspace model."""
+    models.return_value = frozenset({"en"})
+    _voices(monkeypatch, cartesia=False, elevenlabs=True)
+    problem = await _ask({}, "fr", "voice-1")
+    assert problem is not None and problem.message == NOT_FOUND
+
+
+async def test_bad_voice_id_shape_reads_no_model_list(monkeypatch, models) -> None:
+    _voices(monkeypatch)
+    rows = {"tts": _row("tts", "elevenlabs")}
+    problem = await _ask(rows, "fr", "not a voice id!")
+    assert problem is not None and problem.field == "voice_id"
+    models.assert_not_awaited()

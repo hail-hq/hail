@@ -179,6 +179,8 @@ async def _ask_providers(
     speakers = [s for s in (own, *house) if s is not None]
     if not speakers:
         return None
+    if voice_id and not VOICE_ID_SHAPE.fullmatch(voice_id):
+        return _not_found()
     # The model lists matter only to refuse the workspace's model (no house
     # chain behind it) or to tell a voice's provider; otherwise none is read.
     if language is not None and (voice_id or (own is not None and not house)):
@@ -191,15 +193,14 @@ async def _ask_providers(
         return _model_problem(language)
     if not voice_id:
         return None
-    if not VOICE_ID_SHAPE.fullmatch(voice_id):
-        return _not_found()
     found = await asyncio.gather(*(_has_voice(s, voice_id) for s in speakers))
     if any(f is True and ok is not False for f, ok in zip(found, speaks, strict=True)):
         return None
     if None in found:
         return None  # a provider did not answer: let it through
-    if True in found:
-        # Only a provider whose model cannot speak the language has it.
+    if own is not None and found[0] is True:
+        # Only the workspace's own provider has the voice, and its model
+        # cannot speak the language.
         return _model_problem(language)
     return _not_found()
 
