@@ -103,12 +103,12 @@ The ledger gets a third kind next to `credit` and `debit`:
 }
 ```
 
-Two lines (handover), one Standard and one Plus: `plan_minutes_per_minute: 3`, `plan_cents_per_minute: 30`. An Other leg adds 0 to both.
+Two lines (handover), one Standard and one Plus: `plan_minutes_per_minute: 3`, `plan_cents_per_minute: 30`. Other legs and recording add plan minutes too, at a rate hail-website sets, so a plan can pay the whole call (`plan_cents_per_minute` equal to `cents_per_minute`).
 
-| Field                     | Meaning                                                                                                                     | Absent |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------ |
-| `plan_minutes_per_minute` | plan minutes one call minute uses: the sum over the legs of each leg's group weight (Standard 1, Plus 2, Other 0)           | 0      |
-| `plan_cents_per_minute`   | the part of `cents_per_minute` a plan minute pays (the legs' Standard and Plus group prices; not recording, not Other legs) | 0      |
+| Field                     | Meaning                                                                                                                         | Absent |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `plan_minutes_per_minute` | plan minutes one call minute uses: each leg's group weight (Standard 1, Plus 2), plus plan minutes for Other legs and recording | 0      |
+| `plan_cents_per_minute`   | the part of `cents_per_minute` the plan minutes pay (the whole price when a plan can pay every part of the call)                | 0      |
 
 - `plan_minutes_per_call` (optional, default 0): plan minutes that pay `cents_per_call`. When the plan minutes left cover it, the hold takes them from the plan instead of the fee from the balance (`fees_from_plan`, before the call minutes; a handover also pays earlier dial fees this way). hail-website's rater charges the fee to the plan the same way. Sent only with a per-call fee; otherwise hail ignores it.
 - `0 <= plan_cents_per_minute <= cents_per_minute`, and both fields are 0 or both above 0. Otherwise hail ignores both and logs a warning (`hailhq.core.internal_webhook.CallQuote`).
@@ -134,7 +134,7 @@ A call may run for what the plan and the balance pay together.
 
 1. `plan_left = included_minutes - used_minutes - held plan minutes of other calls` (one statement, `plan_minutes_left`).
 2. `P = floor(plan_left / plan_minutes_per_minute)` call minutes from the plan.
-3. During plan minutes the balance pays `cents_per_minute - plan_cents_per_minute` a minute (recording, Other legs) plus `cents_per_call`, unless `plan_minutes_per_call` plan minutes pay the fee. After them it pays the full price.
+3. During plan minutes the balance pays `cents_per_minute - plan_cents_per_minute` a minute (0 when the plan pays the whole call) plus `cents_per_call`, unless `plan_minutes_per_call` plan minutes pay the fee. After them it pays the full price.
 4. The hold stores the balance part in `cents` and `plan_minutes_per_minute x plan minutes` in `plan_minutes`.
 
 A handover prices the time already talked and the ring with the one-line quote (plan first), then the handover with the two-line quote on the plan minutes left.

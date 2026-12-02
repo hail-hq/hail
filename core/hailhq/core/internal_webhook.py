@@ -177,11 +177,12 @@ def quotes_enabled() -> bool:
 class CallQuote(NamedTuple):
     """A call's price from hail-website's private rater.
 
-    ``plan_minutes_per_minute``: plan minutes one call minute uses (the sum
-    of its legs' group weights; 0 when a plan pays none of it).
+    ``plan_minutes_per_minute``: plan minutes one call minute uses (its
+    legs' group weights, plus plan minutes for Other legs and recording;
+    0 when a plan pays none of it).
     ``plan_cents_per_minute``: the part of ``cents_per_minute`` those plan
-    minutes pay; the rest (recording, legs a plan never pays) is paid from
-    credits. Both 0 when the rater sends neither: the cap is the balance's
+    minutes pay (the whole price when the plan pays every part); any rest
+    is paid from credits. Both 0 when the rater sends neither: the cap is the balance's
     alone (hailhq.core.call_allowance)."""
 
     cents_per_minute: Decimal

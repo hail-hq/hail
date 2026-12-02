@@ -2265,13 +2265,15 @@ async def _handover_cap(
         or both.plan_minutes_per_call > 0
         else Decimal(0)
     )
-    # The per-call fees first, as at call start: the call's and this dial's,
-    # then each earlier dial's, from the plan while its minutes cover them.
+    # The per-call fees first, as at call start: the call's own, then this
+    # dial's and each earlier dial's, from the plan while its minutes cover
+    # them. One by one, so the call keeps a fee the plan paid at start.
     dial_fee = per_call - alone.cents_per_call
     dial_fee_plan = both.plan_minutes_per_call - alone.plan_minutes_per_call
     fee_paid, plan_left, fee_plan = fees_from_plan(
         plan_left,
-        [(per_call, both.plan_minutes_per_call)] + [(dial_fee, dial_fee_plan)] * tries,
+        [(alone.cents_per_call, alone.plan_minutes_per_call)]
+        + [(dial_fee, dial_fee_plan)] * (tries + 1),
     )
     talked_on_plan = (
         min(talked, int(plan_left // alone.plan_minutes_per_minute))
