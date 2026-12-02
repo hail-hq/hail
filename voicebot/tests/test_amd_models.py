@@ -40,7 +40,10 @@ def layers(monkeypatch):
     google = Mock(return_value=FakeLLM())
     monkeypatch.setattr(amd.openai, "STT", transcribe)
     monkeypatch.setattr(amd.deepgram, "STT", Mock(return_value=object()))
-    monkeypatch.setattr(amd.openai, "LLM", Mock(return_value=FakeLLM()))
+    openai_llm = Mock(return_value=FakeLLM())
+    # OpenAI's own API gets the Responses client; patch both with one mock.
+    monkeypatch.setattr(amd.openai, "LLM", openai_llm)
+    monkeypatch.setattr(amd.openai.responses, "LLM", openai_llm)
     monkeypatch.setattr(pipeline.google_plugin, "LLM", google)
     return session, transcribe, google
 

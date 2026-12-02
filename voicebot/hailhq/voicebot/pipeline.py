@@ -12,7 +12,8 @@ clean up). Three LLM modes are supported:
 * **Mode B, caller-provided endpoint** (dispatch metadata's ``llm`` is a
   dict with ``base_url``/``api_key``/``model``, possibly decrypted from
   ``api_key_enc``): a single :class:`livekit.plugins.openai.LLM` pointed at
-  the OpenAI-compatible endpoint the caller supplied. No fallback, the
+  the OpenAI-compatible endpoint the caller supplied (the Responses client
+  on OpenAI's own API, see ``_openai_chat_llm``). No fallback, the
   caller chose this brain explicitly. Takes precedence over mode C.
 * **Mode C, per-org BYO provider config** (``resolve_org_configs`` finds a
   row for the org): the org's own key/provider is used for the layer, with
@@ -74,7 +75,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
-from hailhq.core.providers.llm.reasoning import tools_reasoning_effort
+from hailhq.core.providers.llm.openai_api import is_openai_api
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
@@ -270,15 +271,21 @@ def house_anthropic(model: str) -> agents_llm.LLM:
 
 
 def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.LLM:
-    # Some OpenAI models refuse function tools unless the request sets
-    # reasoning_effort; the table in core says which.
-    effort = tools_reasoning_effort(model, base_url)
-    return openai_plugin.LLM(
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
-        reasoning_effort=effort if effort is not None else NOT_GIVEN,
-    )
+    """OpenAI's own API gets the Responses API: it takes function tools on
+    every OpenAI model, and some reasoning models refuse them in Chat
+    Completions. HTTP, not the plugin's WebSocket, which needs a LiveKit job
+    context that texts and emails do not have. ``store=False`` keeps OpenAI
+    from saving the conversation, as Chat Completions does by default. Every
+    other OpenAI-compatible endpoint stays on Chat Completions."""
+    if is_openai_api(base_url):
+        return openai_plugin.responses.LLM(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            use_websocket=False,
+            store=False,
+        )
+    return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
 
 
 def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None:

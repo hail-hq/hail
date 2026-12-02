@@ -97,22 +97,25 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("source", "endpoint", "model", "effort"),
+    ("source", "endpoint", "responses"),
     [
-        ("call", "https://api.openai.com/v1", "gpt-6-sol", "none"),
-        ("call", "https://eu.api.openai.com/v1", "gpt-6-luna", "none"),
-        ("call", "https://api.openai.com./v1", "gpt-6.1-terra", "none"),
-        ("call", "https://api.openai.com.example/v1", "gpt-6-sol", None),
-        ("workspace", "https://api.openai.com/v1/", "gpt-5.6", "none"),
-        ("house", "https://api.openai.com/v1", "gpt-6-sol", "none"),
-        ("call", "https://compatible.example/v1", "gpt-6-sol", None),
-        ("house", "https://compatible.example/v1", "gpt-6-sol", None),
-        ("workspace", "https://api.openai.com/v1", "gpt-4o", None),
+        ("call", "https://api.openai.com/v1", True),
+        ("call", "https://eu.api.openai.com/v1", True),
+        ("call", "https://api.openai.com./v1", True),
+        ("call", "https://api.openai.com.example/v1", False),
+        ("workspace", "https://api.openai.com/v1/", True),
+        ("workspace", "https://compatible.example/v1", False),
+        ("house", "https://api.openai.com/v1", True),
+        ("house", "https://compatible.example/v1", False),
+        ("call", "https://compatible.example/v1", False),
     ],
 )
-async def test_openai_chat_request_preserves_function_tools(
-    monkeypatch, source, endpoint, model, effort
+async def test_openai_requests_keep_function_tools(
+    monkeypatch, source, endpoint, responses
 ) -> None:
+    """OpenAI's own API gets the Responses API, which takes tools on every
+    OpenAI model; other endpoints keep Chat Completions. Hail adds no
+    per-model value to either request."""
     from hailhq.core.config import settings
     from hailhq.voicebot.pipeline import house_llm
 
@@ -131,8 +134,11 @@ async def test_openai_chat_request_preserves_function_tools(
         """Check availability."""
         return "available"
 
+    model = "test-model"
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     monkeypatch.setattr(settings, "openai_api_base_url", endpoint)
+    # The client's own base URL wins over the SDK's environment variable.
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://env-only.example/v1")
     if source == "house":
         model_client = house_llm("openai", model)
     elif source == "workspace":
@@ -150,7 +156,8 @@ async def test_openai_chat_request_preserves_function_tools(
             {"base_url": endpoint, "model": model, "api_key": "test-key"},
         )
 
-    assert isinstance(model_client, openai_plugin.LLM)
+    expected = openai_plugin.responses.LLM if responses else openai_plugin.LLM
+    assert type(model_client) is expected
     try:
         chat = ChatContext()
         chat.add_message(role="user", content="Check availability.")
@@ -164,13 +171,16 @@ async def test_openai_chat_request_preserves_function_tools(
 
     ((url, body),) = requests
     assert url.host == httpx.URL(endpoint).host
-    assert url.path == "/v1/chat/completions"
     assert body["model"] == model
-    assert body["tools"][0]["function"]["name"] == "check_availability"
-    if effort is None:
-        assert "reasoning_effort" not in body
+    assert "reasoning_effort" not in body
+    assert "reasoning" not in body
+    if responses:
+        assert url.path == "/v1/responses"
+        assert body["tools"][0]["name"] == "check_availability"
+        assert body["store"] is False
     else:
-        assert body["reasoning_effort"] == effort
+        assert url.path == "/v1/chat/completions"
+        assert body["tools"][0]["function"]["name"] == "check_availability"
 
 
 def test_house_chain_gives_each_model_one_try(monkeypatch) -> None:
