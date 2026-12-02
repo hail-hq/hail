@@ -3011,9 +3011,27 @@ paths:
 
         recommended and POST /numbers refuses it: ask support. Its `quote_id`
 
-        works for GET /verifications/requirements and POST /verifications. Without
+        works for GET /verifications/requirements and POST /verifications. Only
 
-        `area_code` or `city` only.
+        without `area_code`, `city`, `contains`, `ends_with` and `e164`.
+
+
+        Search by digits with `contains` (such as 777) or `ends_with` (such as
+
+        2026): every offer has those digits after the country code. A search
+
+        (digits, `area_code`, `city` or one `number_type`) returns a longer list
+
+        than a plain look. No match is an empty `offers` list, not an error.
+
+
+        Send `e164` to quote one exact number again, for example after its quote
+
+        expired, with the same `capabilities` and `number_type` as before. The
+
+        answer holds its offer while it is still free, or no offers once it is no
+
+        longer available.
 
 
         Each offer lists `subject_types` (who may verify for it: a person, a
@@ -12533,6 +12551,38 @@ components:
           description:
             "Optional, with city: a US state or Canadian province code,
             such as AZ. GET /numbers/regions lists the codes."
+        e164:
+          anyOf:
+            - type: string
+              pattern: ^\+[1-9][0-9]{1,14}$
+            - type: "null"
+          title: E164
+          description:
+            One exact number to quote again, E.164 format, such as a number
+            from an earlier quote that has expired. It must be a number of country_code.
+            Send the same capabilities and number_type as the first quote, and no
+            area_code, city, contains or ends_with. The answer holds that number's
+            offer while it is still free, or no offers once it is no longer available.
+        contains:
+          anyOf:
+            - type: string
+              pattern: ^[0-9]{2,10}$
+            - type: "null"
+          title: Contains
+          description:
+            2 to 10 digits the number has anywhere after the country code,
+            such as 777. Works with city, and in the US and Canada with a 3-digit
+            area_code. Send contains or ends_with, not both.
+        ends_with:
+          anyOf:
+            - type: string
+              pattern: ^[0-9]{2,10}$
+            - type: "null"
+          title: Ends With
+          description:
+            2 to 10 digits the number ends with, such as 2026. Works with
+            city, and in the US and Canada with a 3-digit area_code. Send contains
+            or ends_with, not both.
         subject_type:
           anyOf:
             - type: string
