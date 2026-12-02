@@ -860,6 +860,8 @@ def map_didww(
 
 
 _DIDWW_STOCKED_UNPRICED = "listed, an area on sale has no price"
+# Stock probes stop after this many failures in a row (probe_stock).
+PROBE_FAILURE_LIMIT = 3
 
 # Set by a mapper on a row read while the carrier had no numbers in stock.
 # merge() removes it before the row is written.
@@ -877,8 +879,10 @@ def stock_seen(rows: list[dict], skipped: list[str]) -> dict[str, bool]:
     for key, _, reason in (line.partition(": ") for line in skipped):
         if reason in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK):
             stock.setdefault(key, False)
-        elif reason == _DIDWW_STOCKED_UNPRICED:
-            # An area is on sale; only its price is broken.
+        elif reason == _DIDWW_STOCKED_UNPRICED or reason.startswith(
+            ("no price from the Pricing API", "non-USD price")
+        ):
+            # Numbers were on sale; only the price could not be used.
             stock.setdefault(key, True)
     return stock
 
@@ -888,12 +892,19 @@ def probe_stock(
 ) -> tuple[dict[str, bool], list[str]]:
     """Stock for catalog keys the run did not answer about: one number
     search each (Twilio's account listing leaves some countries and types
-    out). DIDWW lists every type it sells, so it needs no probe. A 404 means
-    the carrier has no such type there: no stock. Any other error leaves the
-    key unanswered and is returned as a line for the summary."""
+    out). DIDWW lists every type it sells, so it needs no probe. Only an
+    answer with or without numbers counts: any error (a 404 can mean the
+    account lacks the country) leaves the key unanswered and is returned as
+    a line for the summary. After ``PROBE_FAILURE_LIMIT`` outages in a row
+    (timeouts, 5xx and 429 after retries) the rest are not asked, so a
+    carrier outage cannot hold up the run."""
     stock: dict[str, bool] = {}
     failed: list[str] = []
+    in_a_row = 0
     for key in sorted(keys):
+        if in_a_row >= PROBE_FAILURE_LIMIT:
+            failed.append(f"{key}: stock probe not sent, the carrier kept failing")
+            continue
         iso, _, number_type = key.partition(":")
         if number_type not in NUMBER_TYPES:
             continue
@@ -917,14 +928,16 @@ def probe_stock(
         progress(f"{provider} {key} (stock probe)")
         try:
             stock[key] = bool(http.get(url, params=params).get(found))
+            in_a_row = 0
         except requests.HTTPError as exc:
+            # A 4xx is an answer about this key (often: the account cannot
+            # see this country or type), not an outage.
             status = exc.response.status_code if exc.response is not None else None
-            if status == 404:
-                stock[key] = False
-            else:
-                failed.append(f"{key}: stock probe failed, HTTP {status}")
+            failed.append(f"{key}: stock probe failed, HTTP {status}")
+            in_a_row = 0
         except requests.RequestException as exc:
             failed.append(f"{key}: stock probe failed, {exc.__class__.__name__}")
+            in_a_row += 1
     return stock, failed
 
 
@@ -1762,6 +1775,7 @@ def run_provider(
         list(differs.values()),
         cap=len(differs),
     )
+    noted = {line.partition(": ")[0] for line in report["no_stock"]}
     _section(
         summary,
         "Listed with no numbers in stock (still shown on hail.so)",
@@ -1770,14 +1784,24 @@ def run_provider(
             for n in numbers
             if n.get("in_stock") is False
             and stock.get(row_key := f"{n['country_code']}:{n['number_type']}") is False
-            # Already listed under the pricing-page sections above.
+            # Already listed under the pricing-page or no-stock sections.
             and row_key not in confirmed
             and row_key not in differs
+            and row_key not in noted
         ),
     )
     _section(summary, "Stock not checked", stock_failed)
     _section(summary, "Requirements not refreshed", requirement_errors)
-    _section(summary, "Skipped by the sync", skipped)
+    # No-stock skips are listed under "Listed with no numbers in stock".
+    _section(
+        summary,
+        "Skipped by the sync",
+        [
+            line
+            for line in skipped
+            if line.partition(": ")[2] not in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK)
+        ],
+    )
     return True
 
 

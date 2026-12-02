@@ -2240,7 +2240,9 @@ def test_telnyx_page_read_failure_is_listed(tmp_path, monkeypatch):
         lambda http: ({}, "https://telnyx.com/pricing.md: not read (down)"),
     )
     assert "- https://telnyx.com/pricing.md: not read (down)" in text
-    assert "- SG:national: no numbers in stock" in text
+    assert (
+        "### Listed with no numbers in stock (still shown on hail.so) (1)\n- SG:national"
+    ) in text
 
 
 def test_telnyx_page_is_not_read_for_hand_verified_rows(tmp_path, monkeypatch):
@@ -2336,6 +2338,7 @@ def test_stock_seen_reads_rows_and_no_stock_skips():
         "FR:mobile": False,
         "DZ:local": False,
         "BZ:toll_free": False,
+        "PT:mobile": True,
     }
 
 
@@ -2423,9 +2426,45 @@ def test_probe_stock_asks_each_unanswered_key_once():
         {"DZ:local", "ZA:local", "UG:toll_free", "CZ:national", "XX:shared_cost"},
         "AC1",
     )
-    # 404: no such type there, so no stock; a failed request stays unanswered.
-    assert stock == {"DZ:local": False, "ZA:local": True, "UG:toll_free": False}
-    assert failed == ["CZ:national: stock probe failed, RetryError"]
+    # Only an answer counts: a 404 (the account may lack the country) and a
+    # failed request stay unanswered, and are reported.
+    assert stock == {"DZ:local": False, "ZA:local": True}
+    assert failed == [
+        "CZ:national: stock probe failed, RetryError",
+        "UG:toll_free: stock probe failed, HTTP 404",
+    ]
     assert len(asked) == 4
     assert asked[0][0].endswith("/Accounts/AC1/AvailablePhoneNumbers/CZ/National.json")
     assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == ({}, [])
+
+
+def test_probe_stock_stops_after_repeated_failures():
+    asked = []
+
+    class DownHttp:
+        def get(self, url, params=None):
+            asked.append(url)
+            raise requests.exceptions.RetryError("down")
+
+    keys = {f"{cc}:local" for cc in ("AA", "BB", "CC", "DD", "EE")}
+    stock, failed = sync.probe_stock(DownHttp(), "telnyx", keys)
+    assert stock == {}
+    assert len(asked) == sync.PROBE_FAILURE_LIMIT
+    assert failed[-1] == "EE:local: stock probe not sent, the carrier kept failing"
+    assert len(failed) == 5
+
+
+def test_probe_stock_keeps_going_after_4xx_answers():
+    class Http404:
+        def get(self, url, params=None):
+            if "/ZA/" in url:
+                return {"available_phone_numbers": [{}]}
+            resp = requests.Response()
+            resp.status_code = 404
+            raise requests.HTTPError(response=resp)
+
+    keys = {"CZ:national", "JP:national", "RO:national", "UG:local", "ZA:local"}
+    stock, failed = sync.probe_stock(Http404(), "twilio", keys, "AC1")
+    assert stock == {"ZA:local": True}
+    assert len(failed) == 4
+    assert all("HTTP 404" in line for line in failed)
