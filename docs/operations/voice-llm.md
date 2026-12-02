@@ -110,13 +110,22 @@ GOOGLE_MODEL=gemini-3.5-flash-lite
 Before you set a new id, list the provider's models and send one real request
 with the deploy's own keys. A wrong id fails every call over to the next model.
 
-- For direct OpenAI Chat Completions (including regional endpoints), Hail sends `reasoning_effort="none"`
-  with `gpt-6-sol` so the model accepts function tools. The provider's
-  model-list check only confirms access to the endpoint. Verify a tool-enabled
-  completion when checking a new model. [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)
-- See [Bring your own LLM](../public/byo-llm.md) for workspace and per-call
-  model URLs. The base URL in [`.env.example`](../../.env.example) applies to
-  all OpenAI SDK clients, including pickup transcription.
+- Some OpenAI models refuse function tools in Chat Completions unless the
+  request sets `reasoning_effort`. `TOOLS_REASONING_EFFORT` in
+  [`reasoning.py`](../../core/hailhq/core/providers/llm/reasoning.py) maps each
+  OpenAI model id to the value Hail sends, on OpenAI's own endpoints only
+  (`api.openai.com` and regional hosts). House, workspace and per-call clients
+  all use it. A dated snapshot (`-2026-03-05`) uses its base id. An id missing
+  from the table gets no value and logs one warning: add it after a probe.
+- Probe a new OpenAI model with one tool-enabled Chat Completions request,
+  with and without `reasoning_effort: "none"`. The model list only confirms
+  access. Models that refuse every value take tools only in the Responses
+  API; the table sends them nothing.
+  [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)
+- `OPENAI_API_BASE_URL` in [`.env.example`](../../.env.example) is the base
+  URL of the house OpenAI chat model and the pickup transcription. Blank
+  means OpenAI's default endpoint. Workspace and per-call model URLs are in
+  [Bring your own LLM](../public/byo-llm.md).
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
   (`THINKING_OFF` in
   [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared

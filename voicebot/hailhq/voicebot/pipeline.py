@@ -58,10 +58,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 from collections.abc import AsyncIterable
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from hailhq.core.config import settings
@@ -76,6 +74,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
+from hailhq.core.providers.llm.reasoning import tools_reasoning_effort
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
@@ -265,26 +264,15 @@ def house_anthropic(model: str) -> agents_llm.LLM:
     )
 
 
-def _openai_chat_llm(
-    *, model: str, api_key: str, base_url: NotGivenOr[str] = NOT_GIVEN
-) -> agents_llm.LLM:
-    # Respect the SDK's endpoint override for house calls as well as explicit
-    # BYO URLs. Only OpenAI's own endpoint has this model-specific constraint.
-    endpoint = base_url if is_given(base_url) else os.environ.get("OPENAI_BASE_URL")
-    target = urlsplit(endpoint or "https://api.openai.com/v1")
-    host = target.hostname or ""
-    reasoning_effort = (
-        "none"
-        if model == "gpt-6-sol"
-        and target.scheme == "https"
-        and (host == "api.openai.com" or host.endswith(".api.openai.com"))
-        else NOT_GIVEN
-    )
+def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.LLM:
+    # Some OpenAI models refuse function tools unless the request sets
+    # reasoning_effort; the table in core says which.
+    effort = tools_reasoning_effort(model, base_url)
     return openai_plugin.LLM(
         model=model,
         api_key=api_key,
         base_url=base_url,
-        reasoning_effort=reasoning_effort,
+        reasoning_effort=effort if effort is not None else NOT_GIVEN,
     )
 
 
@@ -300,7 +288,11 @@ def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None
     if provider == "openai":
         if not settings.openai_api_key:
             return None
-        return _openai_chat_llm(model=model, api_key=settings.openai_api_key)
+        return _openai_chat_llm(
+            model=model,
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_api_base_url,
+        )
     if not settings.google_api_key:
         return None
     return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)

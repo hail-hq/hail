@@ -100,9 +100,10 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
     ("source", "endpoint", "model", "effort"),
     [
         ("call", "https://api.openai.com/v1", "gpt-6-sol", "none"),
-        ("call", "https://eu.api.openai.com/v1", "gpt-6-sol", "none"),
+        ("call", "https://eu.api.openai.com/v1", "gpt-6-luna", "none"),
+        ("call", "https://api.openai.com./v1", "gpt-6.1-terra", "none"),
         ("call", "https://api.openai.com.example/v1", "gpt-6-sol", None),
-        ("workspace", "https://api.openai.com/v1/", "gpt-6-sol", "none"),
+        ("workspace", "https://api.openai.com/v1/", "gpt-5.6", "none"),
         ("house", "https://api.openai.com/v1", "gpt-6-sol", "none"),
         ("call", "https://compatible.example/v1", "gpt-6-sol", None),
         ("house", "https://compatible.example/v1", "gpt-6-sol", None),
@@ -112,6 +113,7 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
 async def test_openai_chat_request_preserves_function_tools(
     monkeypatch, source, endpoint, model, effort
 ) -> None:
+    from hailhq.core.config import settings
     from hailhq.voicebot.pipeline import house_llm
 
     requests = []
@@ -130,7 +132,7 @@ async def test_openai_chat_request_preserves_function_tools(
         return "available"
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
-    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    monkeypatch.setattr(settings, "openai_api_base_url", endpoint)
     if source == "house":
         model_client = house_llm("openai", model)
     elif source == "workspace":
