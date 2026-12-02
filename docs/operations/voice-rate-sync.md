@@ -22,11 +22,11 @@ jq '.rates[] | select(.provider=="twilio" and .country_code=="ES" and .line_type
 
 ## Where the rates come from
 
-| Carrier | Source                                                                                                   | Synced                                 |
-| ------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| Twilio  | Elastic SIP Trunking rates from the Pricing API: `https://pricing.twilio.com/v2/Trunking/Countries/{CC}` | Yes                                    |
-| Telnyx  | No rate API is known yet. The rate deck is a file in Mission Control, under the Outbound Voice Profile.  | No: added by hand (see below)          |
-| DIDWW   | Public rate files: `https://www.didww.com/coverage-and-prices/sip-trunking-pricing/{CC}.json`             | No: added by hand (see below)          |
+| Carrier | Source                                                                                                   | Synced                        |
+| ------- | -------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Twilio  | Elastic SIP Trunking rates from the Pricing API: `https://pricing.twilio.com/v2/Trunking/Countries/{CC}` | Yes                           |
+| Telnyx  | No rate API is known yet. The rate deck is a file in Mission Control, under the Outbound Voice Profile.  | No: added by hand (see below) |
+| DIDWW   | Public rate files: `https://www.didww.com/coverage-and-prices/sip-trunking-pricing/{CC}.json`            | No: added by hand (see below) |
 
 A carrier that is not synced keeps any rows it already has.
 
