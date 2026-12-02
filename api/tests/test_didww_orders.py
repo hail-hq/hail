@@ -1194,13 +1194,13 @@ async def test_quotes_with_no_matching_number_are_an_empty_list(
             "e164 is not a phone number in US",
         ),
         # A well-formed number no country uses: a 422, never a crash.
-        ({"e164": "+999123456"}, ["body", "e164"], "e164 is not a phone number"),
-        # Same +1 calling code, but a Canadian place number.
         (
-            {"e164": "+14165550123"},
+            {"e164": "+999123456"},
             ["body", "e164"],
-            "e164 is not a phone number in US",
+            "e164 is not a phone number. Check the digits",
         ),
+        # A Canadian place number under US: core/tests/test_schemas.py, with the
+        # real catalog (this file's catalog sells one country).
         (
             {"area_code": "41", "ends_with": "2026"},
             ["body"],

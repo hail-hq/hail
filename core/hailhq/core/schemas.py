@@ -20,6 +20,7 @@ from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.languages import Language
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
+from hailhq.core.telephony_catalog import catalog_countries
 from hailhq.core.webhook_events import WebhookEventType
 from pydantic import (
     AliasChoices,
@@ -954,16 +955,19 @@ class NumberQuoteRequest(BaseModel):
         if not isinstance(v, str) or not E164.fullmatch(v):
             raise bad_format
         # The calling code always. The country too, but only for a place or
-        # mobile number the phone number library clearly files under another
-        # country (+1 416 is Canada). Shared ranges (Canadian toll-free is
-        # filed under US) and ranges the library does not list yet pass:
-        # carriers sell new ranges before it lists them.
+        # mobile number the phone number library files under another country
+        # Hail sells on its own (+1 416 is Canada: send CA). These pass:
+        # shared ranges (Canadian toll-free is filed under US), ranges the
+        # library does not list yet (carriers sell new ranges first), and
+        # territories Hail does not sell on their own, which a carrier may
+        # list under the parent country (Guam under US, Jersey under GB).
         country = info.data.get("country_code")
         try:
             number = phonenumbers.parse(v, None)
         except phonenumbers.NumberParseException:
             raise ValueError(
-                "e164 is not a phone number. Check the digits, such as +14155550123"
+                "e164 is not a phone number. Check the digits and send the full "
+                "number in E.164 format, such as +14155550123"
             ) from None
         if not country:
             return v
@@ -976,6 +980,7 @@ class NumberQuoteRequest(BaseModel):
         region = phonenumbers.region_code_for_number(number)
         if (
             region not in (None, "ZZ", "001", country)
+            and region in catalog_countries()
             and phonenumbers.number_type(number)
             in (
                 phonenumbers.PhoneNumberType.FIXED_LINE,
