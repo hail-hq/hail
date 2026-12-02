@@ -119,7 +119,10 @@ opening that page does not save a recording choice.
 - Saved agents are under Agents in the console. Open the agent to edit \
 Greeting, Instructions, Language, First line, optional tools, or call limits, \
 then Save. Every call keeps the ability to hang up, press keypad digits, \
-and explain where to change Hail settings. \
+and explain where to change Hail settings. On calls the agent places, and \
+on calls with a custom AI line, it says Greeting right after the AI line, \
+usually leaving out a hello the AI line already said, unless the call or \
+workspace uses its own model. \
 Instructions control what the agent does and its speaking style; they do not \
 select the voice. The voice selection is in Call settings. An agent with a \
 voice override set through the API or a connected assistant can use a different \
@@ -819,6 +822,46 @@ def build_email_instructions(
     if sends_tried:
         framing = f"{framing} {EMAIL_SENDS_TRIED_LINE}"
     return _end_reply(f"{framing}\n\n{TEXT_HEADING}\n\n{system_prompt or ''}", clock)
+
+
+def greeting_fit_instructions(built_in: bool = True) -> str:
+    """The prompt that fits an agent's opening line to the AI introduction
+    spoken just before it, so a call opens with one greeting. The two texts
+    go in the next message as JSON strings, never in here. The built-in
+    introduction always greets. A custom one may not (``built_in`` False),
+    so the model first judges whether it did."""
+    if built_in:
+        greeted = (
+            "The introduction already greets the person, so the line must "
+            "not greet them a second time: leave out the greeting at the "
+            "start of the line, "
+        )
+    else:
+        greeted = (
+            "First check the introduction, in whatever language it is. A "
+            "statement that the call uses an AI is not a greeting. If the "
+            "introduction has no greeting word in it (no hello, no good "
+            'morning, no "buongiorno"), the line carries the only greeting '
+            "of the call: return the whole line exactly as written, with its "
+            "greeting, and change nothing. Only if the introduction does "
+            "greet the person, the line must not greet them a second time: "
+            "leave out the greeting at the start of the line, "
+        )
+    return (
+        "A phone agent opens a call by saying an introduction, then an "
+        "opening line. You get both as JSON strings. Return the opening "
+        "line as it must be spoken right after the introduction, so that "
+        f"the two sound like one greeting from one speaker. {greeted}"
+        "however formal, casual or unusual it is, in any language "
+        '("Hi", "Good morning", "Ahoy there", "Guten Tag"). That is the '
+        "only change. Keep every other word of the line as written, in its "
+        "own language and order: the name the person is addressed by, the "
+        "name the line gives the agent, the business, who is calling, "
+        "numbers, dates, codes, tags and notices. Do not rephrase, shorten "
+        "or translate it, and add nothing. If nothing is left of the line "
+        "without its greeting, return the line itself, exactly as written. "
+        "Return only the line: no quotes around it, no explanation."
+    )
 
 
 # The knowledge base pieces found for the latest message (hailhq.core.knowledge).
