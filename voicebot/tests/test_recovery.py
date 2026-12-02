@@ -146,10 +146,17 @@ async def test_empty_transcripts_do_not_mask_a_stall(recovery):
 def sound(session, now, start, seconds=WORDLESS_SECONDS + 0.2):
     """One stretch of sound; its end is reported after the VAD's silence wait."""
     now[0] = start
+    session.user_state = "speaking"
     session.emit("user_state_changed", new_state="speaking")
     now[0] = start + seconds + VAD_SILENCE_SECONDS
+    session.user_state = "listening"
     session.emit("user_state_changed", new_state="listening")
     return now[0]
+
+
+def agent(session, state):
+    session.agent_state = state
+    session.emit("agent_state_changed", new_state=state)
 
 
 def notices(session):
@@ -158,6 +165,18 @@ def notices(session):
         for c in session.generate_reply.call_args_list
         if c.kwargs["instructions"] == UNCLEAR_LINE_INSTRUCTIONS
     ]
+
+
+async def tick(watcher, session, now, until, step=1.0):
+    """Run the once-a-second check up to ``until``. Returns when the first
+    notice was asked for."""
+    first = None
+    while now[0] + step <= until:
+        now[0] += step
+        await watcher.check()
+        if first is None and notices(session):
+            first = now[0]
+    return first
 
 
 async def test_two_stretches_of_sound_without_words_are_told(recovery):
@@ -173,9 +192,20 @@ async def test_two_stretches_of_sound_without_words_are_told(recovery):
     now[0] = end + WORDLESS_GRACE_SECONDS
     await watcher.check()
     assert len(notices(session)) == 1
+    # No tools, and it cannot be held back by sound that goes on.
     assert notices(session)[0].kwargs["tool_choice"] == "none"
-    session.clear_user_turn.assert_called_once()
+    assert notices(session)[0].kwargs["allow_interruptions"] is False
     hangup.assert_not_awaited()
+
+
+async def test_bursts_with_short_pauses_are_told(recovery):
+    """New sound does not wipe the stretch before it."""
+    watcher, session, now, _, _ = recovery
+    sound(session, now, 1.0, seconds=2.0)
+    end = sound(session, now, 4.0, seconds=2.0)  # 0.45 s after the first ended
+    now[0] = end + WORDLESS_GRACE_SECONDS
+    await watcher.check()
+    assert len(notices(session)) == 1
 
 
 async def test_sound_that_gave_words_is_not_told(recovery):
@@ -185,6 +215,7 @@ async def test_sound_that_gave_words_is_not_told(recovery):
         # The transcript arrives late, after the sound ended.
         now[0] = end + 0.5
         session.emit("user_input_transcribed", transcript="I said yes", is_final=True)
+        session.emit("conversation_item_added", item=SimpleNamespace(role="user"))
         now[0] = end + WORDLESS_GRACE_SECONDS
         await watcher.check()
     assert not notices(session)
@@ -198,66 +229,105 @@ async def test_short_sounds_and_sound_over_the_agent_are_not_counted(recovery):
         await watcher.check()
     for start in (10.0, 14.0):
         now[0] = start
-        session.agent_state = "speaking"
+        agent(session, "speaking")
         session.emit("user_state_changed", new_state="speaking")
-        session.agent_state = "listening"
         now[0] = start + 3.0
         session.emit("user_state_changed", new_state="listening")
+        agent(session, "listening")
         now[0] = start + 3.0 + WORDLESS_GRACE_SECONDS
         await watcher.check()
     assert not notices(session)
 
 
-async def test_sound_that_never_stops_is_told_and_the_hang_up_is_not_moved(recovery):
-    """A line with only noise: two notices at most, then the stall prompt and
-    the hang-up at the same times as without the notices."""
+async def test_a_sentence_already_heard_is_never_thrown_away(recovery):
+    """Words, then noise that keeps the turn open: no notice clears the turn."""
+    watcher, session, now, _, _ = recovery
+    now[0] = 1.0
+    session.user_state = "speaking"
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = 2.0
+    session.emit("user_input_transcribed", transcript="Tuesday", is_final=True)
+    assert await tick(watcher, session, now, 19.0) is None
+    session.clear_user_turn.assert_not_called()
+
+
+async def test_sound_that_never_stops_gets_one_notice_and_the_same_hang_up(recovery):
+    """A line with only noise: the notice, then the stall prompt and the
+    hang-up at the same times as without it."""
     watcher, session, now, hangup, _ = recovery
     now[0] = 1.0
+    session.user_state = "speaking"
     session.emit("user_state_changed", new_state="speaking")
-    for tick in range(2, 20):
-        now[0] = float(tick)
-        await watcher.check()
-    assert len(notices(session)) == MAX_UNCLEAR_NOTICES
-    first = 1.0 + WORDLESS_ONGOING_SECONDS
-    assert first <= 8.0
+    first = await tick(watcher, session, now, 7.0)
+    assert first == 1.0 + WORDLESS_ONGOING_SECONDS
+    # The agent says it: thinking, speaking, then listening again.
+    agent(session, "thinking")
+    now[0] = 8.0
+    agent(session, "speaking")
+    await tick(watcher, session, now, 11.0)
+    agent(session, "listening")
+    assert watcher._last_progress == 0.0  # the notice is not progress
+    await tick(watcher, session, now, 19.0)
+    # Too close to the stall prompt for a second notice.
+    assert len(notices(session)) == 1
     now[0] = 20.0
     await watcher.check()  # the stall prompt, 20 s after the last progress
-    assert session.generate_reply.call_count == MAX_UNCLEAR_NOTICES + 1
-    assert session.generate_reply.call_args.kwargs["allow_interruptions"] is False
-    for tick in range(21, 40):
-        now[0] = float(tick)
-        await watcher.check()
-    assert len(notices(session)) == MAX_UNCLEAR_NOTICES  # none after the prompt
+    assert session.generate_reply.call_count == 2
+    await tick(watcher, session, now, 39.0)
+    assert len(notices(session)) == 1  # none after the prompt
     hangup.assert_not_awaited()
     now[0] = 40.0
     await watcher.check()
     hangup.assert_awaited_once()
 
 
-async def test_the_notice_itself_is_not_progress(recovery):
-    """The agent speaking the notice does not restart the stall timer."""
+async def test_noise_that_began_while_the_agent_spoke_is_judged_once_it_is_quiet(
+    recovery,
+):
     watcher, session, now, _, _ = recovery
     now[0] = 1.0
+    agent(session, "speaking")
+    now[0] = 2.0
+    session.user_state = "speaking"
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = 5.0
+    agent(session, "listening")
+    watcher._last_progress = 5.0  # as the check does while the agent speaks
+    first = await tick(watcher, session, now, 12.0)
+    assert first == 5.0 + WORDLESS_ONGOING_SECONDS
+
+
+async def test_at_most_two_notices_on_a_call(recovery):
+    watcher, session, now, _, _ = recovery
+    start = 1.0
+    for _ in range(MAX_UNCLEAR_NOTICES + 1):
+        sound(session, now, start, seconds=2.0)
+        end = sound(session, now, start + 3.0, seconds=2.0)
+        now[0] = end + WORDLESS_GRACE_SECONDS
+        await watcher.check()
+        # They then say something, so the call is not stalled.
+        session.emit("user_input_transcribed", transcript="Hello?", is_final=True)
+        session.emit("conversation_item_added", item=SimpleNamespace(role="user"))
+        start = now[0] + 1.0
+    assert len(notices(session)) == MAX_UNCLEAR_NOTICES
+
+
+async def test_a_notice_that_fails_is_not_counted(recovery):
+    watcher, session, now, _, _ = recovery
+    session.generate_reply.side_effect = RuntimeError("session closed")
+    now[0] = 1.0
+    session.user_state = "speaking"
     session.emit("user_state_changed", new_state="speaking")
     now[0] = 1.0 + WORDLESS_ONGOING_SECONDS
     await watcher.check()
-    assert len(notices(session)) == 1
-    session.agent_state = "speaking"
-    session.emit("agent_state_changed", new_state="speaking")
-    now[0] = 10.0
-    await watcher.check()
-    session.agent_state = "listening"
-    session.emit("agent_state_changed", new_state="listening")
-    # A later normal reply is progress again.
-    now[0] = 12.0
-    session.emit("agent_state_changed", new_state="speaking")
-    assert watcher._last_progress == 12.0
+    assert watcher._notices == 0 and not watcher._telling
 
 
 async def test_no_notice_on_a_phone_menu_or_a_bridged_call(recovery):
     watcher, session, now, _, permitted = recovery
     permitted[0] = False
     now[0] = 1.0
+    session.user_state = "speaking"
     session.emit("user_state_changed", new_state="speaking")
     now[0] = 1.0 + WORDLESS_ONGOING_SECONDS
     await watcher.check()
