@@ -156,10 +156,12 @@ LEASE = timedelta(minutes=15)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
 # Most pieces one file may give, whatever the workspace limit, so one file
-# never holds the embedding pass for long: the largest table decode takes
+# never holds the embedding pass for long. Text (PDF, Word, plain text):
+# 1,500. A table (CSV, Excel): the largest table decode takes
 # (``decode.MAX_CSV_ROWS``, 100,000 rows) at ``ROWS_PER_PIECE`` rows a
 # piece, which is 4 embedding ticks (``EMBED_PER_TICK``).
-MAX_DOCUMENT_PIECES = 4000
+MAX_DOCUMENT_PIECES = 1500
+MAX_TABLE_DOCUMENT_PIECES = 4000
 # Pieces embedded in one tick at most; the rest wait for the next tick.
 EMBED_PER_TICK = 1000
 # Waits after an embedding API failure: doubling from the first to the last.
@@ -711,7 +713,17 @@ class KnowledgeIngestWorker:
         del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
-        cap = min(limits.max_pieces, MAX_DOCUMENT_PIECES)
+        if decoded.get("formulas_without_value"):
+            logger.warning(
+                "knowledge: document %s has %d formula cell(s) with no saved "
+                "value; they read as empty",
+                document_id,
+                decoded["formulas_without_value"],
+            )
+        per_file = (
+            MAX_TABLE_DOCUMENT_PIECES if "tables" in decoded else MAX_DOCUMENT_PIECES
+        )
+        cap = min(limits.max_pieces, per_file)
         chunks = await asyncio.to_thread(_chunks, decoded, cap)
         if not chunks:
             raise _Refused("the file has no text")

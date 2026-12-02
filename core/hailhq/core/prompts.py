@@ -901,8 +901,8 @@ KNOWLEDGE_NO_MATCH = (
 def knowledge_section(
     pieces: list[tuple[str, int | None, int | None, str]],
 ) -> str | None:
-    """The reference block for ``pieces`` (document name, page, CSV row,
-    text), or None when there are none."""
+    """The reference block for ``pieces`` (document name, page, first table
+    row, text), or None when there are none."""
     if not pieces:
         return None
     blocks = []

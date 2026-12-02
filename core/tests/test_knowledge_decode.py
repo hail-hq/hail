@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import re
 import zipfile
 
 import openpyxl
@@ -175,7 +176,7 @@ def test_xlsx_reads_every_sheet_as_a_table() -> None:
             "Serials": [
                 [None, None],
                 ["Serial", "Model"],
-                ["7K42QZB905517", "NS-5000"],
+                ["SNTEST00017", "NS-5000"],
                 [None, None],
                 # Excel dates have no time zone.
                 [1234.0, datetime.datetime(2026, 3, 1)],  # noqa: DTZ001
@@ -190,7 +191,7 @@ def test_xlsx_reads_every_sheet_as_a_table() -> None:
                 "name": "Serials",
                 "header": ["Serial", "Model"],
                 "rows": [
-                    {"r": 3, "c": ["7K42QZB905517", "NS-5000"]},
+                    {"r": 3, "c": ["SNTEST00017", "NS-5000"]},
                     {"r": 5, "c": ["1234", "2026-03-01"]},
                 ],
             },
@@ -221,6 +222,81 @@ def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
         )
     with pytest.raises(DecodeError, match="unsupported XML declarations"):
         decode(XLSX, raw.getvalue())
+
+
+def _rewrite(raw: bytes, part: str, change) -> bytes:
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(raw)) as source,
+        zipfile.ZipFile(out, "w") as archive,
+    ):
+        for item in source.infolist():
+            data = source.read(item)
+            archive.writestr(item, change(data) if item.filename == part else data)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("ref", [b"A1:A3", b"A1"])
+def test_xlsx_reads_past_a_wrong_sheet_size(ref) -> None:
+    raw = _workbook(
+        {"S": [["Serial", "Model"]] + [[f"SN{i}", f"M{i}"] for i in range(5)]}
+    )
+    raw = _rewrite(
+        raw,
+        "xl/worksheets/sheet1.xml",
+        lambda d: re.sub(
+            rb'<dimension ref="[^"]*"', b'<dimension ref="' + ref + b'"', d
+        ),
+    )
+    table = decode(XLSX, raw)["tables"][0]
+    assert table["header"] == ["Serial", "Model"]
+    assert [r["c"] for r in table["rows"]] == [[f"SN{i}", f"M{i}"] for i in range(5)]
+
+
+def test_xlsx_leaves_hidden_sheets_out() -> None:
+    book = openpyxl.Workbook()
+    book.active.title = "Prices"
+    book.active.append(["Part", "Price"])
+    book.active.append(["P-1", 10])
+    hidden = book.create_sheet("Cost")
+    hidden.append(["Part", "Cost"])
+    hidden.append(["P-1", 4])
+    hidden.sheet_state = "hidden"
+    out = io.BytesIO()
+    book.save(out)
+    tables = decode(XLSX, out.getvalue())["tables"]
+    assert [t["name"] for t in tables] == ["Prices"]
+
+
+def test_title_rows_above_the_header_are_left_out() -> None:
+    raw = _workbook(
+        {
+            "S": [
+                ["Price list 2026"],
+                [None],
+                ["Part", "Price"],
+                ["P-1", 10],
+                ["P-2", 12],
+            ]
+        }
+    )
+    table = decode(XLSX, raw)["tables"][0]
+    assert table["header"] == ["Part", "Price"]
+    assert table["rows"] == [{"r": 4, "c": ["P-1", "10"]}, {"r": 5, "c": ["P-2", "12"]}]
+
+
+def test_one_column_table_keeps_its_first_row_as_header() -> None:
+    table = decode("text/csv", b"Serial\nSN1\nSN2\n")["tables"][0]
+    assert table["header"] == ["Serial"]
+    assert [r["c"] for r in table["rows"]] == [["SN1"], ["SN2"]]
+
+
+def test_formulas_with_no_saved_value_are_counted() -> None:
+    raw = _workbook({"S": [["Part", "Price"], ["P-1", "=1+1"], ["P-2", "=2+2"]]})
+    out = decode(XLSX, raw)
+    # openpyxl saves formulas without a result: both read as empty.
+    assert out["formulas_without_value"] == 2
+    assert out["tables"][0]["rows"][0]["c"] == ["P-1"]
 
 
 def _with_part(name: str, data: bytes) -> bytes:
@@ -322,11 +398,11 @@ async def test_child_process_reads_and_reports_errors() -> None:
     out = await run_isolated(
         "hailhq.core.knowledge.decode",
         XLSX,
-        stdin=_workbook({"Sheet": [["Serial"], ["7K42QZB905517"]]}),
+        stdin=_workbook({"Sheet": [["Serial"], ["SNTEST00017"]]}),
         timeout_s=30,
         max_output=1024 * 1024,
     )
-    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["7K42QZB905517"]}]
+    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["SNTEST00017"]}]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:

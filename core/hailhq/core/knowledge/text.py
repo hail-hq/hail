@@ -395,9 +395,10 @@ def chunk_tables(
     pieces of up to ``rows_per_piece`` rows, each starting with the sheet
     name (when there is one) and the column names, so a piece reads on its
     own. A piece also stays within ``max_tokens`` and
-    ``MAX_TABLE_PIECE_CHARS``; a row longer than that is a piece alone,
-    cut at ``_MAX_ROW_LINE`` characters. ``csv_row`` is the piece's first
-    row number. Stops after ``max_pieces + 1`` pieces (the caller then
+    ``MAX_TABLE_PIECE_CHARS``; a row too long for a piece with the prefix
+    is a piece alone, clipped so the piece still fits both caps. ``csv_row``
+    is the piece's first row, as numbered in the file or sheet (the header
+    is row 1). Stops after ``max_pieces + 1`` pieces (the caller then
     refuses the file)."""
     rows_per_piece = rows_per_piece or ROWS_PER_PIECE
     chunks: list[Chunk] = []
@@ -419,9 +420,15 @@ def chunk_tables(
         first_row: int | None = None
         tokens = prefix_tokens
         chars = len(prefix)
+        # A row alone with the prefix must still fit one piece, in
+        # characters and in tokens: a longer row is clipped to that room.
+        room = min(_MAX_ROW_LINE, MAX_TABLE_PIECE_CHARS - len(prefix) - 1)
         for row in rows:
-            line = _clip(f"Row {row['r']}: " + " | ".join(row["c"]), _MAX_ROW_LINE)
+            line = _clip(f"Row {row['r']}: " + " | ".join(row["c"]), room)
             line_tokens = count_tokens(line)
+            while line_tokens > max_tokens - prefix_tokens and len(line) > 40:
+                line = _clip(line, max(40, len(line) * 9 // 10))
+                line_tokens = count_tokens(line)
             if lines and (
                 len(lines) >= rows_per_piece
                 or tokens + line_tokens > max_tokens

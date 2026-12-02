@@ -23,7 +23,10 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
-  formulas run), its first row with a value being the header. Every part
+  formulas run), one per visible sheet (hidden sheets are left out), its
+  header being the first of its first rows with 2 or more filled cells
+  (titles above it are left out). ``formulas_without_value``: how many
+  formula cells had no saved result (read as empty), when any. Every part
   of the package, whatever its name, is unpacked with a size cap; an XML
   part must be UTF-8 and declare no DTD or entity, before openpyxl reads
   it. openpyxl also parses through defusedxml.
@@ -289,25 +292,53 @@ class _Rows:
             raise DecodeError(f"the {self.kind} file has more than {MAX_CSV_ROWS} rows")
 
 
+# The header is the first row with at least 2 filled cells among the
+# first HEADER_SCAN rows that have a value: a title or date line above it
+# (often in A1) is left out. A one-column table falls back to its first row.
+HEADER_SCAN = 10
+
+
 def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | None:
-    """A table from ``lines`` ((row number, raw cells) pairs, in order): the
-    first line with a value is the header, empty lines are left out, and a
+    """A table from ``lines`` ((row number, raw cells) pairs, in order).
+    Empty lines are left out. The header is the first of the first
+    ``HEADER_SCAN`` non-empty lines with at least 2 filled cells, else the
+    first non-empty line; lines above the header are dropped (titles). A
     table with no data row under its header is None."""
     header: list[str] | None = None
+    pending: list[tuple[int, list[str]]] = []
     rows = []
+
+    def data(number: int, cells: list[str]) -> None:
+        counter.add()
+        budget.take(" | ".join(cells))
+        rows.append({"r": number, "c": cells})
+
     for number, raw in lines:
         cells = [_cell(v) for v in list(raw)[:MAX_CSV_COLUMNS]]
         while cells and not cells[-1]:
             cells.pop()
         if not cells:
             continue
-        if header is None:
-            header = cells
-            budget.take(" | ".join(header))
+        if header is not None:
+            data(number, cells)
             continue
-        counter.add()
-        budget.take(" | ".join(cells))
-        rows.append({"r": number, "c": cells})
+        pending.append((number, cells))
+        if sum(1 for c in cells if c) >= 2:
+            header = cells
+            pending.clear()
+        elif len(pending) >= HEADER_SCAN:
+            header = pending[0][1]
+            rest = pending[1:]
+            pending.clear()
+            for n, c in rest:
+                data(n, c)
+        if header is not None:
+            budget.take(" | ".join(header))
+    if header is None and pending:
+        header = pending[0][1]
+        budget.take(" | ".join(header))
+        for n, c in pending[1:]:
+            data(n, c)
     if header is None or not rows:
         return None
     return {"name": name, "header": header, "rows": rows}
@@ -346,17 +377,24 @@ _DECLARED_ENCODING = re.compile(
 )
 
 
-def _xlsx_checked(raw: bytes) -> None:
+# A formula cell whose file holds no saved result: its <f> closes the cell
+# with no <v> after it. openpyxl reads such a cell as empty.
+_UNSAVED_FORMULA = re.compile(rb"(?:</f>|<f\b[^>]*/>)\s*(?:<v\s*/>|<v>\s*</v>)?\s*</c>")
+
+
+def _xlsx_checked(raw: bytes) -> int:
     """Every part of the package, whatever its name, is unpacked with a cap
     on its real (not declared) size, in total too. A part that is XML must
     be UTF-8 (a wider encoding could hide a DTD from the byte search below)
     and declare no DTD or entity, before openpyxl parses anything. Other
-    parts (images, binary settings) are never parsed as XML."""
+    parts (images, binary settings) are never parsed as XML. Returns the
+    number of formula cells with no saved result."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
         raise DecodeError("the Excel file could not be opened") from None
     total = 0
+    unsaved = 0
     with archive:
         infos = archive.infolist()
         if len(infos) > MAX_ZIP_ENTRIES:
@@ -373,6 +411,9 @@ def _xlsx_checked(raw: bytes) -> None:
             if total > MAX_XLSX_XML_BYTES:
                 raise DecodeError("the Excel file is too large once unpacked")
             _xml_part_checked(data)
+            if info.filename.startswith("xl/worksheets/"):
+                unsaved += len(_UNSAVED_FORMULA.findall(data))
+    return unsaved
 
 
 def _xml_part_checked(data: bytes) -> None:
@@ -390,8 +431,11 @@ def _xml_part_checked(data: bytes) -> None:
         raise DecodeError("the Excel file has unsupported XML declarations")
 
 
-def _xlsx(raw: bytes, budget: _Budget) -> list[dict]:
-    _xlsx_checked(raw)
+def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
+    """One table per visible worksheet. Hidden sheets are left out: people
+    hide internal data (costs, notes) there. Formula cells with no saved
+    result read as empty; their count is returned so the worker logs it."""
+    unsaved = _xlsx_checked(raw)
     try:
         book = openpyxl.load_workbook(
             io.BytesIO(raw), read_only=True, data_only=True, keep_links=False
@@ -405,6 +449,11 @@ def _xlsx(raw: bytes, budget: _Budget) -> list[dict]:
         if len(sheets) > MAX_SHEETS:
             raise DecodeError(f"the Excel file has more than {MAX_SHEETS} sheets")
         for sheet in sheets:
+            if getattr(sheet, "sheet_state", "visible") != "visible":
+                continue
+            # Read-only mode stops at the size the sheet declares, which some
+            # exporters write wrong: read every row and column there is.
+            sheet.reset_dimensions()
             lines = (
                 (number, row)
                 for number, row in enumerate(sheet.iter_rows(values_only=True), start=1)
@@ -425,7 +474,7 @@ def _xlsx(raw: bytes, budget: _Budget) -> list[dict]:
         book.close()
     if not tables:
         raise DecodeError("the Excel file has no rows under a header")
-    return tables
+    return tables, unsaved
 
 
 def decode(content_type: str, raw: bytes) -> dict:
@@ -443,7 +492,11 @@ def decode(content_type: str, raw: bytes) -> dict:
     elif content_type == "text/csv":
         return {"tables": _csv(raw, budget)}
     elif content_type == XLSX:
-        return {"tables": _xlsx(raw, budget)}
+        tables, unsaved = _xlsx(raw, budget)
+        out: dict = {"tables": tables}
+        if unsaved:
+            out["formulas_without_value"] = unsaved
+        return out
     else:
         raise DecodeError("this file type cannot be read")
     if not blocks:

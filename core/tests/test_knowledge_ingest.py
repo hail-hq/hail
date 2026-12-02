@@ -241,7 +241,7 @@ async def test_excel_sheets_become_table_pieces_found_by_serial(
     sheet.title = "Serials"
     sheet.append(["Serial", "Model"])
     for i in range(60):
-        sheet.append([f"7K{i:04d}QZB{i * 7919 % 1000000:06d}", "NS-5000"])
+        sheet.append([f"SNTEST{i:05d}", "NS-5000"])
     out = io.BytesIO()
     book.save(out)
     org = uuid.uuid4()
@@ -256,9 +256,9 @@ async def test_excel_sheets_become_table_pieces_found_by_serial(
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
     assert (doc.status, doc.piece_count) == ("ready", 3)
-    hits = await search_pieces(async_session, org, "seriale 7K0042QZB332598", None, 3)
+    hits = await search_pieces(async_session, org, "serial SNTEST00042", None, 3)
     assert hits[0].piece.text.startswith("Sheet: Serials\nColumns: Serial | Model")
-    assert "7K0042QZB332598" in hits[0].piece.text
+    assert "SNTEST00042" in hits[0].piece.text
 
 
 async def test_piece_limit_refuses_the_file(async_session, worker, s3) -> None:
@@ -777,10 +777,26 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
 async def test_one_file_has_its_own_piece_cap(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
+    # A table has the table cap; the text cap does not apply to it.
+    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 2)
+    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 1000)
     org = uuid.uuid4()
     rows = "Part\n" + "\n".join(f"P-{i}" for i in range(100))
     doc_id = await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "one file gives at most 2" in doc.error
+
+
+async def test_text_files_keep_the_lower_piece_cap(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
+    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 1000)
+    org = uuid.uuid4()
+    text = "\n\n".join(f"# Part {i}\n\n" + ("Words here. " * 400) for i in range(6))
+    doc_id = await add_document(async_session, s3, org, text.encode())
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)

@@ -329,7 +329,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | Text     | `text/plain`                                                              | Paragraphs                               |
 | Markdown | `text/markdown`                                                           | Paragraphs, `#` headings                 |
 | CSV      | `text/csv`                                                                | Up to 25 rows a piece, with column names |
-| Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each sheet like a CSV, sheet name first  |
+| Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each visible sheet like a CSV            |
 
 How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
 

@@ -12158,7 +12158,7 @@ components:
             - type: integer
             - type: "null"
           title: Row
-          description: The CSV data row (1 = first row under the header), or null.
+          description: The first row of the piece, as numbered in the CSV file or Excel sheet (the header is row 1), or null.
         score:
           type: number
           title: Score

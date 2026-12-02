@@ -164,10 +164,7 @@ def _table(n: int, name: str | None = "Serials") -> dict:
     return {
         "name": name,
         "header": ["Serial", "Model"],
-        "rows": [
-            {"r": i + 2, "c": [f"7K{i:04d}QZB{i * 7919 % 1000000:06d}", "NS-5000"]}
-            for i in range(n)
-        ],
+        "rows": [{"r": i + 2, "c": [f"SNTEST{i:05d}", "NS-5000"]} for i in range(n)],
     }
 
 
@@ -178,7 +175,7 @@ def test_tables_are_cut_into_groups_of_rows_with_their_column_names() -> None:
         lines = chunk.text.split("\n")
         assert lines[:2] == ["Sheet: Serials", "Columns: Serial | Model"]
     assert len(chunks[0].text.split("\n")) == 2 + ROWS_PER_PIECE
-    assert chunks[0].text.split("\n")[2] == "Row 2: 7K0000QZB000000 | NS-5000"
+    assert chunks[0].text.split("\n")[2] == "Row 2: SNTEST00000 | NS-5000"
     assert len(chunks[2].text.split("\n")) == 2 + 10
 
 
@@ -209,7 +206,10 @@ def test_table_pieces_stay_within_tokens_and_characters() -> None:
         "rows": [{"r": 2, "c": ["x" * 5000]}],
     }
     (alone,) = chunk_tables([long_row], estimate_tokens)
-    assert len(alone.text.split("\n")[1]) == 2000
+    # Clipped to fit one piece, in characters and in tokens.
+    assert 1000 < len(alone.text.split("\n")[1]) <= 2000
+    assert len(alone.text) <= MAX_TABLE_PIECE_CHARS
+    assert estimate_tokens(alone.text) <= MAX_PIECE_TOKENS
 
 
 def test_table_chunking_stops_one_piece_past_the_limit() -> None:
@@ -233,5 +233,17 @@ def test_a_serial_in_a_large_table_is_found_by_keyword() -> None:
     ]
     index = MemoryIndex(pieces, np.zeros((len(pieces), 4), dtype=np.float32))
     wanted = _table(40_000)["rows"][31_337]["c"][0]
-    hits = index.search(f"seriale {wanted}", None, 3)
+    hits = index.search(f"serial {wanted}", None, 3)
     assert hits and wanted in hits[0].piece.text
+
+
+def test_a_long_row_is_clipped_so_its_piece_fits() -> None:
+    table = {
+        "name": "S" * 300,
+        "header": [f"Column name number {i}" for i in range(100)],
+        "rows": [{"r": 2, "c": ["x" * 5000]}],
+    }
+    chunks = chunk_tables([table], estimate_tokens)
+    assert len(chunks) == 1
+    assert len(chunks[0].text) <= MAX_TABLE_PIECE_CHARS
+    assert estimate_tokens(chunks[0].text) <= MAX_PIECE_TOKENS
