@@ -24,8 +24,9 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
   formulas run), its first row with a value being the header. Every part
-  of the package is unpacked with a size cap and refused if it declares a
-  DTD, before openpyxl reads it.
+  of the package, whatever its name, is unpacked with a size cap; an XML
+  part must be UTF-8 and declare no DTD or entity, before openpyxl reads
+  it. openpyxl also parses through defusedxml.
 
 pypdfium2/PDFium are Apache-2.0/BSD and openpyxl is MIT (AGPL-compatible). Imports no Hail code
 that touches credentials or the network.
@@ -37,6 +38,7 @@ import csv
 import datetime
 import io
 import json
+import re
 import sys
 import zipfile
 from xml.etree import ElementTree
@@ -328,9 +330,28 @@ def _csv(raw: bytes, budget: _Budget) -> list[dict]:
     return [table]
 
 
+# Byte order marks and NUL patterns of UTF-16 and UTF-32 text: an XML part
+# in either could hide a DTD from a byte search, so such parts are refused.
+_WIDE_STARTS = (
+    b"\xff\xfe",
+    b"\xfe\xff",
+    b"<\x00",
+    b"\x00<",
+    b"\x00\x00\x00<",
+    b"<\x00\x00\x00",
+)
+_UTF8_BOM = b"\xef\xbb\xbf"
+_DECLARED_ENCODING = re.compile(
+    rb"^<\?xml[^>]*encoding\s*=\s*[\"']([A-Za-z0-9._-]+)[\"']"
+)
+
+
 def _xlsx_checked(raw: bytes) -> None:
-    """Unpack every part with a cap on the real (not declared) sizes, and
-    refuse DTDs, before openpyxl parses anything."""
+    """Every part of the package, whatever its name, is unpacked with a cap
+    on its real (not declared) size, in total too. A part that is XML must
+    be UTF-8 (a wider encoding could hide a DTD from the byte search below)
+    and declare no DTD or entity, before openpyxl parses anything. Other
+    parts (images, binary settings) are never parsed as XML."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
@@ -341,15 +362,32 @@ def _xlsx_checked(raw: bytes) -> None:
         if len(infos) > MAX_ZIP_ENTRIES:
             raise DecodeError("the Excel file has too many parts")
         for info in infos:
-            if not info.filename.lower().endswith((".xml", ".rels")):
+            if info.is_dir():
                 continue
-            with archive.open(info) as part:
-                data = part.read(MAX_XLSX_XML_BYTES - total + 1)
+            try:
+                with archive.open(info) as part:
+                    data = part.read(MAX_XLSX_XML_BYTES - total + 1)
+            except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError):
+                raise DecodeError("the Excel file could not be opened") from None
             total += len(data)
             if total > MAX_XLSX_XML_BYTES:
                 raise DecodeError("the Excel file is too large once unpacked")
-            if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-                raise DecodeError("the Excel file has unsupported XML declarations")
+            _xml_part_checked(data)
+
+
+def _xml_part_checked(data: bytes) -> None:
+    head = data.lstrip(b" \t\r\n")
+    if head.startswith(_WIDE_STARTS) or head.startswith(b"\x00\x00\xfe\xff"):
+        raise DecodeError("the Excel file has a part in an unsupported text encoding")
+    if head.startswith(_UTF8_BOM):
+        head = head[len(_UTF8_BOM) :].lstrip(b" \t\r\n")
+    if not head.startswith(b"<"):
+        return  # not XML: openpyxl never parses it as XML
+    declared = _DECLARED_ENCODING.match(head)
+    if declared and declared.group(1).lower() not in (b"utf-8", b"utf8"):
+        raise DecodeError("the Excel file has a part in an unsupported text encoding")
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise DecodeError("the Excel file has unsupported XML declarations")
 
 
 def _xlsx(raw: bytes, budget: _Budget) -> list[dict]:

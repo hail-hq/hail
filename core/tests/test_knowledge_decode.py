@@ -223,6 +223,63 @@ def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
         decode(XLSX, raw.getvalue())
 
 
+def _with_part(name: str, data: bytes) -> bytes:
+    raw = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(_workbook({"A": [["h"], ["1"]]}))) as source,
+        zipfile.ZipFile(raw, "w") as archive,
+    ):
+        for item in source.infolist():
+            archive.writestr(item, source.read(item))
+        archive.writestr(name, data)
+    return raw.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "reason"),
+    [
+        pytest.param(
+            "xl/custom/part.bin",
+            b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x/>',
+            "unsupported XML declarations",
+            id="entity-in-a-part-not-named-xml",
+        ),
+        pytest.param(
+            "xl/worksheets/sheet9.xml",
+            '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x><x/>'.encode("utf-16"),
+            "unsupported text encoding",
+            id="utf-16-part",
+        ),
+        pytest.param(
+            "xl/worksheets/sheet9.xml",
+            '<?xml version="1.0" encoding="UTF-32"?><x/>'.encode("utf-32-le"),
+            "unsupported text encoding",
+            id="utf-32-part-without-bom",
+        ),
+        pytest.param(
+            "xl/styles2.xml",
+            b'<?xml version="1.0" encoding="ISO-8859-1"?><x/>',
+            "unsupported text encoding",
+            id="declared-latin-1",
+        ),
+    ],
+)
+def test_xlsx_parts_are_checked_whatever_their_name(name, data, reason) -> None:
+    with pytest.raises(DecodeError, match=reason):
+        decode(XLSX, _with_part(name, data))
+
+
+def test_xlsx_binary_parts_are_left_alone() -> None:
+    raw = _with_part("xl/media/image1.png", b"\x89PNG\r\n\x1a\n\x00\x00<!DOCTYPE")
+    assert decode(XLSX, raw)["tables"][0]["rows"] == [{"r": 2, "c": ["1"]}]
+
+
+def test_openpyxl_parses_through_defusedxml() -> None:
+    from openpyxl import xml
+
+    assert xml.DEFUSEDXML
+
+
 def test_xlsx_unpacked_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     from hailhq.core.knowledge import decode as module
 

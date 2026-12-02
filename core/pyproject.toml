@@ -19,6 +19,7 @@ dependencies = [
     "phonenumbers>=9.0.39",
     "pillow>=12",
     "openpyxl>=3.1.5",
+    "defusedxml>=0.7.1",
     "pypdfium2>=5",
     "regex>=2026.4.4",
     "didww>=3.1",
