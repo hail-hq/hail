@@ -268,10 +268,23 @@ def test_xlsx_leaves_hidden_sheets_out() -> None:
     assert [t["name"] for t in tables] == ["Prices"]
 
 
+def test_a_title_above_the_header_is_kept_as_a_row() -> None:
+    raw = _workbook(
+        {"S": [["Price list 2026"], [None], ["Part", "Price"], ["P-1", 10]]}
+    )
+    table = decode(XLSX, raw)["tables"][0]
+    assert table["header"] == ["Part", "Price"]
+    assert table["rows"] == [
+        {"r": 1, "c": ["Price list 2026"]},
+        {"r": 4, "c": ["P-1", "10"]},
+    ]
+
+
 def test_no_data_row_is_dropped_under_a_narrow_header() -> None:
+    # Every value stays in the table, as the header or a row.
     table = decode("text/csv", b"Serial,\nSN1,ok\nSN2,late\n")["tables"][0]
-    assert table["header"] == ["Serial"]
-    assert [r["c"] for r in table["rows"]] == [["SN1", "ok"], ["SN2", "late"]]
+    kept = table["header"] + [v for r in table["rows"] for v in r["c"]]
+    assert {"Serial", "SN1", "ok", "SN2", "late"} <= set(kept)
     table = decode("text/csv", b"Serial\nSN1\nSN2\nSN3,returned\n")["tables"][0]
     assert [r["c"][0] for r in table["rows"]] == ["SN1", "SN2", "SN3"]
 

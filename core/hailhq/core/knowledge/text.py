@@ -397,8 +397,7 @@ def chunk_tables(
     own. A piece also stays within ``max_tokens`` and
     ``MAX_TABLE_PIECE_CHARS``; a row too long for a piece with the prefix
     is a piece alone, clipped so the piece still fits both caps. ``csv_row``
-    is the piece's first row, as numbered in the file or sheet (the header
-    is row 1). Stops after ``max_pieces + 1`` pieces (the caller then
+    is where the piece starts: its first row's number in the file or sheet. Stops after ``max_pieces + 1`` pieces (the caller then
     refuses the file)."""
     rows_per_piece = rows_per_piece or ROWS_PER_PIECE
     chunks: list[Chunk] = []
@@ -417,16 +416,19 @@ def chunk_tables(
         prefix = "\n".join([*lead, columns])
         prefix_tokens = count_tokens(prefix)
         # The prefix keeps at most half a piece's tokens, so rows have room.
-        if prefix_tokens > max_tokens // 2:
+        # Column names are dropped whole from the end, and the line says how
+        # many were left out.
+        shown = len(names)
+        while prefix_tokens > max_tokens // 2 and shown > 1:
+            shown = max(1, shown * 3 // 4)
             columns = _clip(
-                columns, max(40, len(columns) * (max_tokens // 2) // prefix_tokens)
+                "Columns: "
+                + " | ".join(names[:shown])
+                + f" | (+{len(names) - shown} more)",
+                _MAX_COLUMNS_LINE,
             )
             prefix = "\n".join([*lead, columns])
             prefix_tokens = count_tokens(prefix)
-            while prefix_tokens > max_tokens // 2 and len(columns) > 40:
-                columns = _clip(columns, len(columns) * 3 // 4)
-                prefix = "\n".join([*lead, columns])
-                prefix_tokens = count_tokens(prefix)
         lines: list[str] = []
         first_row: int | None = None
         tokens = prefix_tokens
@@ -437,7 +439,7 @@ def chunk_tables(
         for row in rows:
             line = _clip(f"Row {row['r']}: " + " | ".join(row["c"]), room)
             line_tokens = count_tokens(line)
-            budget_tokens = max_tokens - prefix_tokens
+            budget_tokens = max(1, max_tokens - prefix_tokens)
             if line_tokens > budget_tokens:
                 # One scaled cut, then a short safety loop.
                 line = _clip(line, max(40, len(line) * budget_tokens // line_tokens))

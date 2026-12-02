@@ -3163,10 +3163,9 @@ class KnowledgePiece(Base):
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    # Where the piece starts: a PDF page, or the first row of a table piece
-    # as numbered in the CSV file or Excel sheet (the header is row 1;
-    # pieces stored before table pieces count the first data row as 1).
-    # Null for other files.
+    # Where the piece starts: a PDF page, or the row number where a table
+    # piece starts in its CSV file or Excel sheet (pieces stored before
+    # table pieces count the first data row as 1). Null for other files.
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     csv_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The unit vector and the model id that made it, both set or both null.

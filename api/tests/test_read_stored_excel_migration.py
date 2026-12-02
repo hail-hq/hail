@@ -41,8 +41,9 @@ async def _document(connection, org, content_type, status, pieces) -> uuid.UUID:
         text(
             "INSERT INTO knowledge_documents (id, organization_id, file_upload_id, "
             "name, content_type, size_bytes, status, piece_count, attempts, error, "
-            "created_at) "
-            "VALUES (:id, :org, :up, 'f', :ct, 10, :st, :pc, 2, 'old error', now() - interval '7 days')"
+            "created_at, updated_at) "
+            "VALUES (:id, :org, :up, 'f', :ct, 10, :st, :pc, 2, 'old error', now() - interval '7 days', "
+            "now() - interval '7 days')"
             # Stored a week ago: the worker's stale check must not fail it.
         ),
         {
@@ -76,7 +77,7 @@ async def test_only_unread_excel_documents_are_queued(db, monkeypatch):
             for r in await connection.execute(
                 text(
                     "SELECT id, status, attempts, error, "
-                    "created_at > now() - interval '1 hour' AS fresh "
+                    "updated_at > now() - interval '1 hour' AS fresh "
                     "FROM knowledge_documents"
                 )
             )

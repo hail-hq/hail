@@ -569,12 +569,19 @@ class KnowledgeIngestWorker:
 
     async def _fail_spent(self) -> None:
         """Rows that used every try (a crashed worker's lease) or waited past
-        ``STALE_AFTER`` fail."""
+        ``STALE_AFTER`` since they were added or last queued (``updated_at``:
+        a document queued again keeps its upload date) fail."""
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             for rule, error in (
                 (KnowledgeDocument.attempts >= MAX_ATTEMPTS, _SPENT),
-                (KnowledgeDocument.created_at < now - STALE_AFTER, _STALE),
+                (
+                    func.greatest(
+                        KnowledgeDocument.created_at, KnowledgeDocument.updated_at
+                    )
+                    < now - STALE_AFTER,
+                    _STALE,
+                ),
             ):
                 await db.execute(
                     update(KnowledgeDocument)
