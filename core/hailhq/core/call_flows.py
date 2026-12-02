@@ -16,7 +16,9 @@ RING_NODES_ENABLED = False
 DETECT_ENABLED = False
 SHOW_CALLER_NUMBER_ENABLED = False
 FLOW_RECORDING_ENABLED = False
-NOT_AVAILABLE_YET = "This step is not available yet."
+NOT_AVAILABLE_YET = "This step is not available yet. Remove it for now."
+NOT_AVAILABLE_YET_SETTING = "This setting is not available yet. Turn it off for now."
+MAX_EDGES = 30
 
 # Edge kinds each node kind may send out. A ring's set depends on its kind.
 _OUT_KINDS = {
@@ -103,14 +105,22 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
     k = node.key
     if node.kind == "agent":
         if node.agent_id is None:
-            errs.append(FlowError(k, "Choose an agent for this step."))
+            errs.append(FlowError(k, "This agent step has no agent. Choose one."))
     elif node.agent_id is not None:
-        errs.append(FlowError(k, "Only an agent step can have an agent."))
+        errs.append(
+            FlowError(
+                k, "Only an agent step can have an agent. Remove it from this step."
+            )
+        )
     if node.kind == "ring":
         if not RING_NODES_ENABLED:
             errs.append(FlowError(k, NOT_AVAILABLE_YET))
         if not 1 <= len(node.targets) <= MAX_RING_TARGETS:
-            errs.append(FlowError(k, "A ring step needs between 1 and 5 people."))
+            errs.append(
+                FlowError(
+                    k, "A ring step needs between 1 and 5 people. Add or remove people."
+                )
+            )
         lo, hi = RING_SECONDS
         if node.ring_seconds is not None and not lo <= node.ring_seconds <= hi:
             errs.append(
@@ -120,11 +130,26 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
             errs.append(FlowError(k, NOT_AVAILABLE_YET))
     else:
         if node.targets:
-            errs.append(FlowError(k, "Only a ring step can have people to ring."))
+            errs.append(
+                FlowError(
+                    k,
+                    "Only a ring step can have people to ring. Remove them from this step.",
+                )
+            )
         if node.ring_seconds is not None:
-            errs.append(FlowError(k, "Only a ring step can have a ring time."))
+            errs.append(
+                FlowError(
+                    k,
+                    "Only a ring step can have a ring time. Remove it from this step.",
+                )
+            )
         if node.answer_check is not None:
-            errs.append(FlowError(k, "Only a ring step can have an answer check."))
+            errs.append(
+                FlowError(
+                    k,
+                    "Only a ring step can have an answer check. Remove it from this step.",
+                )
+            )
     return errs
 
 
@@ -134,12 +159,18 @@ def _edge_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[FlowError]:
         src, dst = nodes.get(e.from_key), nodes.get(e.to_key)
         if src is None:
             errs.append(
-                FlowError(None, "An arrow starts at a step that does not exist.")
+                FlowError(
+                    None,
+                    "An arrow starts at a step that does not exist. Remove the arrow or add the step.",
+                )
             )
             continue
         if dst is None:
             errs.append(
-                FlowError(src.key, "An arrow leads to a step that does not exist.")
+                FlowError(
+                    src.key,
+                    "An arrow leads to a step that does not exist. Remove the arrow or add the step.",
+                )
             )
             continue
         if src.kind == "ring":
@@ -150,16 +181,25 @@ def _edge_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[FlowError]:
             allowed = _OUT_KINDS[src.kind]
         if e.kind not in allowed:
             if src.kind == "ring" and not allowed:
-                msg = "A ring step the agent hands over to cannot lead anywhere."
+                msg = "A ring step the agent hands over to cannot lead anywhere. Remove its arrow."
             elif src.kind == "end":
-                msg = "The end step cannot lead anywhere."
+                msg = "The end step cannot lead anywhere. Remove its arrow."
             else:
-                msg = "This step cannot have this kind of arrow."
+                msg = "This step cannot have this kind of arrow. Use a different kind."
             errs.append(FlowError(src.key, msg))
         if e.kind == "handover" and dst.kind != "ring":
-            errs.append(FlowError(src.key, "A handover must lead to a ring step."))
+            errs.append(
+                FlowError(
+                    src.key,
+                    "A handover must lead to a ring step. Point it at a ring step.",
+                )
+            )
         if dst.kind == "start":
-            errs.append(FlowError(dst.key, "No step can lead back to the start."))
+            errs.append(
+                FlowError(
+                    dst.key, "No step can lead back to the start. Remove the arrow."
+                )
+            )
     return errs
 
 
@@ -176,15 +216,24 @@ def _cycle_and_reach_errors(
     state: dict[str, int] = {}
     cyclic: set[str] = set()
 
-    def visit(key: str) -> None:
-        state[key] = 1
-        reached.add(key)
-        for nxt in out[key]:
-            if state.get(nxt) == 1:
-                cyclic.add(nxt)
-            elif nxt not in state:
-                visit(nxt)
-        state[key] = 2
+    def visit(root: str) -> None:
+        # Iterative depth-first walk: a long chain must not hit the recursion limit.
+        state[root] = 1
+        reached.add(root)
+        stack = [(root, iter(out[root]))]
+        while stack:
+            key, it = stack[-1]
+            for nxt in it:
+                if state.get(nxt) == 1:
+                    cyclic.add(nxt)
+                elif nxt not in state:
+                    state[nxt] = 1
+                    reached.add(nxt)
+                    stack.append((nxt, iter(out[nxt])))
+                    break
+            else:
+                state[key] = 2
+                stack.pop()
 
     for s in starts:
         if s not in state:
@@ -193,9 +242,19 @@ def _cycle_and_reach_errors(
         if key not in reached:
             if key not in state:
                 visit(key)
-            errs.append(FlowError(key, "This step cannot be reached from the start."))
+            errs.append(
+                FlowError(
+                    key,
+                    "This step cannot be reached from the start. Connect it or remove it.",
+                )
+            )
     for key in sorted(cyclic):
-        errs.append(FlowError(key, "This step leads back to an earlier step."))
+        errs.append(
+            FlowError(
+                key,
+                "This step leads back to an earlier step. Remove one arrow in the loop.",
+            )
+        )
     return errs
 
 
@@ -209,7 +268,7 @@ def _ring_parent_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[Flow
             errs.append(
                 FlowError(
                     key,
-                    "A ring step the agent hands over to cannot have another way in.",
+                    "A ring step the agent hands over to cannot have another way in. Remove the other arrow into it.",
                 )
             )
     return errs
@@ -219,39 +278,54 @@ def check_graph(flow: FlowIn) -> list[FlowError]:
     """Every rule of the flow model. Returns all errors, not only the first."""
     errs: list[FlowError] = []
     if len(flow.nodes) > MAX_NODES:
-        errs.append(FlowError(None, "A flow can have at most 10 steps."))
+        # Return early: the other rules scan the lists and need bounded input.
+        return [FlowError(None, "A flow can have at most 10 steps. Remove some.")]
+    if len(flow.edges) > MAX_EDGES:
+        return [FlowError(None, "This flow has too many arrows. Remove some.")]
     counts = Counter(n.key for n in flow.nodes)
     for key, count in counts.items():
         if count > 1:
-            errs.append(FlowError(key, "Two steps have the same name."))
+            errs.append(FlowError(key, "Two steps have the same name. Rename one."))
     nodes = {n.key: n for n in flow.nodes}
     starts = [n for n in flow.nodes if n.kind == "start"]
     if len(starts) != 1:
-        errs.append(FlowError(None, "This flow needs exactly one start."))
+        errs.append(
+            FlowError(None, "This flow needs exactly one start. Keep one start step.")
+        )
     for s in starts:
         n_out = sum(1 for e in flow.edges if e.from_key == s.key)
         if n_out != 1:
-            errs.append(FlowError(s.key, "The start needs exactly one arrow out."))
+            errs.append(
+                FlowError(s.key, "The start needs exactly one arrow out. Keep one.")
+            )
     for node in flow.nodes:
         errs.extend(_node_errors(node))
         handovers = sum(
             1 for e in flow.edges if e.from_key == node.key and e.kind == "handover"
         )
         if handovers > 1:
-            errs.append(FlowError(node.key, "A step can hand over to only one ring."))
+            errs.append(
+                FlowError(
+                    node.key,
+                    "A step can hand over to only one ring. Remove one handover.",
+                )
+            )
         for kind in ("no_answer", "failed", "next"):
             if (
                 sum(1 for e in flow.edges if e.from_key == node.key and e.kind == kind)
                 > 1
             ):
                 errs.append(
-                    FlowError(node.key, "A step can have only one arrow of each kind.")
+                    FlowError(
+                        node.key,
+                        "A step can have only one arrow of each kind. Remove the extra one.",
+                    )
                 )
     errs.extend(_edge_errors(flow, nodes))
     errs.extend(_ring_parent_errors(flow, nodes))
     errs.extend(_cycle_and_reach_errors(flow, nodes))
     if flow.show_caller_number and not SHOW_CALLER_NUMBER_ENABLED:
-        errs.append(FlowError(None, NOT_AVAILABLE_YET))
+        errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     if flow.recording_enabled and not FLOW_RECORDING_ENABLED:
-        errs.append(FlowError(None, NOT_AVAILABLE_YET))
+        errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     return errs

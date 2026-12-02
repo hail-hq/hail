@@ -4825,6 +4825,7 @@ class FlowNodeIn(BaseModel):
     )
     targets: list[str] = Field(
         default_factory=list,
+        max_length=32,
         description=(
             "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
             "Only on `ring` steps, which need at least one."
@@ -4845,12 +4846,22 @@ class FlowEdgeIn(BaseModel):
 
 
 class FlowIn(BaseModel):
-    nodes: list[FlowNodeIn] = Field(description="The steps of the flow.")
-    edges: list[FlowEdgeIn] = Field(description="The arrows between steps.")
+    nodes: list[FlowNodeIn] = Field(max_length=64, description="The steps of the flow.")
+    edges: list[FlowEdgeIn] = Field(
+        max_length=256, description="The arrows between steps."
+    )
     layout: dict[str, Any] = Field(
         default_factory=dict,
         description="Where the console draws each step. Hail does not read it.",
     )
+
+    @field_validator("layout")
+    @classmethod
+    def _layout_size(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v, default=str)) > 32 * 1024:
+            raise ValueError("The layout is too large. Send less drawing data.")
+        return v
+
     show_caller_number: bool = Field(
         default=False,
         description="Show the caller's number on the phones that ring, not the Hail number.",

@@ -4,6 +4,7 @@ import pytest
 from hailhq.core import call_flows
 from hailhq.core.call_flows import (
     NOT_AVAILABLE_YET,
+    NOT_AVAILABLE_YET_SETTING,
     can_answer,
     check_graph,
     is_plain_agent_flow,
@@ -89,7 +90,9 @@ def test_two_starts():
         [n("s", "start"), n("s2", "start"), n("a", "agent")],
         [e("s", "a", "next"), e("s2", "a", "next")],
     )
-    assert "This flow needs exactly one start." in [x.msg for x in only(f, None)]
+    assert "This flow needs exactly one start. Keep one start step." in [
+        x.msg for x in only(f, None)
+    ]
 
 
 def test_start_zero_edges():
@@ -158,7 +161,7 @@ def test_cycle_forward_rings(rings_on):
         [n("s", "start"), n("r", "ring"), n("r2", "ring")],
         [e("s", "r", "next"), e("r", "r2", "no_answer"), e("r2", "r", "failed")],
     )
-    assert any("leads back" in x.msg for x in check_graph(f))
+    assert {"r"} == {x.key for x in check_graph(f) if "leads back" in x.msg}
 
 
 def test_unreachable():
@@ -254,12 +257,12 @@ def test_detect_allowed_when_on(rings_on, monkeypatch):
 
 def test_show_caller_number_refused():
     f = t1().model_copy(update={"show_caller_number": True})
-    assert (None, NOT_AVAILABLE_YET) in keys(f)
+    assert (None, NOT_AVAILABLE_YET_SETTING) in keys(f)
 
 
 def test_recording_refused():
     f = t1().model_copy(update={"recording_enabled": True})
-    assert (None, NOT_AVAILABLE_YET) in keys(f)
+    assert (None, NOT_AVAILABLE_YET_SETTING) in keys(f)
 
 
 def test_show_caller_number_allowed_when_on(monkeypatch):
@@ -366,3 +369,83 @@ def test_plain_agent_flow_false_variants():
         is_plain_agent_flow(t1().model_copy(update={"show_caller_number": True}))
         is False
     )
+
+
+def test_edge_into_start():
+    f = flow(
+        [n("s", "start"), n("a", "agent")],
+        [e("s", "a", "next"), e("a", "s", "handover")],
+    )
+    assert "s" in [x.key for x in only(f, "s")]
+
+
+def test_self_loop(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring")],
+        [e("s", "r", "next"), e("r", "r", "no_answer")],
+    )
+    errs = check_graph(f)
+    assert "r" in [x.key for x in errs if "leads back" in x.msg]
+
+
+def test_duplicate_arrow_kind(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring"), n("x", "end"), n("y", "end")],
+        [
+            e("s", "r", "next"),
+            e("r", "x", "no_answer"),
+            e("r", "y", "no_answer"),
+        ],
+    )
+    only(f, "r")
+
+
+def test_long_chain_no_crash(rings_on):
+    count = 2500
+    nodes = [n("s", "start")] + [n(f"r{i}", "ring") for i in range(count)]
+    edges = [e("s", "r0", "next")] + [
+        e(f"r{i}", f"r{i + 1}", "no_answer") for i in range(count - 1)
+    ]
+    f = FlowIn.model_construct(
+        nodes=nodes,
+        edges=edges,
+        layout={},
+        show_caller_number=False,
+        recording_enabled=False,
+        language="en",
+        version=None,
+    )
+    errs = check_graph(f)
+    assert errs and errs[0].key is None
+
+
+def test_long_chain_walk_is_iterative(rings_on, monkeypatch):
+    monkeypatch.setattr(call_flows, "MAX_NODES", 5000)
+    monkeypatch.setattr(call_flows, "MAX_EDGES", 5000)
+    count = 2500
+    nodes = [n("s", "start")] + [n(f"r{i}", "ring") for i in range(count)]
+    edges = [e("s", "r0", "next")] + [
+        e(f"r{i}", f"r{i + 1}", "no_answer") for i in range(count - 1)
+    ]
+    f = FlowIn.model_construct(
+        nodes=nodes,
+        edges=edges,
+        layout={},
+        show_caller_number=False,
+        recording_enabled=False,
+        language="en",
+        version=None,
+    )
+    assert check_graph(f) == []
+
+
+def test_input_size_limits():
+    with pytest.raises(ValidationError):
+        FlowIn(nodes=[n("s", "start")] * 65, edges=[])
+    with pytest.raises(ValidationError):
+        FlowIn(nodes=[], edges=[e("a", "b", "next")] * 257)
+    with pytest.raises(ValidationError):
+        FlowNodeIn(key="r", kind="ring", targets=["t"] * 33)
+    with pytest.raises(ValidationError, match="layout is too large"):
+        FlowIn(nodes=[], edges=[], layout={"x": "a" * 40000})
+    assert FlowIn(nodes=[], edges=[], layout={"x": "a" * 1000}).layout
