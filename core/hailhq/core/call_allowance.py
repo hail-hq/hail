@@ -13,10 +13,12 @@ Billing rounds carrier minutes up, so the cap is whole minutes less
 ``SAFETY_SECONDS`` for the goodbye the voicebot says when the cap fires.
 
 A workspace's plan pays too (hailhq.core.plans). The quote says how many
-plan minutes a call minute uses and what part of its price they pay, and
-how many plan minutes pay its per-call fee (``CallQuote``). A call first runs on the plan minutes left (the month's
-less what it used less every live call's plan hold), paying only the rest
-of the price from the balance, then on the balance alone. The hold keeps
+plan minutes a call minute uses and what part of its price they pay
+(``CallQuote``), and how many pay its per-call fee. The fee comes first:
+from the plan when its minutes cover it. A call then runs on the plan
+minutes left (the month's less what it used less every live call's plan
+hold), paying only the rest of the price from the balance, then on the
+balance alone. The hold keeps
 both parts: ``cents`` from the balance and ``plan_minutes`` from the plan.
 With no plan, or a quote without the plan fields, it is the balance alone.
 """
@@ -113,18 +115,22 @@ def plan_split(
     return on_plan + after, on_plan
 
 
-def fee_from_plan(
-    quote: CallQuote, plan_minutes: Decimal, fee: Decimal
+def fees_from_plan(
+    plan_minutes: Decimal, fees: list[tuple[Decimal, Decimal]]
 ) -> tuple[Decimal, Decimal, Decimal]:
-    """Pay the quote's per-call fee from the plan when the plan minutes
-    left cover it (``plan_minutes_per_call``). Returns the fee left for the
-    balance, the plan minutes left for the call's minutes, and the plan
-    minutes the fee uses. A plan with too few minutes leaves the fee to the
-    balance."""
-    need = quote.plan_minutes_per_call
-    if need <= 0 or quote.cents_per_call <= 0 or plan_minutes < need:
-        return fee, plan_minutes, Decimal(0)
-    return max(Decimal(0), fee - quote.cents_per_call), plan_minutes - need, need
+    """Pay per-call fees from the plan, in order, while the plan minutes left
+    cover each one. ``fees`` holds ``(cents, plan minutes)`` per fee (a
+    quote's ``cents_per_call`` and ``plan_minutes_per_call``). Returns the
+    cents the plan pays, the plan minutes left, and the plan minutes the fees
+    use. A fee the plan cannot cover stays with the balance. hail-website's
+    rater charges the fee to the plan the same way, from the month's minutes
+    left."""
+    paid = used = Decimal(0)
+    for cents, need in fees:
+        if cents > 0 and need > 0 and plan_minutes - used >= need:
+            paid += cents
+            used += need
+    return paid, plan_minutes - used, used
 
 
 def hold_parts(
@@ -239,9 +245,7 @@ _AVAILABLE_SQL = text(
 # used_minutes and stamps the usage priced together) is counted once. NULL
 # when the plan is off or no month covers now.
 _PLAN_LEFT_SQL = text(
-    "SELECT a.included_minutes - a.used_minutes - ("
-    + _HELD_PLAN_QUERY
-    + """)
+    "SELECT a.included_minutes - a.used_minutes - (" + _HELD_PLAN_QUERY + """)
     FROM plan_allowances a
     JOIN organization_plans p ON p.id = a.plan_id
     WHERE a.organization_id = :org

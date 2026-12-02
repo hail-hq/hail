@@ -72,7 +72,7 @@ from hailhq.core.call_allowance import (
     HANDOVER_RING_MINUTES,
     available_cents,
     cap_seconds,
-    fee_from_plan,
+    fees_from_plan,
     forget_price,
     handover_dials,
     hold,
@@ -835,9 +835,7 @@ async def agent_send_sms(
             spoken=(
                 "The text is still being submitted. Do not send it again."
                 if prior.status == "queued"
-                else _SPOKEN_SMS_SENT
-                if ok
-                else _SPOKEN_SMS_FAILED
+                else _SPOKEN_SMS_SENT if ok else _SPOKEN_SMS_FAILED
             ),
         )
 
@@ -1713,9 +1711,7 @@ async def agent_send_email(
             spoken=(
                 "The email is still being submitted. Do not send it again."
                 if prior.status == "queued"
-                else _SPOKEN_EMAIL_SENT
-                if ok
-                else _SPOKEN_EMAIL_FAILED
+                else _SPOKEN_EMAIL_SENT if ok else _SPOKEN_EMAIL_FAILED
             ),
         )
 
@@ -2264,8 +2260,18 @@ async def _handover_cap(
     # talked and the ring at the call's own plan share, then the handover.
     plan_left = (
         await plan_minutes_left(db, call.organization_id, exclude=call.id, now=now)
-        if both.plan_minutes_per_minute > 0 or alone.plan_minutes_per_minute > 0
+        if both.plan_minutes_per_minute > 0
+        or alone.plan_minutes_per_minute > 0
+        or both.plan_minutes_per_call > 0
         else Decimal(0)
+    )
+    # The per-call fees first, as at call start: the call's and this dial's,
+    # then each earlier dial's, from the plan while its minutes cover them.
+    dial_fee = per_call - alone.cents_per_call
+    dial_fee_plan = both.plan_minutes_per_call - alone.plan_minutes_per_call
+    fee_paid, plan_left, fee_plan = fees_from_plan(
+        plan_left,
+        [(per_call, both.plan_minutes_per_call)] + [(dial_fee, dial_fee_plan)] * tries,
     )
     talked_on_plan = (
         min(talked, int(plan_left // alone.plan_minutes_per_minute))
@@ -2279,12 +2285,11 @@ async def _handover_cap(
         + (per_minute - alone.cents_per_minute + per_call - alone.cents_per_call)
         * tries
         + per_call
+        - fee_paid
     )
     available = await available_cents(
         db, call.organization_id, exclude=call.id, now=now
     )
-    # The handover's per-call fees: from the plan when its minutes cover them.
-    spent, plan_left, fee_plan = fee_from_plan(both, plan_left, spent)
     # spent goes in as the fee, so the check rounds the same sum hold() stores.
     affordable, on_plan = plan_split(available, plan_left, both, spent)
     # Both lines run from pickup; the limit starts after the pickup check.

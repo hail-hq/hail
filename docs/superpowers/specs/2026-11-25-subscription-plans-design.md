@@ -110,7 +110,7 @@ Two lines (handover), one Standard and one Plus: `plan_minutes_per_minute: 3`, `
 | `plan_minutes_per_minute` | plan minutes one call minute uses: the sum over the legs of each leg's group weight (Standard 1, Plus 2, Other 0)           | 0      |
 | `plan_cents_per_minute`   | the part of `cents_per_minute` a plan minute pays (the legs' Standard and Plus group prices; not recording, not Other legs) | 0      |
 
-- `plan_minutes_per_call` (optional, default 0): plan minutes that pay `cents_per_call`. When the plan minutes left cover it, the hold takes them from the plan instead of the fee from the balance (`fee_from_plan`). Sent only with a per-call fee; otherwise hail ignores it.
+- `plan_minutes_per_call` (optional, default 0): plan minutes that pay `cents_per_call`. When the plan minutes left cover it, the hold takes them from the plan instead of the fee from the balance (`fees_from_plan`, before the call minutes; a handover also pays earlier dial fees this way). hail-website's rater charges the fee to the plan the same way. Sent only with a per-call fee; otherwise hail ignores it.
 - `0 <= plan_cents_per_minute <= cents_per_minute`, and both fields are 0 or both above 0. Otherwise hail ignores both and logs a warning (`hailhq.core.internal_webhook.CallQuote`).
 - The route returns them for every workspace. hail decides whether a plan month exists.
 - With both fields absent, or no plan, the cap is exactly today's. hail can deploy first.

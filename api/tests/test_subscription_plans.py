@@ -13,7 +13,7 @@ from hailhq.api.number_orders import finish_order
 from hailhq.core import inbound_calls
 from hailhq.core.billing import get_balance_cents, has_funds, monthly_fee_ref
 from hailhq.core.call_allowance import (
-    fee_from_plan,
+    fees_from_plan,
     hold_parts,
     plan_minutes_left,
     plan_split,
@@ -246,38 +246,25 @@ def test_plan_split():
     assert hold_parts(recorded, Decimal(0), 6, 5) == (Decimal(16), Decimal(5))
 
 
-def test_fee_from_plan():
+def test_fees_from_plan():
     # A 300¢ per-call fee the plan pays with 40 plan minutes.
-    fee_quote = CallQuote(
-        Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40)
-    )
-    # Enough plan minutes: the fee leaves the balance, 40 plan minutes pay it.
-    assert fee_from_plan(fee_quote, Decimal(100), Decimal(300)) == (
-        Decimal(0),
-        Decimal(60),
-        Decimal(40),
-    )
-    # The rest of the minutes then run on the plan with an empty wallet.
-    assert plan_split(Decimal(0), Decimal(60), fee_quote, Decimal(0)) == (60, 60)
+    fee = [(Decimal(300), Decimal(40))]
+    # Enough plan minutes: the plan pays the fee and 60 minutes are left.
+    assert fees_from_plan(Decimal(100), fee) == (Decimal(300), Decimal(60), Decimal(40))
     # Too few plan minutes: the balance pays the fee, as before.
-    assert fee_from_plan(fee_quote, Decimal(30), Decimal(300)) == (
-        Decimal(300),
-        Decimal(30),
+    assert fees_from_plan(Decimal(30), fee) == (Decimal(0), Decimal(30), Decimal(0))
+    # No plan share for the fee: the balance pays it.
+    assert fees_from_plan(Decimal(100), [(Decimal(300), Decimal(0))]) == (
         Decimal(0),
-    )
-    # A quote without the field leaves the fee to the balance.
-    old = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10))
-    assert fee_from_plan(old, Decimal(100), Decimal(300)) == (
-        Decimal(300),
         Decimal(100),
         Decimal(0),
     )
-    # A handover's fee sum: only the quote's own fee moves to the plan.
-    assert fee_from_plan(fee_quote, Decimal(100), Decimal(450)) == (
-        Decimal(150),
-        Decimal(60),
-        Decimal(40),
-    )
+    # A handover: the call's fee, then each earlier dial's, while minutes last.
+    fees = fee + [(Decimal(150), Decimal(20))] * 2
+    assert fees_from_plan(Decimal(70), fees) == (Decimal(450), Decimal(10), Decimal(60))
+    # The rest of the minutes then run on the plan with an empty wallet.
+    quote = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
+    assert plan_split(Decimal(0), Decimal(60), quote, Decimal(0)) == (60, 60)
 
 
 @pytest.fixture()
