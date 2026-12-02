@@ -211,13 +211,16 @@ def upgrade() -> None:
     op.execute(f"""
         DO $$
         BEGIN
-          IF to_regclass('users') IS NOT NULL THEN
+          IF to_regclass('users') IS NOT NULL
+             AND to_regclass('members') IS NOT NULL THEN
             INSERT INTO phone_checks
               (organization_id, phone_e164, method, verified_at)
             SELECT DISTINCT ag.organization_id, u.phone_number, 'existing', now()
             FROM agent_handover_contacts h
             JOIN agents ag ON ag.id = h.agent_id
             JOIN users u ON u.id = h.user_id
+            JOIN members m ON m.user_id = h.user_id
+              AND m.organization_id = ag.organization_id
             WHERE u.phone_number ~ '{E164}'
             ON CONFLICT DO NOTHING;
           END IF;

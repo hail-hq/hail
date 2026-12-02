@@ -155,12 +155,38 @@ async def test_upgrade_marks_existing_handover_phones(db):
                 )
             )
         ).scalar_one()
+        former_member = (
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, name, email, phone_number, created_at)"
+                    " VALUES (gen_random_uuid(), 'Ex Member', 'ex@example.com',"
+                    " '+442079460012', now()) RETURNING id"
+                )
+            )
+        ).scalar_one()
+        for uid in (member, no_phone_member):
+            await conn.execute(
+                text(
+                    "INSERT INTO members (id, user_id, organization_id, role,"
+                    " created_at) VALUES (gen_random_uuid(), :u, :o, 'member', now())"
+                ),
+                {"u": uid, "o": ORG},
+            )
+        # The former member belongs to the other workspace only.
+        await conn.execute(
+            text(
+                "INSERT INTO members (id, user_id, organization_id, role,"
+                " created_at) VALUES (gen_random_uuid(), :u, :o, 'member', now())"
+            ),
+            {"u": former_member, "o": OTHER_ORG},
+        )
         for agent, cid, uid, pos in [
             (agent_a, contact, None, 0),
             (agent_b, contact, None, 0),
             (agent_a, ext_contact, None, 1),
             (agent_a, None, member, 2),
             (agent_a, None, no_phone_member, 3),
+            (agent_a, None, former_member, 4),
             (other_agent, contact, None, 0),
         ]:
             await conn.execute(
@@ -183,7 +209,8 @@ async def test_upgrade_marks_existing_handover_phones(db):
         ).all()
         got = {(r.organization_id, r.phone_e164) for r in rows}
         # The contact is in two agents of ORG: one row. The member's phone is
-        # a row; the extension and the member with no phone are not. The
+        # a row; the extension, the member with no phone and the user who is not
+        # a member of the workspace are not. The
         # other workspace's agent reads the same contact: its own row.
         assert got == {
             (ORG, "+442079460010"),
@@ -291,3 +318,72 @@ async def test_downgrade_then_upgrade_and_forward_role(db):
                 )
             )
         ).scalar_one_or_none() == 1
+
+
+async def test_start_node_unique_per_flow(db):
+    async with db.begin() as conn:
+        await _downgrade(conn)
+        agent = await _agent(conn)
+        await _number(conn, "+442079460041", agent)
+        await _upgrade(conn)
+        flow = (await conn.execute(text("SELECT id FROM call_flows"))).scalar_one()
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await conn.execute(
+                    text(
+                        "INSERT INTO call_flow_nodes (flow_id, key, kind)"
+                        " VALUES (:f, 'start2', 'start')"
+                    ),
+                    {"f": flow},
+                )
+
+
+async def test_agent_id_only_on_agent_nodes(db):
+    async with db.begin() as conn:
+        await _downgrade(conn)
+        agent = await _agent(conn)
+        await _number(conn, "+442079460051", agent)
+        await _upgrade(conn)
+        flow = (await conn.execute(text("SELECT id FROM call_flows"))).scalar_one()
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await conn.execute(
+                    text(
+                        "INSERT INTO call_flow_nodes"
+                        " (flow_id, key, kind, agent_id, ring_seconds, answer_check)"
+                        " VALUES (:f, 'ring1', 'ring', :a, 20, 'press_1')"
+                    ),
+                    {"f": flow, "a": agent},
+                )
+
+
+async def test_target_needs_exactly_one_of_contact_and_user(db):
+    async with db.begin() as conn:
+        await _downgrade(conn)
+        agent = await _agent(conn)
+        await _number(conn, "+442079460061", agent)
+        await _upgrade(conn)
+        node = (
+            await conn.execute(
+                text("SELECT id FROM call_flow_nodes WHERE key = 'agent'")
+            )
+        ).scalar_one()
+        contact = (
+            await conn.execute(
+                text(
+                    "INSERT INTO contacts (organization_id, name, phone_e164)"
+                    " VALUES (:o, 'Sam Lee', '+442079460062') RETURNING id"
+                ),
+                {"o": ORG},
+            )
+        ).scalar_one()
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await conn.execute(
+                    text(
+                        "INSERT INTO call_flow_targets"
+                        " (node_id, contact_id, user_id, position)"
+                        " VALUES (:n, :c, gen_random_uuid(), 0)"
+                    ),
+                    {"n": node, "c": contact},
+                )
