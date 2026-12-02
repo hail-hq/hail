@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
 
+### Changed
+
+- Calls: the agent answers sooner after the other party stops talking.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server
