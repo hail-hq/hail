@@ -31,6 +31,13 @@ out. `voice_config` is combined field by field: a call that sends only
 `{"language": "es"}` keeps the agent's `voice_id`. To use the workspace
 voice for one call, send `"voice_id": null`.
 
+Hail checks that the voice can speak the language when you save an agent,
+and when a call uses a voice or language the agent does not have. A voice
+that cannot returns `422`: pick another voice or another language. So does a
+language your workspace's own speech provider cannot handle while its
+fallback is off. If the voice provider does not answer, Hail saves the agent
+or places the call without the voice check.
+
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow

@@ -1611,7 +1611,8 @@ async def test_byo_elevenlabs_tts_with_cartesia_only_language_422(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 422, resp.text
-    assert "elevenlabs" in resp.text
+    assert "elevenlabs" not in resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "voice_config", "language"]
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 
@@ -1647,8 +1648,8 @@ async def test_byo_stt_incapable_language_without_fallback_422(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 422, resp.text
-    assert "speechmatics" in resp.text
-    assert "gu" in resp.text
+    assert "speechmatics" not in resp.text
+    assert "Gujarati" in resp.text
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 

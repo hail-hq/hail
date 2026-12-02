@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Saving an agent, or placing a call with a new voice or language, returns `422` when the voice cannot speak the language.
+
 ### Fixed
 
 - A call placed with a saved agent keeps the agent's voice when the call sets only its language.

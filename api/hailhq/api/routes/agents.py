@@ -46,7 +46,7 @@ from hailhq.core.http_tools import (
 from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
-from hailhq.core.provider_config import provider_cipher
+from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.schemas import (
     AgentCreate,
     AgentListResponse,
@@ -54,9 +54,11 @@ from hailhq.core.schemas import (
     AgentUpdate,
     HandoverContactOut,
     HttpToolIn,
+    VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_check import check_voice_settings
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -157,6 +159,31 @@ async def _check_handover(
     return parsed
 
 
+async def _check_voice(
+    db: AsyncSession,
+    organization_id: UUID,
+    voice_config: VoiceConfig,
+    *,
+    ask_provider: bool = True,
+) -> None:
+    """422 when the agent's language or voice cannot work on a call: the same
+    check POST /calls runs (``hailhq.core.voice_check``). The voice provider
+    is asked only when ``ask_provider`` and both voice_id and language are
+    set; a provider that does not answer lets the save through."""
+    if voice_config.language is None:
+        return
+    rows = await load_org_provider_configs(db, organization_id)
+    problem = await check_voice_settings(
+        rows,
+        voice_config.language,
+        voice_config.voice_id if ask_provider else None,
+    )
+    if problem is not None:
+        raise unprocessable(
+            problem.message, loc=["body", "voice_config", problem.field]
+        )
+
+
 async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
     """Each URL must resolve to public addresses now; the agent checks again
     on every request. The lookups run side by side."""
@@ -236,6 +263,7 @@ async def create_agent(
     _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
+    await _check_voice(db, principal.organization_id, body.voice_config)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -372,6 +400,14 @@ async def update_agent(
             changes.pop(field)
     if "voice_config" in changes:
         changes["voice_config"] = body.voice_config.model_dump(mode="json")
+        saved = agent.voice_config or {}
+        await _check_voice(
+            db,
+            principal.organization_id,
+            body.voice_config,
+            ask_provider=(body.voice_config.voice_id, body.voice_config.language)
+            != (saved.get("voice_id"), saved.get("language")),
+        )
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.
         await _check_knowledge_on(db, principal.organization_id)

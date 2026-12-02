@@ -64,7 +64,6 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
-from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
     Agent,
@@ -93,6 +92,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_check import check_voice_settings
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -553,11 +553,21 @@ async def create_call(
                 ),
             )
 
-    # Language/provider compatibility gate, reject before any Call row is
-    # created. Deterministic on request + org config, so failures are
+    # Voice and language gate, reject before any Call row is created. The
+    # workspace's own speech providers must serve the language unless their
+    # fallback is on; a voice the call changes (or a call with no agent that
+    # names both) is checked with its provider, failing open when the
+    # provider does not answer. A call that keeps its agent's saved voice and
+    # language asks no provider: the agent save checked them. Failures are
     # cached for idempotent replay like the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
+    pair = (body.voice_config.voice_id, body.voice_config.language)
+    saved_voice = (agent.voice_config or {}) if agent is not None else None
+    ask_provider = None not in pair and (
+        saved_voice is None
+        or pair != (saved_voice.get("voice_id"), saved_voice.get("language"))
+    )
     lang = body.voice_config.language or (
         default_tts.params.get("language") if default_tts else None
     )
@@ -567,45 +577,14 @@ async def create_call(
                 "voice_config": body.voice_config.model_copy(update={"language": lang})
             }
         )
-        caps = SUPPORTED_LANGUAGES[lang]
-        # Both layers share one consent rule: an org BYO row (STT or TTS)
-        # that can't serve the requested language 422s here UNLESS the org
-        # set fallback_enabled, that flag is consent to house-provider
-        # rerouting, so a consenting org sails through and the mismatch is
-        # handled downstream in the voicebot (STT degrades to house
-        # deepgram; TTS skips the incapable BYO instance for the house
-        # chain). Neither layer has a per-call provider override, the
-        # org's BYO row (or its absence) is the sole source of truth, so
-        # this is checked here regardless of voice_config contents.
-        stt_row = org_rows.get("stt")
-        if (
-            stt_row is not None
-            and stt_row.provider not in caps.stt
-            and not stt_row.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO stt provider '{stt_row.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.stt)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
-        if (
-            default_tts is not None
-            and default_tts.provider not in caps.tts
-            and not default_tts.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO tts provider '{default_tts.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.tts)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
+    problem = await check_voice_settings(
+        org_rows, lang, body.voice_config.voice_id if ask_provider else None
+    )
+    if problem is not None:
+        raise await cache_failure(
+            idem,
+            unprocessable(problem.message, loc=["body", "voice_config", problem.field]),
+        )
 
     # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap.
     # Also before any Call row is created, so a denial has no resource to
