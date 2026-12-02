@@ -98,11 +98,11 @@ async def test_fallback_on_lets_the_language_through() -> None:
     assert await check_voice_settings(rows, "th") is None
 
 
-async def test_no_language_checks_nothing(monkeypatch, models) -> None:
+async def test_no_language_checks_no_language(monkeypatch, models) -> None:
     found = _voices(monkeypatch)
     assert await _ask({"tts": _row("tts", "elevenlabs")}, None, "voice-1") is None
-    found.assert_not_awaited()
     models.assert_not_awaited()
+    found.assert_awaited_once()
 
 
 async def test_without_ask_provider_no_provider_is_asked(monkeypatch, models) -> None:
@@ -158,11 +158,8 @@ async def test_fallback_on_with_a_model_that_cannot_speak_it_uses_house(
     found = _voices(monkeypatch)
     rows = {"tts": _row("tts", "cartesia", fallback=True, model="custom")}
     assert await _ask(rows, "fr", "voice-1") is None
-    # Only the house providers, whose models speak French, are asked.
-    assert sorted(c.args[0] for c in found.await_args_list) == [
-        "cartesia",
-        "elevenlabs",
-    ]
+    # The house providers, whose models speak French, are asked too.
+    assert {c.args[2] for c in found.await_args_list} >= {"house-c", "house-e"}
 
 
 # --- the voice exists --------------------------------------------------------
@@ -251,3 +248,53 @@ async def test_voice_id_no_provider_accepts_is_refused(monkeypatch, models) -> N
     problem = await _ask({}, "fr", "not a voice id!")
     assert problem is not None and problem.message == NOT_FOUND
     found.assert_not_awaited()
+
+
+# --- review round 5 ---------------------------------------------------------
+
+
+async def test_voice_with_no_language_is_still_looked_up(monkeypatch, models) -> None:
+    """No language anywhere: the call speaks English, so the voice must exist."""
+    found = _voices(monkeypatch, cartesia=False, elevenlabs=False)
+    problem = await _ask({}, None, "voice-1")
+    assert problem is not None and problem.message == NOT_FOUND
+    assert sorted(c.args[0] for c in found.await_args_list) == [
+        "cartesia",
+        "elevenlabs",
+    ]
+    models.assert_not_awaited()
+
+
+async def test_language_only_with_house_providers_asks_no_model_list(
+    monkeypatch, models
+) -> None:
+    found = _voices(monkeypatch)
+    assert await _ask({}, "es") is None
+    models.assert_not_awaited()
+    found.assert_not_awaited()
+
+
+async def test_voice_only_in_the_workspace_account_blames_the_model(
+    monkeypatch, models
+) -> None:
+    """Fallback on, the workspace model lacks the language, and only the
+    workspace's own account has the voice: the model is the problem."""
+    models.return_value = frozenset({"en"})
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+    calls = []
+
+    async def answer(provider, voice_id, key):
+        calls.append((provider, key))
+        return key == "own-key"
+
+    monkeypatch.setattr(voice_check, "voice_found", AsyncMock(side_effect=answer))
+    monkeypatch.setattr(
+        voice_check,
+        "provider_cipher",
+        lambda: type("C", (), {"decrypt": lambda s, v: "own-key"})(),
+    )
+    row = _row("tts", "elevenlabs", fallback=True, model="m")
+    row.encrypted_api_key = b"x"
+    problem = await _ask({"tts": row}, "fr", "cloned-voice")
+    assert problem is not None and problem.field == "language"
+    assert ("elevenlabs", "own-key") in calls

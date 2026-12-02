@@ -1,6 +1,6 @@
 """The voice and language check on agent saves and POST /calls.
 
-The voice provider is mocked (``validate_voice_language``); the workspace's
+The voice provider is mocked (``voice_found``); the workspace's
 house keys are set so the check has a provider to ask.
 """
 

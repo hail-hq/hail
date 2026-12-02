@@ -362,6 +362,7 @@ async def test_voice_found_never_sends_an_unexpected_id():
 
 
 async def test_elevenlabs_model_languages():
+    catalog._model_cache.clear()
     models = [
         {
             "model_id": "m1",
@@ -379,3 +380,34 @@ async def test_elevenlabs_model_languages():
         )
         assert await catalog.elevenlabs_model_languages("m2", "key") == frozenset()
         assert await catalog.elevenlabs_model_languages("missing", "key") is None
+
+
+async def test_elevenlabs_model_without_the_capability_field_is_unknown():
+    catalog._model_cache.clear()
+    with respx.mock as mock:
+        mock.get("https://api.elevenlabs.io/v1/models").mock(
+            return_value=httpx.Response(
+                200, json=[{"model_id": "m3", "languages": [{"language_id": "en"}]}]
+            )
+        )
+        assert await catalog.elevenlabs_model_languages("m3", "key") is None
+
+
+async def test_elevenlabs_model_list_is_cached_per_key():
+    catalog._model_cache.clear()
+    models = [
+        {
+            "model_id": "m1",
+            "can_do_text_to_speech": True,
+            "languages": [{"language_id": "en"}],
+        }
+    ]
+    with respx.mock as mock:
+        route = mock.get("https://api.elevenlabs.io/v1/models").mock(
+            return_value=httpx.Response(200, json=models)
+        )
+        await catalog.elevenlabs_model_languages("m1", "key")
+        await catalog.elevenlabs_model_languages("m1", "key")
+        assert route.call_count == 1
+        await catalog.elevenlabs_model_languages("m1", "other-key")
+        assert route.call_count == 2

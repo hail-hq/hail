@@ -26,6 +26,11 @@ from hailhq.core.languages import (
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
 _cache: dict[tuple[str, str, str], tuple[float, dict]] = {}
+# ElevenLabs model lists by key fingerprint, for the API's voice check.
+_model_cache: dict[str, tuple[float, list]] = {}
+# Voice ids a provider can be asked about. Anything else is never sent in a
+# URL path, and no provider has such a voice.
+VOICE_ID_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _catalogue_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
@@ -352,9 +357,7 @@ async def validate_voice_language(
     Private BYO voices can be retained if their metadata confirms support.
     Advanced provider editing remains available without this picker check.
     """
-    import re
-
-    if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", voice_id):
+    if not key or not VOICE_ID_SHAPE.fullmatch(voice_id):
         raise ValueError(
             "Voice support could not be verified. Choose a suggested voice or update Advanced."
         )
@@ -386,11 +389,6 @@ async def validate_voice_language(
         raise ValueError(
             "This voice's support for the language and model could not be verified. Choose a suggested voice or update Advanced."
         )
-
-
-# Voice ids each provider can be asked about. Anything else is never sent in
-# a URL path, and no provider has such a voice.
-VOICE_ID_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _headers(provider: str, key: str) -> dict[str, str]:
@@ -433,15 +431,28 @@ async def voice_found(provider: str, voice_id: str, key: str) -> bool:
 
 async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | None:
     """Hail language codes ``model`` speaks, or None when the model is not
-    listed. Raises ``httpx.HTTPError`` when the provider does not answer."""
-    async with httpx.AsyncClient(timeout=15, headers=_headers("elevenlabs", key)) as c:
-        response = await c.get("https://api.elevenlabs.io/v1/models")
-    response.raise_for_status()
-    rows = response.json()
+    listed or its capability is not stated. Raises ``httpx.HTTPError`` when the
+    provider does not answer. The list is kept 15 minutes per key."""
+    fingerprint = hashlib.sha256(key.encode()).hexdigest()
+    cached = _model_cache.get(fingerprint)
+    if cached and time.monotonic() - cached[0] < 900:
+        rows = cached[1]
+    else:
+        async with httpx.AsyncClient(
+            timeout=15, headers=_headers("elevenlabs", key)
+        ) as c:
+            response = await c.get("https://api.elevenlabs.io/v1/models")
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            raise ValueError("Invalid model catalogue")
+        _model_cache[fingerprint] = (time.monotonic(), rows)
+        if len(_model_cache) > 8:
+            del _model_cache[next(iter(_model_cache))]
     row = next(
         (r for r in rows if isinstance(r, dict) and r.get("model_id") == model), None
     )
-    if row is None:
+    if row is None or row.get("can_do_text_to_speech") is None:
         return None
     if row.get("can_do_text_to_speech") is not True:
         return frozenset()
