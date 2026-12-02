@@ -24,9 +24,9 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
   formulas run), one per visible sheet (hidden sheets are left out), its
-  header being the first of its first rows with 2 or more filled cells
-  (titles above it are left out). ``formulas_without_value``: how many
-  formula cells had no saved result (read as empty), when any. Every part
+  first row with a value being the header. ``formulas_without_value``: about how
+  many formula cells had no saved result (read as empty), when any; a
+  rough count of the whole package, for the log only. Every part
   of the package, whatever its name, is unpacked with a size cap; an XML
   part must be UTF-8 and declare no DTD or entity, before openpyxl reads
   it. openpyxl also parses through defusedxml.
@@ -292,53 +292,26 @@ class _Rows:
             raise DecodeError(f"the {self.kind} file has more than {MAX_CSV_ROWS} rows")
 
 
-# The header is the first row with at least 2 filled cells among the
-# first HEADER_SCAN rows that have a value: a title or date line above it
-# (often in A1) is left out. A one-column table falls back to its first row.
-HEADER_SCAN = 10
-
-
 def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | None:
-    """A table from ``lines`` ((row number, raw cells) pairs, in order).
-    Empty lines are left out. The header is the first of the first
-    ``HEADER_SCAN`` non-empty lines with at least 2 filled cells, else the
-    first non-empty line; lines above the header are dropped (titles). A
-    table with no data row under its header is None."""
+    """A table from ``lines`` ((row number, raw cells) pairs, in order): the
+    first line with a value is the header, empty lines are left out, and a
+    table with no data row under its header is None. A title line above the
+    real header becomes the header: guessing past it could drop data rows."""
     header: list[str] | None = None
-    pending: list[tuple[int, list[str]]] = []
     rows = []
-
-    def data(number: int, cells: list[str]) -> None:
-        counter.add()
-        budget.take(" | ".join(cells))
-        rows.append({"r": number, "c": cells})
-
     for number, raw in lines:
         cells = [_cell(v) for v in list(raw)[:MAX_CSV_COLUMNS]]
         while cells and not cells[-1]:
             cells.pop()
         if not cells:
             continue
-        if header is not None:
-            data(number, cells)
-            continue
-        pending.append((number, cells))
-        if sum(1 for c in cells if c) >= 2:
+        if header is None:
             header = cells
-            pending.clear()
-        elif len(pending) >= HEADER_SCAN:
-            header = pending[0][1]
-            rest = pending[1:]
-            pending.clear()
-            for n, c in rest:
-                data(n, c)
-        if header is not None:
             budget.take(" | ".join(header))
-    if header is None and pending:
-        header = pending[0][1]
-        budget.take(" | ".join(header))
-        for n, c in pending[1:]:
-            data(n, c)
+            continue
+        counter.add()
+        budget.take(" | ".join(cells))
+        rows.append({"r": number, "c": cells})
     if header is None or not rows:
         return None
     return {"name": name, "header": header, "rows": rows}

@@ -247,3 +247,16 @@ def test_a_long_row_is_clipped_so_its_piece_fits() -> None:
     assert len(chunks) == 1
     assert len(chunks[0].text) <= MAX_TABLE_PIECE_CHARS
     assert estimate_tokens(chunks[0].text) <= MAX_PIECE_TOKENS
+
+
+def test_a_wide_header_leaves_room_for_rows() -> None:
+    table = {
+        "name": None,
+        "header": ["列名" * 4 for _ in range(100)],
+        "rows": [{"r": i + 2, "c": [f"SN{i}", "x"]} for i in range(60)],
+    }
+    chunks = chunk_tables([table], estimate_tokens)
+    assert len(chunks) < 10
+    for chunk in chunks:
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+    assert any("SN59" in c.text for c in chunks)

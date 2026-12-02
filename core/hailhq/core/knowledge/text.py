@@ -413,9 +413,20 @@ def chunk_tables(
         lead = []
         if table.get("name"):
             lead.append(f"Sheet: {table['name']}")
-        lead.append(_clip("Columns: " + " | ".join(names), _MAX_COLUMNS_LINE))
-        prefix = "\n".join(lead)
+        columns = _clip("Columns: " + " | ".join(names), _MAX_COLUMNS_LINE)
+        prefix = "\n".join([*lead, columns])
         prefix_tokens = count_tokens(prefix)
+        # The prefix keeps at most half a piece's tokens, so rows have room.
+        if prefix_tokens > max_tokens // 2:
+            columns = _clip(
+                columns, max(40, len(columns) * (max_tokens // 2) // prefix_tokens)
+            )
+            prefix = "\n".join([*lead, columns])
+            prefix_tokens = count_tokens(prefix)
+            while prefix_tokens > max_tokens // 2 and len(columns) > 40:
+                columns = _clip(columns, len(columns) * 3 // 4)
+                prefix = "\n".join([*lead, columns])
+                prefix_tokens = count_tokens(prefix)
         lines: list[str] = []
         first_row: int | None = None
         tokens = prefix_tokens
@@ -426,9 +437,14 @@ def chunk_tables(
         for row in rows:
             line = _clip(f"Row {row['r']}: " + " | ".join(row["c"]), room)
             line_tokens = count_tokens(line)
-            while line_tokens > max_tokens - prefix_tokens and len(line) > 40:
-                line = _clip(line, max(40, len(line) * 9 // 10))
+            budget_tokens = max_tokens - prefix_tokens
+            if line_tokens > budget_tokens:
+                # One scaled cut, then a short safety loop.
+                line = _clip(line, max(40, len(line) * budget_tokens // line_tokens))
                 line_tokens = count_tokens(line)
+                while line_tokens > budget_tokens and len(line) > 40:
+                    line = _clip(line, max(40, len(line) * 3 // 4))
+                    line_tokens = count_tokens(line)
             if lines and (
                 len(lines) >= rows_per_piece
                 or tokens + line_tokens > max_tokens

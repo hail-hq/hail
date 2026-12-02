@@ -3,7 +3,9 @@
 Before this release an Excel upload was stored for viewing only: status
 ``ready`` with no pieces. Hail now reads Excel files, so those documents go
 back to ``pending`` and the ingest worker reads them like a new upload.
-Only Excel documents with no pieces are touched. No schema change.
+Only Excel documents with no pieces are touched. Their ``created_at`` is
+reset too: the worker fails a pending document older than a day, which
+would otherwise fail these at once. No schema change.
 
 Downgrade does nothing: the documents keep whatever the worker wrote.
 
@@ -27,7 +29,7 @@ def upgrade() -> None:
     op.execute(f"""
         UPDATE knowledge_documents
            SET status = 'pending', attempts = 0, error = NULL,
-               claimed_at = NULL, updated_at = now()
+               claimed_at = NULL, created_at = now(), updated_at = now()
          WHERE content_type = '{XLSX}'
            AND status = 'ready'
            AND piece_count = 0

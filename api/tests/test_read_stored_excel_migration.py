@@ -40,8 +40,10 @@ async def _document(connection, org, content_type, status, pieces) -> uuid.UUID:
     await connection.execute(
         text(
             "INSERT INTO knowledge_documents (id, organization_id, file_upload_id, "
-            "name, content_type, size_bytes, status, piece_count, attempts, error) "
-            "VALUES (:id, :org, :up, 'f', :ct, 10, :st, :pc, 2, 'old error')"
+            "name, content_type, size_bytes, status, piece_count, attempts, error, "
+            "created_at) "
+            "VALUES (:id, :org, :up, 'f', :ct, 10, :st, :pc, 2, 'old error', now() - interval '7 days')"
+            # Stored a week ago: the worker's stale check must not fail it.
         ),
         {
             "id": doc,
@@ -70,11 +72,15 @@ async def test_only_unread_excel_documents_are_queued(db, monkeypatch):
 
         await connection.run_sync(go)
         rows = {
-            r.id: (r.status, r.attempts, r.error)
+            r.id: (r.status, r.attempts, r.error, r.fresh)
             for r in await connection.execute(
-                text("SELECT id, status, attempts, error FROM knowledge_documents")
+                text(
+                    "SELECT id, status, attempts, error, "
+                    "created_at > now() - interval '1 hour' AS fresh "
+                    "FROM knowledge_documents"
+                )
             )
         }
-    assert rows[unread] == ("pending", 0, None)
-    assert rows[read] == ("ready", 2, "old error")
-    assert rows[csv] == ("ready", 2, "old error")
+    assert rows[unread] == ("pending", 0, None, True)
+    assert rows[read] == ("ready", 2, "old error", False)
+    assert rows[csv] == ("ready", 2, "old error", False)

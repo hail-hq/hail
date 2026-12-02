@@ -3519,7 +3519,7 @@ type KnowledgeSearchResult struct {
 	// Page The PDF page it starts on, or null.
 	Page *int `json:"page"`
 
-	// Row The first row of the piece, as numbered in the CSV file or Excel sheet (the header is row 1), or null.
+	// Row Where the piece starts in a CSV or Excel table (a row number), or null.
 	Row *int `json:"row"`
 
 	// Score Fused rank score; higher is better. Compare within one response only.

@@ -4783,10 +4783,7 @@ class KnowledgeSearchResult(BaseModel):
     text: str = Field(description="The piece's text.")
     page: int | None = Field(description="The PDF page it starts on, or null.")
     row: int | None = Field(
-        description=(
-            "The first row of the piece, as numbered in the CSV file or Excel "
-            "sheet (the header is row 1), or null."
-        )
+        description="Where the piece starts in a CSV or Excel table (a row number), or null."
     )
     score: float = Field(
         description="Fused rank score; higher is better. Compare within one response only."

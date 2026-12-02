@@ -268,21 +268,12 @@ def test_xlsx_leaves_hidden_sheets_out() -> None:
     assert [t["name"] for t in tables] == ["Prices"]
 
 
-def test_title_rows_above_the_header_are_left_out() -> None:
-    raw = _workbook(
-        {
-            "S": [
-                ["Price list 2026"],
-                [None],
-                ["Part", "Price"],
-                ["P-1", 10],
-                ["P-2", 12],
-            ]
-        }
-    )
-    table = decode(XLSX, raw)["tables"][0]
-    assert table["header"] == ["Part", "Price"]
-    assert table["rows"] == [{"r": 4, "c": ["P-1", "10"]}, {"r": 5, "c": ["P-2", "12"]}]
+def test_no_data_row_is_dropped_under_a_narrow_header() -> None:
+    table = decode("text/csv", b"Serial,\nSN1,ok\nSN2,late\n")["tables"][0]
+    assert table["header"] == ["Serial"]
+    assert [r["c"] for r in table["rows"]] == [["SN1", "ok"], ["SN2", "late"]]
+    table = decode("text/csv", b"Serial\nSN1\nSN2\nSN3,returned\n")["tables"][0]
+    assert [r["c"][0] for r in table["rows"]] == ["SN1", "SN2", "SN3"]
 
 
 def test_one_column_table_keeps_its_first_row_as_header() -> None:
