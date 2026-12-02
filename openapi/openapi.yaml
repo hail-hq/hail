@@ -3027,9 +3027,11 @@ paths:
 
         Send `e164` to quote one exact number again, for example after its quote
 
-        expired. The answer holds its offer while it is still free, or no offers
+        expired, with the same `capabilities` and `number_type` as before. The
 
-        once someone else has it.
+        answer holds its offer while it is still free, or no offers once it is no
+
+        longer available.
 
 
         Each offer lists `subject_types` (who may verify for it: a person, a
@@ -12555,11 +12557,11 @@ components:
             - type: "null"
           title: E164
           description:
-            "One exact number to quote again, E.164 format, such as a number
+            One exact number to quote again, E.164 format, such as a number
             from an earlier quote that has expired. It must belong to country_code.
-            The answer holds that number's offer while it is still free, or no offers
-            once it is taken. Send it alone: not with area_code, city, contains or
-            ends_with."
+            Send the same capabilities and number_type as the first quote, and no
+            area_code, city, contains or ends_with. The answer holds that number's
+            offer while it is still free, or no offers once it is no longer available.
         contains:
           anyOf:
             - type: string
@@ -12568,8 +12570,8 @@ components:
           title: Contains
           description:
             2 to 10 digits the number has anywhere after the country code,
-            such as 777. Works with area_code and city. Send contains or ends_with,
-            not both.
+            such as 777. Works with city, and in the US and Canada with a 3-digit
+            area_code. Send contains or ends_with, not both.
         ends_with:
           anyOf:
             - type: string
@@ -12578,7 +12580,8 @@ components:
           title: Ends With
           description:
             2 to 10 digits the number ends with, such as 2026. Works with
-            area_code and city. Send contains or ends_with, not both.
+            city, and in the US and Canada with a 3-digit area_code. Send contains
+            or ends_with, not both.
         subject_type:
           anyOf:
             - type: string

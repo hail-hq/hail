@@ -1164,6 +1164,15 @@ async def test_quotes_with_no_matching_number_are_an_empty_list(
         ),
         ({"e164": "4805550123"}, ["body", "e164"], "E.164 format"),
         ({"e164": "+447911123456"}, ["body", "e164"], "e164 is not a number in US"),
+        # A well-formed number no country uses: a 422, never a crash.
+        ({"e164": "+999123456"}, ["body", "e164"], "E.164 format"),
+        # Same +1 calling code, but a Canadian area code.
+        ({"e164": "+14165550123"}, ["body", "e164"], "e164 is not a number in US"),
+        (
+            {"area_code": "41", "ends_with": "2026"},
+            ["body"],
+            "only for US and CA numbers, with a 3-digit area code",
+        ),
         (
             {"e164": "+14805550123", "area_code": "480"},
             ["body"],
@@ -1187,6 +1196,28 @@ async def test_quotes_reject_a_bad_digit_search(client, org_and_key, body, loc, 
     error = resp.json()["detail"][0]
     assert error["loc"] == loc
     assert msg in error["msg"]
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"area_code": "20", "contains": "777"},
+        {"area_code": "0161", "ends_with": "2026"},
+    ],
+)
+async def test_quotes_reject_area_code_and_digits_outside_us_and_ca(
+    client, org_and_key, search
+):
+    """Carriers there cannot search both at once; a real match would look
+    like no stock."""
+    _, _, key = org_and_key
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "GB", "capabilities": ["voice"], **search},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "only for US and CA numbers" in resp.json()["detail"][0]["msg"]
 
 
 @pytest.mark.parametrize(

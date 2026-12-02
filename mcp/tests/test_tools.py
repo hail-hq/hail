@@ -1816,6 +1816,8 @@ async def test_quote_numbers_sends_digit_search(
         {"country_code": "US", "contains": "77", "ends_with": "26"},
         {"country_code": "US", "e164": "+447911123456"},
         {"country_code": "US", "e164": "+14155550123", "city": "Austin"},
+        {"country_code": "US", "e164": "+999123456"},
+        {"country_code": "GB", "area_code": "20", "contains": "777"},
     ],
 )
 async def test_quote_numbers_validation_errors_surface(

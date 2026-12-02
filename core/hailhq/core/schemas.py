@@ -868,17 +868,17 @@ class NumberQuoteRequest(BaseModel):
     e164: str | None = Field(
         default=None,
         pattern=r"^\+[1-9][0-9]{1,14}$",
-        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must belong to country_code. The answer holds that number's offer while it is still free, or no offers once it is taken. Send it alone: not with area_code, city, contains or ends_with.",
+        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must belong to country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.",
     )
     contains: str | None = Field(
         default=None,
         pattern=r"^[0-9]{2,10}$",
-        description="2 to 10 digits the number has anywhere after the country code, such as 777. Works with area_code and city. Send contains or ends_with, not both.",
+        description="2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
     )
     ends_with: str | None = Field(
         default=None,
         pattern=r"^[0-9]{2,10}$",
-        description="2 to 10 digits the number ends with, such as 2026. Works with area_code and city. Send contains or ends_with, not both.",
+        description="2 to 10 digits the number ends with, such as 2026. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
     )
     subject_type: Literal["person", "business"] | None = Field(
         default=None,
@@ -948,16 +948,24 @@ class NumberQuoteRequest(BaseModel):
         # Before the pattern, so a bad value gets this message, not the regex.
         if v is None:
             return None
+        bad_format = ValueError(
+            "use the full number in E.164 format for e164, such as +14155550123"
+        )
         if not isinstance(v, str) or not E164.fullmatch(v):
-            raise ValueError(
-                "use the full number in E.164 format for e164, such as +14155550123"
-            )
-        # The calling code, not the number plan: carriers sell new ranges
-        # before the phone number library lists them.
+            raise bad_format
+        try:
+            number = phonenumbers.parse(v, None)
+        except phonenumbers.NumberParseException:
+            raise bad_format from None
+        # The calling code always; the country only when the phone number
+        # library knows the range (carriers sell new ranges before it lists
+        # them). US and CA share +1, GB and JE share +44.
         country = info.data.get("country_code")
-        if country and phonenumbers.parse(
-            v, None
-        ).country_code != phonenumbers.country_code_for_region(country):
+        region = phonenumbers.region_code_for_number(number)
+        if country and (
+            number.country_code != phonenumbers.country_code_for_region(country)
+            or (region not in (None, "ZZ", "001") and region != country)
+        ):
             raise ValueError(
                 f"e164 is not a number in {country}. "
                 "Send the country_code of that number"
@@ -989,6 +997,20 @@ class NumberQuoteRequest(BaseModel):
         if self.contains is not None and self.ends_with is not None:
             raise ValueError(
                 "send contains or ends_with, not both. Search with one of them"
+            )
+        # Carriers search by area code and digits together only in the US and
+        # Canada, with a full 3-digit area code. Elsewhere one of the two
+        # would be checked on a few random numbers from the whole country,
+        # and a real match would look like no stock.
+        if (
+            self.area_code is not None
+            and (self.contains is not None or self.ends_with is not None)
+            and (self.country_code not in ("US", "CA") or len(self.area_code) < 3)
+        ):
+            raise ValueError(
+                "send area_code with contains or ends_with only for US and CA "
+                "numbers, with a 3-digit area code. Elsewhere, search with "
+                "city and the digits, or with the digits alone"
             )
         # One exact number is not a search: a filter next to it would either
         # be ignored or hide that number.

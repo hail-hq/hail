@@ -832,8 +832,9 @@ async def quote_numbers(
     than a plain look. No match is an empty `offers` list, not an error.
 
     Send `e164` to quote one exact number again, for example after its quote
-    expired. The answer holds its offer while it is still free, or no offers
-    once someone else has it.
+    expired, with the same `capabilities` and `number_type` as before. The
+    answer holds its offer while it is still free, or no offers once it is no
+    longer available.
 
     Each offer lists `subject_types` (who may verify for it: a person, a
     business, or both) and the `verifications` you can buy it with, each

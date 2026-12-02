@@ -3520,7 +3520,8 @@ def register_tools(
             *_rules(NumberQuoteRequest, "contains"),
             _d(
                 "Digits the number has anywhere after the country code, such as "
-                "``777``. Not combinable with ``ends_with``. Omitted: any digits."
+                "``777``. Not combinable with ``ends_with``, or with area_code "
+                "outside the US and Canada. Omitted: any digits."
             ),
         ] = None,
         ends_with: Annotated[
@@ -3528,7 +3529,8 @@ def register_tools(
             *_rules(NumberQuoteRequest, "ends_with"),
             _d(
                 "Digits the number ends with, such as ``2026``. Not combinable "
-                "with ``contains``. Omitted: any ending."
+                "with ``contains``, or with area_code outside the US and Canada. "
+                "Omitted: any ending."
             ),
         ] = None,
         e164: Annotated[
@@ -3536,8 +3538,10 @@ def register_tools(
             *_rules(NumberQuoteRequest, "e164"),
             _d(
                 "One exact number to quote again, such as ``+14155550123`` from "
-                "an expired quote. Not combinable with area_code, city, contains "
-                "or ends_with. An empty offers list means the number is taken."
+                "an expired quote, with the same capabilities and number_type as "
+                "that quote. Not combinable with area_code, city, contains or "
+                "ends_with. An empty offers list means the number is no longer "
+                "available."
             ),
         ] = None,
     ) -> dict[str, Any]:

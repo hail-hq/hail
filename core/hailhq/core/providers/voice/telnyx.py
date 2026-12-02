@@ -126,8 +126,9 @@ class TelnyxNumberDiscovery:
         elif contains or ends_with:
             digits = contains or ends_with
             # With a national destination code, Telnyx matches patterns on
-            # the 7 subscriber digits only. A longer search, or an area code
-            # elsewhere, is checked on the results below.
+            # the 7 subscriber digits only, so "contains" then misses digits
+            # that run into the area code. A longer search is checked on the
+            # results below.
             if (
                 country_code in ("US", "CA")
                 and area_code
@@ -323,8 +324,9 @@ async def telnyx_offers(
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
     # wanted; a skipped number falls to the next. A few at a time, so a
-    # longer list is not one lookup after another, and no burst.
-    at_once = asyncio.Semaphore(5)
+    # longer list is not one lookup after another, and no burst (a search of
+    # every number type runs four of these at once).
+    at_once = asyncio.Semaphore(3)
 
     async def rules_for(q: NumberQuote) -> list[dict]:
         params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
@@ -417,7 +419,14 @@ async def telnyx_offers(
             priced[: wanted - len(results)],
             priced[wanted - len(results) :],
         )
-        all_rules = await asyncio.gather(*(rules_for(q) for q, _ in batch))
+        # Every lookup finishes before a failure is raised: none is left
+        # running after this carrier is marked unavailable.
+        all_rules = await asyncio.gather(
+            *(rules_for(q) for q, _ in batch), return_exceptions=True
+        )
+        for outcome in all_rules:
+            if isinstance(outcome, BaseException):
+                raise outcome
         results.extend(offers_from_rules(batch, all_rules))
     return results
 
