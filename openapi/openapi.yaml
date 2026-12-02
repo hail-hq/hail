@@ -12558,7 +12558,7 @@ components:
           title: E164
           description:
             One exact number to quote again, E.164 format, such as a number
-            from an earlier quote that has expired. It must belong to country_code.
+            from an earlier quote that has expired. It must be a number of country_code.
             Send the same capabilities and number_type as the first quote, and no
             area_code, city, contains or ends_with. The answer holds that number's
             offer while it is still free, or no offers once it is no longer available.

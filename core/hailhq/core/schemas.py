@@ -868,7 +868,7 @@ class NumberQuoteRequest(BaseModel):
     e164: str | None = Field(
         default=None,
         pattern=r"^\+[1-9][0-9]{1,14}$",
-        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must belong to country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.",
+        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must be a number of country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.",
     )
     contains: str | None = Field(
         default=None,
@@ -953,21 +953,36 @@ class NumberQuoteRequest(BaseModel):
         )
         if not isinstance(v, str) or not E164.fullmatch(v):
             raise bad_format
-        # The calling code only. The phone number library files shared
-        # ranges under one country (CA toll-free under US), and carriers sell
-        # new ranges before it lists them. A number of another country that
-        # shares the code just finds no offer.
+        # The calling code always. The country too, but only for a place or
+        # mobile number the phone number library clearly files under another
+        # country (+1 416 is Canada). Shared ranges (Canadian toll-free is
+        # filed under US) and ranges the library does not list yet pass:
+        # carriers sell new ranges before it lists them.
         country = info.data.get("country_code")
-        wrong_country = ValueError(
-            f"e164 is not a phone number in {country}. "
-            "Check the digits, or send the country_code of that number"
-        )
         try:
             number = phonenumbers.parse(v, None)
         except phonenumbers.NumberParseException:
-            raise wrong_country from None
-        if country and number.country_code != phonenumbers.country_code_for_region(
-            country
+            raise ValueError(
+                "e164 is not a phone number. Check the digits, such as +14155550123"
+            ) from None
+        if not country:
+            return v
+        wrong_country = ValueError(
+            f"e164 is not a phone number in {country}. "
+            "Send the country_code of that number"
+        )
+        if number.country_code != phonenumbers.country_code_for_region(country):
+            raise wrong_country
+        region = phonenumbers.region_code_for_number(number)
+        if (
+            region not in (None, "ZZ", "001", country)
+            and phonenumbers.number_type(number)
+            in (
+                phonenumbers.PhoneNumberType.FIXED_LINE,
+                phonenumbers.PhoneNumberType.MOBILE,
+                phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+            )
+            and not phonenumbers.is_valid_number_for_region(number, country)
         ):
             raise wrong_country
         return v
