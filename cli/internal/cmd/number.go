@@ -131,6 +131,9 @@ func runNumberAcquire(ctx context.Context, cmd *cobra.Command, opts *Options, f 
 	if err := checkQuoteFlags(cmd, f); err != nil {
 		return err
 	}
+	if f.quoteID != "" && (f.contains != "" || f.endsWith != "" || f.e164 != "") {
+		return helpAndFail(cmd, "--quote-id buys that one offer: leave out --contains, --ends-with and --e164")
+	}
 	if f.subject != "" && f.subject != "person" && f.subject != "business" {
 		return helpAndFail(cmd, "--subject-type must be 'person' or 'business'")
 	}
@@ -307,11 +310,15 @@ func cheapestQuoteID(ctx context.Context, opts *Options, f *numberAcquireFlags, 
 			best = o
 		}
 	}
+	country := strings.ToUpper(f.country)
 	if len(quotes.Offers) == 0 && f.e164 != "" {
-		return openapi_types.UUID{}, fmt.Errorf("%s is no longer available; search again without --e164", f.e164)
+		return openapi_types.UUID{}, fmt.Errorf("no %s offer for %s: it is no longer available, or --type and --voice-only or --sms-only differ from its first quote", f.numberType, f.e164)
 	}
 	if len(quotes.Offers) == 0 && (f.contains != "" || f.endsWith != "") {
-		return openapi_types.UUID{}, fmt.Errorf("no free number in %s (%s) has those digits now; try other digits", f.country, f.numberType)
+		return openapi_types.UUID{}, fmt.Errorf("no free number in %s (%s) has those digits now; try other digits", country, f.numberType)
+	}
+	if best == nil && f.e164 != "" && !allByRequest {
+		return openapi_types.UUID{}, fmt.Errorf("%s needs an approved verification before you can buy it\nSee the offer and your verifications:\n  %s", f.e164, quotesHint(f, true))
 	}
 	if best == nil && allByRequest {
 		return openapi_types.UUID{}, fmt.Errorf("numbers in %s (%s) are set up by our team, not bought through the API; ask support for one", f.country, f.numberType)
@@ -378,7 +385,7 @@ func addQuoteFlags(cmd *cobra.Command, f *numberAcquireFlags) {
 	cmd.Flags().StringVar(&f.region, "region", "", "Optional, with --city: US state or CA province code (e.g. AZ)")
 	cmd.Flags().StringVar(&f.contains, "contains", "", "2 to 10 digits the number has anywhere after the country code (e.g. 777). Not with --ends-with")
 	cmd.Flags().StringVar(&f.endsWith, "ends-with", "", "2 to 10 digits the number ends with (e.g. 2026). Not with --contains")
-	cmd.Flags().StringVar(&f.e164, "e164", "", "One exact number to quote again (e.g. +14155550123), with the same --type and --voice-only or --sms-only as before. Use it alone, without --area-code, --city, --contains or --ends-with")
+	cmd.Flags().StringVar(&f.e164, "e164", "", "One exact number to quote again (e.g. +14155550123), with the same --type and --voice-only or --sms-only as before. Use it alone, without --area-code, --city, --region, --contains or --ends-with")
 	cmd.Flags().BoolVar(&f.voice, "voice-only", false, "Require voice only (default: voice and SMS)")
 	cmd.Flags().BoolVar(&f.sms, "sms-only", false, "Require SMS only (default: voice and SMS)")
 	cmd.MarkFlagRequired("country")
@@ -407,8 +414,8 @@ func checkQuoteFlags(cmd *cobra.Command, f *numberAcquireFlags) error {
 	if f.contains != "" && f.endsWith != "" {
 		return helpAndFail(cmd, "send --contains or --ends-with, not both. Search with one of them")
 	}
-	if f.e164 != "" && (f.areaCode != "" || f.city != "" || f.contains != "" || f.endsWith != "") {
-		return helpAndFail(cmd, "send --e164 alone, without --area-code, --city, --contains or --ends-with. To search for other numbers, leave out --e164")
+	if f.e164 != "" && (f.areaCode != "" || f.city != "" || f.region != "" || f.contains != "" || f.endsWith != "") {
+		return helpAndFail(cmd, "send --e164 alone, without --area-code, --city, --region, --contains or --ends-with. To search for other numbers, leave out --e164")
 	}
 	return nil
 }

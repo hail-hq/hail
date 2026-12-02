@@ -963,12 +963,12 @@ func TestNumberAcquire_EmptyDigitSearchSaysWhy(t *testing.T) {
 	srv := newAcquireServer(t, nil, client.PhoneNumberResponse{})
 	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
 
-	_, _, err := runRoot(t, env, "numbers", "acquire", "--country", "US", "--contains", "777")
+	_, _, err := runRoot(t, env, "numbers", "acquire", "--country", "us", "--contains", "777")
 	if err == nil || !strings.Contains(err.Error(), "no free number in US (local) has those digits now") {
 		t.Fatalf("err = %v", err)
 	}
-	_, _, err = runRoot(t, env, "numbers", "acquire", "--country", "US", "--e164", "+14155550123")
-	if err == nil || !strings.Contains(err.Error(), "+14155550123 is no longer available") {
+	_, _, err = runRoot(t, env, "numbers", "acquire", "--country", "US", "--type", "mobile", "--e164", "+14155550123")
+	if err == nil || !strings.Contains(err.Error(), "no mobile offer for +14155550123: it is no longer available, or --type") {
 		t.Fatalf("err = %v", err)
 	}
 	if srv.buys != 0 {
@@ -989,6 +989,7 @@ func TestNumberQuotes_RejectsBadDigitSearchBeforeNetwork(t *testing.T) {
 		{[]string{"--contains", "777", "--ends-with", "2026"}, "send --contains or --ends-with, not both"},
 		{[]string{"--e164", "+14155550123", "--area-code", "415"}, "send --e164 alone"},
 		{[]string{"--e164", "+14155550123", "--city", "Phoenix"}, "send --e164 alone"},
+		{[]string{"--e164", "+14155550123", "--region", "AZ"}, "send --e164 alone"},
 		{[]string{"--e164", "+14155550123", "--ends-with", "2026"}, "send --e164 alone"},
 	} {
 		for _, verb := range []string{"quotes", "acquire"} {
@@ -1024,18 +1025,42 @@ func TestNumberQuotes_PrintsTheAPIRuleItBreaks(t *testing.T) {
 }
 
 func TestNumberAcquire_HintKeepsTheDigitSearch(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = w.Write([]byte(`{"detail":[{"loc":["body","verification_id"],"msg":"Pass verification_id.","type":"value_error"}]}`))
-	}))
-	t.Cleanup(srv.Close)
-	_, _, err := runRoot(t,
-		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
-		"numbers", "acquire", "--country", "US", "--type", "local", "--quote-id", quoteCheap, "--ends-with", "2026",
-	)
+	srv := newAcquireServer(t, []client.QuoteOffer{sampleOffer(quoteNotReady, 100, 0, "verification_required")}, client.PhoneNumberResponse{})
+	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
+
+	_, _, err := runRoot(t, env, "numbers", "acquire", "--country", "US", "--ends-with", "2026")
 	want := "hail numbers quotes --country US --type local --ends-with 2026"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v", err)
+	}
+	// One exact number that is not ready: another --type cannot help.
+	_, _, err = runRoot(t, env, "numbers", "acquire", "--country", "US", "--e164", "+14155550123")
+	if err == nil || !strings.Contains(err.Error(), "+14155550123 needs an approved verification") ||
+		!strings.Contains(err.Error(), "hail numbers quotes --country US --type local --e164 +14155550123") ||
+		strings.Contains(err.Error(), "try another --type") {
+		t.Fatalf("err = %v", err)
+	}
+	if srv.buys != 0 {
+		t.Fatalf("a number that is not ready must not be bought, got %d purchases", srv.buys)
+	}
+}
+
+func TestNumberAcquire_QuoteIDRefusesDigitSearch(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, client.PhoneNumberResponse{})
+
+	for _, extra := range [][]string{
+		{"--ends-with", "2026"}, {"--contains", "777"}, {"--e164", "+14155550123"},
+	} {
+		args := append([]string{"numbers", "acquire", "--country", "US", "--quote-id", quoteCheap}, extra...)
+		_, stderr, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			args...,
+		)
+		if err == nil || !strings.Contains(stderr, "--quote-id buys that one offer") {
+			t.Errorf("%v: err = %v, stderr = %q", extra, err, stderr)
+		}
+	}
+	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
+		t.Errorf("server should not have been hit, got %d", hits)
 	}
 }

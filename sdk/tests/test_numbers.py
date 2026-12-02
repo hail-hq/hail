@@ -433,8 +433,41 @@ async def test_numbers_acquire_explains_an_empty_digit_search(
     async with Client(api_key=api_key, base_url=base_url) as c:
         with pytest.raises(HailError, match="no free number in US has those digits"):
             await c.numbers.acquire(country="us", ends_with="2026")
-        with pytest.raises(HailError, match=r"\+14155550123 is no longer available"):
+        with pytest.raises(HailError, match=r"no mobile offer for \+14155550123"):
+            await c.numbers.acquire(
+                country="US", number_type="mobile", e164="+14155550123"
+            )
+    assert not buy.called
+
+
+@respx.mock
+async def test_numbers_acquire_exact_number_not_ready_needs_verification(
+    base_url: str, api_key: str
+) -> None:
+    respx.post(f"{base_url}/numbers/quotes").mock(
+        return_value=_quotes_response(
+            [_offer(uuid4(), readiness="verification_required")]
+        )
+    )
+    buy = respx.post(f"{base_url}/numbers")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailError, match="needs an approved verification") as exc:
             await c.numbers.acquire(country="US", e164="+14155550123")
+    assert "number_type" not in str(exc.value)
+    assert not buy.called
+
+
+@pytest.mark.parametrize(
+    "search", [{"contains": "777"}, {"ends_with": "2026"}, {"e164": "+14155550123"}]
+)
+@respx.mock
+async def test_numbers_acquire_quote_id_refuses_digit_search(
+    base_url: str, api_key: str, search: dict
+) -> None:
+    buy = respx.post(f"{base_url}/numbers")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailError, match="quote_id buys that one offer"):
+            await c.numbers.acquire(country="US", quote_id=uuid4(), **search)
     assert not buy.called
 
 

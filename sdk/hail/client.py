@@ -733,7 +733,7 @@ class _NumbersResource:
         then buys the cheapest ready offer (monthly plus setup). It raises
         ``HailError`` if no offer is ready to buy. ``area_code``, ``city``,
         ``contains``, ``ends_with`` and ``e164`` restrict the quote as in
-        :meth:`quotes`. ``expected_total_cents`` is the monthly plus setup price you
+        :meth:`quotes`; they cannot be passed with ``quote_id``. ``expected_total_cents`` is the monthly plus setup price you
         expect to pay now; the order is refused with 409 if the quote differs.
         ``idempotency_key`` defaults to a fresh UUIDv4 and covers the
         purchase only. ``verification_id`` picks which approved
@@ -743,6 +743,13 @@ class _NumbersResource:
         (422 without it). ``subject_type`` (``"person"`` or ``"business"``)
         keeps only that kind.
         """
+        if quote_id is not None and any(
+            v is not None for v in (contains, ends_with, e164)
+        ):
+            raise HailError(
+                "quote_id buys that one offer: leave out contains, ends_with "
+                "and e164"
+            )
         if quote_id is None:
             offers = await self.quotes(
                 country=country,
@@ -777,12 +784,19 @@ class _NumbersResource:
                 )
             if not offers.offers and e164 is not None:
                 raise HailError(
-                    f"{e164} is no longer available; search again without e164"
+                    f"no {number_type or 'local'} offer for {e164}: it is no "
+                    "longer available, or number_type and capabilities differ "
+                    "from its first quote"
                 )
             if not offers.offers and (contains is not None or ends_with is not None):
                 raise HailError(
                     f"no free number in {country.upper()} has those digits now; "
                     "try other digits"
+                )
+            if not ready and e164 is not None:
+                raise HailError(
+                    f"{e164} needs an approved verification before you can buy "
+                    "it; see its offer with quotes(e164=...)"
                 )
             if not ready:
                 raise HailError(
