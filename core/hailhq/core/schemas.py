@@ -4794,3 +4794,76 @@ class KnowledgeSearchResponse(BaseModel):
     results: list[KnowledgeSearchResult] = Field(
         description="The best pieces, best first. Empty when nothing matches well."
     )
+
+
+class FlowNodeIn(BaseModel):
+    key: str = Field(
+        min_length=1,
+        max_length=64,
+        description="Name of this step. Unique in the flow. Edges and errors refer to it.",
+    )
+    kind: Literal["start", "agent", "ring", "end"] = Field(
+        description=(
+            "What the step does. `start` is where a call enters. `agent` hands the "
+            "call to a voice agent. `ring` rings phones. `end` hangs up."
+        )
+    )
+    agent_id: UUID | None = Field(
+        default=None,
+        description="The voice agent that answers. Required on `agent` steps, not allowed on others.",
+    )
+    ring_seconds: int | None = Field(
+        default=None,
+        description="How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+    )
+    answer_check: Literal["press_1", "detect"] | None = Field(
+        default=None,
+        description=(
+            "How Hail knows a person picked up, not a voicemail box. `press_1` asks the "
+            "person to press 1. Only on `ring` steps. Defaults to `press_1`."
+        ),
+    )
+    targets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
+            "Only on `ring` steps, which need at least one."
+        ),
+    )
+
+
+class FlowEdgeIn(BaseModel):
+    from_key: str = Field(description="The step this arrow leaves.")
+    to_key: str = Field(description="The step this arrow leads to.")
+    kind: Literal["next", "handover", "no_answer", "failed"] = Field(
+        description=(
+            "When the call takes this arrow. `next` leaves `start`. `handover` leaves an "
+            "`agent` to a `ring` the agent may hand over to. `no_answer` and `failed` "
+            "leave a ring that forwards the call."
+        )
+    )
+
+
+class FlowIn(BaseModel):
+    nodes: list[FlowNodeIn] = Field(description="The steps of the flow.")
+    edges: list[FlowEdgeIn] = Field(description="The arrows between steps.")
+    layout: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Where the console draws each step. Hail does not read it.",
+    )
+    show_caller_number: bool = Field(
+        default=False,
+        description="Show the caller's number on the phones that ring, not the Hail number.",
+    )
+    recording_enabled: bool = Field(
+        default=False,
+        description="Record the whole call. The caller and each person who picks up hear a notice first.",
+    )
+    language: Language = Field(
+        default="en",
+        description="The language of the lines the flow speaks itself, such as the answer check.",
+    )
+    version: int | None = Field(
+        default=None,
+        description="The version you last read. Hail refuses the save if the flow changed since.",
+    )

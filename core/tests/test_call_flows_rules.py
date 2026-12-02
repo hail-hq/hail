@@ -1,0 +1,368 @@
+from uuid import uuid4
+
+import pytest
+from hailhq.core import call_flows
+from hailhq.core.call_flows import (
+    NOT_AVAILABLE_YET,
+    can_answer,
+    check_graph,
+    is_plain_agent_flow,
+    ring_kind,
+    start_agent,
+)
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from pydantic import ValidationError
+
+AGENT = uuid4()
+TARGET = "member:" + str(uuid4())
+
+
+def n(key, kind, **kw):
+    if kind == "ring":
+        kw.setdefault("targets", [TARGET])
+    if kind == "agent":
+        kw.setdefault("agent_id", AGENT)
+    return FlowNodeIn(key=key, kind=kind, **kw)
+
+
+def e(a, b, kind):
+    return FlowEdgeIn(from_key=a, to_key=b, kind=kind)
+
+
+def flow(nodes, edges, **kw):
+    return FlowIn(nodes=nodes, edges=edges, **kw)
+
+
+def t1():
+    return flow([n("s", "start"), n("a", "agent")], [e("s", "a", "next")])
+
+
+def t2():
+    return flow(
+        [n("s", "start"), n("r", "ring", ring_seconds=30), n("x", "end")],
+        [e("s", "r", "next"), e("r", "x", "no_answer")],
+    )
+
+
+def t3():
+    return flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring")],
+        [e("s", "a", "next"), e("a", "r", "handover")],
+    )
+
+
+@pytest.fixture
+def rings_on(monkeypatch):
+    monkeypatch.setattr(call_flows, "RING_NODES_ENABLED", True)
+
+
+def keys(f):
+    return [(x.key, x.msg) for x in check_graph(f)]
+
+
+def only(f, key):
+    errs = check_graph(f)
+    assert errs, "expected an error"
+    assert key in [x.key for x in errs], errs
+    for x in errs:
+        assert x.msg and x.msg[0].isupper() and x.msg.endswith(".")
+    return errs
+
+
+def test_template_1_ok():
+    assert check_graph(t1()) == []
+
+
+def test_templates_ok_with_rings_on(rings_on):
+    assert check_graph(t1()) == []
+    assert check_graph(t2()) == []
+    assert check_graph(t3()) == []
+
+
+def test_no_start():
+    f = flow([n("a", "agent")], [])
+    only(f, None)
+
+
+def test_two_starts():
+    f = flow(
+        [n("s", "start"), n("s2", "start"), n("a", "agent")],
+        [e("s", "a", "next"), e("s2", "a", "next")],
+    )
+    assert "This flow needs exactly one start." in [x.msg for x in only(f, None)]
+
+
+def test_start_zero_edges():
+    f = flow([n("s", "start")], [])
+    only(f, "s")
+
+
+def test_start_two_edges():
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("x", "end")],
+        [e("s", "a", "next"), e("s", "x", "next")],
+    )
+    only(f, "s")
+
+
+def test_start_handover_edge(rings_on):
+    f = flow([n("s", "start"), n("r", "ring")], [e("s", "r", "handover")])
+    only(f, "s")
+
+
+def test_agent_next_edge():
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("x", "end")],
+        [e("s", "a", "next"), e("a", "x", "next")],
+    )
+    only(f, "a")
+
+
+def test_two_handover_edges(rings_on):
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring"), n("r2", "ring")],
+        [e("s", "a", "next"), e("a", "r", "handover"), e("a", "r2", "handover")],
+    )
+    only(f, "a")
+
+
+def test_handover_to_non_ring():
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("x", "end")],
+        [e("s", "a", "next"), e("a", "x", "handover")],
+    )
+    only(f, "a")
+
+
+def test_end_with_edge():
+    f = flow(
+        [n("s", "start"), n("x", "end"), n("a", "agent")],
+        [e("s", "x", "next"), e("x", "a", "next")],
+    )
+    only(f, "x")
+
+
+def test_cycle(rings_on):
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring")],
+        [e("s", "a", "next"), e("a", "r", "handover"), e("r", "a", "no_answer")],
+    )
+    msgs = [x.msg for x in only(f, "a")]
+    assert "This step leads back to an earlier step." in msgs or any(
+        "leads back" in m for m in msgs
+    )
+
+
+def test_cycle_forward_rings(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring"), n("r2", "ring")],
+        [e("s", "r", "next"), e("r", "r2", "no_answer"), e("r2", "r", "failed")],
+    )
+    assert any("leads back" in x.msg for x in check_graph(f))
+
+
+def test_unreachable():
+    f = flow([n("s", "start"), n("a", "agent"), n("x", "end")], [e("s", "a", "next")])
+    errs = only(f, "x")
+    assert any("cannot be reached" in x.msg for x in errs)
+
+
+def test_eleven_nodes():
+    nodes = [n("s", "start"), n("a", "agent")] + [n(f"x{i}", "end") for i in range(9)]
+    f = flow(nodes, [e("s", "a", "next")])
+    assert len(nodes) == 11
+    assert None in [x.key for x in check_graph(f)]
+
+
+def test_ten_nodes_not_too_many():
+    nodes = [n("s", "start"), n("a", "agent")] + [n(f"x{i}", "end") for i in range(8)]
+    f = flow(nodes, [e("s", "a", "next")])
+    assert not any("at most" in x.msg for x in check_graph(f))
+
+
+def test_ring_zero_targets(rings_on):
+    f = flow([n("s", "start"), n("r", "ring", targets=[])], [e("s", "r", "next")])
+    only(f, "r")
+
+
+def test_ring_six_targets(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring", targets=[str(uuid4()) for _ in range(6)])],
+        [e("s", "r", "next")],
+    )
+    only(f, "r")
+
+
+@pytest.mark.parametrize("secs", [9, 61])
+def test_ring_seconds_out_of_range(rings_on, secs):
+    f = flow(
+        [n("s", "start"), n("r", "ring", ring_seconds=secs)], [e("s", "r", "next")]
+    )
+    only(f, "r")
+
+
+def test_handover_ring_outgoing_edge(rings_on):
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring"), n("x", "end")],
+        [e("s", "a", "next"), e("a", "r", "handover"), e("r", "x", "no_answer")],
+    )
+    only(f, "r")
+
+
+def test_ring_handover_and_forward_parent(rings_on):
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring"), n("r0", "ring")],
+        [
+            e("s", "r0", "next"),
+            e("r0", "a", "no_answer"),
+            e("a", "r", "handover"),
+            e("r0", "r", "failed"),
+        ],
+    )
+    only(f, "r")
+
+
+def test_forward_ring_wrong_edge_kind(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring"), n("x", "end")],
+        [e("s", "r", "next"), e("r", "x", "next")],
+    )
+    only(f, "r")
+
+
+def test_ring_refused_by_default():
+    errs = check_graph(t2())
+    assert ("r", NOT_AVAILABLE_YET) in [(x.key, x.msg) for x in errs]
+
+
+def test_detect_refused(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring", answer_check="detect")],
+        [e("s", "r", "next")],
+    )
+    assert ("r", NOT_AVAILABLE_YET) in keys(f)
+
+
+def test_detect_allowed_when_on(rings_on, monkeypatch):
+    monkeypatch.setattr(call_flows, "DETECT_ENABLED", True)
+    f = flow(
+        [n("s", "start"), n("r", "ring", answer_check="detect")],
+        [e("s", "r", "next")],
+    )
+    assert check_graph(f) == []
+
+
+def test_show_caller_number_refused():
+    f = t1().model_copy(update={"show_caller_number": True})
+    assert (None, NOT_AVAILABLE_YET) in keys(f)
+
+
+def test_recording_refused():
+    f = t1().model_copy(update={"recording_enabled": True})
+    assert (None, NOT_AVAILABLE_YET) in keys(f)
+
+
+def test_show_caller_number_allowed_when_on(monkeypatch):
+    monkeypatch.setattr(call_flows, "SHOW_CALLER_NUMBER_ENABLED", True)
+    monkeypatch.setattr(call_flows, "FLOW_RECORDING_ENABLED", True)
+    f = t1().model_copy(update={"show_caller_number": True, "recording_enabled": True})
+    assert check_graph(f) == []
+
+
+def test_unknown_edge_key():
+    f = flow(
+        [n("s", "start"), n("a", "agent")],
+        [e("s", "a", "next"), e("a", "zz", "handover")],
+    )
+    only(f, "a")
+    f2 = flow(
+        [n("s", "start"), n("a", "agent")], [e("s", "a", "next"), e("zz", "a", "next")]
+    )
+    assert check_graph(f2)
+
+
+def test_duplicate_keys():
+    f = flow([n("s", "start"), n("a", "agent"), n("a", "end")], [e("s", "a", "next")])
+    only(f, "a")
+
+
+def test_field_placement_errors(rings_on):
+    f = flow(
+        [
+            n("s", "start", targets=["x"], ring_seconds=20),
+            n("a", "agent", answer_check="press_1"),
+            n("x", "end", agent_id=AGENT),
+        ],
+        [e("s", "a", "next")],
+    )
+    errs = check_graph(f)
+    assert {"s", "a", "x"} <= {x.key for x in errs}
+
+
+def test_agent_without_agent_id():
+    f = flow(
+        [n("s", "start"), FlowNodeIn(key="a", kind="agent")], [e("s", "a", "next")]
+    )
+    only(f, "a")
+
+
+def test_unknown_language_is_validation_error():
+    with pytest.raises(ValidationError):
+        FlowIn(nodes=[], edges=[], language="xx")
+
+
+def test_ring_kind(rings_on):
+    assert ring_kind(t3(), "r") == "handover"
+    assert ring_kind(t2(), "r") == "forward"
+
+
+def test_start_agent():
+    assert start_agent(t1()) == AGENT
+    assert start_agent(t2()) is None
+
+
+def test_can_answer_agent():
+    assert can_answer(t1(), {AGENT}, set()) is True
+    assert can_answer(t1(), set(), set()) is False
+
+
+def test_can_answer_end_only():
+    f = flow([n("s", "start"), n("x", "end")], [e("s", "x", "next")])
+    assert can_answer(f, {AGENT}, {"r"}) is False
+
+
+def test_can_answer_ring():
+    assert can_answer(t2(), set(), {"r"}) is True
+    assert can_answer(t2(), set(), set()) is False
+
+
+def test_can_answer_ring_falls_through_to_agent():
+    f = flow(
+        [n("s", "start"), n("r", "ring"), n("a", "agent")],
+        [e("s", "r", "next"), e("r", "a", "no_answer")],
+    )
+    assert can_answer(f, {AGENT}, set()) is True
+    assert can_answer(f, set(), set()) is False
+
+
+def test_can_answer_stops_at_dead_agent():
+    f = t3()
+    assert can_answer(f, set(), {"r"}) is False
+
+
+def test_plain_agent_flow():
+    assert is_plain_agent_flow(t1()) is True
+
+
+def test_plain_agent_flow_false_variants():
+    assert is_plain_agent_flow(t3()) is False
+    assert is_plain_agent_flow(t2()) is False
+    assert is_plain_agent_flow(t1().model_copy(update={"language": "fr"})) is False
+    assert (
+        is_plain_agent_flow(t1().model_copy(update={"recording_enabled": True}))
+        is False
+    )
+    assert (
+        is_plain_agent_flow(t1().model_copy(update={"show_caller_number": True}))
+        is False
+    )
