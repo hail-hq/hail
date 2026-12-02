@@ -43,6 +43,7 @@ LAG_TOLERANCE = 0.025
 TAIL = 0.3  # margin after the return delay before listening again
 CARRY = 1.5  # how long speech that began before a reply stays heard into it
 QUIET_WINDOWS = 24  # compared agent windows without a match before echo is dropped
+PLAYOUT_BUFFER_SECONDS = 90  # the most agent audio kept while a reply plays
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,7 @@ class Playout(io.AudioOutput):
         self.detector = detector
         self._data = bytearray()
         self._dropped = 0  # bytes trimmed from the start of this segment
+        self._played_bytes = 0  # bytes of this segment reported as played
         self._rate = 24000
         # Measured return delay in seconds; None while no echo is confirmed.
         self.echo_delay: float | None = None
@@ -258,19 +260,30 @@ class Playout(io.AudioOutput):
         return self._playing and not self._paused_at and now < self._expected_end + 1.0
 
     def carrying(self, now: float) -> bool:
-        """Early in a reply: speech that began before it is still let through."""
-        return self._playing and now < self._started_at + CARRY
+        """Early in a reply: speech that began before it is still let through,
+        until this reply's own return can arrive."""
+        carry = CARRY if self.echo_delay is None else min(CARRY, self.echo_delay)
+        return self._playing and now < self._started_at + carry
 
     def muted(self, now: float) -> bool:
         """Whether the agent's voice can be coming back on the line now. Never
         on a call without measured echo."""
         if self.echo_delay is None:
             return False
-        return self.playing(now) or now < self._finished_at + self.echo_delay + TAIL
+        returning = self.echo_delay + TAIL
+        if self._paused_at:
+            # A paused reply is silent, but what it just said still returns.
+            return now < self._paused_at + returning
+        ended = self._finished_at
+        if self._playing:
+            # A lost finish event: the audio handed over has ended by then.
+            ended = max(ended, self._expected_end + 1.0)
+        return self.playing(now) or now < ended + returning
 
     def reset(self) -> None:
         self._data.clear()
         self._dropped = 0
+        self._played_bytes = 0
 
     async def capture_frame(self, frame: rtc.AudioFrame) -> None:
         await super().capture_frame(frame)
@@ -289,10 +302,15 @@ class Playout(io.AudioOutput):
         self._expected_end = max(self._expected_end, now) + frame.duration
         if self.detector.active and frame.num_channels == 1:
             self._rate = frame.sample_rate
-            # Keep the latest 12 s: playout is often confirmed once, at the end
-            # of a long reply, and only recent audio can still be matched.
+            # Keep 12 s, and trim only audio that already played: the TTS
+            # hands a reply over faster than it plays, and a reply that is cut
+            # short must still have its first seconds here. A hard limit keeps
+            # a very long reply from growing the buffer without end.
             self._data.extend(frame.data.cast("B"))
             extra = len(self._data) - self._rate * 12 * 2
+            played = max(0, self._played_bytes - self._dropped)
+            over = len(self._data) - self._rate * PLAYOUT_BUFFER_SECONDS * 2
+            extra = max(min(extra, played), over)
             if extra > 0:
                 extra += extra % 2
                 del self._data[:extra]
@@ -303,6 +321,7 @@ class Playout(io.AudioOutput):
             first = round(event.offset * self._rate) * 2 - self._dropped
             start = max(0, first)
             end = min(len(self._data), first + round(event.duration * self._rate) * 2)
+            self._played_bytes = max(self._played_bytes, end + self._dropped)
             if end > start:
                 frame = rtc.AudioFrame(
                     bytes(self._data[start:end]), self._rate, 1, (end - start) // 2
@@ -397,6 +416,7 @@ class EchoGuard:
         sink = getattr(getattr(self.session, "output", None), "audio", None)
         source = getattr(getattr(self.session, "input", None), "audio", None)
         if sink is None or source is None:
+            logger.warning("echo gate not attached: the session has no audio yet")
             return
         self.playout = Playout(sink, self.detector)
         session = self.session
@@ -411,47 +431,54 @@ class EchoGuard:
         self._task = asyncio.create_task(self._run(), name="echo_detector")
 
     async def _observe_raw(self) -> None:
+        # A failed read is started again: without the caller track the
+        # detector would compare agent audio with nothing and drop the echo.
+        while not self._closed and self.detector.active:
+            try:
+                await self._read_raw()
+            except Exception:
+                logger.exception("raw caller audio observation failed; restarting")
+            await asyncio.sleep(1.0)
+
+    async def _read_raw(self) -> None:
         # A second local reader of the subscribed caller track, without voice
         # isolation. It adds no room connection, publication, or recording.
-        try:
-            while not self._closed and self.detector.active:
-                participant = self.session.room_io.linked_participant
-                if participant is None:
-                    await asyncio.sleep(0.1)
-                    continue
-                stream = rtc.AudioStream.from_participant(
-                    participant=participant,
-                    track_source=rtc.TrackSource.SOURCE_MICROPHONE,
-                    sample_rate=RATE,
-                    num_channels=1,
-                    frame_size_ms=50,
-                    capacity=20,
-                    noise_cancellation=None,
-                )
-                next_at = float("-inf")
-                try:
-                    async for event in stream:
-                        if self._closed or not self.detector.active:
-                            return
-                        if self.session.room_io.linked_participant is not participant:
-                            break
-                        if not self.session.input.audio_enabled:
-                            continue
-                        frame = event.frame
-                        # Count samples from an anchor: arrival times bunch up
-                        # when the event loop stalls. Re-anchor after a real gap.
-                        arrived = time.time() - frame.duration
-                        if abs(arrived - next_at) > 0.2:
-                            next_at = arrived
-                        self.detector.add_input(
-                            np.asarray(frame.data, dtype=float), next_at
-                        )
-                        next_at += frame.duration
-                finally:
-                    await stream.aclose()
+        while not self._closed and self.detector.active:
+            participant = self.session.room_io.linked_participant
+            if participant is None:
                 await asyncio.sleep(0.1)
-        except Exception:
-            logger.exception("raw caller audio observation failed; continuing call")
+                continue
+            stream = rtc.AudioStream.from_participant(
+                participant=participant,
+                track_source=rtc.TrackSource.SOURCE_MICROPHONE,
+                sample_rate=RATE,
+                num_channels=1,
+                frame_size_ms=50,
+                capacity=20,
+                noise_cancellation=None,
+            )
+            next_at = float("-inf")
+            try:
+                async for event in stream:
+                    if self._closed or not self.detector.active:
+                        return
+                    if self.session.room_io.linked_participant is not participant:
+                        break
+                    if not self.session.input.audio_enabled:
+                        continue
+                    frame = event.frame
+                    # Count samples from an anchor: arrival times bunch up
+                    # when the event loop stalls. Re-anchor after a real gap.
+                    arrived = time.time() - frame.duration
+                    if abs(arrived - next_at) > 0.2:
+                        next_at = arrived
+                    self.detector.add_input(
+                        np.asarray(frame.data, dtype=float), next_at
+                    )
+                    next_at += frame.duration
+            finally:
+                await stream.aclose()
+            await asyncio.sleep(0.1)
 
     async def check(self, now: float | None = None) -> None:
         if self._closed or self.playout is None:

@@ -187,7 +187,7 @@ async def test_a_call_without_echo_is_never_silenced():
 
 
 async def test_on_an_echo_call_the_input_is_silent_while_the_agent_speaks():
-    session, sink, guard, loud = call(echo=0.8)
+    session, _sink, guard, loud = call(echo=0.8)
     gate = session.input.audio
     assert await gate.__anext__() is loud  # nothing playing: the caller is heard
     await session.output.audio.capture_frame(agent_frame())
@@ -324,8 +324,8 @@ async def test_a_paused_reply_is_not_on_the_line():
     playout = guard.playout
     end = playout._expected_end
     playout.pause()
-    assert await gate.__anext__() is loud
     playout._paused_at -= 2.0  # two seconds pass while paused
+    assert await gate.__anext__() is loud
     playout.resume()
     assert playout._expected_end == pytest.approx(end + 2.0, abs=0.05)
     assert silent(await gate.__anext__())
@@ -368,4 +368,65 @@ async def test_echo_is_forgotten_after_enough_agent_audio_without_it():
     # The call is a normal call again: the caller can interrupt.
     await session.output.audio.capture_frame(agent_frame())
     assert await session.input.audio.__anext__() is loud
+    await guard.aclose()
+
+
+async def test_a_long_reply_that_is_cut_short_still_gives_audio_to_compare():
+    """The TTS hands a reply over faster than it plays: its first seconds
+    must still be there when only they were played."""
+    detector = EchoDetector()
+    sink = Sink()
+    playout = Playout(sink, detector)
+    raw = speech(1, seconds=20).astype("<i2")
+    for start in range(0, len(raw), RATE):
+        chunk = raw[start : start + RATE]
+        await playout.capture_frame(
+            rtc.AudioFrame(chunk.tobytes(), RATE, 1, len(chunk))
+        )
+    sink.on_playback_progressed(started_at=0, offset=0, duration=2.0)
+    assert len(detector.references) == 4  # the 2 s that played
+
+
+async def test_a_paused_reply_keeps_the_input_silent_while_its_return_arrives():
+    session, _sink, guard, loud = call(echo=1.0)
+    gate = session.input.audio
+    await session.output.audio.capture_frame(agent_frame())
+    playout = guard.playout
+    playout.pause()
+    assert silent(await gate.__anext__())  # what it just said still returns
+    playout._paused_at = time.time() - (1.0 + TAIL + 0.05)
+    assert await gate.__anext__() is loud
+    await guard.aclose()
+
+
+async def test_speech_carried_into_a_reply_ends_before_the_reply_returns():
+    session, _sink, guard, loud = call(echo=0.4)
+    gate = session.input.audio
+    session.user_state = "speaking"
+    await session.output.audio.capture_frame(agent_frame())
+    assert await gate.__anext__() is loud
+    guard.playout._started_at -= 0.45  # the reply's own return can arrive now
+    assert silent(await gate.__anext__())
+    await guard.aclose()
+
+
+async def test_a_failed_read_of_the_caller_track_is_started_again(monkeypatch):
+    calls = []
+
+    def factory(**_kwargs):
+        calls.append(1)
+        raise RuntimeError("track gone")
+
+    monkeypatch.setattr(rtc.AudioStream, "from_participant", factory)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(echo_gate.asyncio, "sleep", lambda _s: real_sleep(0))
+    session = Session()
+    session.room_io = SimpleNamespace(linked_participant=object())
+    session.input = SimpleNamespace(audio_enabled=True)
+    guard = EchoGuard(session, enabled=lambda: True)
+    guard._raw_task = asyncio.create_task(guard._observe_raw())
+    for _ in range(20):
+        await real_sleep(0)
+    assert len(calls) >= 2
+    monkeypatch.undo()
     await guard.aclose()
