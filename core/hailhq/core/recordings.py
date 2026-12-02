@@ -122,7 +122,8 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
         return
     # The caller's row can be older than an erasure or a webhook that
     # finished the recording, so reload it under a row lock. delete_recording
-    # then writes back current metadata, never an old copy.
+    # then writes back current metadata, never an old copy. The lock is held
+    # through the S3 delete on an erased call; that delete is one request.
     await db.refresh(call, with_for_update=True)
     meta = call.metadata_ or {}
     status = meta.get("recording_status")

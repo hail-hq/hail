@@ -247,6 +247,7 @@ async def test_quote_posts_signed_legs_and_reads_prices(monkeypatch, configured)
     body = kwargs["data"]
     assert json.loads(body) == {
         "organization_id": "org-1",
+        "recording": False,
         "legs": [_LEG],
     }
     assert kwargs["headers"]["X-Hail-Signature"] == hmac_signing.sign(
