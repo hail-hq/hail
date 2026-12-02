@@ -112,6 +112,7 @@ from hailhq.voicebot.amd import (
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.chat_loop import run_chat
+from hailhq.voicebot.echo_gate import EchoGuard
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
@@ -3134,6 +3135,29 @@ async def _run_call(
         ),
         call_id=call_id,
     )
+    # On a line that returns the agent's voice (echo), the agent does not
+    # listen while that voice is on the line (echo_gate.py). Every other
+    # call keeps its input untouched.
+    echo_guard = EchoGuard(
+        session,
+        enabled=lambda: (
+            # A phone menu talks over the agent and must stay heard.
+            (agent.phone_menu is None or not agent.phone_menu.active)
+            # Once the phone picks up the agent is muted.
+            and not bridge_state.get("picked_up")
+            and not bridge_state.get("connected")
+        ),
+        on_echo=lambda payload: write_call_event(
+            call_id, "audio_echo_detected", payload
+        ),
+        on_echo_gone=lambda payload: write_call_event(
+            call_id, "audio_echo_gone", payload
+        ),
+    )
+    try:
+        echo_guard.attach()
+    except Exception:
+        logger.exception("call_id=%s echo gate did not attach; continuing", call_id)
     # AMD's clients. Its classifier also backs the phone menu check, so it
     # closes only at shutdown, after AMD and the last check end.
     amd_models: AMDModels | None = None
@@ -3146,6 +3170,10 @@ async def _run_call(
         legs_recorded = False
         try:
             await recovery.aclose()
+            try:
+                await asyncio.wait_for(echo_guard.aclose(), timeout=2)
+            except Exception:
+                logger.exception("call_id=%s echo gate did not close", call_id)
             # Never close the classifier under a running check: let the
             # menu finish its check first.
             if agent.phone_menu is not None:

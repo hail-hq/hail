@@ -24,6 +24,8 @@ dependencies = [
     "livekit-plugins-noise-cancellation~=0.3.2",
     "pypdfium2>=5,<6",
     "pillow>=12",
+    # The echo gate compares waveforms (echo_gate.py): numpy (BSD-3).
+    "numpy>=2",
 ]
 
 [project.optional-dependencies]
