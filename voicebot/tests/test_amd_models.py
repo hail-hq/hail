@@ -45,6 +45,15 @@ def layers(monkeypatch):
     return session, transcribe, google
 
 
+def test_house_greeting_transcription_uses_the_openai_base_url(layers, monkeypatch):
+    """The pickup transcriber goes to the same OpenAI endpoint as the house
+    chat model, set by OPENAI_API_BASE_URL."""
+    session, transcribe, _google = layers
+    monkeypatch.setattr(settings, "openai_api_base_url", "https://eu.api.openai.com/v1")
+    amd.build_amd_models(session, language="en")
+    assert transcribe.call_args.kwargs["base_url"] == "https://eu.api.openai.com/v1"
+
+
 def test_house_greeting_transcription_does_not_pin_the_call_language(layers):
     session, transcribe, google = layers
     result = amd.build_amd_models(session, language="en")

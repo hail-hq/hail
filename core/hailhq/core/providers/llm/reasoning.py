@@ -52,6 +52,10 @@ TOOLS_REASONING_EFFORT: dict[str, str | None] = {
     "gpt-6.1-sol": None,
     "gpt-6.2-astra": None,
     "gpt-6.2-sol": None,
+    "gpt-6-astra-healthcare": None,
+    "gpt-6.1-sol-healthcare": None,
+    "gpt-6.2-astra-healthcare": None,
+    "gpt-6.2-sol-healthcare": None,
 }
 
 _OPENAI_HOST = "api.openai.com"
