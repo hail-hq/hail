@@ -13,8 +13,8 @@ Billing rounds carrier minutes up, so the cap is whole minutes less
 ``SAFETY_SECONDS`` for the goodbye the voicebot says when the cap fires.
 
 A workspace's plan pays too (hailhq.core.plans). The quote says how many
-plan minutes a call minute uses and what part of its price they pay
-(``CallQuote``). A call first runs on the plan minutes left (the month's
+plan minutes a call minute uses and what part of its price they pay, and
+how many plan minutes pay its per-call fee (``CallQuote``). A call first runs on the plan minutes left (the month's
 less what it used less every live call's plan hold), paying only the rest
 of the price from the balance, then on the balance alone. The hold keeps
 both parts: ``cents`` from the balance and ``plan_minutes`` from the plan.
@@ -111,6 +111,20 @@ def plan_split(
         return covered, covered
     after = minutes_affordable(available_cents, per_minute, fee + rest_price * on_plan)
     return on_plan + after, on_plan
+
+
+def fee_from_plan(
+    quote: CallQuote, plan_minutes: Decimal, fee: Decimal
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Pay the quote's per-call fee from the plan when the plan minutes
+    left cover it (``plan_minutes_per_call``). Returns the fee left for the
+    balance, the plan minutes left for the call's minutes, and the plan
+    minutes the fee uses. A plan with too few minutes leaves the fee to the
+    balance."""
+    need = quote.plan_minutes_per_call
+    if need <= 0 or quote.cents_per_call <= 0 or plan_minutes < need:
+        return fee, plan_minutes, Decimal(0)
+    return max(Decimal(0), fee - quote.cents_per_call), plan_minutes - need, need
 
 
 def hold_parts(
@@ -225,7 +239,9 @@ _AVAILABLE_SQL = text(
 # used_minutes and stamps the usage priced together) is counted once. NULL
 # when the plan is off or no month covers now.
 _PLAN_LEFT_SQL = text(
-    "SELECT a.included_minutes - a.used_minutes - (" + _HELD_PLAN_QUERY + """)
+    "SELECT a.included_minutes - a.used_minutes - ("
+    + _HELD_PLAN_QUERY
+    + """)
     FROM plan_allowances a
     JOIN organization_plans p ON p.id = a.plan_id
     WHERE a.organization_id = :org

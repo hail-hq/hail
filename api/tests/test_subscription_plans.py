@@ -12,7 +12,12 @@ import pytest
 from hailhq.api.number_orders import finish_order
 from hailhq.core import inbound_calls
 from hailhq.core.billing import get_balance_cents, has_funds, monthly_fee_ref
-from hailhq.core.call_allowance import hold_parts, plan_minutes_left, plan_split
+from hailhq.core.call_allowance import (
+    fee_from_plan,
+    hold_parts,
+    plan_minutes_left,
+    plan_split,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.internal_webhook import CallQuote
@@ -241,6 +246,40 @@ def test_plan_split():
     assert hold_parts(recorded, Decimal(0), 6, 5) == (Decimal(16), Decimal(5))
 
 
+def test_fee_from_plan():
+    # A 300¢ per-call fee the plan pays with 40 plan minutes.
+    fee_quote = CallQuote(
+        Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40)
+    )
+    # Enough plan minutes: the fee leaves the balance, 40 plan minutes pay it.
+    assert fee_from_plan(fee_quote, Decimal(100), Decimal(300)) == (
+        Decimal(0),
+        Decimal(60),
+        Decimal(40),
+    )
+    # The rest of the minutes then run on the plan with an empty wallet.
+    assert plan_split(Decimal(0), Decimal(60), fee_quote, Decimal(0)) == (60, 60)
+    # Too few plan minutes: the balance pays the fee, as before.
+    assert fee_from_plan(fee_quote, Decimal(30), Decimal(300)) == (
+        Decimal(300),
+        Decimal(30),
+        Decimal(0),
+    )
+    # A quote without the field leaves the fee to the balance.
+    old = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10))
+    assert fee_from_plan(old, Decimal(100), Decimal(300)) == (
+        Decimal(300),
+        Decimal(100),
+        Decimal(0),
+    )
+    # A handover's fee sum: only the quote's own fee moves to the plan.
+    assert fee_from_plan(fee_quote, Decimal(100), Decimal(450)) == (
+        Decimal(150),
+        Decimal(60),
+        Decimal(40),
+    )
+
+
 @pytest.fixture()
 def quote(monkeypatch):
     class Quote:
@@ -289,6 +328,32 @@ async def test_call_runs_on_plan_minutes(
     # The live call holds every plan minute: the next call is refused.
     assert await plan_minutes_left(async_session, org) == 0
     assert (await _call(client, key)).status_code == 402
+
+
+async def test_plan_pays_a_per_call_fee_with_an_empty_wallet(
+    client, async_session, livekit_mock, add_phone_number, quote
+):
+    # A premium number: 300¢ a call, which 40 plan minutes pay.
+    quote.price = CallQuote(
+        Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40)
+    )
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org, max_duration_seconds=3600)
+    )
+    await async_session.commit()
+    await add_phone_number(async_session, org)
+    await _plan(async_session, org, minutes=52)
+    r = await _call(client, key)
+    assert r.status_code == 201, r.text
+    call_id = uuid.UUID(r.json()["id"])
+    async_session.expire_all()
+    call = await async_session.get(Call, call_id)
+    # 40 plan minutes pay the fee, 12 pay the call minutes.
+    assert call.max_duration_seconds == 12 * 60 - 10
+    hold = await async_session.get(CallBalanceHold, call_id)
+    assert hold.cents == 0
+    assert hold.plan_minutes == 52
 
 
 async def test_quote_without_plan_fields_is_todays_cap(

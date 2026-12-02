@@ -72,6 +72,7 @@ from hailhq.core.call_allowance import (
     HANDOVER_RING_MINUTES,
     available_cents,
     cap_seconds,
+    fee_from_plan,
     forget_price,
     handover_dials,
     hold,
@@ -834,7 +835,9 @@ async def agent_send_sms(
             spoken=(
                 "The text is still being submitted. Do not send it again."
                 if prior.status == "queued"
-                else _SPOKEN_SMS_SENT if ok else _SPOKEN_SMS_FAILED
+                else _SPOKEN_SMS_SENT
+                if ok
+                else _SPOKEN_SMS_FAILED
             ),
         )
 
@@ -1710,7 +1713,9 @@ async def agent_send_email(
             spoken=(
                 "The email is still being submitted. Do not send it again."
                 if prior.status == "queued"
-                else _SPOKEN_EMAIL_SENT if ok else _SPOKEN_EMAIL_FAILED
+                else _SPOKEN_EMAIL_SENT
+                if ok
+                else _SPOKEN_EMAIL_FAILED
             ),
         )
 
@@ -2278,6 +2283,8 @@ async def _handover_cap(
     available = await available_cents(
         db, call.organization_id, exclude=call.id, now=now
     )
+    # The handover's per-call fees: from the plan when its minutes cover them.
+    spent, plan_left, fee_plan = fee_from_plan(both, plan_left, spent)
     # spent goes in as the fee, so the check rounds the same sum hold() stores.
     affordable, on_plan = plan_split(available, plan_left, both, spent)
     # Both lines run from pickup; the limit starts after the pickup check.
@@ -2298,7 +2305,9 @@ async def _handover_cap(
             cents_per_minute=per_minute,
             cents_per_call=per_call,
             dial=True,
-            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan + plan,
+            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
+            + plan
+            + fee_plan,
         )
     await db.commit()
     return seconds

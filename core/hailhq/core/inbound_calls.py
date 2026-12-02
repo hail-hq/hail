@@ -50,6 +50,7 @@ from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fee_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -645,14 +646,21 @@ async def _plan_cap(
         if quote.plan_minutes_per_minute > 0
         else Decimal(0)
     )
+    fee, plan_left, fee_plan = fee_from_plan(quote, plan_left, per_call)
     minutes, on_plan = plan_split(
-        await available_cents(db, org_id, now=now), plan_left, quote, per_call
+        await available_cents(db, org_id, now=now), plan_left, quote, fee
     )
     if minutes < 1:
         return None
     seconds = shorter_limit(max_duration, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
-    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    return seconds, (
+        cents,
+        hold_until(now, seconds),
+        per_minute,
+        per_call,
+        plan + fee_plan,
+    )
 
 
 async def _answer_or_refuse(

@@ -44,6 +44,7 @@ from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fee_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -185,8 +186,7 @@ async def close_livekit_singleton() -> None:
 
 
 _NO_FUNDS_FOR_DESTINATION = (
-    "insufficient credits for one minute to this destination; "
-    f"top up at {BILLING_URL}"
+    f"insufficient credits for one minute to this destination; top up at {BILLING_URL}"
 )
 
 
@@ -310,14 +310,21 @@ async def _cap_to_balance(
         if quote.plan_minutes_per_minute > 0
         else Decimal(0)
     )
+    fee, on_plan_left, fee_plan = fee_from_plan(quote, on_plan_left, per_call)
     minutes, on_plan = plan_split(
-        await available_cents(db, org, now=now), on_plan_left, quote, per_call
+        await available_cents(db, org, now=now), on_plan_left, quote, fee
     )
     if minutes < 1:
         await _refuse_unfunded(db, principal, idem, legs)
     seconds = shorter_limit(max_duration_seconds, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
-    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    return seconds, (
+        cents,
+        hold_until(now, seconds),
+        per_minute,
+        per_call,
+        plan + fee_plan,
+    )
 
 
 async def _cleanup_partial_livekit(

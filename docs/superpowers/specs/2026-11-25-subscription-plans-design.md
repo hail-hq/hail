@@ -110,6 +110,7 @@ Two lines (handover), one Standard and one Plus: `plan_minutes_per_minute: 3`, `
 | `plan_minutes_per_minute` | plan minutes one call minute uses: the sum over the legs of each leg's group weight (Standard 1, Plus 2, Other 0)           | 0      |
 | `plan_cents_per_minute`   | the part of `cents_per_minute` a plan minute pays (the legs' Standard and Plus group prices; not recording, not Other legs) | 0      |
 
+- `plan_minutes_per_call` (optional, default 0): plan minutes that pay `cents_per_call`. When the plan minutes left cover it, the hold takes them from the plan instead of the fee from the balance (`fee_from_plan`). Sent only with a per-call fee; otherwise hail ignores it.
 - `0 <= plan_cents_per_minute <= cents_per_minute`, and both fields are 0 or both above 0. Otherwise hail ignores both and logs a warning (`hailhq.core.internal_webhook.CallQuote`).
 - The route returns them for every workspace. hail decides whether a plan month exists.
 - With both fields absent, or no plan, the cap is exactly today's. hail can deploy first.
@@ -133,7 +134,7 @@ A call may run for what the plan and the balance pay together.
 
 1. `plan_left = included_minutes - used_minutes - held plan minutes of other calls` (one statement, `plan_minutes_left`).
 2. `P = floor(plan_left / plan_minutes_per_minute)` call minutes from the plan.
-3. During plan minutes the balance pays `cents_per_minute - plan_cents_per_minute` a minute (recording, Other legs) plus `cents_per_call`. After them it pays the full price.
+3. During plan minutes the balance pays `cents_per_minute - plan_cents_per_minute` a minute (recording, Other legs) plus `cents_per_call`, unless `plan_minutes_per_call` plan minutes pay the fee. After them it pays the full price.
 4. The hold stores the balance part in `cents` and `plan_minutes_per_minute x plan minutes` in `plan_minutes`.
 
 A handover prices the time already talked and the ring with the one-line quote (plan first), then the handover with the two-line quote on the plan minutes left.
