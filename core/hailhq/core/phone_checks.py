@@ -1,0 +1,269 @@
+"""Phone checks: proof a workspace can answer a phone it forwards or hands
+calls to. ``issue_code`` returns the plain code to the sender (text or call);
+only its HMAC is stored. Routes that send the code live in the API."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import UUID
+
+from hailhq.core.config import settings
+from hailhq.core.db import key_lock, org_lock
+from hailhq.core.models import PhoneCheck, PhoneNumber
+from hailhq.core.secret_cipher import SecretKeyMissing
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+CODE_TTL = timedelta(minutes=10)
+MAX_CODE_TRIES = 5
+# Codes to one phone from one workspace, per CODE_WINDOW.
+MAX_SENDS_PER_PHONE = 5
+# Codes to one phone from all workspaces together, per CODE_WINDOW.
+MAX_SENDS_PER_PHONE_ALL = 10
+# Different phones one workspace sends codes to, per CODE_WINDOW.
+MAX_PHONES_PER_DAY = 20
+CODE_WINDOW = timedelta(hours=24)
+
+# Separates the phone check code key from every other use of the secret key.
+_CODE_KEY_LABEL = b"hail phone check code v1"
+
+
+class PhoneIsHailNumber(Exception):
+    def __init__(self) -> None:
+        super().__init__("Use a phone that is not a Hail number.")
+
+
+class TooManyCodes(Exception):
+    def __init__(self, retry_after: int) -> None:
+        self.retry_after = retry_after
+        super().__init__("Too many codes sent. Try again later.")
+
+
+class CodeWrong(Exception):
+    def __init__(self, tries_left: int) -> None:
+        self.tries_left = tries_left
+        super().__init__("That code is wrong.")
+
+
+class CodeExpired(Exception):
+    def __init__(self) -> None:
+        super().__init__("That code expired. Ask for a new code.")
+
+
+class CheckNotFound(Exception):
+    def __init__(self) -> None:
+        super().__init__("Phone check not found.")
+
+
+def _code_key() -> bytes:
+    secret = settings.hail_provider_secret_key
+    if not secret:
+        raise SecretKeyMissing("HAIL_PROVIDER_SECRET_KEY must be set to check a phone")
+    return hmac.new(secret.encode(), _CODE_KEY_LABEL, hashlib.sha256).digest()
+
+
+def hash_code(check_id: UUID, code: str) -> str:
+    """HMAC-SHA256 hex of a code over the row id: a code from another row
+    never matches, and a plain hash of 6 digits would be reversed."""
+    return hmac.new(
+        _code_key(), f"{check_id}:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+async def is_hail_number(db: AsyncSession, e164: str) -> bool:
+    """True when ``e164`` is a live number of any workspace. A released
+    number goes back to the carrier and can become a person's mobile."""
+    found = await db.execute(
+        select(PhoneNumber.id)
+        .where(
+            PhoneNumber.e164 == e164,
+            PhoneNumber.provisioning_state.not_in(("released", "failed")),
+        )
+        .limit(1)
+    )
+    return found.first() is not None
+
+
+def _times(log: list, cutoff: datetime) -> list[datetime]:
+    out = [datetime.fromisoformat(e["at"]) for e in log]
+    return [t for t in out if t > cutoff]
+
+
+def _retry_after(until: datetime, now: datetime) -> int:
+    return max(int((until - now).total_seconds()) + 1, 1)
+
+
+async def issue_code(
+    db: AsyncSession,
+    org_id: UUID,
+    phone_e164: str,
+    method: Literal["sms", "call"],
+    *,
+    now: datetime | None = None,
+) -> tuple[PhoneCheck, str]:
+    """Create or reuse the workspace's row for the phone and issue a code.
+    The caller sends the returned plain code, then commits.
+
+    A stopped row restarts unverified. A verified row stays verified until
+    a new code is confirmed (the phone stays usable)."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    cutoff = now - CODE_WINDOW
+    await org_lock(db, org_id)
+    if await is_hail_number(db, phone_e164):
+        raise PhoneIsHailNumber()
+    # Always after org_lock. Makes the cross-workspace count and the
+    # send log write atomic per phone.
+    await key_lock(db, f"phone_check:{phone_e164}")
+
+    row = (
+        await db.execute(
+            select(PhoneCheck).where(
+                PhoneCheck.organization_id == org_id,
+                PhoneCheck.phone_e164 == phone_e164,
+            )
+        )
+    ).scalar_one_or_none()
+
+    own = _times(row.send_log, cutoff) if row is not None else []
+    if len(own) >= MAX_SENDS_PER_PHONE:
+        raise TooManyCodes(_retry_after(min(own) + CODE_WINDOW, now))
+
+    all_rows = (
+        await db.execute(
+            text(
+                "SELECT (e->>'at')::timestamptz AS at FROM phone_checks, "
+                "jsonb_array_elements(send_log) e "
+                "WHERE phone_e164 = :phone AND (e->>'at')::timestamptz > :cutoff"
+            ),
+            {"phone": phone_e164, "cutoff": cutoff},
+        )
+    ).all()
+    if len(all_rows) >= MAX_SENDS_PER_PHONE_ALL:
+        raise TooManyCodes(_retry_after(min(r.at for r in all_rows) + CODE_WINDOW, now))
+
+    others = (
+        await db.execute(
+            select(PhoneCheck.send_log).where(
+                PhoneCheck.organization_id == org_id,
+                PhoneCheck.phone_e164 != phone_e164,
+            )
+        )
+    ).scalars()
+    # A phone stops counting when its newest send leaves the window.
+    newest = [max(t) for t in (_times(log, cutoff) for log in others) if t]
+    if len(newest) >= MAX_PHONES_PER_DAY:
+        raise TooManyCodes(_retry_after(min(newest) + CODE_WINDOW, now))
+
+    if row is None:
+        row = PhoneCheck(
+            organization_id=org_id,
+            phone_e164=phone_e164,
+            method=method,
+            send_log=[],
+            code_attempts=0,
+        )
+        db.add(row)
+        await db.flush()
+    if row.stopped_at is not None:
+        row.stopped_at = None
+        row.verified_at = None
+    code = f"{secrets.randbelow(10**6):06d}"
+    row.method = method
+    row.code_hash = hash_code(row.id, code)
+    row.code_expires_at = now + CODE_TTL
+    row.code_attempts = 0
+    row.send_log = [*row.send_log, {"at": now.isoformat()}]
+    row.updated_at = now
+    await db.flush()
+    return row, code
+
+
+async def _get_row(db: AsyncSession, org_id: UUID, check_id: UUID) -> PhoneCheck:
+    row = (
+        await db.execute(
+            select(PhoneCheck).where(
+                PhoneCheck.id == check_id, PhoneCheck.organization_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise CheckNotFound()
+    return row
+
+
+async def confirm_code(
+    db: AsyncSession,
+    org_id: UUID,
+    check_id: UUID,
+    code: str,
+    *,
+    now: datetime | None = None,
+) -> PhoneCheck:
+    """Check ``code``. A wrong try is counted with a flush: the caller must
+    commit that count before it reports the error."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    await org_lock(db, org_id)
+    row = await _get_row(db, org_id, check_id)
+    if row.code_hash is None or row.code_expires_at is None:
+        raise CodeExpired()
+    if now > row.code_expires_at.astimezone(UTC):
+        raise CodeExpired()
+    expected = hash_code(row.id, code.strip())
+    if not hmac.compare_digest(expected, row.code_hash):
+        row.code_attempts += 1
+        row.updated_at = now
+        tries_left = max(MAX_CODE_TRIES - row.code_attempts, 0)
+        if tries_left == 0:
+            row.code_hash = None
+            row.code_expires_at = None
+        await db.flush()
+        raise CodeWrong(tries_left)
+    row.verified_at = now
+    row.code_hash = None
+    row.code_expires_at = None
+    row.code_attempts = 0
+    row.updated_at = now
+    await db.flush()
+    return row
+
+
+async def stop_check(
+    db: AsyncSession,
+    org_id: UUID,
+    check_id: UUID,
+    *,
+    now: datetime | None = None,
+) -> PhoneCheck:
+    """Stop the phone: it is never dialed until a new code is confirmed."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    await org_lock(db, org_id)
+    row = await _get_row(db, org_id, check_id)
+    row.stopped_at = now
+    row.code_hash = None
+    row.code_expires_at = None
+    row.updated_at = now
+    await db.flush()
+    return row
+
+
+async def verified_phones(
+    db: AsyncSession, org_id: UUID, phones: Iterable[str]
+) -> set[str]:
+    """The phones among ``phones`` with a verified, not stopped check."""
+    wanted = set(phones)
+    if not wanted:
+        return set()
+    rows = await db.execute(
+        select(PhoneCheck.phone_e164).where(
+            PhoneCheck.organization_id == org_id,
+            PhoneCheck.phone_e164.in_(wanted),
+            PhoneCheck.verified_at.is_not(None),
+            PhoneCheck.stopped_at.is_(None),
+        )
+    )
+    return set(rows.scalars())

@@ -26,6 +26,7 @@ from hailhq.core.carrier_routing import sms_route
 from hailhq.core.compliance_gate import is_suppressed
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import CarrierVerification, PhoneNumber, Sms, SmsTrialPhone
+from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.sms_registration_gate import is_us
 from sqlalchemy import DateTime, cast, func, literal_column, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -347,17 +348,7 @@ async def start_phone_proof(
     if await is_suppressed(db, organization_id, phone, "sms"):
         # STOP to a trial number opted it out for this workspace.
         raise PhoneStopped()
-    is_hail = await db.execute(
-        select(PhoneNumber.id)
-        .where(
-            PhoneNumber.e164 == phone,
-            # A released number goes back to the carrier and can become a
-            # person's mobile.
-            PhoneNumber.provisioning_state.not_in(("released", "failed")),
-        )
-        .limit(1)
-    )
-    if is_hail.first() is not None:
+    if await is_hail_number(db, phone):
         raise PhoneIsHailNumber()
     taken = await db.execute(
         select(SmsTrialPhone.id)
