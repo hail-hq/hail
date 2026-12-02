@@ -10,6 +10,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- Calls: the agent answers sooner after the other party stops talking.
 - Call recording is included in the call price. The API and `hail call --recording` help say so.
 
 ### Fixed
