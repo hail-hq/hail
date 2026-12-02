@@ -1,0 +1,434 @@
+"""Routes for a number's call flow: GET, PUT and DELETE
+``/numbers/{number_id}/call-flow``.
+
+The graph rules, storage and inbound registration live in
+:mod:`hailhq.core.call_flows`. This module adds the save checks that need
+the workspace (agents, people, the number) and the HTTP shape.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import status as http_status
+from hailhq.api.audit import actor_of, write_audit_log
+from hailhq.api.deps import Principal, get_current_principal
+from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
+from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.api.routes.numbers import (
+    _get_org_number_or_404,
+    _reject_if_released,
+    _routing_http_error,
+)
+from hailhq.core import inbound_routing
+from hailhq.core.call_flows import (
+    BAD_TARGET_ID,
+    FOREIGN_AGENT,
+    FOREIGN_TARGET,
+    MAX_EDGES,
+    MAX_NODES,
+    MAX_RING_TARGETS,
+    FlowError,
+    FlowSaveError,
+    InboundNotConfigured,
+    check_graph,
+    delete_flow,
+    load_flow,
+    refresh_registration,
+    replace_flow,
+)
+from hailhq.core.compliance_gate import check_handover_allowed
+from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
+from hailhq.core.db import get_session, org_lock
+from hailhq.core.handover import country_of, pbx_extension, resolve_people
+from hailhq.core.livekit import LiveKitClient
+from hailhq.core.models import Agent, CallFlow, PhoneNumber
+from hailhq.core.phone_checks import is_hail_number, verified_phones
+from hailhq.core.schemas import FlowIn, FlowOut
+from hailhq.core.telephony_catalog import sells_in
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/numbers", tags=["numbers"], responses=GENERAL_RATE_LIMITED_RESPONSES
+)
+
+FLOW_CHANGED = "The call flow changed since you opened it. Reload it and try again."
+NO_FLOW = "This number has no call flow. Save one first."
+NO_VOICE = "This number cannot take calls. Choose a number that can."
+AGENT_NO_CALLS = (
+    "This agent does not answer calls. Turn on calls for it, or choose another agent."
+)
+PBX_ONLY_AGENT = (
+    "A number on your phone system can only send calls to one agent. "
+    "Keep one start step and one agent step."
+)
+NOT_CONFIGURED = "inbound calls are not configured on this server"
+REGISTRATION_FAILED = (
+    "Could not set up incoming calls for this number. Try again in a few minutes."
+)
+
+_FLOW_RESPONSES: dict = {
+    404: {"description": "The number, or its call flow, does not exist."},
+    409: {
+        "description": (
+            "The call flow changed since you read it. Read it again and send its version."
+        )
+    },
+    422: {
+        "description": (
+            "The flow breaks one or more rules. Each error names the step (its key) "
+            "in `loc`."
+        )
+    },
+    502: {
+        "description": "The number could not be registered or unregistered for inbound calls."
+    },
+    503: {"description": "This server is not configured for inbound calls."},
+}
+
+
+def _flow_422(errors: list[FlowError]) -> HTTPException:
+    """Every error at once, shaped as FastAPI's own validation errors."""
+    return HTTPException(
+        status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=[
+            {
+                "loc": ["body", "nodes", e.key] if e.key is not None else ["body"],
+                "msg": e.msg,
+                "type": "value_error",
+            }
+            for e in errors
+        ],
+    )
+
+
+async def _target_errors(
+    db: AsyncSession, org_id: UUID, key: str, wires: list[str]
+) -> list[FlowError]:
+    errs: list[FlowError] = []
+    parsed: list[str] = []
+    for wire in wires:
+        try:
+            parsed.append(contact_wire_id(*parse_contact_id(wire)))
+        except ValueError:
+            errs.append(FlowError(key, BAD_TARGET_ID))
+    people = await resolve_people(db, org_id, parsed) if parsed else {}
+    phones = {p.phone_e164 for p in people.values() if p.phone_e164}
+    checked = await verified_phones(db, org_id, phones)
+    for wire in parsed:
+        person = people.get(wire)
+        if person is None:
+            errs.append(FlowError(key, FOREIGN_TARGET))
+            continue
+        phone = person.phone_e164
+        if not phone:
+            # Dialed inside the customer's phone system: it checked it.
+            if not pbx_extension(person.extension):
+                errs.append(
+                    FlowError(
+                        key,
+                        f"{person.name} has no phone number or extension. "
+                        "Add one, or choose someone else.",
+                    )
+                )
+            continue
+        country = country_of(phone)
+        try:
+            sold = country is not None and sells_in(country)
+        except Exception:  # e.g. a missing catalog file
+            logger.warning("call flow save: sells_in failed", exc_info=True)
+            sold = False
+        if not sold:
+            errs.append(
+                FlowError(
+                    key,
+                    f"{person.name}'s phone is in a country Hail does not call. "
+                    "Choose someone else.",
+                )
+            )
+            continue
+        gate = await check_handover_allowed(db, org_id, phone)
+        if not gate.allowed:
+            errs.append(
+                FlowError(
+                    key,
+                    f"{person.name}'s phone cannot be called. Choose someone else.",
+                )
+            )
+            continue
+        if await is_hail_number(db, phone):
+            errs.append(
+                FlowError(
+                    key,
+                    f"{person.name}'s phone is a Hail number. "
+                    "Use a phone that is not a Hail number.",
+                )
+            )
+            continue
+        if phone not in checked:
+            errs.append(
+                FlowError(
+                    key,
+                    f"{person.name}'s phone is not checked yet. "
+                    "Check it with a code first.",
+                )
+            )
+    return errs
+
+
+async def check_targets(
+    db: AsyncSession, org_id: UUID, flow: FlowIn
+) -> list[FlowError]:
+    """The save checks for each person a ring step rings: in the workspace,
+    a country Hail calls, allowed by the compliance gate, not a Hail number,
+    and a verified phone check. A person with only a phone system extension
+    skips the phone checks. Does not run :func:`check_graph`.
+
+    A ring step with more people than allowed is skipped: ``check_graph``
+    already refuses it, and the checks stay bounded."""
+    errs: list[FlowError] = []
+    for node in flow.nodes:
+        if node.kind != "ring" or not node.targets:
+            continue
+        if len(node.targets) > MAX_RING_TARGETS:
+            continue
+        errs.extend(await _target_errors(db, org_id, node.key, node.targets))
+    return errs
+
+
+def _pbx_errors(flow: FlowIn) -> list[FlowError]:
+    """A connected phone system number takes only ``start -> agent``: its
+    outbound path belongs to the customer's system."""
+    kinds = Counter(n.kind for n in flow.nodes)
+    nodes = {n.key: n.kind for n in flow.nodes}
+    ok = (
+        kinds == Counter({"start": 1, "agent": 1})
+        and len(flow.edges) == 1
+        and flow.edges[0].kind == "next"
+        and nodes.get(flow.edges[0].from_key) == "start"
+        and nodes.get(flow.edges[0].to_key) == "agent"
+    )
+    return [] if ok else [FlowError(None, PBX_ONLY_AGENT)]
+
+
+async def _agent_errors(
+    db: AsyncSession, org_id: UUID, flow: FlowIn
+) -> list[FlowError]:
+    """Each agent step's agent is in the workspace and answers calls, as
+    ``PATCH /numbers/{id}`` checks. A paused agent passes: pause is checked
+    when a call comes in."""
+    ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
+    if not ids:
+        return []
+    agents = {
+        a.id: a
+        for a in (
+            await db.execute(
+                select(Agent).where(Agent.id.in_(ids), Agent.organization_id == org_id)
+            )
+        ).scalars()
+    }
+    errs: list[FlowError] = []
+    for node in flow.nodes:
+        if node.agent_id is None:
+            continue
+        agent = agents.get(node.agent_id)
+        if agent is None:
+            errs.append(FlowError(node.key, FOREIGN_AGENT))
+        elif not agent.voice_enabled:
+            errs.append(FlowError(node.key, AGENT_NO_CALLS))
+    return errs
+
+
+async def _save_errors(
+    db: AsyncSession, number: PhoneNumber, flow: FlowIn
+) -> list[FlowError]:
+    org_id = number.organization_id
+    errs: list[FlowError] = []
+    if "voice" not in number.capabilities:
+        errs.append(FlowError(None, NO_VOICE))
+    if number.sip_connection_id is not None:
+        errs.extend(_pbx_errors(flow))
+    # Oversized input already failed check_graph: keep the queries bounded.
+    if len(flow.nodes) > MAX_NODES or len(flow.edges) > MAX_EDGES:
+        return errs
+    errs.extend(await _agent_errors(db, org_id, flow))
+    errs.extend(await check_targets(db, org_id, flow))
+    return errs
+
+
+async def _locked_number(
+    db: AsyncSession, number_id: UUID, principal: Principal
+) -> PhoneNumber:
+    # The org lock orders this write against other flow saves, routing
+    # changes and releases of the workspace's numbers.
+    await org_lock(db, principal.organization_id)
+    number = await _get_org_number_or_404(db, number_id, principal.organization_id)
+    await db.refresh(number)
+    _reject_if_released(number)
+    return number
+
+
+async def _refresh_or_raise(
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    number: PhoneNumber,
+    number_id: UUID,
+) -> None:
+    """Register or unregister the number to match its flow. On failure,
+    roll back (the flow write too) and raise the HTTP error."""
+    try:
+        await refresh_registration(db, lk, number)
+    except InboundNotConfigured as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=NOT_CONFIGURED,
+        ) from exc
+    except inbound_routing.InboundRoutingError as exc:
+        # Rollback expires the row; log the path id, not the ORM attribute.
+        await db.rollback()
+        logger.warning(
+            "number %s call flow: inbound routing failed stage=%s",
+            number_id,
+            exc.stage,
+            exc_info=True,
+        )
+        if exc.config:
+            raise _routing_http_error(exc) from exc
+        # Not _routing_http_error's 502: its stage names the provider.
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=REGISTRATION_FAILED
+        ) from exc
+
+
+@router.get(
+    "/{number_id}/call-flow",
+    response_model=FlowOut,
+    responses={404: _FLOW_RESPONSES[404]},
+)
+async def get_call_flow(
+    number_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> FlowOut:
+    """The number's call flow: its steps, arrows, people to ring, layout,
+    settings and version. Send the version back with your next save."""
+    number = await _get_org_number_or_404(db, number_id, principal.organization_id)
+    flow = await load_flow(db, number.id)
+    if flow is None:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=NO_FLOW)
+    return flow
+
+
+@router.put(
+    "/{number_id}/call-flow",
+    response_model=FlowOut,
+    responses=_FLOW_RESPONSES,
+)
+async def put_call_flow(
+    number_id: UUID,
+    body: FlowIn,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
+) -> FlowOut:
+    """Replace the number's whole call flow.
+
+    Send ``version`` as you last read it, or leave it out to create the
+    first flow. A 422 lists every broken rule at once, each with the step's
+    key. Saving registers the number for inbound calls while the flow can
+    answer, and unregisters it when it cannot. The agent of the
+    ``start -> agent`` arrow becomes the number's ``voice_agent_id``.
+    """
+    number = await _locked_number(db, number_id, principal)
+    current = (
+        await db.execute(
+            select(CallFlow.version).where(CallFlow.phone_number_id == number.id)
+        )
+    ).scalar_one_or_none()
+    if current != body.version:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_CHANGED
+        )
+
+    errors = check_graph(body) + await _save_errors(db, number, body)
+    if errors:
+        raise _flow_422(errors)
+    try:
+        await replace_flow(db, number, body)
+    except FlowSaveError as exc:
+        await db.rollback()
+        raise _flow_422([FlowError(exc.key, exc.msg)]) from exc
+    await _refresh_or_raise(db, lk, number, number_id)
+
+    flow = await load_flow(db, number.id)
+    assert flow is not None  # written above, in this transaction
+    e164 = number.e164
+    voice_agent_id = number.voice_agent_id
+    number.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="number.call_flow.update",
+        resource_type="phone_number",
+        resource_id=number_id,
+        payload={
+            "e164": e164,
+            "version": flow.version,
+            "voice_agent_id": str(voice_agent_id) if voice_agent_id else None,
+        },
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    return flow
+
+
+@router.delete(
+    "/{number_id}/call-flow",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses={k: v for k, v in _FLOW_RESPONSES.items() if k in (404, 422, 502, 503)},
+)
+async def delete_call_flow(
+    number_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
+) -> Response:
+    """Remove the number's call flow. The number is unregistered for
+    inbound calls and loses its ``voice_agent_id``. A number with no flow
+    returns 204 and is not changed."""
+    number = await _locked_number(db, number_id, principal)
+    if not await delete_flow(db, number):
+        # delete_flow also cleared voice_agent_id: keep the number as it was.
+        await db.rollback()
+        return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+    await _refresh_or_raise(db, lk, number, number_id)
+    e164 = number.e164
+    number.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="number.call_flow.delete",
+        resource_type="phone_number",
+        resource_id=number_id,
+        payload={"e164": e164},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)

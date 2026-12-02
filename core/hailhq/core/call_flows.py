@@ -153,7 +153,10 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
                 )
             )
         lo, hi = RING_SECONDS
-        if node.ring_seconds is not None and not lo <= node.ring_seconds <= hi:
+        if node.ring_seconds is None:
+            # The database refuses a ring step without one.
+            errs.append(FlowError(k, "A ring step needs a ring time. Set one."))
+        elif not lo <= node.ring_seconds <= hi:
             errs.append(
                 FlowError(k, f"Ring time must be between {lo} and {hi} seconds.")
             )

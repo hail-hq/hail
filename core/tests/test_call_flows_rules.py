@@ -21,6 +21,7 @@ TARGET = "member:" + str(uuid4())
 def n(key, kind, **kw):
     if kind == "ring":
         kw.setdefault("targets", [TARGET])
+        kw.setdefault("ring_seconds", 30)
     if kind == "agent":
         kw.setdefault("agent_id", AGENT)
     return FlowNodeIn(key=key, kind=kind, **kw)
@@ -202,6 +203,13 @@ def test_ring_seconds_out_of_range(rings_on, secs):
         [n("s", "start"), n("r", "ring", ring_seconds=secs)], [e("s", "r", "next")]
     )
     only(f, "r")
+
+
+def test_ring_needs_ring_seconds(rings_on):
+    f = flow(
+        [n("s", "start"), n("r", "ring", ring_seconds=None)], [e("s", "r", "next")]
+    )
+    assert keys(f) == [("r", "A ring step needs a ring time. Set one.")]
 
 
 def test_handover_ring_outgoing_edge(rings_on):
