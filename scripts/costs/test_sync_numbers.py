@@ -5,7 +5,9 @@ import importlib.util
 import json
 from pathlib import Path
 
+import jsonschema
 import pytest
+import requests
 
 spec = importlib.util.spec_from_file_location(
     "sync_numbers", Path(__file__).with_name("sync_numbers.py")
@@ -540,13 +542,8 @@ def test_hidden_out_of_stock_rows_are_not_sent_for_papers(tmp_path, monkeypatch)
         n["country_code"]: n
         for n in json.loads((tmp_path / "didww.json").read_text())["numbers"]
     }
-    # Out of stock today: recorded, nothing else moves.
-    assert out["FR"] == {
-        **fr,
-        "last_verified": "2026-11-04",
-        "in_stock": False,
-        "stock_checked_at": "2026-11-04",
-    }
+    # Off sale: no stock fields.
+    assert out["FR"] == {**fr, "last_verified": "2026-11-04"}
     assert out["DE"]["verification_required"] is True
     assert out["DE"]["requirements"] == {"person": {"accepted": True, "items": []}}
     assert sync.NO_STOCK not in out["DE"]
@@ -1308,8 +1305,6 @@ def test_telnyx_passes_raw_rules_to_classify(monkeypatch):
 
 
 def test_schema_accepts_requirements():
-    import jsonschema
-
     schema = json.loads(
         (Path(__file__).parents[2] / "costs/schema/numbers.schema.json").read_text()
     )
@@ -2332,8 +2327,11 @@ def test_stock_seen_reads_rows_and_no_stock_skips():
         "DZ:local: no numbers offered to this account",
         "BZ:toll_free: no numbers in stock",
         "PT:mobile: no price from the Pricing API",
+        "FR:local: listed, an area on sale has no price",
+        "ES:local: listed, no price on any group",
     ]
     assert sync.stock_seen(rows, skipped) == {
+        "FR:local": True,
         "DE:local": True,
         "FR:mobile": False,
         "DZ:local": False,
@@ -2364,11 +2362,21 @@ def test_mark_stock_touches_only_rows_the_carrier_answered_about():
         "stock_checked_at": "2026-12-07",
     }
     assert "in_stock" not in numbers[1]
+    # An off-sale row drops any stock it had.
+    hidden = [
+        {
+            "country_code": "XX",
+            "number_type": "local",
+            "available": False,
+            "in_stock": True,
+            "stock_checked_at": "2026-11-30",
+        }
+    ]
+    sync.mark_stock(hidden, {"XX:local": True}, "2026-12-07")
+    assert "in_stock" not in hidden[0] and "stock_checked_at" not in hidden[0]
 
 
 def test_schema_needs_a_check_date_with_stock():
-    import jsonschema
-
     schema = json.loads(
         (
             Path(__file__).resolve().parents[2]
@@ -2396,22 +2404,20 @@ def test_schema_needs_a_check_date_with_stock():
 
 
 def test_probe_stock_asks_each_unanswered_key_once():
-    import requests as rq
-
     asked = []
 
     class FakeHttp:
         def get(self, url, params=None):
             asked.append((url, params))
             if "/UG/" in url:
-                resp = rq.Response()
+                resp = requests.Response()
                 resp.status_code = 404
-                raise rq.HTTPError(response=resp)
+                raise requests.HTTPError(response=resp)
             if "/CZ/" in url:
-                raise rq.exceptions.RetryError("down")
+                raise requests.exceptions.RetryError("down")
             return {"available_phone_numbers": [{}] if "/ZA/" in url else []}
 
-    stock = sync.probe_stock(
+    stock, failed = sync.probe_stock(
         FakeHttp(),
         "twilio",
         {"DZ:local", "ZA:local", "UG:toll_free", "CZ:national", "XX:shared_cost"},
@@ -2419,6 +2425,7 @@ def test_probe_stock_asks_each_unanswered_key_once():
     )
     # 404: no such type there, so no stock; a failed request stays unanswered.
     assert stock == {"DZ:local": False, "ZA:local": True, "UG:toll_free": False}
+    assert failed == ["CZ:national: stock probe failed, RetryError"]
     assert len(asked) == 4
     assert asked[0][0].endswith("/Accounts/AC1/AvailablePhoneNumbers/CZ/National.json")
-    assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == {}
+    assert sync.probe_stock(FakeHttp(), "didww", {"DZ:local"}) == ({}, [])

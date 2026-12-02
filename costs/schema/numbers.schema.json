@@ -241,7 +241,8 @@
           "description": "At the last check (stock_checked_at) the carrier had at least one number of this type for sale. false: it lists the type but had none. Absent: not checked yet. Stock never changes available or the price."
         },
         "stock_checked_at": {
-          "$ref": "#/$defs/date"
+          "$ref": "#/$defs/date",
+          "description": "Date of the last stock check (the weekly sync). Present only together with in_stock."
         },
         "receive_only": {
           "type": "boolean",
