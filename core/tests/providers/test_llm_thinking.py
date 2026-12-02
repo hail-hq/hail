@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hailhq.core.providers.llm import thinking
-from hailhq.core.providers.llm.thinking import accepts_prefill, thinking_off
+from hailhq.core.providers.llm.thinking import thinking_off
 
 
 def test_thinking_off_per_model() -> None:
@@ -35,20 +35,3 @@ def test_thinking_off_unknown_model_warns_and_disables(caplog) -> None:
     assert len(warnings) == 2
     assert "claude-sonnet-5-5-mini" in warnings[0]
     assert "claude-sonnet-4-6" in warnings[1]
-
-
-def test_accepts_prefill_only_for_listed_models() -> None:
-    # Probed live: these return 200 on a request ending with an assistant turn.
-    assert accepts_prefill("claude-haiku-4-5")
-    assert accepts_prefill("claude-haiku-4-5-20251001")
-    assert accepts_prefill("eu.anthropic.claude-haiku-4-5-20251001-v1:0")
-    assert accepts_prefill("claude-opus-4-5-20251101")
-    # Probed live: these reject prefill with a 400.
-    assert not accepts_prefill("claude-sonnet-4-6")
-    assert not accepts_prefill("eu.anthropic.claude-sonnet-4-6")
-    assert not accepts_prefill("claude-opus-4-8")
-    assert not accepts_prefill("eu.anthropic.claude-haiku-5-5")
-    assert not accepts_prefill("global.anthropic.claude-sonnet-5-5-v1:0")
-    assert not accepts_prefill("claude-opus-5-5")
-    # A model with no entry gets the safe default: no prefill.
-    assert not accepts_prefill("claude-sonnet-6")

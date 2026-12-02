@@ -1,5 +1,5 @@
-"""Exercise the Anthropic plugin and SDK up to the HTTP request: a model that
-rejects prefill always gets a request that ends with a user turn."""
+"""Exercise the Anthropic plugin and SDK up to the HTTP request: a request
+never ends with an assistant turn (prefill), on any Claude model."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from livekit.agents.llm import (
 # Roles after the system prompt and the first user turn: the tool call, its
 # result, and then whatever ends the context.
 INJECTED = ["user", "assistant", "user", "assistant", "user"]
-PREFILL = ["user", "assistant", "user", "assistant"]
 TOOL_RESULT_END = ["user", "assistant", "user"]
 USER_END = ["user", "assistant", "user", "assistant", "user"]
 
@@ -100,8 +99,8 @@ def _record_requests(llm: Any, requests: list[dict]) -> None:
         ("eu.anthropic.claude-sonnet-6", "assistant", INJECTED),
         ("eu.anthropic.claude-haiku-5-5", "tool_result", TOOL_RESULT_END),
         ("eu.anthropic.claude-haiku-5-5", "user", USER_END),
-        # Accepts prefill: the request is sent as the context has it.
-        ("eu.anthropic.claude-haiku-4-5-20251001-v1:0", "assistant", PREFILL),
+        # An older model that accepts prefill gets the same turn.
+        ("eu.anthropic.claude-haiku-4-5-20251001-v1:0", "assistant", INJECTED),
     ],
 )
 async def test_bedrock_request_never_ends_with_unsupported_prefill(
@@ -149,7 +148,7 @@ async def test_bedrock_request_never_ends_with_unsupported_prefill(
         ("claude-sonnet-5-5", "assistant", INJECTED),
         ("claude-opus-5-5", "assistant", INJECTED),
         ("claude-sonnet-5-5", "user", USER_END),
-        ("claude-haiku-4-5", "assistant", PREFILL),
+        ("claude-haiku-4-5", "assistant", INJECTED),
     ],
 )
 async def test_first_party_house_request_never_ends_with_unsupported_prefill(
@@ -178,7 +177,7 @@ async def test_first_party_house_request_never_ends_with_unsupported_prefill(
         ("claude-opus-5-5", "assistant", INJECTED),
         ("claude-sonnet-6", "assistant", INJECTED),
         ("claude-sonnet-4-6", "user", USER_END),
-        ("claude-haiku-4-5", "assistant", PREFILL),
+        ("claude-haiku-4-5", "assistant", INJECTED),
     ],
 )
 async def test_workspace_anthropic_key_gets_the_same_rule(

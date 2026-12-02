@@ -1,20 +1,13 @@
-"""Per-model request settings for Anthropic models: how each one turns
-thinking off, and which ones accept a prefilled assistant turn. Used by the
-voicebot's LLMs and by the document reader, so each model gets the request
-shape it takes. A new model needs one entry here, nowhere else."""
+"""How each Anthropic model turns thinking off. Used by the voicebot's
+house LLM and by the document reader, so both send each model the value it
+takes."""
 
 from __future__ import annotations
 
 import logging
 import re
 
-__all__ = [
-    "PREFILL_OK",
-    "THINKING_OFF",
-    "accepts_prefill",
-    "base_model_id",
-    "thinking_off",
-]
+__all__ = ["THINKING_OFF", "base_model_id", "thinking_off"]
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +19,6 @@ THINKING_OFF: dict[str, dict[str, str] | None] = {
     "claude-haiku-5-5": {"type": "disabled"},
     "claude-opus-5-5": None,
 }
-
-# Models that accept a request ending with an assistant message (prefill).
-# Claude 4.6 and later reject it with a 400, so every model not listed here
-# gets a trailing user turn instead: a new model works with no entry. Add a
-# model only after a live request ending in an assistant turn returns 200.
-PREFILL_OK: frozenset[str] = frozenset(
-    {
-        "claude-haiku-4-5",
-        "claude-opus-4-5",
-    }
-)
 
 _warned_models: set[str] = set()
 
@@ -65,10 +47,3 @@ def thinking_off(model: str) -> dict[str, str] | None:
             model,
         )
     return {"type": "disabled"}
-
-
-def accepts_prefill(model: str) -> bool:
-    """True when the model takes a request that ends with an assistant
-    message. Unknown ids get False: an extra user turn is harmless, a
-    rejected request ends the reply."""
-    return base_model_id(model) in PREFILL_OK

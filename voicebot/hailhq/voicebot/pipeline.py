@@ -74,7 +74,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
-from hailhq.core.providers.llm.thinking import accepts_prefill, thinking_off
+from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
     AgentSession,
@@ -231,17 +231,17 @@ class _AnthropicChatContext(agents_llm.ChatContext):
 
 class _AnthropicLLM(anthropic_plugin.LLM):
     """Claude 4.6 and later reject a request that ends with an assistant
-    message (prefill), and an interrupted reply ends the call's context.
-    Every model not in ``PREFILL_OK`` gets a trailing user turn. Used by the
-    house chain and by a workspace's own Anthropic key."""
+    message (prefill), and an interrupted reply can end the call's context.
+    Every request that would end that way gets a trailing user turn, on every
+    model: no per-model list to keep up to date. Used by the house chain and
+    by a workspace's own Anthropic key."""
 
     def chat(
         self, *, chat_ctx: agents_llm.ChatContext, **kwargs: Any
     ) -> anthropic_plugin.LLMStream:
-        if not accepts_prefill(self.model):
-            # A copy for this request only: other providers and the live
-            # conversation keep the original context.
-            chat_ctx = _AnthropicChatContext(chat_ctx.items.copy())
+        # A copy for this request only: other providers and the live
+        # conversation keep the original context.
+        chat_ctx = _AnthropicChatContext(chat_ctx.items.copy())
         return super().chat(chat_ctx=chat_ctx, **kwargs)
 
 
