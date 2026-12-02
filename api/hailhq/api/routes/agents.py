@@ -46,7 +46,7 @@ from hailhq.core.http_tools import (
 from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
-from hailhq.core.provider_config import provider_cipher
+from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.schemas import (
     AgentCreate,
     AgentListResponse,
@@ -57,6 +57,7 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_check import check_voice_settings
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -157,6 +158,23 @@ async def _check_handover(
     return parsed
 
 
+async def _check_voice(
+    db: AsyncSession, organization_id: UUID, voice_id: str | None, language: str | None
+) -> None:
+    """422 when the agent's language or voice cannot work on a call: the same
+    check POST /calls runs (``hailhq.core.voice_check``), with the voice
+    providers asked. No language on the agent: the workspace's, as on a call.
+    A provider that does not answer lets the save through."""
+    rows = await load_org_provider_configs(db, organization_id)
+    if language is None and rows.get("tts") is not None:
+        language = (rows["tts"].params or {}).get("language")
+    problem = await check_voice_settings(rows, language, voice_id, ask_provider=True)
+    if problem is not None:
+        raise unprocessable(
+            problem.message, loc=["body", "voice_config", problem.field]
+        )
+
+
 async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
     """Each URL must resolve to public addresses now; the agent checks again
     on every request. The lookups run side by side."""
@@ -236,6 +254,13 @@ async def create_agent(
     _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
+    if body.voice_enabled:
+        await _check_voice(
+            db,
+            principal.organization_id,
+            body.voice_config.voice_id,
+            body.voice_config.language,
+        )
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -372,6 +397,22 @@ async def update_agent(
             changes.pop(field)
     if "voice_config" in changes:
         changes["voice_config"] = body.voice_config.model_dump(mode="json")
+    # The voice and language are checked when an agent that takes calls gets
+    # a new voice or language, and when it starts taking calls. Resending the
+    # saved pair (the console sends voice_config on every save) is not
+    # checked again: a later workspace change must not block an unrelated
+    # edit.
+    saved = agent.voice_config or {}
+    saved_pair = (saved.get("voice_id"), saved.get("language"))
+    new_pair = (
+        (body.voice_config.voice_id, body.voice_config.language)
+        if "voice_config" in changes
+        else saved_pair
+    )
+    if changes.get("voice_enabled", agent.voice_enabled) and (
+        new_pair != saved_pair or not agent.voice_enabled
+    ):
+        await _check_voice(db, principal.organization_id, *new_pair)
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.
         await _check_knowledge_on(db, principal.organization_id)

@@ -64,7 +64,6 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
-from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
     Agent,
@@ -93,7 +92,9 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_check import check_voice_settings
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,18 +115,63 @@ _AGENT_FIELDS = (
 )
 
 
+class InvalidAgentVoice(Exception):
+    """The saved agent's voice settings, combined with the call's, are not
+    valid (for example a language Hail no longer supports)."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(", ".join(fields))
+        self.fields = fields
+
+
+def _invalid_agent_voice(agent_id: UUID, fields: list[str]) -> str:
+    return (
+        "This agent's saved voice settings have a value Hail no longer "
+        f"accepts ({', '.join(fields)}). Update the agent's voice_config "
+        f"with PATCH /v1/agents/{agent_id}, or send those fields in "
+        "voice_config on this call."
+    )
+
+
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
-    (even to its default value) wins; everything else comes from the agent."""
+    (even to its default value) wins; everything else comes from the agent.
+
+    ``voice_config`` merges one level deeper, field by field: a call that
+    sends only ``language`` keeps the agent's ``voice_id``, and a call that
+    sends only ``voice_id`` keeps the agent's language."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
-        if field in sent:
-            continue
         value = getattr(agent, field)
         if field == "voice_config":
-            value = VoiceConfig.model_validate(value or {})
-        update[field] = value
+            # Keys the voice settings no longer have are dropped; a value
+            # they no longer accept raises InvalidAgentVoice (a 422).
+            saved = {
+                k: v for k, v in (value or {}).items() if k in VoiceConfig.model_fields
+            }
+            dropped = sorted(set(value or {}) - set(saved))
+            if dropped:
+                logger.warning(
+                    "agent %s voice_config: ignored keys %s", agent.id, dropped
+                )
+            try:
+                update[field] = VoiceConfig.model_validate(
+                    {
+                        **saved,
+                        **body.voice_config.model_dump(mode="json", exclude_unset=True),
+                    }
+                )
+            except ValidationError as exc:
+                fields = sorted(
+                    {".".join(str(p) for p in e["loc"]) for e in exc.errors()}
+                )
+                logger.warning(
+                    "agent %s voice_config not valid: %s", agent.id, exc.errors()
+                )
+                raise InvalidAgentVoice(fields) from exc
+        elif field not in sent:
+            update[field] = value
     return body.model_copy(update=update)
 
 
@@ -448,7 +494,16 @@ async def create_call(
                     detail="agent does not answer calls",
                 ),
             )
-        body = apply_agent_defaults(body, agent)
+        try:
+            body = apply_agent_defaults(body, agent)
+        except InvalidAgentVoice as exc:
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    _invalid_agent_voice(agent.id, exc.fields),
+                    loc=["body", "agent_id"],
+                ),
+            ) from None
 
     # SSRF guard for a per-call BYO llm.base_url, the full resolving check
     # (DNS + private/loopback/link-local/reserved address rejection), off the
@@ -499,11 +554,28 @@ async def create_call(
                 ),
             )
 
-    # Language/provider compatibility gate, reject before any Call row is
-    # created. Deterministic on request + org config, so failures are
-    # cached for idempotent replay like the other 422 gates.
+    # Voice and language gate, reject before any Call row is created
+    # (hailhq.core.voice_check). The workspace's own speech providers must
+    # serve the language unless their fallback is on. The voice providers are
+    # asked (does the model speak the language, does the voice exist) when
+    # the call changes its agent's saved voice or language, or a call with no
+    # agent sends either; a provider that does not answer lets it through.
+    # A call that keeps its agent's saved pair asks no provider: the agent
+    # save asks when an agent that takes calls gets a new voice or language,
+    # or starts taking calls. Agents saved before this check, or while a
+    # provider did not answer, are not asked again. Failures are cached for
+    # idempotent replay like the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
+    pair = (body.voice_config.voice_id, body.voice_config.language)
+    if agent is None:
+        ask_provider = pair != (None, None)
+    else:
+        saved_voice = agent.voice_config or {}
+        ask_provider = pair != (
+            saved_voice.get("voice_id"),
+            saved_voice.get("language"),
+        )
     lang = body.voice_config.language or (
         default_tts.params.get("language") if default_tts else None
     )
@@ -513,45 +585,14 @@ async def create_call(
                 "voice_config": body.voice_config.model_copy(update={"language": lang})
             }
         )
-        caps = SUPPORTED_LANGUAGES[lang]
-        # Both layers share one consent rule: an org BYO row (STT or TTS)
-        # that can't serve the requested language 422s here UNLESS the org
-        # set fallback_enabled, that flag is consent to house-provider
-        # rerouting, so a consenting org sails through and the mismatch is
-        # handled downstream in the voicebot (STT degrades to house
-        # deepgram; TTS skips the incapable BYO instance for the house
-        # chain). Neither layer has a per-call provider override, the
-        # org's BYO row (or its absence) is the sole source of truth, so
-        # this is checked here regardless of voice_config contents.
-        stt_row = org_rows.get("stt")
-        if (
-            stt_row is not None
-            and stt_row.provider not in caps.stt
-            and not stt_row.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO stt provider '{stt_row.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.stt)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
-        if (
-            default_tts is not None
-            and default_tts.provider not in caps.tts
-            and not default_tts.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO tts provider '{default_tts.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.tts)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
+    problem = await check_voice_settings(
+        org_rows, lang, body.voice_config.voice_id, ask_provider=ask_provider
+    )
+    if problem is not None:
+        raise await cache_failure(
+            idem,
+            unprocessable(problem.message, loc=["body", "voice_config", problem.field]),
+        )
 
     # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap.
     # Also before any Call row is created, so a denial has no resource to

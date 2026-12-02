@@ -174,8 +174,10 @@ class VoiceConfig(BaseModel):
         default=None,
         description=(
             "Per-call TTS voice override, applied to whichever TTS "
-            "provider serves the call. Omitted: the organization's or "
-            "environment's default voice."
+            "provider serves the call. Omitted: the saved agent's voice "
+            "when the call uses agent_id, else the organization's or "
+            "environment's default voice. Null on a call with agent_id: "
+            "the organization's or environment's default voice."
         ),
     )
     language: Language | None = Field(
@@ -366,7 +368,9 @@ class CallCreate(ConsentAttestationMixin):
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
-            "explicitly on this request wins. Satisfies the system_prompt "
+            "explicitly on this request wins. voice_config is combined "
+            "field by field: a call that sends only language keeps the "
+            "agent's voice_id. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),

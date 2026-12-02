@@ -2515,7 +2515,8 @@ def register_tools(
             str | None,
             _d(
                 "Saved agent whose settings the call uses, from ``list_agents`` or "
-                "``create_agent``. Explicit arguments override its settings."
+                "``create_agent``. Explicit arguments override its settings. "
+                "``language`` keeps the agent's saved voice."
             ),
         ] = None,
     ) -> dict[str, Any]:

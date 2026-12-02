@@ -112,7 +112,8 @@ class CallCreate(BaseModel):
     consent_obtained_at: datetime | None = None
     message_type: Literal["marketing", "informational"] = "informational"
     # A saved agent supplies prompt, first message, AI line, voice and
-    # tools; explicit fields win.
+    # tools; explicit fields win. voice_config is combined field by field:
+    # a call that sends only language keeps the agent's voice_id.
     agent_id: UUID | None = None
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)

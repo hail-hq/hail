@@ -26,6 +26,20 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
   -d '{"to": "+14155550100", "agent_id": "a1b2...", "recipient_consent": true}'
 ```
 
+A call with `agent_id` uses the agent's settings for every field it leaves
+out. `voice_config` is combined field by field: a call that sends only
+`{"language": "es"}` keeps the agent's `voice_id`. To use the workspace
+voice for one call, send `"voice_id": null`.
+
+Every voice speaks every language its voice model supports. Hail checks the
+voice and the language when an agent that answers calls gets a new voice or
+language, when an agent starts answering calls, and when a call uses a voice
+or language the agent does not have. It returns `422` when it cannot find
+the voice, or when your workspace's voice model or speech provider cannot
+handle the language while its fallback is off. Pick another voice or
+language. If a voice provider does not answer, Hail saves the agent or places
+the call without that check.
+
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow

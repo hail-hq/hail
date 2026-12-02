@@ -22,6 +22,7 @@ from hailhq.api.auth import hash_key
 from hailhq.api.main import app
 from hailhq.api.routes.calls import get_livekit, get_livekit_optional
 from hailhq.api.routes.email_domains import get_email_provider
+from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -343,6 +344,15 @@ async def org_and_key(
     async_session: AsyncSession,  # noqa: F811 (re-used as a fixture parameter name)
 ) -> tuple[uuid.UUID, ApiKey, str]:
     return await insert_org_and_key(async_session)
+
+
+@pytest.fixture(autouse=True)
+def no_house_voice_keys(monkeypatch: pytest.MonkeyPatch):
+    """The voice check (hailhq.core.voice_check) asks the voice provider only
+    with a key. Tests never call a real provider, even with keys in .env;
+    a test that needs a key sets one and mocks the provider."""
+    monkeypatch.setattr(settings, "cartesia_api_key", "")
+    monkeypatch.setattr(settings, "eleven_api_key", "")
 
 
 @pytest.fixture(autouse=True)
