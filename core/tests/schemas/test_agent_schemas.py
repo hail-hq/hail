@@ -67,7 +67,7 @@ def test_call_received_event_type():
     assert WebhookEventType("call.received").value == "call.received"
 
 
-@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n "])
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
 def test_blank_greeting_and_ai_line_are_null_on_agent_create(blank):
     a = AgentCreate(
         name="Front desk",
@@ -79,7 +79,7 @@ def test_blank_greeting_and_ai_line_are_null_on_agent_create(blank):
     assert a.ai_disclosure_line is None
 
 
-@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n "])
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
 def test_blank_greeting_and_ai_line_clear_on_agent_update(blank):
     u = AgentUpdate(first_message=blank, ai_disclosure_line=blank)
     # Still sent, so PATCH clears the saved value instead of keeping it.
@@ -89,7 +89,7 @@ def test_blank_greeting_and_ai_line_clear_on_agent_update(blank):
     }
 
 
-@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n "])
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
 def test_blank_greeting_is_null_on_call_create(blank):
     c = CallCreate(
         to="+14155550100",

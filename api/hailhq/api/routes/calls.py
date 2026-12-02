@@ -89,6 +89,7 @@ from hailhq.core.schemas import (
     CallStatus,
     CallTranscriptTurn,
     VoiceConfig,
+    blank_to_none,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
@@ -657,7 +658,8 @@ async def create_call(
         or (org_call_settings.max_duration_seconds if org_call_settings else None)
         or settings.hail_voice_max_duration_seconds
     )
-    ai_disclosure_line = (agent.ai_disclosure_line if agent else None) or (
+    # A blank agent line must not hide the workspace line.
+    ai_disclosure_line = blank_to_none(agent.ai_disclosure_line if agent else None) or (
         org_call_settings.ai_disclosure_line if org_call_settings else None
     )
     balance_hold = None

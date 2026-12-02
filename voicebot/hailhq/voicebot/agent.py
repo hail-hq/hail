@@ -1235,8 +1235,8 @@ def _heard_so_far(session: Any) -> str | None:
 
 def _first_message(metadata: dict[str, Any]) -> str | None:
     """The call's ``first_message``, or None when it is unset or only
-    spaces. An agent saved before the API refused blank greetings can still
-    hold one, and speaking it would open the call with a stray "."."""
+    spaces. An agent saved before the API turned blank greetings into null
+    can still hold one, and speaking it would open the call with a stray "."."""
     return blank_to_none(metadata.get("first_message"))
 
 

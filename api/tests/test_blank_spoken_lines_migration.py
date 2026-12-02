@@ -27,6 +27,7 @@ async def test_blank_greetings_and_ai_lines_become_null(db, monkeypatch):
                 "first_message, ai_disclosure_line) VALUES "
                 "(:blank, 'a', 'x', '   ', E' \\t\\n'), "
                 "(:blank, 'b', 'x', '', ''), "
+                "(:blank, 'd', 'x', E'\\u00a0', E'\\u3000 '), "
                 "(:text, 'c', 'x', ' Hi! ', 'This call uses an AI assistant.')"
             ),
             {"blank": org_blank, "text": org_text},
@@ -61,6 +62,7 @@ async def test_blank_greetings_and_ai_lines_become_null(db, monkeypatch):
             ("a", None, None),
             ("b", None, None),
             ("c", " Hi! ", "This call uses an AI assistant."),
+            ("d", None, None),
         ]
         lines = (
             await connection.execute(
