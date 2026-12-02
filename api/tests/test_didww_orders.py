@@ -15,7 +15,7 @@ from hailhq.api.number_orders import (
 )
 from hailhq.core import telephony_catalog
 from hailhq.core.billing import get_balance_cents
-from hailhq.core.carrier_offer import Approval
+from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER, Approval
 from hailhq.core.models import (
     AccountCredit,
     AuditLog,
@@ -1077,6 +1077,183 @@ async def test_quotes_take_a_us_city_without_a_state(client, org_and_key, monkey
 
 
 @pytest.mark.parametrize(
+    ("search", "count"),
+    [
+        # A search shows a longer list; a plain look and one exact number keep
+        # each carrier's usual few.
+        ({"contains": "777"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"ends_with": "2026", "area_code": "480"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"city": "Phoenix"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"number_type": "local"}, SEARCH_OFFERS_PER_CARRIER),
+        ({}, None),
+        ({"e164": "+14805550123"}, None),
+        ({"e164": "+14805550123", "number_type": "local"}, None),
+    ],
+)
+async def test_quotes_pass_the_digit_search_and_count_to_every_carrier(
+    client, org_and_key, monkeypatch, search, count
+):
+    _, _, key = org_and_key
+    discover = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "US", "capabilities": ["voice"], **search},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    for call in discover.await_args_list:
+        assert call.kwargs["count"] == count
+        for field in ("contains", "ends_with", "e164", "area_code", "city"):
+            assert call.kwargs[field] == search.get(field)
+
+
+async def test_quotes_take_a_shared_range_number_for_its_quoted_country(
+    client, org_and_key, monkeypatch
+):
+    """A toll-free number sold in Canada shares its +1 range with the US. A
+    quote for it again under CA must go through, not 422."""
+    _, _, key = org_and_key
+    discover = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={
+            "country_code": "CA",
+            "number_type": "toll_free",
+            "capabilities": ["voice"],
+            "e164": "+18335550123",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert discover.await_args.kwargs["e164"] == "+18335550123"
+
+
+async def test_quotes_with_no_matching_number_are_an_empty_list(
+    client, org_and_key, monkeypatch
+):
+    """No number has those digits (or the exact number was taken): 200 with
+    no offers, never an error."""
+    _, _, key = org_and_key
+    monkeypatch.setattr(
+        "hailhq.api.routes.numbers.discover_offers",
+        AsyncMock(return_value=([], [])),
+    )
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    for search in ({"ends_with": "2026"}, {"e164": "+14805550123"}):
+        resp = await client.post(
+            "/numbers/quotes",
+            json={
+                "country_code": "US",
+                "number_type": "local",
+                "capabilities": ["voice"],
+                **search,
+            },
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["offers"] == []
+        assert body["recommended_quote_id"] is None
+        assert body["incomplete"] is False
+
+
+@pytest.mark.parametrize(
+    ("body", "loc", "msg"),
+    [
+        ({"contains": "7"}, ["body", "contains"], "use 2 to 10 digits for contains"),
+        (
+            {"ends_with": "20-26"},
+            ["body", "ends_with"],
+            "use 2 to 10 digits for ends_with",
+        ),
+        (
+            {"ends_with": "12345678901"},
+            ["body", "ends_with"],
+            "use 2 to 10 digits for ends_with",
+        ),
+        ({"contains": 777}, ["body", "contains"], "use 2 to 10 digits for contains"),
+        (
+            {"contains": "77", "ends_with": "26"},
+            ["body"],
+            "send contains or ends_with, not both",
+        ),
+        ({"e164": "4805550123"}, ["body", "e164"], "E.164 format"),
+        (
+            {"e164": "+447911123456"},
+            ["body", "e164"],
+            "e164 is not a phone number in US",
+        ),
+        # A well-formed number no country uses: a 422, never a crash.
+        (
+            {"e164": "+999123456"},
+            ["body", "e164"],
+            "e164 is not a phone number. Check the digits",
+        ),
+        # A Canadian place number under US: core/tests/test_schemas.py, with the
+        # real catalog (this file's catalog sells one country).
+        (
+            {"area_code": "41", "ends_with": "2026"},
+            ["body"],
+            "only for US and CA numbers, with a 3-digit area code",
+        ),
+        (
+            {"e164": "+14805550123", "area_code": "480"},
+            ["body"],
+            "send e164 alone",
+        ),
+        (
+            {"e164": "+14805550123", "ends_with": "0123"},
+            ["body"],
+            "send e164 alone",
+        ),
+    ],
+)
+async def test_quotes_reject_a_bad_digit_search(client, org_and_key, body, loc, msg):
+    _, _, key = org_and_key
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "US", "capabilities": ["voice"], **body},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 422, resp.text
+    error = resp.json()["detail"][0]
+    assert error["loc"] == loc
+    assert msg in error["msg"]
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"area_code": "20", "contains": "777"},
+        {"area_code": "0161", "ends_with": "2026"},
+    ],
+)
+async def test_quotes_reject_area_code_and_digits_outside_us_and_ca(
+    client, org_and_key, search
+):
+    """Carriers there cannot search both at once; a real match would look
+    like no stock."""
+    _, _, key = org_and_key
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "GB", "capabilities": ["voice"], **search},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "only for US and CA numbers" in resp.json()["detail"][0]["msg"]
+
+
+@pytest.mark.parametrize(
     "body",
     [
         {"country_code": "US", "area_code": "4-80"},
@@ -1377,13 +1554,17 @@ def de_by_request_catalog(tmp_path):
     [
         {"area_code": "30", "capabilities": ["voice"]},
         {"city": "Berlin", "capabilities": ["voice"]},
+        {"contains": "777", "capabilities": ["voice"]},
+        {"ends_with": "2026", "capabilities": ["voice"]},
+        {"e164": "+4930555010", "capabilities": ["voice"]},
         {"capabilities": ["voice", "sms"]},
     ],
 )
 async def test_quotes_refuse_a_by_request_kind_when_no_offer_comes_back(
     client, org_and_key, monkeypatch, didww_verification, extra
 ):
-    """A place search or SMS leaves the by-request offer out. No carrier
+    """A place or digit search, one exact number, or SMS leaves the
+    by-request offer out. No carrier
     sells DE local, so the answer is the old 422, not an empty list."""
     _, _, key = org_and_key
     discover = AsyncMock(return_value=([], []))

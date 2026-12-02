@@ -24,7 +24,13 @@ import requests
 from didww.client import DidwwClient
 from didww.configuration import Environment
 from didww.exceptions import DidwwApiError
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents, number_prefix
+from hailhq.core.carrier_offer import (
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+    number_prefix,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.rejections import sentence
 from hailhq.core.providers.voice.base import (
@@ -194,6 +200,9 @@ def _offers_sync(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     approvals = approvals or []
     client = didww_client()
@@ -212,17 +221,18 @@ def _offers_sync(
             "did_group,did_group.stock_keeping_units,did_group.address_requirement,"
             "did_group.city,did_group.region"
         ),
-        "page[size]": 3,
+        "page[size]": count or 3,
     }
-    # DIDWW filters by "contains" (its prefix filter is per NPA-NXX, one id
-    # per call), and "contains" also matches mid-number. Results come back
-    # in random order, so ask for a bigger page and keep only numbers that
-    # start with the prefix in the loop below.
+    # DIDWW filters by "contains" only (its prefix filter is per NPA-NXX, one
+    # id per call), and "contains" also matches mid-number and across the
+    # country code. Results come back in random order, so ask for a bigger
+    # page and keep only numbers that really match in the loop below. A digit
+    # search wins the one filter; the area code is then checked in the loop.
     prefix = number_prefix(country, area_code) if area_code else None
     if e164:
         params["filter[number_contains]"] = e164.lstrip("+")
-    elif prefix:
-        params["filter[number_contains]"] = prefix.lstrip("+")
+    elif contains or ends_with or prefix:
+        params["filter[number_contains]"] = contains or ends_with or prefix.lstrip("+")
         params["page[size]"] = 50
     if city_id:
         params["filter[city.id]"] = city_id
@@ -235,6 +245,8 @@ def _offers_sync(
         if e164 and number != e164:
             continue
         if prefix and not number.startswith(prefix):
+            continue
+        if not has_digits(number, contains, ends_with):
             continue
         group = index.get(
             ("did_groups", did["relationships"]["did_group"]["data"]["id"])
@@ -306,7 +318,9 @@ def _offers_sync(
                 region=region_name,
             )
         )
-        break  # One offer per carrier, like Telnyx.
+        # A plain look (no count) keeps one offer, as before.
+        if len(results) >= (count or 1):
+            break
     return results
 
 
@@ -320,6 +334,9 @@ async def didww_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     """Live DIDWW inventory for one country and number type. Voice only:
     an ``sms`` request never gets a DIDWW offer. No offer without the
@@ -331,7 +348,18 @@ async def didww_offers(
     ):
         return []
     return await asyncio.to_thread(
-        _offers_sync, org, country, kind, e164, area_code, city, region, approvals
+        _offers_sync,
+        org,
+        country,
+        kind,
+        e164,
+        area_code,
+        city,
+        region,
+        approvals,
+        contains,
+        ends_with,
+        count,
     )
 
 
@@ -623,6 +651,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await didww_offers(
         org,
@@ -634,6 +665,9 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
     )
 
 
