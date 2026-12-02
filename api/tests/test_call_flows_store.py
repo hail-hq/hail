@@ -230,11 +230,13 @@ async def test_voice_agent_id_follows_start_agent(
 
 async def test_delete_flow_clears_voice_agent(async_session, org_id, number) -> None:
     agent = await _agent(async_session, org_id)
-    await call_flows.replace_flow(
+    saved = await call_flows.replace_flow(
         async_session, number, call_flows.agent_flow(agent.id)
     )
     await async_session.commit()
     assert await call_flows.delete_flow(async_session, number) is True
+    # No stale flow row stays in the session.
+    assert saved not in async_session
     await async_session.commit()
     assert number.voice_agent_id is None
     assert await call_flows.load_flow(async_session, number.id) is None
@@ -454,3 +456,117 @@ async def test_target_rows_stored_by_kind(async_session, org_id, number) -> None
         )
     ).all()
     assert rows == [(contact.id, None, 0), (None, member, 1)]
+
+
+async def _flow_rows(session: AsyncSession, number_id: uuid.UUID) -> int:
+    return await session.scalar(
+        select(func.count())
+        .select_from(CallFlow)
+        .where(CallFlow.phone_number_id == number_id)
+    )
+
+
+async def test_foreign_agent_refused(async_session, org_id, number) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    foreign = await _agent(async_session, other_org)
+    with pytest.raises(call_flows.FlowSaveError) as err:
+        await call_flows.replace_flow(
+            async_session, number, call_flows.agent_flow(foreign.id)
+        )
+    assert err.value.key == "agent"
+    assert await _flow_rows(async_session, number.id) == 0
+    assert number.voice_agent_id is None
+
+
+async def test_foreign_contact_refused(async_session, org_id, number) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    foreign = await _contact(async_session, other_org)
+    with pytest.raises(call_flows.FlowSaveError) as err:
+        await call_flows.replace_flow(
+            async_session, number, _ring_flow([str(foreign.id)])
+        )
+    assert err.value.key == "ring"
+    assert await _flow_rows(async_session, number.id) == 0
+
+
+async def test_foreign_member_refused(async_session, org_id, number) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    member = await seed_member(
+        async_session, other_org, name="Kai Park", email="kai@example.com"
+    )
+    with pytest.raises(call_flows.FlowSaveError):
+        await call_flows.replace_flow(
+            async_session, number, _ring_flow([f"member:{member}"])
+        )
+    assert await _flow_rows(async_session, number.id) == 0
+
+
+async def test_foreign_ids_leave_existing_flow(async_session, org_id, number) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await async_session.commit()
+    with pytest.raises(call_flows.FlowSaveError):
+        await call_flows.replace_flow(
+            async_session, number, call_flows.agent_flow(uuid.uuid4())
+        )
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None and out.version == 1
+    assert number.voice_agent_id == agent.id
+
+
+async def test_duplicate_keys_refused(async_session, number) -> None:
+    flow = FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="start", kind="end"),
+        ],
+        edges=[FlowEdgeIn(from_key="start", to_key="start", kind="next")],
+    )
+    with pytest.raises(call_flows.FlowSaveError) as err:
+        await call_flows.replace_flow(async_session, number, flow)
+    assert err.value.key == "start"
+    assert await _flow_rows(async_session, number.id) == 0
+
+
+async def test_refresh_number_ids_commits_per_number(
+    async_session, org_id, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    agent = await _agent(async_session, org_id)
+    a = await add_phone_number(async_session, org_id, e164="+14155550141")
+    b = await add_phone_number(async_session, org_id, e164="+14155550142")
+    for n in (a, b):
+        await call_flows.replace_flow(async_session, n, call_flows.agent_flow(agent.id))
+    await async_session.commit()
+    first, second = sorted([a, b], key=lambda n: n.id)
+    first_id, second_id, second_e164 = first.id, second.id, second.e164
+
+    async def _add(trunk_id: str, e164: str) -> None:
+        if e164 == second_e164:
+            raise RuntimeError("LiveKit refused the number")
+
+    livekit_mock.add_inbound_number.side_effect = _add
+    failed = await call_flows.refresh_number_ids(
+        async_session, livekit_mock, [second_id, first_id]
+    )
+    assert failed == [second_id]
+    # A fresh read: the first number's registration was committed.
+    await async_session.rollback()
+    rows = dict(
+        (
+            await async_session.execute(
+                select(PhoneNumber.id, PhoneNumber.inbound_registered_at).where(
+                    PhoneNumber.id.in_([first_id, second_id])
+                )
+            )
+        ).all()
+    )
+    assert rows[first_id] is not None
+    assert rows[second_id] is None

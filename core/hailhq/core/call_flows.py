@@ -5,6 +5,7 @@ storage functions below take a session; the caller holds the org lock and
 commits.
 """
 
+import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ from hailhq.core.schemas import (
 )
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 MAX_NODES = 10
 MAX_RING_TARGETS = 5
@@ -367,6 +370,24 @@ DEFAULT_ANSWER_CHECK = "press_1"
 BAD_TARGET_ID = (
     "A person to ring has an unknown id. Choose them again from your contacts."
 )
+FOREIGN_TARGET = (
+    "A person to ring is not in your workspace. Choose them again from your contacts."
+)
+FOREIGN_AGENT = "This agent is not in your workspace. Choose another agent."
+MISSING_STEP = (
+    "An arrow leads to a step that does not exist. Remove the arrow or add the step."
+)
+DUPLICATE_KEY = "Two steps have the same name. Rename one."
+
+
+class FlowSaveError(ValueError):
+    """``replace_flow`` refused the flow before writing anything. ``key`` is
+    the step it is about, or None. Routes answer 422."""
+
+    def __init__(self, key: str | None, msg: str) -> None:
+        super().__init__(msg)
+        self.key = key
+        self.msg = msg
 
 
 class InboundNotConfigured(Exception):
@@ -388,11 +409,59 @@ def agent_flow(agent_id: UUID) -> FlowIn:
     )
 
 
-def _parse_target(wire: str) -> tuple[Literal["contact", "member"], UUID]:
+def _parse_target(key: str, wire: str) -> tuple[Literal["contact", "member"], UUID]:
     try:
         return parse_contact_id(wire)
     except ValueError as exc:
-        raise ValueError(BAD_TARGET_ID) from exc
+        raise FlowSaveError(key, BAD_TARGET_ID) from exc
+
+
+async def _check_flow_ids(
+    db: AsyncSession,
+    number: PhoneNumber,
+    flow: FlowIn,
+    targets: dict[str, list[tuple[Literal["contact", "member"], UUID]]],
+) -> None:
+    """Refuse duplicate step names, edges to missing steps, and agents or
+    people outside the number's workspace. Writes nothing."""
+    counts = Counter(n.key for n in flow.nodes)
+    for key, count in counts.items():
+        if count > 1:
+            raise FlowSaveError(key, DUPLICATE_KEY)
+    for e in flow.edges:
+        if e.from_key not in counts or e.to_key not in counts:
+            raise FlowSaveError(
+                e.from_key if e.from_key in counts else None, MISSING_STEP
+            )
+    org_id = number.organization_id
+    agent_ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
+    owned: set[UUID] = set()
+    if agent_ids and org_id is not None:
+        owned = set(
+            (
+                await db.execute(
+                    select(Agent.id).where(
+                        Agent.id.in_(agent_ids), Agent.organization_id == org_id
+                    )
+                )
+            ).scalars()
+        )
+    for node in flow.nodes:
+        if node.agent_id is not None and node.agent_id not in owned:
+            raise FlowSaveError(node.key, FOREIGN_AGENT)
+    wires = {
+        key: [contact_wire_id(kind, value) for kind, value in parsed]
+        for key, parsed in targets.items()
+    }
+    all_wires = [w for ws in wires.values() for w in ws]
+    people = (
+        await resolve_people(db, org_id, all_wires)
+        if all_wires and org_id is not None
+        else {}
+    )
+    for node in flow.nodes:
+        if any(w not in people for w in wires[node.key]):
+            raise FlowSaveError(node.key, FOREIGN_TARGET)
 
 
 async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> CallFlow:
@@ -400,15 +469,12 @@ async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> C
     each save. Also writes ``number.voice_agent_id``.
 
     The caller holds the org lock, compared the version and ran
-    ``check_graph``. Raises ValueError on a malformed target id or an edge
-    to a missing step, before anything is written."""
-    targets = {n.key: [_parse_target(w) for w in n.targets] for n in flow.nodes}
-    keys = {n.key for n in flow.nodes}
-    for e in flow.edges:
-        if e.from_key not in keys or e.to_key not in keys:
-            raise ValueError(
-                "An arrow leads to a step that does not exist. Remove the arrow or add the step."
-            )
+    ``check_graph``. Before anything is written, raises
+    :class:`FlowSaveError` on a duplicate step name, an edge to a missing
+    step, a malformed target id, or an agent, contact or member outside the
+    number's workspace."""
+    targets = {n.key: [_parse_target(n.key, w) for w in n.targets] for n in flow.nodes}
+    await _check_flow_ids(db, number, flow, targets)
 
     row = (
         await db.execute(
@@ -480,10 +546,14 @@ async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> C
 
 
 async def delete_flow(db: AsyncSession, number: PhoneNumber) -> bool:
-    """Remove the number's flow and its agent. True when there was one."""
+    """Remove the number's flow and its agent. True when there was one.
+    The flow row leaves the session too, so no stale copy is read later."""
     result = await db.execute(
         delete(CallFlow).where(CallFlow.phone_number_id == number.id)
     )
+    for obj in list(db.identity_map.values()):
+        if isinstance(obj, CallFlow) and obj.phone_number_id == number.id and obj in db:
+            db.expunge(obj)
     number.voice_agent_id = None
     await db.flush()
     return bool(result.rowcount)
@@ -518,7 +588,7 @@ async def dialable_targets(
 
 async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
     """The number's flow, or None. Nodes come sorted by key, edges by their
-    step and kind; targets keep their order. A ring step with no target
+    step, kind and target step; targets keep their order. A ring step with no target
     Hail can ring has ``needs_targets``."""
     row = (
         await db.execute(
@@ -586,7 +656,7 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 FlowEdgeIn(from_key=keys[e.from_id], to_key=keys[e.to_id], kind=e.kind)
                 for e in edges
             ),
-            key=lambda e: (e.from_key, e.kind),
+            key=lambda e: (e.from_key, e.kind, e.to_key),
         ),
         layout=row.layout,
         show_caller_number=row.show_caller_number,
@@ -701,21 +771,40 @@ async def numbers_using(
 
 async def refresh_number_ids(
     db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
-) -> None:
-    """:func:`refresh_registration` for each number, in id order."""
-    ids = list(number_ids)
+) -> list[UUID]:
+    """:func:`refresh_registration` for each number, in id order. Returns
+    the ids whose carrier or LiveKit step failed.
+
+    Commits per number: the carrier and LiveKit work is done once it
+    returns, so a later failure must not roll it back. It first commits the
+    caller's pending work (and so ends the caller's transaction and its
+    locks). A failed number is rolled back, logged and skipped; the others
+    go on. :class:`InboundNotConfigured` is raised at once (it hits every
+    number the same way); numbers before it stay committed."""
+    ids = sorted(set(number_ids))
+    failed: list[UUID] = []
     if not ids:
-        return
-    numbers = (
-        await db.execute(
-            select(PhoneNumber)
-            .where(PhoneNumber.id.in_(ids))
-            .order_by(PhoneNumber.id)
-            .execution_options(populate_existing=True)
-        )
-    ).scalars()
-    for number in numbers.all():
-        await refresh_registration(db, lk, number)
+        return failed
+    await db.commit()
+    for number_id in ids:
+        number = await db.get(PhoneNumber, number_id, populate_existing=True)
+        if number is None:
+            continue
+        try:
+            await refresh_registration(db, lk, number)
+        except inbound_routing.InboundRoutingError as exc:
+            # Rollback expires the row: read nothing from it after.
+            await db.rollback()
+            logger.warning(
+                "number %s: inbound registration refresh failed stage=%s",
+                number_id,
+                exc.stage,
+                exc_info=True,
+            )
+            failed.append(number_id)
+            continue
+        await db.commit()
+    return failed
 
 
 async def refresh_numbers(
@@ -727,11 +816,12 @@ async def refresh_numbers(
     user_id: UUID | None = None,
     phone_e164: str | None = None,
     organization_id: UUID,
-) -> None:
+) -> list[UUID]:
     """Re-check registration for every number of the workspace whose flow
-    uses the agent, contact, member or phone. For a deleted agent or
-    contact, call :func:`numbers_using` before the delete and
-    :func:`refresh_number_ids` after it."""
+    uses the agent, contact, member or phone. Commits per number and
+    returns the ids that failed, as :func:`refresh_number_ids`. For a
+    deleted agent or contact, call :func:`numbers_using` before the delete
+    and :func:`refresh_number_ids` after it."""
     ids = await numbers_using(
         db,
         organization_id=organization_id,
@@ -740,4 +830,4 @@ async def refresh_numbers(
         user_id=user_id,
         phone_e164=phone_e164,
     )
-    await refresh_number_ids(db, lk, ids)
+    return await refresh_number_ids(db, lk, ids)
