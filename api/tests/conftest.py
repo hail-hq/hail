@@ -638,5 +638,11 @@ def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         voice_catalog, "_fetch_preset_voices", AsyncMock(return_value=[])
     )
+    # Hail's picker cannot be checked, so no voice is refused for a key.
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": True}),
+    )
     yield
     voice_catalog.reset_preset_voice_cache()

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import respx
+from hailhq.core import provider_validation
 from hailhq.core import voice_catalog as catalog
 from hailhq.core.config import VoicePreference, settings
 from hailhq.core.provider_validation import validate_tts_voice_selection
@@ -798,23 +799,79 @@ def test_clearing_the_voice_clears_its_provider():
 
 
 @respx.mock
-async def test_a_voice_is_not_saved_while_a_list_has_never_loaded(live_lists):
+async def test_a_voice_is_saved_while_a_list_has_never_loaded(live_lists):
     respx.get("https://api.x.ai/v1/tts/voices").respond(500)
     respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
         200, json={"voices": []}
     )
 
-    with pytest.raises(catalog.VoiceListUnavailable, match="Try again"):
-        await catalog.with_voice_provider(VoiceConfig(voice_id="rex"))
+    # A list that cannot load never blocks a save; the call's voices switch.
+    saved = await catalog.with_voice_provider(VoiceConfig(voice_id="rex"))
+    assert saved.voice_id == "rex" and saved.voice_provider is None
     # A saved default needs no list.
     saved = await catalog.with_voice_provider(VoiceConfig(voice_id="ara"))
     assert saved.voice_provider == "xai"
-    # The voice already saved is not new, so it is not refused.
-    kept = await catalog.with_voice_provider(
-        VoiceConfig(voice_id="account-voice", language="fr"),
-        {"voice_id": "account-voice", "voice_provider": None},
+
+
+@pytest.fixture()
+def hail_picker(live_lists, monkeypatch):
+    """Hail's picker offers one Cartesia voice; every list loads."""
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia-key")
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
+    picker = {"voices": [{"provider": "cartesia", "id": "picked"}], "partial": False}
+
+    async def catalogue(language, **_):
+        return picker
+
+    monkeypatch.setattr(catalog, "voice_catalogue", catalogue)
+    respx.get("https://api.x.ai/v1/tts/voices").respond(
+        200, json={"voices": [{"voice_id": "rex", "name": "Rex"}]}
     )
-    assert kept.voice_id == "account-voice" and kept.voice_provider is None
+    respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
+        200, json={"voices": []}
+    )
+    return picker
+
+
+@respx.mock
+async def test_a_voice_outside_hails_voices_needs_the_workspaces_own_key(
+    hail_picker,
+):
+    save = catalog.with_voice_provider
+
+    # Hail's voices need no key of the workspace's own.
+    for voice in ("picked", "house-default", "rex", "Charon"):
+        assert (await save(VoiceConfig(voice_id=voice))).voice_id == voice
+    with pytest.raises(catalog.VoiceNeedsOwnKey, match="own key"):
+        await save(VoiceConfig(voice_id="cloned-voice"))
+    with pytest.raises(catalog.VoiceNeedsOwnKey):
+        await save(VoiceConfig(voice_id="cloned-voice", voice_provider="cartesia"))
+    with pytest.raises(catalog.VoiceNeedsOwnKey):
+        await save(VoiceConfig(voice_id="not-listed", voice_provider="xai"))
+
+    # The workspace's own key for the voice's provider allows any of its voices.
+    own = await save(VoiceConfig(voice_id="cloned-voice"), own_key_provider="cartesia")
+    assert own.voice_id == "cloned-voice"
+    with pytest.raises(catalog.VoiceNeedsOwnKey):
+        await save(
+            VoiceConfig(voice_id="cloned-voice", voice_provider="elevenlabs"),
+            own_key_provider="cartesia",
+        )
+    # A voice already saved is not new.
+    kept = await save(
+        VoiceConfig(voice_id="cloned-voice"),
+        {"voice_id": "cloned-voice", "voice_provider": "cartesia"},
+    )
+    assert kept.voice_provider == "cartesia"
+
+
+@respx.mock
+async def test_a_voice_that_cannot_be_checked_is_saved(hail_picker):
+    hail_picker["partial"] = True
+
+    saved = await catalog.with_voice_provider(VoiceConfig(voice_id="cloned-voice"))
+
+    assert saved.voice_id == "cloned-voice" and saved.voice_provider is None
 
 
 def test_an_empty_voice_provider_is_not_sent():
@@ -823,3 +880,29 @@ def test_an_empty_voice_provider_is_not_sent():
     }
     cleared = VoiceConfig(voice_provider="xai")
     assert cleared.voice_provider is None
+
+
+@respx.mock
+async def test_a_workspace_voice_on_hails_key_must_be_one_of_hails(
+    hail_picker, monkeypatch
+):
+    checked = []
+
+    async def language_check(*args):
+        checked.append(args[1])
+
+    monkeypatch.setattr(provider_validation, "validate_voice_language", language_check)
+
+    async def select(voice, api_key=None, stored=None, saved=None):
+        params = {"voice_id": voice, "language": "en"}
+        await validate_tts_voice_selection(
+            "cartesia", params, api_key, stored, saved_voice_id=saved
+        )
+
+    await select("picked")
+    with pytest.raises(ValueError, match="Hail's voices"):
+        await select("cloned-voice")
+    # The workspace's own key, or the voice it already saved, is allowed.
+    await select("cloned-voice", api_key="workspace-key")
+    await select("cloned-voice", saved="cloned-voice")
+    assert checked == ["picked", "cloned-voice", "cloned-voice"]

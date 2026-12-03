@@ -554,55 +554,98 @@ async def preset_voice_owner(voice_id: str | None, *, timeout: float = 10.0):
     return None
 
 
-class VoiceListUnavailable(ValueError):
-    """A provider's voice list has never loaded, so a voice cannot be saved."""
+class VoiceNeedsOwnKey(ValueError):
+    """A voice outside Hail's voices, saved without the workspace's own key."""
 
 
-def _list_loaded(provider: str) -> bool:
-    return not _list_key(provider) or provider in _preset_lists
+async def is_hail_voice(
+    provider: str | None, voice_id: str, language: str
+) -> bool | None:
+    """Whether Hail offers this voice: True, False, or None when unknown.
+
+    Hail offers each preset provider's default and listed voices, and the
+    Cartesia and ElevenLabs voices its picker shows. None means a list or the
+    picker could not load, or Hail has no key to compare with.
+    """
+    if provider in TTS_PRESET_MODELS:
+        if _same_voice(provider, voice_id, tts_preset(provider)[0]):
+            return True
+        if not _list_key(provider):
+            # Without a list, Hail offers only this provider's default voice.
+            return False
+        rows = await preset_voices(provider)
+        if provider not in _preset_lists:
+            return None
+        return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
+    if configured_house_voice_provider(voice_id, language) or voice_id in (
+        settings.cartesia_voice_id,
+        settings.elevenlabs_voice_id,
+    ):
+        return True
+    if not (settings.cartesia_api_key or settings.eleven_api_key):
+        return None
+    try:
+        catalogue = await voice_catalogue(language)
+    except ValueError:
+        return None
+    if any(
+        voice["id"] == voice_id and provider in (None, voice["provider"])
+        for voice in catalogue["voices"]
+    ):
+        return True
+    if catalogue["partial"]:
+        return None
+    if provider is None and any(
+        _list_key(p) and p not in _preset_lists for p in TTS_PRESET_MODELS
+    ):
+        return None
+    return False
 
 
 async def with_voice_provider(
-    voice_config: VoiceConfig, saved: Mapping[str, Any] | None = None
+    voice_config: VoiceConfig,
+    saved: Mapping[str, Any] | None = None,
+    *,
+    own_key_provider: str | None = None,
 ) -> VoiceConfig:
     """Save the voice's provider next to it, so a call never has to find it.
 
     Runs when an agent or a call is saved. An ID no provider list knows stays
-    without a provider: calls give it to Cartesia and ElevenLabs, as before.
-    When a list that could hold it has never loaded, the save is refused
-    (``VoiceListUnavailable``): a provider is never left unknown by accident.
+    without a provider: calls give it to Hail's voices in order, which switch
+    when one cannot speak it. A list that cannot load never blocks a save.
     ``saved`` is the config being replaced. Clients that edit it (MCP, CLI,
     console) send its old provider with a new voice: that provider is found
     again, so it never sticks to another provider's voice.
+
+    A new voice that Hail does not offer needs the workspace's own key
+    (``own_key_provider``, the provider of its active speech key), or the
+    save is refused with ``VoiceNeedsOwnKey``.
     """
     voice_id = voice_config.voice_id
     if not voice_id:
         return voice_config
     saved = saved if isinstance(saved, Mapping) else {}
     unchanged = voice_id == saved.get("voice_id")
-    carried = not unchanged and voice_config.voice_provider == saved.get(
-        "voice_provider"
-    )
-    if voice_config.voice_provider is not None and not carried:
-        return voice_config
-    provider = await preset_voice_owner(voice_id) or configured_house_voice_provider(
-        voice_id, voice_config.language or "en"
-    )
-    if provider is None and not all(_list_loaded(p) for p in TTS_PRESET_MODELS):
-        if unchanged:
-            # The saved voice is not new: keep what was saved with it.
-            return voice_config.model_copy(
-                update={"voice_provider": saved.get("voice_provider")}
+    sent = voice_config.voice_provider
+    carried = not unchanged and sent == saved.get("voice_provider")
+    provider = sent
+    if sent is None or carried:
+        provider = await preset_voice_owner(
+            voice_id
+        ) or configured_house_voice_provider(voice_id, voice_config.language or "en")
+        if provider is None and carried and sent not in _LISTED_PROVIDERS:
+            # No list knows this provider's voices, so a list cannot say the
+            # voice is not its own: keep the provider the client sent.
+            provider = sent
+    if unchanged:
+        provider = provider or saved.get("voice_provider")
+    elif not (own_key_provider and provider in (None, own_key_provider)):
+        offered = await is_hail_voice(provider, voice_id, voice_config.language or "en")
+        if offered is False:
+            raise VoiceNeedsOwnKey(
+                "This voice is not one of Hail's voices. Choose one of Hail's "
+                "voices, or add your own key for its voice provider."
             )
-        raise VoiceListUnavailable("This voice could not be checked. Try again soon.")
-    if (
-        provider is None
-        and carried
-        and voice_config.voice_provider not in _LISTED_PROVIDERS
-    ):
-        # No list knows this provider's voices, so a list cannot say the
-        # voice is not its own: keep the provider the client sent.
-        provider = voice_config.voice_provider
     return voice_config.model_copy(update={"voice_provider": provider})
 
 

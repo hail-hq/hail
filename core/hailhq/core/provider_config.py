@@ -191,3 +191,11 @@ async def load_org_provider_configs(
         .all()
     )
     return {row.layer: row for row in rows}
+
+
+async def own_tts_key_provider(
+    session: AsyncSession, organization_id: UUID
+) -> str | None:
+    """The provider of the workspace's active speech key, if it saved one."""
+    row = (await load_org_provider_configs(session, organization_id)).get("tts")
+    return row.provider if row is not None and row.encrypted_api_key else None

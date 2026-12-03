@@ -80,7 +80,11 @@ from hailhq.core.pool import (
     claim_pool_number,
     release_pool_reservation,
 )
-from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
+from hailhq.core.provider_config import (
+    load_org_provider_configs,
+    own_tts_key_provider,
+    provider_cipher,
+)
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     TERMINAL_CALL_STATUSES,
@@ -94,7 +98,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import VoiceListUnavailable, with_voice_provider
+from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -591,13 +595,18 @@ async def create_call(
     saved_voice = agent.voice_config if agent and not voice_config_sent else None
     try:
         voice_config = (
-            await with_voice_provider(body.voice_config, saved_voice)
+            await with_voice_provider(
+                body.voice_config,
+                saved_voice,
+                own_key_provider=await own_tts_key_provider(
+                    db, principal.organization_id
+                ),
+            )
         ).model_dump()
-    except VoiceListUnavailable as exc:
-        # Transient: let a same-key retry run again (see the pool 503 below).
-        if idem is not None:
-            await idem.release()
-        raise HTTPException(503, str(exc)) from exc
+    except VoiceNeedsOwnKey as exc:
+        raise await cache_failure(
+            idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+        ) from exc
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)

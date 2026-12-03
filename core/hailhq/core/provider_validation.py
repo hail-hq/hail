@@ -38,6 +38,7 @@ from hailhq.core.provider_config import TTS_PRESET_MODELS, provider_cipher, tts_
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.urls import join_url
 from hailhq.core.voice_catalog import (
+    is_hail_voice,
     is_preset_voice,
     preset_credentials_available,
     synthesize_preset,
@@ -186,6 +187,17 @@ async def validate_tts_voice_selection(
             raise ValueError("Choose a suggested voice or update Advanced.")
         return
 
+    voice = params.get("voice_id")
+    if (
+        api_key is None
+        and stored_key is None
+        and voice not in (None, "", saved_voice_id)
+        and await is_hail_voice(provider, voice, params["language"]) is False
+    ):
+        # Without the workspace's own key, only Hail's voices can be saved.
+        raise ValueError(
+            "Choose one of Hail's voices, or add your own key in Advanced."
+        )
     if api_key is None and stored_key is not None:
         api_key = provider_cipher().decrypt(stored_key)
     if provider == "cartesia":

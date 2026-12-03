@@ -49,6 +49,8 @@ No database migration.
 - Call recording is included in the call price. The API and `hail call --recording` help say so.
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
 - Agents that use Hail's English voice now speak with Charon; saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
 
 ### Fixed
 
