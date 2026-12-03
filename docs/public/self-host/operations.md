@@ -829,7 +829,7 @@ psql "$DATABASE_URL" -c \
   module grants it).
 - Embeddings come from a hosted, OpenAI-compatible `/embeddings` API. The
   default is Gemini's (`gemini-embedding-001`, 1536 dimensions) with
-  `GOOGLE_API_KEY`. Another provider: set `HAIL_EMBEDDING_BASE_URL`,
+  `GEMINI_API_KEY` (empty: `GOOGLE_API_KEY`). Another provider: set `HAIL_EMBEDDING_BASE_URL`,
   `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and
   `HAIL_EMBEDDING_MIN_SIMILARITY`; the ingest worker re-embeds every piece,
   and keyword search works meanwhile. With no key, the knowledge base
