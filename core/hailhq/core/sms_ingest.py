@@ -25,7 +25,14 @@ from hailhq.core.compliance_gate import (
 )
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
-from hailhq.core.models import Call, PhoneNumber, Sms, SmsEvent, SmsTrialPhone
+from hailhq.core.models import (
+    Call,
+    PhoneCheck,
+    PhoneNumber,
+    Sms,
+    SmsEvent,
+    SmsTrialPhone,
+)
 from hailhq.core.providers.sms import ProviderSmsResult, SmsProvider
 from hailhq.core.sms_trial import POOL_PURPOSE as TRIAL_POOL_PURPOSE
 from hailhq.core.telemetry import bind_organization
@@ -193,30 +200,31 @@ TRIAL_STOP_SOURCE = "trial_stop_keyword"
 async def _trial_number_keyword(
     db: AsyncSession, from_e164: str, body: str, opt_out_type: str | None
 ) -> IngestResult:
-    """A text to a trial texting number (no workspace owns it). STOP opts
-    the phone out in every workspace that holds it as its trial phone:
-    verified, waiting for its code, or the new phone waiting beside a
-    verified one. The consent check then refuses trial texts and
-    ``start_phone_proof`` sends no more codes. START removes only those
+    """A text to a trial texting number (no workspace owns it). The number
+    also sends phone check codes to US and Canada phones. STOP opts the
+    phone out in every workspace that holds it as its trial phone
+    (verified, waiting for its code, or the new phone waiting beside a
+    verified one) or has a phone check for it. The consent check then
+    refuses trial texts, and ``start_phone_proof`` and ``POST
+    /phone-checks`` send no more code texts. START removes only those
     opt-outs (``TRIAL_STOP_SOURCE``); a workspace's own STOP stays. Every
-    other text, and a phone no workspace holds, is dropped: Hail does not
-    read replies."""
+    other text (HELP too), and a phone no workspace holds, is dropped:
+    Hail does not read replies."""
     action = _opt_out_action(body, opt_out_type)
     organization_ids: list[UUID] = []
     if action in ("STOP", "START"):
-        organization_ids = list(
-            (
-                await db.execute(
-                    select(SmsTrialPhone.organization_id).where(
-                        or_(
-                            SmsTrialPhone.phone_e164 == from_e164,
-                            SmsTrialPhone.pending_phone_e164 == from_e164,
-                        )
-                    )
-                )
+        trial = select(SmsTrialPhone.organization_id).where(
+            or_(
+                SmsTrialPhone.phone_e164 == from_e164,
+                SmsTrialPhone.pending_phone_e164 == from_e164,
             )
-            .scalars()
-            .all()
+        )
+        checks = select(PhoneCheck.organization_id).where(
+            PhoneCheck.phone_e164 == from_e164
+        )
+        organization_ids = sorted(
+            set((await db.execute(trial)).scalars())
+            | set((await db.execute(checks)).scalars())
         )
     if not organization_ids:
         return IngestResult(sms_id=None, dropped_reason="unknown_number")

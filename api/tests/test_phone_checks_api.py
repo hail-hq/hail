@@ -36,6 +36,7 @@ from hailhq.core.providers.sms import ProviderSmsResult
 from hailhq.core.reconcile import sweep_stale_calls
 from hailhq.core.schemas import CallCreate
 from hailhq.core.secret_cipher import generate_key
+from hailhq.core.sms_ingest import ingest_inbound_sms
 from livekit.api import SipCallError
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -169,6 +170,34 @@ async def test_text_to_us_uses_the_shared_number(
     assert [u.ref for u in usage] == [
         f"phone_check:{resp.json()['id']}:us:{send_ms(row.send_log[-1])}"
     ]
+
+
+async def test_stop_to_a_code_text_refuses_the_next_code_text(
+    client, org_and_key, sms_mock, async_session
+):
+    """A code text from the shared number says "Reply STOP to opt out".
+    STOP opts the phone out of this workspace's code texts."""
+    _, _, plain = org_and_key
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    assert (await _start(client, plain, US_PHONE)).status_code == 201
+    assert "Reply STOP" in sms_mock.send_sms.call_args.kwargs["body"]
+
+    result = await ingest_inbound_sms(
+        async_session,
+        carrier="twilio",
+        from_e164=US_PHONE,
+        to_e164=TRIAL_E164,
+        body="STOP",
+        provider_message_sid=f"SM{uuid.uuid4().hex}",
+        opt_out_type=None,
+    )
+    await async_session.commit()
+    assert result.dropped_reason == "trial_number_keyword"
+
+    resp = await _start(client, plain, US_PHONE)
+    assert resp.status_code == 403
+    assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
+    assert sms_mock.send_sms.call_count == 1
 
 
 @pytest.mark.parametrize("phone", [NO_SENDER_PHONE, US_PHONE])

@@ -13,6 +13,7 @@ from hailhq.core.compliance_gate import (
     is_suppressed,
 )
 from hailhq.core.models import (
+    PhoneCheck,
     PhoneNumber,
     Sms,
     SmsEvent,
@@ -714,3 +715,61 @@ async def test_start_to_a_trial_number_keeps_a_workspaces_own_stop(async_session
     await async_session.commit()
     assert await is_suppressed(async_session, own, phone, "sms")
     assert not await is_suppressed(async_session, trial_only, phone, "sms")
+
+
+async def _phone_check(session, phone="+14155550142") -> uuid.UUID:
+    org = uuid.uuid4()
+    session.add(
+        PhoneCheck(organization_id=org, phone_e164=phone, method="sms", send_log=[])
+    )
+    await session.commit()
+    return org
+
+
+async def test_stop_to_the_shared_number_suppresses_phone_check_workspaces(
+    async_session,
+):
+    """The shared number also sends phone check codes, which say "Reply
+    STOP to opt out". STOP opts the phone out in every workspace with a
+    phone check for it, and in its trial workspaces; START undoes only
+    that."""
+    phone = "+14155550142"
+    await _trial_number(async_session)
+    checked = await _phone_check(async_session, phone)
+    also_checked = await _phone_check(async_session, phone)
+    trial = await _verified_trial_phone(async_session, phone)
+    unrelated = await _phone_check(async_session, "+14155550143")
+
+    result = await _reply(async_session, "STOP", sender=phone)
+    await async_session.commit()
+    assert result.sms_id is None and result.dropped_reason == "trial_number_keyword"
+    for org in (checked, also_checked, trial):
+        assert await is_suppressed(async_session, org, phone, "sms")
+    assert not await is_suppressed(async_session, unrelated, phone, "sms")
+    sources = {
+        r.source for r in (await async_session.execute(select(Suppression))).scalars()
+    }
+    assert sources == {"trial_stop_keyword"}
+
+    await _reply(async_session, "START", sender=phone)
+    await async_session.commit()
+    for org in (checked, also_checked, trial):
+        assert not await is_suppressed(async_session, org, phone, "sms")
+
+
+async def test_help_to_the_shared_number_from_a_phone_check_phone(async_session):
+    """HELP from a phone check phone is handled as HELP from a trial phone:
+    dropped, stored nowhere, no opt-out."""
+    await _trial_number(async_session)
+    org = await _phone_check(async_session)
+    trial_phone = "+14155550143"
+    await _verified_trial_phone(async_session, trial_phone)
+    checked = await _reply(async_session, "HELP")
+    from_trial = await _reply(async_session, "HELP", sender=trial_phone)
+    assert (checked.sms_id, checked.dropped_reason) == (
+        from_trial.sms_id,
+        from_trial.dropped_reason,
+    )
+    assert checked.sms_id is None
+    assert not await is_suppressed(async_session, org, "+14155550142", "sms")
+    assert (await async_session.execute(select(Sms))).first() is None
