@@ -130,14 +130,14 @@ type agentFlags struct {
 func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.prompt, "prompt", "", "Task instructions (system prompt)")
 	cmd.Flags().StringVar(&f.promptFile, "prompt-file", "", "Read the instructions from a file ('-' for stdin)")
-	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line after the AI line ('' = wait for the other side)")
+	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line, after the AI line; on calls it answers, when no custom AI line is set, a short AI line goes after the first sentence, or first when the greeting is one question ('' = none: waits on calls it answers, usually writes an opening on calls it places)")
 	cmd.Flags().StringVar(&f.aiLine, "ai-line", "", "AI line template; {org} becomes the organization name ('' = workspace line)")
 	cmd.Flags().BoolVar(&f.noAILine, "no-ai-line", false, "Do not speak the AI line (you verified it is not required)")
 	cmd.Flags().StringVar(&f.voiceID, "voice", "", "TTS voice id")
 	cmd.Flags().StringVar(&f.language, "language", "", "Spoken language, ISO 639-1 (e.g. fr)")
 	cmd.Flags().IntVar(&f.maxMinutes, "max-minutes", 0, "Soft cap per call, 1..60 minutes (0 = workspace limit)")
 	cmd.Flags().IntVar(&f.handoverMinutes, "handover-max-minutes", 0, "Call limit after a handover contact answers, 1..60 minutes (0 = default, 30)")
-	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Allowed tools, comma-separated ('' = none but the tools every call keeps; omitted = all; on update, --all-tools resets to all)")
+	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Allowed tools, comma-separated ('' = none but the tools every call keeps; HTTP and integration tools stay on with any list; omitted = all; on update, --all-tools resets to all)")
 	cmd.Flags().BoolVar(&f.noSms, "no-sms", false, "Do not answer texts")
 	cmd.Flags().BoolVar(&f.noEmail, "no-email", false, "Do not answer email")
 	cmd.Flags().BoolVar(&f.noCalls, "no-calls", false, "Do not answer calls")
@@ -588,7 +588,7 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	if a.FirstMessage != nil && *a.FirstMessage != "" {
 		fmt.Fprintf(opts.Stdout, "  First message: %s\n", *a.FirstMessage)
 	} else {
-		fmt.Fprintf(opts.Stdout, "  First message: (waits for the other side)\n")
+		fmt.Fprintf(opts.Stdout, "  First message: (none: waits on calls it answers, usually writes an opening on calls it places)\n")
 	}
 	fmt.Fprintf(opts.Stdout, "  Calls:         %s\n", yesNo(a.VoiceEnabled))
 	fmt.Fprintf(opts.Stdout, "  Texts:         %s\n", yesNo(a.SmsEnabled))

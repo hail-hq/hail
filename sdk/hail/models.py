@@ -51,10 +51,12 @@ class VoiceConfig(BaseModel):
     vad: Literal["silero"] = "silero"
     turn_detection: Literal["livekit"] = "livekit"
     # Spoken language for the call (lowercase ISO 639-1, e.g. "da").
-    # The *server* enforces the supported set (39 codes — see
-    # docs/languages.md and the OpenAPI enum); the SDK deliberately stays
+    # The *server* enforces the supported set (39 codes, see
+    # docs/public/languages.md and the OpenAPI enum); the SDK deliberately stays
     # permissive (shape-only) so existing SDK releases keep working when
-    # languages are added server-side. None -> provider defaults (English).
+    # languages are added server-side. None -> the workspace TTS language,
+    # then English. A saved agent's voice_config (language included) applies
+    # only when the request leaves voice_config out; a sent one replaces it.
     language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
 
 
@@ -104,7 +106,7 @@ class CallCreate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
     # channels support; []: only the tools every call keeps (a saved agent's
-    # HTTP tools stay on). Names are validated server-side
+    # HTTP tools and integration tools stay on with any list). Names are validated server-side
     # against the registry (unknown names 422).
     tools: list[str] | None = None
     recipient_consent: bool
