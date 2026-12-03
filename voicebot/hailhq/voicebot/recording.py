@@ -71,7 +71,20 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             call = await db.get(Call, call_id, populate_existing=True)
             if call:
                 await apply_egress_info(db, call, info)
+            given_up = (
+                call is not None
+                and (call.metadata_ or {}).get("recording_status") == "unavailable"
+            )
             await db.commit()
+        if given_up:
+            # The stop path gave up before LiveKit answered, so nothing else
+            # stops this Egress.
+            await asyncio.wait_for(
+                lkapi.egress.stop_egress(
+                    api.StopEgressRequest(egress_id=info.egress_id)
+                ),
+                timeout=5,
+            )
     except Exception:
         logger.warning(
             "recording unavailable for call_id=%s; continuing call",

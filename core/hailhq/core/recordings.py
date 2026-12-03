@@ -12,7 +12,7 @@ from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
 from sqlalchemy import ColumnElement, cast, func, update
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
 
 
 def recording_enabled(workspace: bool | None, override: bool | None = None) -> bool:
@@ -78,7 +78,9 @@ def recording_storage():
 
 
 def _recording_transition_allowed(next_status: str) -> ColumnElement[bool]:
-    blocked = ("ready", "failed", "erased")
+    # "unavailable" is final too. No stop runs for an Egress that starts
+    # after it, so start_recording stops that Egress itself.
+    blocked = ("ready", "failed", "erased", "unavailable")
     if next_status == "starting":
         # A delayed start response can arrive after capture has begun.
         blocked += ("recording", "processing")
@@ -191,7 +193,14 @@ async def presign_recording(call: Call) -> str | None:
 
 
 async def delete_recording(call: Call) -> None:
-    """Delete the object before clearing its reference. S3 delete is idempotent."""
+    """Delete the object before clearing its reference. S3 delete is idempotent.
+
+    Reloads the call under a row lock first. A caller's copy can predate an
+    Egress update, and writing it back would drop the Egress id that lets a
+    late upload be found and deleted."""
+    session = async_object_session(call)
+    if session is not None:
+        await session.refresh(call, with_for_update=True)
     key = call.recording_s3_key or (call.metadata_ or {}).get("recording_object_key")
     if key:
         await asyncio.to_thread(

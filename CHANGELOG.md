@@ -15,7 +15,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- A late recording update no longer undoes a failed or finished recording, and an upload that ends after a recording was deleted is removed too.
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
 

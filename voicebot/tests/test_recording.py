@@ -224,6 +224,86 @@ async def test_upload_after_erasure_deletes_object_from_stale_snapshot(
     assert call.recording_s3_key is None
 
 
+async def test_erasure_from_stale_copy_keeps_egress_id(
+    async_session, session_factory, monkeypatch
+):
+    """The eraser loaded the call before LiveKit's Egress id was saved. The
+    erasure keeps that id, so the late upload is still found and deleted."""
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "starting",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+
+    async with session_factory() as eraser:
+        stale = await eraser.get(Call, call_id)
+        async with session_factory() as starter:
+            await recording_state(
+                starter,
+                call_id,
+                recording_egress_id="egress-1",
+                recording_status="recording",
+            )
+            await starter.commit()
+        await delete_recording(stale)
+        await eraser.commit()
+
+    await async_session.refresh(call)
+    assert call.metadata_["recording_egress_id"] == "egress-1"
+    assert call.recording_status == "erased"
+    await apply_egress_info(
+        async_session,
+        call,
+        api.EgressInfo(
+            egress_id="egress-1",
+            room_name=call.livekit_room,
+            status=api.EGRESS_COMPLETE,
+            file_results=[api.FileInfo(size=12000, duration=30_000_000_000)],
+        ),
+    )
+    await async_session.commit()
+    assert storage.delete_object.call_count == 2
+
+
+async def test_late_start_after_give_up_stops_egress(async_session, monkeypatch):
+    """The call ended while LiveKit was still starting the Egress, and the stop
+    path gave up. The late start keeps "unavailable" and stops that Egress."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "s3_bucket", "recordings-test")
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {"recording_enabled": True, "recording_status": "requested"}
+    await async_session.commit()
+    info = api.EgressInfo(
+        egress_id="egress-late", room_name=call.livekit_room, status=api.EGRESS_STARTING
+    )
+
+    async def slow_start(request):
+        await stop_recording(call_id, lk, call.livekit_room)
+        return info
+
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            start_room_composite_egress=AsyncMock(side_effect=slow_start),
+            list_egress=AsyncMock(return_value=SimpleNamespace(items=[])),
+            stop_egress=AsyncMock(return_value=info),
+        )
+    )
+    await start_recording(call_id, call.livekit_room, lk)
+
+    await async_session.refresh(call)
+    assert call.recording_status == "unavailable"
+    lk.egress.stop_egress.assert_awaited_once()
+    assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-late"
+
+
 async def test_disabled_workspace_never_starts_egress(async_session, monkeypatch):
     monkeypatch.setattr(settings, "hail_recording_enabled", True)
     call_id = await _make_call_row(async_session)
