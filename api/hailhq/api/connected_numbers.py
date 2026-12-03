@@ -20,20 +20,18 @@ from uuid import UUID, uuid4
 import aiohttp
 import phonenumbers
 from hailhq.api.audit import write_audit_log
+from hailhq.api.check_calls import finish_check_call
 from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.carrier_routing import voice_route
 from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.db import org_lock, session_scope
-from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.livekit import LiveKitClient
-from hailhq.core.models import Call, CallEvent, PhoneNumber, SipConnection, UsageEvent
+from hailhq.core.models import Call, CallEvent, PhoneNumber, SipConnection
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
-    release_pool_reservation,
 )
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
     CHECK_CALL_META,
@@ -57,7 +55,7 @@ from hailhq.core.sip_connections import (
 )
 from hailhq.core.telephony_catalog import sells_in
 from livekit.api import ServerError, SipCallError
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1079,64 +1077,3 @@ async def _arrived_at(db: AsyncSession, call_id: UUID) -> datetime:
     )
     await db.commit()
     return at or datetime.now(timezone.utc)
-
-
-async def finish_check_call(
-    db: AsyncSession,
-    call_id: UUID,
-    organization_id: UUID,
-    room_name: str | None,
-    started_at: datetime | None,
-    answered_at: datetime | None,
-    failure: str | None,
-) -> None:
-    """Close a check call once (a call another writer closed stays as it
-    is and is not billed), free the pool line, bill the answered time. Also
-    closes the phone check code call (``hailhq.api.routes.phone_checks``)."""
-    ended_at = datetime.now(timezone.utc)
-    if failure is not None and answered_at is None:
-        status, end_reason = "failed", failure
-    elif answered_at is not None:
-        status, end_reason = "completed", CallEndReason.NORMAL_HANGUP.value
-    else:
-        status, end_reason = "no_answer", CallEndReason.USER_UNAVAILABLE.value
-    usage_event_id: str | None = None
-    try:
-        result = await db.execute(
-            update(Call)
-            .where(Call.id == call_id, Call.status.not_in(TERMINAL_CALL_STATUSES))
-            .values(
-                status=status,
-                end_reason=end_reason,
-                livekit_room=room_name,
-                started_at=started_at,
-                answered_at=answered_at,
-                ended_at=ended_at,
-            )
-        )
-        if (result.rowcount or 0) > 0:
-            db.add(
-                CallEvent(
-                    call_id=call_id,
-                    kind="state_change",
-                    payload={"from": "ringing", "to": status, "reason": end_reason},
-                )
-            )
-            if answered_at is not None:
-                usage = UsageEvent(
-                    organization_id=organization_id,
-                    channel="voice",
-                    units=max(int((ended_at - answered_at).total_seconds() * 1000), 0),
-                    ref=str(call_id),
-                )
-                db.add(usage)
-                await db.flush()
-                usage_event_id = str(usage.id)
-        await release_pool_reservation(db, call_id=call_id)
-        await db.commit()
-    except BaseException:
-        logger.warning("could not finalize check call %s", call_id, exc_info=True)
-        await db.rollback()
-        raise
-    if usage_event_id is not None:
-        notify_usage_event_recorded(usage_event_id)

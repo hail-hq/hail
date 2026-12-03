@@ -14,9 +14,7 @@ the code call carries it only in the voicebot's dispatch.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -24,7 +22,7 @@ import phonenumbers
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi import status as http_status
 from hailhq.api.audit import actor_of, write_audit_log
-from hailhq.api.connected_numbers import finish_check_call
+from hailhq.api.check_calls import place_code_call
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import FUNDS_RESPONSES, require_funds
@@ -35,23 +33,22 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.usage import write_usage_event
 from hailhq.core.billing import CALL_META_BILLED
-from hailhq.core.call_end_reasons import CallEndReason
-from hailhq.core.carrier_routing import sms_route, voice_route
+from hailhq.core.carrier_routing import sms_route
 from hailhq.core.compliance_gate import (
+    GateResult,
     check_call_allowed,
     check_channel_suspended,
     check_sms_allowed,
 )
 from hailhq.core.config import settings
-from hailhq.core.db import get_session, session_scope
+from hailhq.core.db import get_session
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient
-from hailhq.core.models import Call, PhoneCheck, PhoneNumber
+from hailhq.core.models import Call, PhoneCheck
 from hailhq.core.phone_checks import (
+    MAX_OPEN_CODE_CALLS,
     PHONE_CHECK_CALL_META,
-    PHONE_CHECK_LINE_SECONDS,
     PHONE_CHECK_MAX_DURATION_SECONDS,
-    PHONE_CHECK_RING_SECONDS,
     CheckNotFound,
     CodeExpired,
     CodeWrong,
@@ -59,6 +56,7 @@ from hailhq.core.phone_checks import (
     TooManyCodes,
     confirm_code,
     issue_code,
+    open_code_calls,
     stop_check,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
@@ -74,7 +72,6 @@ from hailhq.core.sender_id import resolve_sender
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import trial_sender
 from hailhq.core.telephony_catalog import sells_in
-from livekit.api import SipCallError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,7 +93,20 @@ _NO_CALL_LINE = (
     "use a text."
 )
 _VOICE_SUSPENDED = "Calls are suspended for this workspace. Contact support."
-_NOT_SET_UP = "Phone checks are not set up on this server."
+_NOT_SET_UP = (
+    "Phone checks are not set up on this server. Contact the server's operator."
+)
+_CALL_RINGING = "A code call is already ringing. Wait for it to end, then try again."
+# The compliance gate's findings, in plain words for this route. The gate's
+# own texts stay as they are for POST /calls and POST /sms.
+_GATE_SUPPRESSED = "This phone asked not to be contacted. Use another phone."
+_GATE_DNC = "This phone is on a do-not-call list. Use another phone."
+_GATE_BLOCKED = "Hail does not send codes to this kind of number. Use another phone."
+_GATE_SMS_SUSPENDED = "Texts are suspended for this workspace. Contact support."
+_GATE_VELOCITY = (
+    "This workspace sent many texts or calls in a short time. Try again later."
+)
+_GATE_OTHER = "Hail cannot send a code to this phone. Use another phone."
 _US_CA = frozenset({"US", "CA"})
 
 _NOT_FOUND_RESPONSE: dict = {404: {"description": "Phone check not found."}}
@@ -149,8 +159,9 @@ def _usage_ref(check_id: UUID, phone: str, sends: int) -> str:
         **FUNDS_RESPONSES,
         403: {
             "description": (
-                "The phone is on a do-not-contact list, the destination is "
-                "blocked, or the workspace cannot send texts or place calls now."
+                "The phone asked not to be contacted, is on a do-not-call "
+                "list, or is a blocked kind of number, or the workspace cannot "
+                "send texts or place calls now."
             )
         },
         422: {
@@ -163,7 +174,10 @@ def _usage_ref(check_id: UUID, phone: str, sends: int) -> str:
         **merge_rate_limited_responses(
             {
                 429: {
-                    "description": "Too many codes sent. Try again later.",
+                    "description": (
+                        "Too many codes sent, or a code call is already "
+                        "ringing. Try again later."
+                    ),
                     "headers": {
                         "Retry-After": {
                             "description": "Seconds until a new code can be sent.",
@@ -219,8 +233,27 @@ async def start_phone_check(
     return await _send_code_call(db, principal, lk, background, phone, body.language)
 
 
-def _denied(reason: str | None) -> HTTPException:
-    return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=reason)
+def _denied(detail: str) -> HTTPException:
+    return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+def _gate_denied(gate: GateResult) -> HTTPException:
+    """403 in plain words, read from the gate's findings, not its text."""
+    checks = gate.checks
+    if checks.get("channel_suspended"):
+        detail = _GATE_SMS_SUSPENDED
+    elif checks.get("suppression_hit"):
+        detail = _GATE_SUPPRESSED
+    elif checks.get("national_dnc_hit"):
+        detail = _GATE_DNC
+    elif checks.get("premium_rate_blocked"):
+        detail = _GATE_BLOCKED
+    elif "velocity" in checks:
+        # The velocity cap runs last: a denial that reached it is the cap.
+        detail = _GATE_VELOCITY
+    else:
+        detail = _GATE_OTHER
+    return _denied(detail)
 
 
 async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
@@ -260,7 +293,7 @@ async def _send_code_text(
 
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
-        raise _denied(gate.reason)
+        raise _gate_denied(gate)
     await require_funds(db, principal, None, "text", to=phone)
 
     row, code = await _issue(db, org_id, phone, "sms")
@@ -349,7 +382,7 @@ async def _send_code_call(
         raise _denied(_VOICE_SUSPENDED)
     gate = await check_call_allowed(db, org_id, phone)
     if not gate.allowed:
-        raise _denied(gate.reason)
+        raise _gate_denied(gate)
     await require_funds(db, principal, None, "call")
     if lk is None:
         raise HTTPException(
@@ -357,6 +390,18 @@ async def _send_code_call(
         )
 
     row, code = await _issue(db, org_id, phone, "call")
+    # Under the workspace lock issue_code took. Each code call holds a
+    # shared pool line and an unanswered one costs nothing, so a workspace
+    # rings one phone at a time. Code calls stay out of the plan's
+    # live-call count: a workspace at its limit can still check a phone.
+    if await open_code_calls(db, org_id) >= MAX_OPEN_CODE_CALLS:
+        # Neither the code nor its send counts.
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=_CALL_RINGING,
+            headers={"Retry-After": str(PHONE_CHECK_MAX_DURATION_SECONDS)},
+        )
     pool = await claim_pool_number(db, capability="voice")
     if pool is None:
         await db.rollback()
@@ -393,106 +438,6 @@ async def _send_code_call(
     return response
 
 
-async def place_code_call(
-    lk: LiveKitClient,
-    call_id: UUID,
-    organization_id: UUID,
-    pool_id: UUID,
-    phone: str,
-    code: str,
-    language: str,
-) -> None:
-    """Dial the phone from the pool line; the voicebot says the code once
-    the phone answers, then hangs up. Waits ``PHONE_CHECK_LINE_SECONDS``
-    after the answer, then closes the call, bills the answered time and
-    frees the line. Runs after the response, in its own session. Never logs
-    the code: errors by type only, since the dispatch request holds it.
-
-    A restart in the middle leaves the call open: the stale call sweeper
-    closes it (no customer webhook) and the pool sweeper frees the line."""
-    async with session_scope() as db:
-        room_name: str | None = None
-        started_at: datetime | None = None
-        answered_at: datetime | None = None
-        failure: str | None = None
-        stage = "carrier_route"
-        try:
-            pool = await db.get(PhoneNumber, pool_id)
-            trunk_id, headers = await voice_route(db, pool)
-            from_e164 = pool.e164
-            await db.commit()  # no transaction open while it rings
-            stage = "room_create"
-            room_name = await lk.create_room(call_id)
-            stage = "agent_dispatch"
-            await lk.dispatch_agent(
-                room_name=room_name,
-                agent_name="hail-voicebot",
-                metadata={
-                    "call_id": str(call_id),
-                    "phone_check_code": code,
-                    "phone_check_language": language,
-                },
-            )
-            stage = "sip_participant"
-            started_at = datetime.now(timezone.utc)
-            try:
-                await lk.create_sip_participant(
-                    room_name=room_name,
-                    to_e164=phone,
-                    from_e164=from_e164,
-                    sip_trunk_id=trunk_id,
-                    participant_identity=f"phone-check-{call_id}",
-                    wait_until_answered=True,
-                    ringing_timeout_seconds=PHONE_CHECK_RING_SECONDS,
-                    # One attempt: a replay to another region could ring twice.
-                    failover=False,
-                    **({"headers": headers} if headers else {}),
-                )
-            except SipCallError as exc:
-                logger.info(
-                    "phone check call %s not answered (sip %s)",
-                    call_id,
-                    exc.sip_status_code,
-                )
-            else:
-                answered_at = datetime.now(timezone.utc)
-                await asyncio.sleep(PHONE_CHECK_LINE_SECONDS)
-        except Exception as exc:
-            logger.warning(
-                "phone check call %s failed at %s (%s)",
-                call_id,
-                stage,
-                type(exc).__name__,
-            )
-            if answered_at is None:
-                failure = CallEndReason(f"{stage}_failed").value
-        finally:
-            try:
-                # A failed statement leaves the transaction broken; the
-                # finalize needs a clean one. Only reads are open here.
-                await db.rollback()
-            except Exception:
-                logger.warning("rollback failed for phone check call %s", call_id)
-            if room_name is not None:
-                try:
-                    await lk.delete_room(room_name)
-                except Exception as exc:
-                    logger.warning(
-                        "could not delete phone check room %s (%s)",
-                        room_name,
-                        type(exc).__name__,
-                    )
-            await finish_check_call(
-                db,
-                call_id,
-                organization_id,
-                room_name,
-                started_at,
-                answered_at,
-                failure,
-            )
-
-
 @router.post(
     "/{check_id}/confirm",
     response_model=PhoneCheckResponse,
@@ -501,7 +446,7 @@ async def place_code_call(
         422: {
             "description": (
                 "The code is wrong (the message says how many tries are "
-                "left), or it expired. After 5 wrong tries, ask for a new code."
+                "left), or it expired. Ask for a new code."
             )
         },
     },

@@ -14,10 +14,11 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.models import PhoneCheck, PhoneNumber
+from hailhq.core.models import Call, PhoneCheck, PhoneNumber
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import CHECK_CALL_META
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 CODE_TTL = timedelta(minutes=10)
@@ -42,6 +43,9 @@ PHONE_CHECK_LINE_SECONDS = 30
 PHONE_CHECK_MAX_DURATION_SECONDS = (
     15 + PHONE_CHECK_RING_SECONDS + PHONE_CHECK_LINE_SECONDS
 )
+# Code calls a workspace may have open at once. Each holds a shared pool
+# line, and an unanswered one costs nothing.
+MAX_OPEN_CODE_CALLS = 1
 # calls.metadata keys of Hail's own check calls (phone system ownership,
 # phone code): no customer webhook, not a live call of the workspace.
 CHECK_CALL_KEYS = (CHECK_CALL_META, PHONE_CHECK_CALL_META)
@@ -104,6 +108,32 @@ async def is_hail_number(db: AsyncSession, e164: str) -> bool:
         .limit(1)
     )
     return found.first() is not None
+
+
+# A code call counts as open until it ends or outlives its bound, the same
+# bound the live-call count uses: a stuck row never blocks for long.
+_CODE_CALL_LIVE = text(
+    "now() <= COALESCE(calls.started_at, calls.requested_at) "
+    "+ make_interval(secs => (COALESCE(calls.max_duration_seconds, "
+    ":max_s) + :grace_s)::int)"
+)
+
+
+async def open_code_calls(db: AsyncSession, org_id: UUID) -> int:
+    """The workspace's code calls that have not ended."""
+    return await db.scalar(
+        select(func.count())
+        .select_from(Call)
+        .where(
+            Call.organization_id == org_id,
+            Call.metadata_.has_key(PHONE_CHECK_CALL_META),
+            Call.status.not_in(TERMINAL_CALL_STATUSES),
+            _CODE_CALL_LIVE.bindparams(
+                max_s=PHONE_CHECK_MAX_DURATION_SECONDS,
+                grace_s=settings.hail_pool_release_grace_seconds,
+            ),
+        )
+    )
 
 
 def _times(log: list, cutoff: datetime) -> list[datetime]:

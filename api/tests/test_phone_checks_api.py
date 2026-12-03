@@ -8,9 +8,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
 from hailhq.core.billing import CALL_META_BILLED
-from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.compliance_gate import GateResult, add_suppression
 from hailhq.core.config import settings
 from hailhq.core.models import (
     AuditLog,
@@ -24,7 +25,11 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
-from hailhq.core.phone_checks import PHONE_CHECK_CALL_META
+from hailhq.core.phone_checks import (
+    PHONE_CHECK_CALL_META,
+    PHONE_CHECK_MAX_DURATION_SECONDS,
+    open_code_calls,
+)
 from hailhq.core.pool import CALL_META_FROM_POOL, sweep_pool_reservations
 from hailhq.core.providers.sms import ProviderSmsResult
 from hailhq.core.reconcile import sweep_stale_calls
@@ -38,8 +43,9 @@ from .conftest import insert_org_and_key, seed_sms_trial
 # A French number in the range kept for fiction: texts there carry HAIL.
 FR_PHONE = "+33639981234"
 US_PHONE = "+12025550123"
-# A country with no sender name and no shared number.
-MX_PHONE = "+525555550123"
+# An Ofcom drama number. The test that needs a country with neither a
+# sender name nor a shared number patches the country lookup for it.
+NO_SENDER_PHONE = "+447700900123"
 POOL_E164 = "+12025550188"
 TRIAL_E164 = "+18005550199"
 
@@ -52,7 +58,7 @@ def secret_key(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_line_wait(monkeypatch):
     """The code call waits for the line after the answer; tests do not."""
-    monkeypatch.setattr(phone_check_routes, "PHONE_CHECK_LINE_SECONDS", 0)
+    monkeypatch.setattr(check_calls, "PHONE_CHECK_LINE_SECONDS", 0)
 
 
 def _auth(plain: str) -> dict[str, str]:
@@ -157,11 +163,15 @@ async def test_text_to_us_uses_the_shared_number(
     assert [u.ref for u in usage] == [f"phone_check:{resp.json()['id']}:us:1"]
 
 
-@pytest.mark.parametrize("phone", [MX_PHONE, US_PHONE])
+@pytest.mark.parametrize("phone", [NO_SENDER_PHONE, US_PHONE])
 async def test_text_with_no_sender_is_422(
-    client, org_and_key, sms_mock, session_factory, phone
+    client, org_and_key, sms_mock, session_factory, monkeypatch, phone
 ):
-    # US with no shared number set up, or a country with neither sender.
+    # A country with neither sender, or US with no shared number set up.
+    if phone == NO_SENDER_PHONE:
+        # The drama number reads as a country Hail sells in, with no sender
+        # name and no shared number.
+        monkeypatch.setattr(phone_check_routes, "country_of", lambda _phone: "MX")
     org_id, _, plain = org_and_key
     resp = await _start(client, plain, phone)
     assert resp.status_code == 422
@@ -234,7 +244,7 @@ async def test_text_gate_denial_is_403(client, org_and_key, sms_mock, async_sess
     await async_session.commit()
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 403
-    assert "suppression" in _msg(resp)
+    assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
     sms_mock.send_sms.assert_not_called()
 
 
@@ -269,7 +279,7 @@ async def test_call_gate_denial_is_403(
     await async_session.commit()
     resp = await _start(client, plain, FR_PHONE, method="call")
     assert resp.status_code == 403
-    assert "suppression" in _msg(resp)
+    assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
     livekit_mock.create_sip_participant.assert_not_called()
 
 
@@ -611,3 +621,128 @@ async def test_code_call_left_open_is_closed_by_the_sweepers(
     (call,) = await _rows(session_factory, Call, Call.id == call.id)
     assert call.status == "failed"
     assert await _rows(session_factory, WebhookDelivery) == []
+
+
+async def test_second_code_call_waits_for_the_first(
+    client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
+):
+    """Each code call holds a shared pool line: a workspace rings one phone
+    at a time. The refused request keeps no code, no send and no line."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    spare = PhoneNumber(
+        organization_id=None,
+        e164="+12025550189",
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="twilio",
+        provider_resource_id="PN_pool_2",
+        provisioning_state="active",
+        is_pool=True,
+    )
+    async_session.add(spare)
+    await async_session.commit()
+
+    async def _still_ringing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "place_code_call", _still_ringing)
+    first = await _start(client, plain, FR_PHONE, method="call")
+    assert first.status_code == 201
+
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 429
+    assert _msg(resp) == (
+        "A code call is already ringing. Wait for it to end, then try again."
+    )
+    assert int(resp.headers["Retry-After"]) == PHONE_CHECK_MAX_DURATION_SECONDS
+    (row,) = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    assert len(row.send_log) == 1
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    lines = await _rows(session_factory, PhoneNumber, PhoneNumber.is_pool.is_(True))
+    assert sorted(str(n.reserved_call_id) for n in lines) == sorted(
+        [str(call.id), "None"]
+    )
+
+    # Once the first call ends, a new one goes out.
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call.id)
+        .values(
+            status="completed",
+            end_reason="normal_hangup",
+            ended_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    again = await _start(client, plain, FR_PHONE, method="call")
+    assert again.status_code == 201
+    assert len(await _rows(session_factory, Call, Call.organization_id == org_id)) == 2
+
+
+async def test_stuck_code_call_stops_blocking_after_its_bound(
+    client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+
+    async def _still_ringing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "place_code_call", _still_ringing)
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+    await async_session.execute(
+        update(Call)
+        .where(Call.organization_id == org_id)
+        .values(requested_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    )
+    await async_session.commit()
+    assert await open_code_calls(async_session, org_id) == 0
+
+
+async def test_code_call_ends_when_the_voicebot_hangs_up(
+    client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
+):
+    """The API stops waiting once the room is gone, bills the real time and
+    does not delete a room that no longer exists."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    monkeypatch.setattr(check_calls, "PHONE_CHECK_LINE_SECONDS", 5)
+    monkeypatch.setattr(check_calls, "ROOM_POLL_SECONDS", 0.01)
+    livekit_mock.room_exists.return_value = False
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    livekit_mock.room_exists.assert_awaited()
+    livekit_mock.delete_room.assert_not_called()
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "completed"
+    (usage,) = await _rows(
+        session_factory,
+        UsageEvent,
+        UsageEvent.organization_id == org_id,
+        UsageEvent.channel == "voice",
+    )
+    assert usage.units < 2_000
+
+
+@pytest.mark.parametrize(
+    "checks, message",
+    [
+        ({"channel_suspended": True}, "Texts are suspended"),
+        ({"suppression_hit": True}, "asked not to be contacted"),
+        ({"national_dnc_hit": True}, "do-not-call list"),
+        ({"premium_rate_blocked": True}, "kind of number"),
+        ({"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
+        ({}, "cannot send a code to this phone"),
+    ],
+)
+def test_gate_denials_are_plain_words(checks, message):
+    exc = phone_check_routes._gate_denied(
+        GateResult(allowed=False, reason="raw gate text", checks=checks)
+    )
+    assert exc.status_code == 403
+    assert message in exc.detail
+    assert "raw gate text" not in exc.detail
