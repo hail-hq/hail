@@ -14,6 +14,8 @@ Known limits:
   once the agent stops, it is heard.
 - While a slow model is still writing a reply, the agent counts as speaking
   although its first part has already played.
+- Two short sounds with words within a few seconds stop the agent, also two
+  acknowledgements ("mhm", then "yes") or two words from a television.
 """
 
 from __future__ import annotations
@@ -33,6 +35,9 @@ RECENT_SECONDS = 3.0
 # The session reports the end of speech this long after it ended (the VAD's
 # silence wait), so a finished stretch is shorter than the time between events.
 VAD_SILENCE_SECONDS = 0.55
+# How long a dropped phrase is kept to be passed on: its stretch may have
+# started RECENT_SECONDS before the next one, whose text arrives later still.
+HELD_SECONDS = RECENT_SECONDS + 2.0
 _TEXT_EVENTS = (
     SpeechEventType.INTERIM_TRANSCRIPT,
     SpeechEventType.PREFLIGHT_TRANSCRIPT,
@@ -55,7 +60,7 @@ class SpeechLength:
         self._agent_stopped: float | None = None
         # (started, ended, length, started over the agent)
         self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
-        # When the last short phrase over the agent was dropped.
+        # The start of the stretch whose short phrase was dropped last.
         self._short_phrase: float | None = None
 
     def on_state(
@@ -78,13 +83,16 @@ class SpeechLength:
 
     def on_agent_stopped(self, now: float) -> None:
         self._agent_stopped = now
+        # A short phrase over this reply does not count against the next one.
+        self._short_phrase = None
 
     def verdict(self, now: float, phrase: bool = False) -> Verdict:
         """``phrase``: the text being judged is a finished phrase (a final
-        transcript), not text that is still changing."""
+        transcript with words), not text that is still changing."""
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if self._started is not None:
             if not self._over_agent:
+                self._short_phrase = None
                 return "pass"
             started = self._started
             # The same measure as a finished stretch: the text can arrive
@@ -92,6 +100,7 @@ class SpeechLength:
             total = max(0.0, now - started - VAD_SILENCE_SECONDS)
             spoke_until = now
         elif not recent or not recent[-1][3]:
+            self._short_phrase = None
             return "pass"  # nothing known, or they spoke into a silence
         else:
             started = recent[-1][0]
@@ -111,14 +120,23 @@ class SpeechLength:
         if phrase:
             # A phrase's text often arrives before the VAD reports its end,
             # so short phrases measure shorter than they were and may never
-            # add up. The second one in a row is insisting, whatever its length.
+            # add up. A phrase in a second stretch soon after is insisting,
+            # whatever its length. Stretches are told apart and timed by
+            # their start, so several transcripts of one stretch count once
+            # and a late transcript does not move the window.
             earlier = self._short_phrase
-            if earlier is not None and now - earlier <= RECENT_SECONDS:
+            if earlier is None or started - earlier > RECENT_SECONDS:
+                self._short_phrase = started
+            elif started != earlier:
                 self._insisted = True
                 self._short_phrase = None
                 return "insist"
-            self._short_phrase = now
         return "drop"
+
+
+def _has_words(event: Any) -> bool:
+    alternatives = getattr(event, "alternatives", None) or []
+    return any((getattr(a, "text", "") or "").strip() for a in alternatives)
 
 
 async def drop_short_speech(
@@ -129,25 +147,26 @@ async def drop_short_speech(
     """Pass speech events through, without text that gets a "drop" verdict.
 
     ``verdict`` is told whether the text is a finished phrase (a final
-    transcript). Dropped final transcripts are kept for a moment: when the
-    other party turns out to be insisting, their first words are passed on
-    first.
+    transcript with words). Dropped final transcripts are kept for a moment:
+    when the other party turns out to be insisting, their first words are
+    passed on first.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
     async for event in events:
         if getattr(event, "type", None) not in _TEXT_EVENTS:
             yield event
             continue
-        decision = verdict(event.type == SpeechEventType.FINAL_TRANSCRIPT)
+        final = event.type == SpeechEventType.FINAL_TRANSCRIPT
+        decision = verdict(final and _has_words(event))
         if decision == "drop":
-            if event.type == SpeechEventType.FINAL_TRANSCRIPT:
+            if final:
                 held.append((clock(), event))
                 logger.debug("short speech over the agent was dropped")
             continue
         if decision == "insist":
             now = clock()
             for at, kept in held:
-                if now - at <= RECENT_SECONDS:
+                if now - at <= HELD_SECONDS:
                     yield kept
         held.clear()
         yield event
