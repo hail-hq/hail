@@ -612,10 +612,20 @@ async def list_number_regions(
     return REGIONS_RESPONSE
 
 
-# Place searches per workspace per minute. A search box asks on each pause
-# in typing, and each search can ask Google and the carriers: this keeps one
-# workspace's keys from flooding them.
+# Place searches per workspace per minute (60). A search box asks on each
+# pause in typing, and each search can ask Google and the carriers: this
+# keeps one workspace's keys from flooding them. Customer copy never states
+# the number.
 _PLACES_PER_MINUTE = 60
+_PLACES_LIMITED = "Too many place searches. Wait a moment, then try again."
+_PLACES_RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {
+        **GENERAL_RATE_LIMITED_RESPONSES[429],
+        "description": (
+            f"{_PLACES_LIMITED} The Retry-After header gives the seconds to wait."
+        ),
+    }
+}
 
 # The place search's default: a number that takes calls. FastAPI copies a
 # query default per request, so the shared list is never changed.
@@ -628,7 +638,11 @@ def _unique(value: Any) -> Any:
 
 
 # Declared before "/{number_id}": that route would read "places" as an id.
-@router.get("/places", response_model=NumberPlacesResponse)
+@router.get(
+    "/places",
+    response_model=NumberPlacesResponse,
+    responses=_PLACES_RATE_LIMITED_RESPONSES,
+)
 async def find_number_places(
     request: Request,
     principal: Annotated[Principal, Depends(get_current_principal)],
@@ -669,18 +683,21 @@ async def find_number_places(
     5 places, best match first, each with a local number that has
     `capabilities` in stock now. Only local numbers belong to a city. Send a
     place's `city` and `region` to POST /numbers/quotes with
-    `number_type: local`. When none of the matching places has stock, the
+    `number_type: local`. A part of a city comes back with the city that
+    carriers list its numbers under (`city` "New York" for Brooklyn), and
+    `label` still names it. When none of the matching places has stock, the
     text as typed is checked as an exact city name too, since a carrier can
     list a city under another spelling. No match is an empty `places` list,
-    not an error. `incomplete: true` means a carrier did not answer in time,
-    so the list may be short: try again in a moment. Answers are kept for 10
-    minutes. A workspace can search 60 times a minute; more returns 429."""
+    not an error. `incomplete: true` means the place lookup or a carrier did
+    not answer in time, so the list may be short: try again in a moment.
+    Answers are kept for 10 minutes. Too many searches in a short time
+    return 429: wait a moment, then try again."""
     enforce_route_limit(
         request,
         "number-places",
         _PLACES_PER_MINUTE,
         key=f"org:{principal.organization_id}",
-        detail="Too many place searches. Wait a moment, then try again.",
+        detail=_PLACES_LIMITED,
     )
     country = country_code.upper()
     text = query.strip()

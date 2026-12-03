@@ -1066,13 +1066,13 @@ class NumberQuoteRequest(BaseModel):
 
 class NumberPlace(BaseModel):
     city: str = Field(
-        description="City name the carriers list numbers under. Send it as city to POST /numbers/quotes."
+        description="City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes."
     )
     region: str | None = Field(
         description="US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes."
     )
     label: str = Field(
-        description="The place in words, to show a person, such as New York, NY, USA."
+        description="The place in words, to show a person, such as Brooklyn, New York, NY, USA."
     )
 
 
@@ -1081,7 +1081,7 @@ class NumberPlacesResponse(BaseModel):
         description="Up to 5 places with local numbers in stock, best match first. Empty when none has stock."
     )
     incomplete: bool = Field(
-        description="True when a carrier did not answer for a place that showed no stock: that place may have numbers, so the list may be short. Try again in a moment."
+        description="True when the place lookup failed, or a carrier did not answer in time for a place that showed no stock: the list may be short. Try again in a moment."
     )
 
 

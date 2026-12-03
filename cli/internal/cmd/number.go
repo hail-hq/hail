@@ -499,9 +499,10 @@ func newNumberPlacesCmd(opts *Options) *cobra.Command {
 It calls GET /numbers/places. A city, a nickname (NYC) or a part of a city
 (Brooklyn), 2 to 64 characters, becomes up to 5 places, best match first,
 each with a local number that has every --capability in stock now. Each
-line shows the city, the region (US state or Canadian province, or -) and
-the place in words. Pass the city and region to
-"hail numbers quotes --type local --city <city> --region <region>".
+line shows the city, the region (a US state or Canadian province; empty
+elsewhere) and the place in words. Pass the city and region to
+"hail numbers quotes --type local --city <city> --region <region>". When
+the region is empty, leave out --region.
 
 Examples:
   hail numbers places nyc --country US
@@ -557,7 +558,8 @@ func runNumberPlaces(ctx context.Context, cmd *cobra.Command, opts *Options, f *
 	return printPlaces(opts, resp.JSON200)
 }
 
-// printPlaces prints one line per place: city, region (or -), label.
+// printPlaces prints one line per place: city, region (empty when there is
+// none, so nobody passes a placeholder as --region), label.
 func printPlaces(opts *Options, body *client.NumberPlacesResponse) error {
 	if opts.JSON {
 		return printJSON(opts.Stdout, body)
@@ -568,8 +570,8 @@ func printPlaces(opts *Options, body *client.NumberPlacesResponse) error {
 		w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "CITY\tREGION\tPLACE")
 		for _, p := range body.Places {
-			region := "-"
-			if p.Region != nil && *p.Region != "" {
+			region := ""
+			if p.Region != nil {
 				region = *p.Region
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\n", p.City, region, p.Label)

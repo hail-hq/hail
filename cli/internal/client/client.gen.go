@@ -3784,10 +3784,10 @@ type NumberOptionsResponse struct {
 
 // NumberPlace defines model for NumberPlace.
 type NumberPlace struct {
-	// City City name the carriers list numbers under. Send it as city to POST /numbers/quotes.
+	// City City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes.
 	City string `json:"city"`
 
-	// Label The place in words, to show a person, such as New York, NY, USA.
+	// Label The place in words, to show a person, such as Brooklyn, New York, NY, USA.
 	Label string `json:"label"`
 
 	// Region US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes.
@@ -3796,7 +3796,7 @@ type NumberPlace struct {
 
 // NumberPlacesResponse defines model for NumberPlacesResponse.
 type NumberPlacesResponse struct {
-	// Incomplete True when a carrier did not answer for a place that showed no stock: that place may have numbers, so the list may be short. Try again in a moment.
+	// Incomplete True when the place lookup failed, or a carrier did not answer in time for a place that showed no stock: the list may be short. Try again in a moment.
 	Incomplete bool `json:"incomplete"`
 
 	// Places Up to 5 places with local numbers in stock, best match first. Empty when none has stock.

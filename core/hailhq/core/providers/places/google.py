@@ -3,9 +3,16 @@
 The number place search (``hailhq.core.number_places``) reads nicknames
 ("NYC") and city parts ("Brooklyn") through it. It uses ``GOOGLE_API_KEY``
 with Places API (New) turned on in that key's Google Cloud project. It
-never raises: no key, an HTTP error, a timeout or a bad answer logs a
-warning and gives None, so a caller can tell "Google failed" from "no
-match" and keep only real answers.
+never raises. An HTTP error (a quota 429 too), a timeout or a bad answer
+logs a warning and gives None, so a caller can tell "Google failed" from
+"no match". No key gives an empty list: the search then checks exact city
+names only, which is not a failure.
+
+A city part (a ``sublocality``, such as Brooklyn) gets its parent city
+(the first part of ``secondaryText``, "New York") as ``city``, and keeps
+its own name in ``label``. Carriers list such numbers under the parent
+city: a live quote for local numbers in "Brooklyn, NY" finds none, while
+"New York, NY" finds numbers, 718 numbers among them.
 
 Names come in English (``languageCode: "en"``): carriers list cities by
 their English names (a live quote finds Munich and Milan numbers at every
@@ -56,8 +63,13 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
             name = parts["mainText"]["text"].strip()
             secondary = (parts.get("secondaryText") or {}).get("text") or ""
             label = ((prediction.get("text") or {}).get("text") or name).strip()
+            types = prediction.get("types") or []
+            city_part = any(str(t).startswith("sublocality") for t in types)
         except (KeyError, TypeError, AttributeError):
             continue
+        label = label or name
+        if city_part:
+            name = _parent_city(secondary, regions) or name
         # The quote request takes a city of 1 to 64 characters.
         if not name or len(name) > 64:
             continue
@@ -73,16 +85,28 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
             ),
             None,
         )
-        places.append(NumberPlace(city=name, region=region, label=label or name))
+        places.append(NumberPlace(city=name, region=region, label=label))
     return places
+
+
+def _parent_city(secondary: str, regions: dict[str, str]) -> str | None:
+    """The city a city part belongs to: the first part of ``secondaryText``
+    ("New York" in "New York, NY, USA"), when it is a name and not just a
+    state code or the country ("NY, USA", "USA")."""
+    parts = [p.strip() for p in secondary.split(",")]
+    if len(parts) < 2 or not parts[0] or len(parts[0]) > 64:
+        return None
+    if parts[0].upper() in regions:
+        return None
+    return parts[0]
 
 
 async def google_guesses(
     query: str, country: str, *, client: httpx.AsyncClient | None = None
 ) -> list[NumberPlace] | None:
     """Google's best places in ``country`` for ``query``, best first (an
-    empty list when nothing matches). Never raises: any failure, or no key,
-    logs a warning and gives None."""
+    empty list when nothing matches, or when no key is set). Never raises:
+    a failure logs a warning and gives None."""
     global _warned_no_key
     key = settings.google_api_key
     if not key:
@@ -93,7 +117,7 @@ async def google_guesses(
                 "number place search: GOOGLE_API_KEY is not set; "
                 "searching exact city names only"
             )
-        return None
+        return []
     body = {
         "input": query,
         # CLDR region codes, as the Places API (New) reference says.

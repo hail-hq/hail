@@ -75,8 +75,16 @@ async def test_place_without_stock_is_left_out(monkeypatch):
     assert found == PlaceSearch([NEW_YORK], False)
 
 
-@pytest.mark.parametrize("google", [None, []], ids=["google-failed", "no-match"])
-async def test_text_as_typed_when_google_gives_no_place(monkeypatch, google):
+@pytest.mark.parametrize(
+    ("google", "incomplete"),
+    [(None, True), ([], False)],
+    ids=["google-failed", "no-match-or-no-key"],
+)
+async def test_text_as_typed_when_google_gives_no_place(
+    monkeypatch, google, incomplete
+):
+    """A Google failure (5xx, timeout, quota) makes the answer incomplete:
+    Google's places may be missing. No match, or no key, is a sure answer."""
     _google(monkeypatch, google)
     discover = _stock({("Lisbon", None): True})
     monkeypatch.setattr(number_places, "discover_offers", discover)
@@ -84,10 +92,19 @@ async def test_text_as_typed_when_google_gives_no_place(monkeypatch, google):
     found = await number_places.find_number_places(uuid4(), "PT", "Lisbon")
 
     assert found == PlaceSearch(
-        [NumberPlace(city="Lisbon", region=None, label="Lisbon")], False
+        [NumberPlace(city="Lisbon", region=None, label="Lisbon")], incomplete
     )
     assert _cities(discover) == ["Lisbon"]
     assert discover.await_args.kwargs["region"] is None
+
+
+async def test_google_failure_with_no_stock_is_incomplete(monkeypatch):
+    _google(monkeypatch, None)
+    monkeypatch.setattr(number_places, "discover_offers", _stock({}))
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([], True)
 
 
 async def test_text_as_typed_when_no_google_place_has_stock(monkeypatch):
@@ -105,13 +122,16 @@ async def test_text_as_typed_when_no_google_place_has_stock(monkeypatch):
     assert _cities(discover) == ["St. Louis", "Saint Louis"]
 
 
-async def test_text_as_typed_is_not_checked_twice(monkeypatch):
+@pytest.mark.parametrize("typed", ["Lisbon", "lisbon", " LISBON "])
+async def test_text_as_typed_is_not_checked_twice(monkeypatch, typed):
+    """Google's "Lisbon" covers "lisbon" too; Google's casing goes to the
+    carriers."""
     lisbon = NumberPlace(city="Lisbon", region=None, label="Lisbon, Portugal")
     _google(monkeypatch, [lisbon])
     discover = _stock({})
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
-    found = await number_places.find_number_places(uuid4(), "PT", "Lisbon")
+    found = await number_places.find_number_places(uuid4(), "PT", typed.strip())
 
     assert found == PlaceSearch([], False)
     assert _cities(discover) == ["Lisbon"]
@@ -237,7 +257,8 @@ async def test_cancellation_is_not_swallowed(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-async def test_at_most_four_carrier_checks_at_once(monkeypatch):
+async def test_carrier_checks_at_once_are_capped_per_process(monkeypatch):
+    monkeypatch.setattr(number_places, "_CARRIER_CHECKS", 3)
     towns = [
         NumberPlace(city=f"Town {i}", region=None, label=f"Town {i}") for i in range(5)
     ]
@@ -255,32 +276,70 @@ async def test_at_most_four_carrier_checks_at_once(monkeypatch):
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
-    # Two searches at once share the one limit.
-    await asyncio.gather(
+    # Two searches at once share the one limit, and both finish in time.
+    found = await asyncio.gather(
         number_places.find_number_places(uuid4(), "GB", "town"),
         number_places.find_number_places(uuid4(), "GB", "town", ["sms"]),
     )
 
-    assert most == number_places._CARRIER_CHECKS == 4
+    assert most == 3
+    assert [f.places for f in found] == [towns, towns]
+    assert not any(f.incomplete for f in found)
 
 
-async def test_check_that_waits_too_long_for_a_slot_is_incomplete(monkeypatch):
-    monkeypatch.setattr(number_places, "_CARRIER_CHECKS", 1)
-    monkeypatch.setattr(number_places, "_SLOT_WAIT_SECONDS", 0.02)
-    _google(monkeypatch, [BROOKLYN, NEW_YORK])
+async def test_one_search_never_waits_on_itself(monkeypatch):
+    """Five slow places, one person: all five are checked at once and all
+    come back."""
+    assert number_places._CARRIER_CHECKS > number_places.MAX_PLACES + 1
+    towns = [
+        NumberPlace(city=f"Town {i}", region=None, label=f"Town {i}") for i in range(5)
+    ]
+    _google(monkeypatch, towns)
+    running = 0
+    most = 0
 
     async def discover(org, country, kind, capabilities, **kw):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
         await asyncio.sleep(0.2)
+        running -= 1
+        return [object()], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "GB", "town")
+
+    assert found == PlaceSearch(towns, False)
+    assert most == 5
+
+
+async def test_checks_not_done_by_the_deadline_are_incomplete(monkeypatch):
+    monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.05)
+    _google(monkeypatch, [BROOKLYN, NEW_YORK])
+    cancelled = []
+
+    async def discover(org, country, kind, capabilities, **kw):
+        if kw["city"] == "New York":
+            return [object()], []
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(kw["city"])
+            raise
         return [object()], []
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    # One place got the only slot; the other gave up waiting.
-    assert len(found.places) == 1
-    assert found.incomplete is True
-    assert len(number_places._stock_cache.stored_keys()) == 1
+    # New York answered; Brooklyn ran out of time, was stopped, and is not kept.
+    assert found == PlaceSearch([NEW_YORK], True)
+    assert cancelled == ["Brooklyn"]
+    assert number_places._stock_cache.stored_keys() == [
+        ("US", ("voice",), "New York", "NY")
+    ]
+    assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS
 
 
 # --------------------------------------------------------------------------- #

@@ -3769,8 +3769,10 @@ def register_tools(
         city. Returns ``places``: up to 5, best match first, each with
         ``city``, ``region`` (a US state or Canadian province code, or null)
         and ``label`` (the place in words, to show the person), and
-        ``incomplete``. ``incomplete=true`` means a carrier did not answer
-        for some place, so the list may be short: the same search a moment
+        ``incomplete``. A borough comes back with the city carriers list its
+        numbers under (``city`` New York for Brooklyn); ``label`` still names
+        it. ``incomplete=true`` means the place lookup or a carrier did not
+        answer in time, so the list may be short: the same search a moment
         later can find more. An empty list with ``incomplete=false`` means no
         matching place has local numbers in stock now. Nothing is bought or
         held. A bad input (such as a country without local numbers) returns

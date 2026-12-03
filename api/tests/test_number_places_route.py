@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.main import app
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.core import number_places
 from hailhq.core.config import settings
@@ -206,3 +207,12 @@ async def test_places_limit_is_per_workspace(
         "/numbers/places", params=params, headers=_auth(other_org[2])
     )
     assert other.status_code == 200, other.text
+
+
+def test_places_docs_name_no_limit():
+    """Customer copy never states the limit: the spec says what to do."""
+    op = app.openapi()["paths"]["/v1/numbers/places"]["get"]
+    limited = op["responses"]["429"]["description"]
+    assert limited.startswith("Too many place searches. Wait a moment, then try again.")
+    assert str(numbers_routes._PLACES_PER_MINUTE) not in op["description"] + limited
+    assert "Retry-After" in op["responses"]["429"]["headers"]

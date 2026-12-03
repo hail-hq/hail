@@ -9,11 +9,16 @@ from hailhq.core.providers.places import google
 from hailhq.core.schemas import NumberPlace
 
 
-def _suggestion(main: str, secondary: str | None, full: str) -> dict:
+def _suggestion(
+    main: str, secondary: str | None, full: str, types: list[str] | None = None
+) -> dict:
     fmt: dict = {"mainText": {"text": main}}
     if secondary is not None:
         fmt["secondaryText"] = {"text": secondary}
-    return {"placePrediction": {"text": {"text": full}, "structuredFormat": fmt}}
+    prediction: dict = {"text": {"text": full}, "structuredFormat": fmt}
+    if types is not None:
+        prediction["types"] = types
+    return {"placePrediction": prediction}
 
 
 def _google(handler) -> httpx.AsyncClient:
@@ -146,8 +151,9 @@ async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
         raise AssertionError("Google must not be called without a key")
 
     async with _google(handler) as client:
-        assert await google.google_guesses("nyc", "US", client=client) is None
-        assert await google.google_guesses("nyc", "US", client=client) is None
+        # Not a failure: exact city names only.
+        assert await google.google_guesses("nyc", "US", client=client) == []
+        assert await google.google_guesses("nyc", "US", client=client) == []
     assert caplog.text.count("GOOGLE_API_KEY is not set") == 1
 
 
@@ -155,3 +161,52 @@ async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
 async def test_no_match_is_an_empty_list_not_a_failure(answer):
     async with _google(lambda request: httpx.Response(200, json=answer)) as client:
         assert await google.google_guesses("zzzz", "US", client=client) == []
+
+
+async def test_city_part_is_searched_as_its_parent_city():
+    """Carriers list Brooklyn's numbers under New York: the city sent to
+    them is the parent city, and the label still names the borough."""
+    sublocality = ["sublocality_level_1", "sublocality", "political"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "suggestions": [
+                    _suggestion(
+                        "Brooklyn",
+                        "New York, NY, USA",
+                        "Brooklyn, New York, NY, USA",
+                        sublocality,
+                    ),
+                    # No parent city in secondaryText: the name stays.
+                    _suggestion("Bronx", "NY, USA", "Bronx, NY, USA", sublocality),
+                    _suggestion(
+                        "Camden Town",
+                        "London, UK",
+                        "Camden Town, London, UK",
+                        sublocality,
+                    ),
+                    # A city keeps its own name.
+                    _suggestion(
+                        "Yonkers",
+                        "NY, USA",
+                        "Yonkers, NY, USA",
+                        ["locality", "political"],
+                    ),
+                ]
+            },
+        )
+
+    async with _google(handler) as client:
+        us = await google.google_guesses("bro", "US", client=client)
+        gb = await google.google_guesses("camden", "GB", client=client)
+
+    assert us[0] == NumberPlace(
+        city="New York", region="NY", label="Brooklyn, New York, NY, USA"
+    )
+    assert us[1] == NumberPlace(city="Bronx", region="NY", label="Bronx, NY, USA")
+    assert us[3] == NumberPlace(city="Yonkers", region="NY", label="Yonkers, NY, USA")
+    assert gb[2] == NumberPlace(
+        city="London", region=None, label="Camden Town, London, UK"
+    )

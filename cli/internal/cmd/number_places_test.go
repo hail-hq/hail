@@ -73,7 +73,8 @@ func TestNumberPlaces_DefaultsAndNoRegion(t *testing.T) {
 	if len(q["capabilities"]) != 0 {
 		t.Fatalf("query = %v", q)
 	}
-	if !strings.Contains(stdout, "Manchester  -       Manchester, UK") {
+	// No region: an empty column, never a placeholder to pass as --region.
+	if !strings.Contains(stdout, "Manchester          Manchester, UK") || strings.Contains(stdout, " - ") {
 		t.Errorf("stdout:\n%s", stdout)
 	}
 }

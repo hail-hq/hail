@@ -2816,7 +2816,7 @@ paths:
         - numbers
       summary: Find Number Places
       description:
-        "Places that match what a person typed and have local numbers in
+        'Places that match what a person typed and have local numbers in
         stock.
 
 
@@ -2826,19 +2826,25 @@ paths:
 
         `capabilities` in stock now. Only local numbers belong to a city. Send a
 
-        place's `city` and `region` to POST /numbers/quotes with
+        place''s `city` and `region` to POST /numbers/quotes with
 
-        `number_type: local`. When none of the matching places has stock, the
+        `number_type: local`. A part of a city comes back with the city that
+
+        carriers list its numbers under (`city` "New York" for Brooklyn), and
+
+        `label` still names it. When none of the matching places has stock, the
 
         text as typed is checked as an exact city name too, since a carrier can
 
         list a city under another spelling. No match is an empty `places` list,
 
-        not an error. `incomplete: true` means a carrier did not answer in time,
+        not an error. `incomplete: true` means the place lookup or a carrier did
 
-        so the list may be short: try again in a moment. Answers are kept for 10
+        not answer in time, so the list may be short: try again in a moment.
 
-        minutes. A workspace can search 60 times a minute; more returns 429."
+        Answers are kept for 10 minutes. Too many searches in a short time
+
+        return 429: wait a moment, then try again.'
       operationId: find_number_places_v1_numbers_places_get
       parameters:
         - name: country_code
@@ -2900,8 +2906,8 @@ paths:
                 $ref: "#/components/schemas/NumberPlacesResponse"
         "429":
           description:
-            Rate limited. This caller exceeded the general request-rate
-            ceiling. Retry after the Retry-After header (seconds).
+            Too many place searches. Wait a moment, then try again. The
+            Retry-After header gives the seconds to wait.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -12600,8 +12606,9 @@ components:
           type: string
           title: City
           description:
-            City name the carriers list numbers under. Send it as city
-            to POST /numbers/quotes.
+            City name the carriers list numbers under. For a part of a
+            city, such as Brooklyn, this is the city it belongs to (New York). Send
+            it as city to POST /numbers/quotes.
         region:
           anyOf:
             - type: string
@@ -12614,8 +12621,8 @@ components:
           type: string
           title: Label
           description:
-            The place in words, to show a person, such as New York, NY,
-            USA.
+            The place in words, to show a person, such as Brooklyn, New
+            York, NY, USA.
       type: object
       required:
         - city
@@ -12636,8 +12643,8 @@ components:
           type: boolean
           title: Incomplete
           description:
-            "True when a carrier did not answer for a place that showed
-            no stock: that place may have numbers, so the list may be short. Try again
+            "True when the place lookup failed, or a carrier did not answer
+            in time for a place that showed no stock: the list may be short. Try again
             in a moment."
       type: object
       required:

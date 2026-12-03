@@ -912,8 +912,9 @@ class _NumbersResource:
         match first, each with a local number that has ``capabilities``
         (default ``["voice"]``) in stock now. Pass a place's ``city`` and
         ``region`` to :meth:`quotes` with ``number_type="local"``. No match
-        is an empty ``places`` list. ``incomplete`` is True when a carrier
-        did not answer, so the list may be short: try again in a moment.
+        is an empty ``places`` list. ``incomplete`` is True when the place
+        lookup or a carrier did not answer in time, so the list may be short:
+        try again in a moment.
         """
         params: dict[str, Any] = {
             "country_code": country_code.upper(),
