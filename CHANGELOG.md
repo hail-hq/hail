@@ -4,11 +4,19 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.48.0] (2026-12-03)
+
+Search for a phone number by its digits, or quote one exact number again, in the API,
+MCP server, SDK and CLI. Calls answer sooner, and call recording is part of the call price.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.0`** (PyPI), **`cli-v0.43.0`** (Homebrew + GitHub Releases), MCP registry **0.7.0**.
+No database migration.
+
 ### Added
 
 - Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
-- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
-- Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
+- Number search by digits (`contains`, `ends_with`) and by exact number (`e164`) on `POST /numbers/quotes`, MCP `quote_numbers`, the SDK (`numbers.quotes()`, `numbers.acquire()`) and the CLI (`--contains`, `--ends-with`, `--e164` on `hail numbers quotes` and `hail numbers acquire`).
 
 ### Changed
 
