@@ -118,13 +118,20 @@ async def test_google_failure_with_no_stock_is_incomplete(monkeypatch):
 async def test_text_as_typed_when_no_google_place_has_stock(monkeypatch):
     """Google says "St. Louis"; the carrier lists "Saint Louis"."""
     _google(monkeypatch, [ST_LOUIS])
-    discover = _stock({("Saint Louis", None): True})
+
+    async def discover(org, country, kind, capabilities, **kw):
+        if kw["city"] == "Saint Louis":
+            return [_offer("MO")], []
+        return [], []
+
+    discover = AsyncMock(side_effect=discover)
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
     found = await number_places.find_number_places(uuid4(), "US", "Saint Louis")
 
     assert found == PlaceSearch(
-        [NumberPlace(city="Saint Louis", region=None, label="Saint Louis")], False
+        [NumberPlace(city="Saint Louis", region="MO", label="Saint Louis, MO")],
+        False,
     )
     # Google's place first, then the text as typed, last.
     assert _cities(discover) == ["St. Louis", "Saint Louis"]
@@ -237,14 +244,21 @@ async def test_unavailable_carrier_with_no_stock_is_incomplete_and_not_kept(
     assert number_places._stock_cache.stored_keys() == []
 
 
-async def test_stock_found_despite_one_carrier_failing_is_complete(monkeypatch):
+async def test_stock_found_with_one_carrier_failing_is_incomplete_and_not_kept(
+    monkeypatch,
+):
+    """The failed carrier may have numbers in other regions: the answer is
+    incomplete and not kept, so the next search asks again."""
     _google(monkeypatch, [NEW_YORK])
     discover = _stock({("New York", "NY"): True}, unavailable=["didww"])
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
-    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+    first = await number_places.find_number_places(uuid4(), "US", "nyc")
+    second = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    assert found == PlaceSearch([NEW_YORK], False)
+    assert first == second == PlaceSearch([NEW_YORK], True)
+    assert discover.await_count == 2
+    assert number_places._stock_cache.stored_keys() == []
 
 
 async def test_a_check_cancelled_under_it_is_unchecked(monkeypatch):
@@ -392,6 +406,7 @@ async def test_the_slot_cap_holds_when_searches_stop_waiting(monkeypatch):
     cap."""
     monkeypatch.setattr(number_places, "_CARRIER_CHECKS", 2)
     monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.02)
+    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 0.02)
     towns = [
         NumberPlace(city=f"Town {i}", region=None, label=f"Town {i}") for i in range(5)
     ]
@@ -491,6 +506,23 @@ async def test_typed_text_with_no_offer_region_keeps_none(monkeypatch):
     assert found.places == [NumberPlace(city="Leeds", region=None, label="Leeds")]
 
 
+@pytest.mark.parametrize("country", ["US", "CA"])
+async def test_us_or_canada_place_with_no_known_region_is_left_out(
+    monkeypatch, country
+):
+    """A quote there needs a region: a place with none is not usable."""
+    _google(monkeypatch, [])
+    monkeypatch.setattr(
+        number_places,
+        "discover_offers",
+        AsyncMock(return_value=([_offer(None), _offer("ZZ")], [])),
+    )
+
+    found = await number_places.find_number_places(uuid4(), country, "Springfield")
+
+    assert found == PlaceSearch([], False)
+
+
 async def test_one_place_per_state_stops_at_five(monkeypatch):
     _google(monkeypatch, [])
     states = ["AL", "AZ", "CA", "FL", "GA", "OR", "TX"]
@@ -503,6 +535,49 @@ async def test_one_place_per_state_stops_at_five(monkeypatch):
     found = await number_places.find_number_places(uuid4(), "US", "Springfield")
 
     assert [p.region for p in found.places] == states[:5]
+
+
+async def test_typed_text_has_its_own_time(monkeypatch):
+    """The first round used all its time; the text as typed still gets
+    checked in its own few seconds."""
+    monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 0.5)
+    _google(monkeypatch, [BROOKLYN])
+    finish = asyncio.Event()
+
+    async def discover(org, country, kind, capabilities, **kw):
+        if kw["city"] == "Brooklyn":
+            await finish.wait()
+            return [], []
+        await asyncio.sleep(0.05)
+        return [_offer("NY")], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+    finish.set()
+
+    assert found == PlaceSearch(
+        [NumberPlace(city="nyc", region="NY", label="nyc, NY")], True
+    )
+
+
+async def test_cached_answer_is_read_even_with_no_time_left(monkeypatch):
+    monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0)
+    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 0)
+    _google(monkeypatch, [NEW_YORK])
+    number_places._stock_cache.put(
+        ("US", ("sms", "voice"), "New York", "NY"),
+        frozenset({"NY"}),
+        number_places._now(),
+    )
+    discover = _stock({})
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([NEW_YORK], False)
+    discover.assert_not_awaited()
 
 
 # --------------------------------------------------------------------------- #

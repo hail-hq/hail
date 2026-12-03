@@ -696,7 +696,7 @@ async def find_number_places(
     text as typed is checked as an exact city name too, since a carrier can
     list a city under another spelling. No match is an empty `places` list,
     not an error. `incomplete: true` means the place lookup or a carrier did
-    not answer in time, so the list may be short: try again in a moment.
+    not answer, so the list may be short: try again in a moment.
     Answers are kept for 10 minutes. Too many searches in a short time
     return 429: wait a moment, then try again."""
     country = country_code.upper()

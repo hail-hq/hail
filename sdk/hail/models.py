@@ -328,9 +328,9 @@ class NumberPlace(BaseModel):
 
 class NumberPlacesResponse(BaseModel):
     places: list[NumberPlace]
-    # True when the place lookup failed, or a carrier did not answer in time
-    # for a place that showed no stock: the list may be short, so try again
-    # in a moment.
+    # True when the place lookup or a carrier did not answer, or a place
+    # could not be checked in time: the list may be short, so try again in a
+    # moment.
     incomplete: bool = False
 
 

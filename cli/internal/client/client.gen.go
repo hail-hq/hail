@@ -3796,7 +3796,7 @@ type NumberPlace struct {
 
 // NumberPlacesResponse defines model for NumberPlacesResponse.
 type NumberPlacesResponse struct {
-	// Incomplete True when the place lookup failed, or a carrier did not answer in time for a place that showed no stock: the list may be short. Try again in a moment.
+	// Incomplete True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment.
 	Incomplete bool `json:"incomplete"`
 
 	// Places Up to 5 places with local numbers in stock, best match first. Empty when none has stock.

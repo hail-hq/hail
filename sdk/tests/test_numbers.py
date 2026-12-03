@@ -291,8 +291,20 @@ async def test_numbers_places_defaults_no_region_and_incomplete(
         result = await c.numbers.places("GB", "manchester")
     assert result.places[0].region is None
     assert result.incomplete is True
-    # The API's default (voice) applies.
+    # The API's default (voice and SMS) applies.
     assert "capabilities" not in route.calls.last.request.url.params
+
+
+@respx.mock
+async def test_numbers_places_empty_capabilities_raise(
+    base_url: str, api_key: str
+) -> None:
+    """An empty list would send nothing and quietly mean the default."""
+    route = respx.get(f"{base_url}/numbers/places")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(ValueError, match="voice, sms or both"):
+            await c.numbers.places("US", "nyc", capabilities=[])
+    assert not route.called
 
 
 @respx.mock

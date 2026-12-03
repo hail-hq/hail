@@ -3533,9 +3533,9 @@ def register_tools(
             str | None,
             *_rules(NumberQuoteRequest, "city"),
             _d(
-                "City name as carriers list it, such as ``Austin``. For a "
-                "nickname or a borough (``NYC``), ``find_number_places`` gives "
-                "the city and region to send. Omitted: any city."
+                "City name as carriers list it, such as ``Austin``. A "
+                "``find_number_places`` place's ``city`` and ``region`` match "
+                "this input and ``region``. Omitted: any city."
             ),
         ] = None,
         region: Annotated[
@@ -3757,24 +3757,24 @@ def register_tools(
             Field(min_length=1, max_length=2),
             _d(
                 "Channels the local number must support. Repeats count once. "
-                "Omitted: ``voice`` and ``sms``, as in ``quote_numbers``. "
-                "Send ``quote_numbers`` the same capabilities."
+                "Omitted: ``voice`` and ``sms``, the same default as "
+                "``quote_numbers``. Stock is checked for these capabilities."
             ),
         ] = None,
     ) -> dict[str, Any]:
         """Turn what a person typed (a city, a nickname like NYC, a borough) into places where Hail has numbers in stock.
 
-        A place's ``city`` and ``region`` are the city and region inputs of
-        ``quote_numbers``; send it the same ``capabilities`` too.
+        A place's ``city`` and ``region`` match the city and region inputs of
+        ``quote_numbers``. Stock is checked for the ``capabilities`` given.
         Searches local numbers only: they are the numbers that belong to a
         city. Returns ``places``: up to 5, best match first, each with
         ``city``, ``region`` (a US state or Canadian province code; null
         elsewhere) and ``label`` (the place in words, to show the person),
         and ``incomplete``. When the place lookup names the city a borough
         belongs to, the place has that city (``city`` New York for Brooklyn)
-        and ``label`` still names the borough. ``incomplete=true`` means the place lookup or a carrier did not
-        answer in time, so the list may be short: the same search a moment
-        later can find more. An empty list with ``incomplete=false`` means no
+        and ``label`` still names the borough. ``incomplete=true`` means the
+        place lookup or a carrier did not answer, so the list may be short:
+        the same search a moment later can find more. An empty list with ``incomplete=false`` means no
         matching place has local numbers in stock now. Nothing is bought or
         held. A bad input (such as a country without local numbers) returns
         an error."""

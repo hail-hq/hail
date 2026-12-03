@@ -2844,7 +2844,7 @@ paths:
 
         not an error. `incomplete: true` means the place lookup or a carrier did
 
-        not answer in time, so the list may be short: try again in a moment.
+        not answer, so the list may be short: try again in a moment.
 
         Answers are kept for 10 minutes. Too many searches in a short time
 
@@ -12652,8 +12652,8 @@ components:
           type: boolean
           title: Incomplete
           description:
-            "True when the place lookup failed, or a carrier did not answer
-            in time for a place that showed no stock: the list may be short. Try again
+            "True when the place lookup or a carrier did not answer, or
+            a place could not be checked in time: the list may be short. Try again
             in a moment."
       type: object
       required:

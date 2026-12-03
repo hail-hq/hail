@@ -69,7 +69,7 @@ Paste these into the portal at <https://claude.ai/directory/manage>.
 
 **Data direction:** read and write.
 
-**Tools:** the portal syncs the live list. The server has 43 tools, listed in `mcp/hailhq/mcp/tools.py`.
+**Tools:** the portal syncs the live list. The server has 52 tools, listed in `mcp/hailhq/mcp/tools.py`.
 
 | Group                | Tools                                                                                                                                                                                           |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

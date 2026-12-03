@@ -912,11 +912,16 @@ class _NumbersResource:
         match first, each with a local number that has ``capabilities``
         (default ``["voice", "sms"]``) in stock now. Pass a place's ``city``
         and ``region`` to :meth:`quotes` with ``number_type="local"`` and the
-        same ``capabilities``. No match
-        is an empty ``places`` list. ``incomplete`` is True when the place
-        lookup or a carrier did not answer in time, so the list may be short:
-        try again in a moment.
+        same ``capabilities``. No match is an empty ``places`` list.
+        ``incomplete`` is True when the place lookup or a carrier did not
+        answer, so the list may be short: try again in a moment. An empty
+        ``capabilities`` list raises ``ValueError``: leave it out for the
+        default.
         """
+        if capabilities is not None and not capabilities:
+            raise ValueError(
+                "capabilities needs voice, sms or both; leave it out for both"
+            )
         params: dict[str, Any] = {
             "country_code": country_code.upper(),
             "query": query,
