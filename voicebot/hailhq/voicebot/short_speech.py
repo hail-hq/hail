@@ -3,19 +3,20 @@
 Speech that starts while the agent is speaking reaches the session only once
 it adds up to ``INSIST_SECONDS`` within a few seconds. An "okay", a cough or
 one word from a television is shorter and is dropped, so the agent keeps
-talking and does not answer it. Someone who keeps talking takes over after
-about a second, and so does someone who says a second short phrase within a
-few seconds of the first. Their first words are kept. The rule uses the length
-of speech and the number of phrases, never the words, so it works the same in
-every language. Speech that starts while the agent is silent is never dropped.
+talking and does not answer it. Someone who keeps talking, or repeats a word,
+takes over after about a second, and their first words are kept. The rule
+uses the length of speech, never its words, so it works the same in every
+language. Speech that starts while the agent is silent is never dropped.
+
+The length is judged twice: when text arrives, and when a stretch of speech
+ends. Text often arrives before the end of its stretch is known, so short
+repeated words would otherwise never add up.
 
 Known limits:
 - A one-word answer said while the agent is still talking is dropped. Said
   once the agent stops, it is heard.
 - While a slow model is still writing a reply, the agent counts as speaking
   although its first part has already played.
-- Two short sounds with words within a few seconds stop the agent, also two
-  acknowledgements ("mhm", then "yes") or two words from a television.
 """
 
 from __future__ import annotations
@@ -35,9 +36,6 @@ RECENT_SECONDS = 3.0
 # The session reports the end of speech this long after it ended (the VAD's
 # silence wait), so a finished stretch is shorter than the time between events.
 VAD_SILENCE_SECONDS = 0.55
-# How long a dropped phrase is kept to be passed on: its stretch may have
-# started RECENT_SECONDS before the next one, whose text arrives later still.
-HELD_SECONDS = RECENT_SECONDS + 2.0
 _TEXT_EVENTS = (
     SpeechEventType.INTERIM_TRANSCRIPT,
     SpeechEventType.PREFLIGHT_TRANSCRIPT,
@@ -58,14 +56,20 @@ class SpeechLength:
         # Once a stretch insists, all of its text passes.
         self._insisted = False
         self._agent_stopped: float | None = None
+        # When text was last dropped: sound alone never stops the agent.
+        self._dropped_text: float | None = None
+        # Insisting was found at the end of a stretch: the next text passes
+        # with the words dropped before it.
+        self._late_insist = False
         # (started, ended, length, started over the agent)
         self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
-        # The start of the stretch whose short phrase was dropped last.
-        self._short_phrase: float | None = None
 
     def on_state(
         self, state: str | None, now: float, agent_speaking: bool = False
-    ) -> None:
+    ) -> bool:
+        """Returns True when the stretch that just ended makes the speech
+        over the agent long enough to be insisting, and words of it were
+        dropped: the caller stops the agent."""
         if state == "speaking":
             if self._started is None:
                 if self._insisted:
@@ -73,26 +77,42 @@ class SpeechLength:
                     # again against its next reply.
                     self._done.clear()
                     self._insisted = False
-                    self._short_phrase = None
                 self._started = now
                 self._over_agent = agent_speaking
         elif self._started is not None:
             length = max(0.0, now - self._started - VAD_SILENCE_SECONDS)
             self._done.append((self._started, now, length, self._over_agent))
             self._started = None
+            return self._insists_at_stretch_end(now)
+        return False
+
+    def _insists_at_stretch_end(self, now: float) -> bool:
+        if self._insisted or not self._done[-1][3]:
+            return False
+        dropped = self._dropped_text
+        if dropped is None or now - dropped > RECENT_SECONDS:
+            return False
+        total = sum(
+            length
+            for _, ended, length, over in self._done
+            if over and now - ended <= RECENT_SECONDS
+        )
+        if total < INSIST_SECONDS:
+            return False
+        self._insisted = True
+        self._late_insist = True
+        return True
 
     def on_agent_stopped(self, now: float) -> None:
         self._agent_stopped = now
-        # A short phrase over this reply does not count against the next one.
-        self._short_phrase = None
 
-    def verdict(self, now: float, phrase: bool = False) -> Verdict:
-        """``phrase``: the text being judged is a finished phrase (a final
-        transcript with words), not text that is still changing."""
+    def verdict(self, now: float) -> Verdict:
+        if self._late_insist:
+            self._late_insist = False
+            return "insist"
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if self._started is not None:
             if not self._over_agent:
-                self._short_phrase = None
                 return "pass"
             started = self._started
             # The same measure as a finished stretch: the text can arrive
@@ -100,7 +120,6 @@ class SpeechLength:
             total = max(0.0, now - started - VAD_SILENCE_SECONDS)
             spoke_until = now
         elif not recent or not recent[-1][3]:
-            self._short_phrase = None
             return "pass"  # nothing known, or they spoke into a silence
         else:
             started = recent[-1][0]
@@ -117,56 +136,35 @@ class SpeechLength:
         if answered or total >= INSIST_SECONDS:
             self._insisted = True
             return "insist"
-        if phrase:
-            # A phrase's text often arrives before the VAD reports its end,
-            # so short phrases measure shorter than they were and may never
-            # add up. A phrase in a second stretch soon after is insisting,
-            # whatever its length. Stretches are told apart and timed by
-            # their start, so several transcripts of one stretch count once
-            # and a late transcript does not move the window.
-            earlier = self._short_phrase
-            if earlier is None or started - earlier > RECENT_SECONDS:
-                self._short_phrase = started
-            elif started != earlier:
-                self._insisted = True
-                self._short_phrase = None
-                return "insist"
+        self._dropped_text = now
         return "drop"
-
-
-def _has_words(event: Any) -> bool:
-    alternatives = getattr(event, "alternatives", None) or []
-    return any((getattr(a, "text", "") or "").strip() for a in alternatives)
 
 
 async def drop_short_speech(
     events: AsyncIterable[Any],
-    verdict: Callable[[bool], Verdict],
+    verdict: Callable[[], Verdict],
     clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
-    ``verdict`` is told whether the text is a finished phrase (a final
-    transcript with words). Dropped final transcripts are kept for a moment:
-    when the other party turns out to be insisting, their first words are
-    passed on first.
+    Dropped final transcripts are kept for a moment: when the other party
+    turns out to be insisting, their first words are passed on first.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
     async for event in events:
         if getattr(event, "type", None) not in _TEXT_EVENTS:
             yield event
             continue
-        final = event.type == SpeechEventType.FINAL_TRANSCRIPT
-        decision = verdict(final and _has_words(event))
+        decision = verdict()
         if decision == "drop":
-            if final:
+            if event.type == SpeechEventType.FINAL_TRANSCRIPT:
                 held.append((clock(), event))
                 logger.debug("short speech over the agent was dropped")
             continue
         if decision == "insist":
             now = clock()
             for at, kept in held:
-                if now - at <= HELD_SECONDS:
+                if now - at <= RECENT_SECONDS:
                     yield kept
         held.clear()
         yield event

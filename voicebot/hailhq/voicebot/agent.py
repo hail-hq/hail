@@ -341,16 +341,29 @@ class SpeechSanitizingAgent(Agent):
         async for event in drop_short_speech(events, self._short_speech_verdict):
             yield event
 
-    def _short_speech_verdict(self, phrase: bool = False) -> Verdict:
+    def _short_speech_verdict(self) -> Verdict:
         # A phone menu is not a person: everything it says is kept.
         if self.phone_menu is not None and self.phone_menu.active:
             return "pass"
-        return self.speech_length.verdict(time.monotonic(), phrase)
+        return self.speech_length.verdict(time.monotonic())
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
             return None
         return Agent.default.tts_node(self, _sanitize_tts_stream(text), model_settings)
+
+
+def _stop_for_insisting(session: AgentSession) -> None:
+    """Stop the agent's speech: short words said over it added up to
+    insisting, and no text arrived after the last one to stop it."""
+    speech = session.current_speech
+    if speech is None or not speech.allow_interruptions:
+        return
+    try:
+        session.interrupt()
+    except Exception:
+        # Often the call just ended.
+        logger.debug("could not stop the agent for insisting", exc_info=True)
 
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
@@ -2943,11 +2956,13 @@ async def _run_call(
     @session.on("user_state_changed")
     def _on_speech_state(ev: Any) -> None:
         speech.on_state(getattr(ev, "new_state", None), time.monotonic())
-        agent.speech_length.on_state(
+        insists = agent.speech_length.on_state(
             getattr(ev, "new_state", None),
             time.monotonic(),
             agent_speaking=session.agent_state == "speaking",
         )
+        if insists:
+            _stop_for_insisting(session)
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:

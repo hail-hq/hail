@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 from hailhq.voicebot.short_speech import (
-    HELD_SECONDS,
     INSIST_SECONDS,
     RECENT_SECONDS,
     VAD_SILENCE_SECONDS,
@@ -43,93 +42,45 @@ def test_talking_on_or_repeating_a_word_is_insisting():
     assert repeating.verdict(end) == "insist"
 
 
-def test_a_second_short_phrase_in_a_row_is_insisting():
-    # Each text arrives before the VAD reports the end of its sound, so the
-    # lengths alone never add up to INSIST_SECONDS.
+def test_short_words_whose_text_arrives_early_add_up_when_the_last_one_ends():
+    # Each text arrives before the VAD reports the end of its sound, so no
+    # verdict sees the full length.
+    speech = SpeechLength()
+    now = 0.0
+    insists = []
+    for _ in range(3):
+        speech.on_state("speaking", now, agent_speaking=True)
+        assert speech.verdict(now + 0.3 + 0.2) == "drop"  # text, 0.2 s late
+        now += 0.3 + VAD_SILENCE_SECONDS
+        insists.append(speech.on_state("listening", now))
+        now += 0.2
+    assert insists == [False, False, True]
+    # The next text passes, with the dropped words before it.
+    assert speech.verdict(now) == "insist"
+
+
+def test_sound_without_text_never_insists_at_its_end():
+    speech = SpeechLength()
+    end = 0.0
+    for _ in range(4):
+        speech.on_state("speaking", end + 0.2, agent_speaking=True)
+        end = end + 0.2 + 0.5 + VAD_SILENCE_SECONDS
+        assert speech.on_state("listening", end) is False
+
+
+def test_one_short_word_does_not_insist_at_its_end():
     speech = SpeechLength()
     speech.on_state("speaking", 0.0, agent_speaking=True)
-    assert speech.verdict(0.5, phrase=True) == "drop"
-    speech.on_state("listening", 0.2 + VAD_SILENCE_SECONDS)
-    speech.on_state("speaking", 1.0, agent_speaking=True)
-    assert speech.verdict(1.3) == "drop"  # text that is still changing
-    assert speech.verdict(1.6, phrase=True) == "insist"
-    assert speech.verdict(1.7) == "insist"  # the rest of what they say
+    assert speech.verdict(0.5) == "drop"
+    assert speech.on_state("listening", 0.3 + VAD_SILENCE_SECONDS) is False
 
 
-def test_two_short_phrases_far_apart_are_both_dropped():
+def test_speech_into_a_silence_does_not_insist_at_its_end():
     speech = SpeechLength()
-    first = spoke(speech, 0.0, 0.3)
-    assert speech.verdict(first, phrase=True) == "drop"
-    second = spoke(speech, first + RECENT_SECONDS + 1.0, 0.3)
-    assert speech.verdict(second, phrase=True) == "drop"
-
-
-def test_a_short_phrase_does_not_count_against_the_next_reply():
-    speech = SpeechLength()
-    first = spoke(speech, 0.0, 0.2)
-    assert speech.verdict(first, phrase=True) == "drop"
-    second = spoke(speech, first + 0.2, 0.2)
-    assert speech.verdict(second, phrase=True) == "insist"
-    # The agent stopped and answers; one short sound over that is short again.
-    speech.on_agent_stopped(second + 0.1)
-    third = spoke(speech, second + 1.0, 0.2)
-    assert speech.verdict(third, phrase=True) == "drop"
-
-
-async def test_the_filter_tells_the_verdict_which_text_is_a_finished_phrase():
-    seen = []
-
-    async def source():
-        yield event(SpeechEventType.INTERIM_TRANSCRIPT, "I got")
-        yield event(SpeechEventType.FINAL_TRANSCRIPT, "I got it.")
-        yield event(SpeechEventType.FINAL_TRANSCRIPT, " ")  # no words
-
-    def verdict(phrase):
-        seen.append(phrase)
-        return "pass"
-
-    assert len([e async for e in drop_short_speech(source(), verdict)]) == 3
-    assert seen == [False, True, False]
-
-
-def test_several_transcripts_of_one_stretch_count_as_one_phrase():
-    speech = SpeechLength()
-    speech.on_state("speaking", 0.0, agent_speaking=True)
-    assert speech.verdict(0.5, phrase=True) == "drop"
-    assert speech.verdict(0.7, phrase=True) == "drop"
-    speech.on_state("listening", 0.3 + VAD_SILENCE_SECONDS)
-    assert speech.verdict(1.0, phrase=True) == "drop"  # its last, late text
-
-
-def test_a_short_phrase_is_forgotten_after_a_turn_into_a_silence():
-    speech = SpeechLength()
-    end = spoke(speech, 0.0, 0.3)
-    assert speech.verdict(end, phrase=True) == "drop"
-    speech.on_agent_stopped(end + 0.1)
-    asked = spoke(speech, end + 0.2, 0.9, over_agent=False)
-    assert speech.verdict(asked, phrase=True) == "pass"
-    # One short sound over the answer is one short sound.
-    over_answer = spoke(speech, asked + 0.5, 0.3)
-    assert speech.verdict(over_answer, phrase=True) == "drop"
-
-
-def test_short_phrases_over_two_replies_do_not_add_up():
-    speech = SpeechLength()
-    first = spoke(speech, 0.0, 0.3)
-    assert speech.verdict(first, phrase=True) == "drop"
-    speech.on_agent_stopped(first + 0.2)  # that reply ended
-    second = spoke(speech, first + 0.8, 0.3)  # over the next reply
-    assert speech.verdict(second, phrase=True) == "drop"
-
-
-def test_a_late_transcript_does_not_move_the_window():
-    speech = SpeechLength()
-    first = spoke(speech, 0.0, 0.3)
-    # The first text arrives late; the second stretch starts more than
-    # RECENT_SECONDS after the first one started.
-    assert speech.verdict(first + 1.5, phrase=True) == "drop"
-    second = spoke(speech, RECENT_SECONDS + 0.5, 0.3)
-    assert speech.verdict(second, phrase=True) == "drop"
+    spoke(speech, 0.0, 0.5)
+    assert speech.verdict(1.1) == "drop"
+    speech.on_state("speaking", 1.5, agent_speaking=False)
+    assert speech.on_state("listening", 1.5 + 0.9 + VAD_SILENCE_SECONDS) is False
 
 
 def test_a_short_word_is_dropped_whenever_its_text_arrives():
@@ -169,7 +120,7 @@ def test_speech_into_a_silence_is_never_dropped():
 
 
 def event(kind, text=""):
-    return SimpleNamespace(type=kind, alternatives=[SimpleNamespace(text=text)])
+    return SimpleNamespace(type=kind, text=text)
 
 
 async def run(events, verdicts, times=None):
@@ -180,9 +131,7 @@ async def run(events, verdicts, times=None):
             yield e
 
     clock = iter(times or [0.0] * 20)
-    out = drop_short_speech(
-        source(), lambda phrase: next(verdicts), lambda: next(clock)
-    )
+    out = drop_short_speech(source(), lambda: next(verdicts), lambda: next(clock))
     return [e async for e in out]
 
 
@@ -204,5 +153,5 @@ async def test_dropped_words_are_forgotten_when_the_next_turn_is_unrelated():
 async def test_old_dropped_words_are_not_put_before_a_later_interruption():
     okay = event(SpeechEventType.FINAL_TRANSCRIPT, "Okay.")
     wait = event(SpeechEventType.FINAL_TRANSCRIPT, "Wait, that is the wrong day.")
-    times = [0.0, HELD_SECONDS + 1.0]
+    times = [0.0, RECENT_SECONDS + 1.0]
     assert await run([okay, wait], ["drop", "insist"], times) == [wait]
