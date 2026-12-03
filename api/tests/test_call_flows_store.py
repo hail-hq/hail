@@ -808,8 +808,8 @@ def _ring_then_agent_flow(target: str, agent_id: uuid.UUID) -> FlowIn:
 async def _refused_release_number(
     session: AsyncSession, org_id: uuid.UUID, number: PhoneNumber
 ) -> uuid.UUID:
-    """A closed org's number whose release the carrier refused: the release
-    cleared its registration and kept its flow, which can still answer."""
+    """A closed org's number that is not registered while its flow can
+    still answer (a number Hail cannot release keeps its flow)."""
     contact = await _contact(session, org_id)
     await _check(session, org_id, CONTACT_PHONE)
     agent = await _agent(session, org_id)
@@ -853,3 +853,80 @@ async def test_dsar_erase_never_registers_an_unregistered_number(
     assert not await _is_registered(async_session, number_id)
     livekit_mock.add_inbound_number.assert_not_awaited()
     inbound_hooks["attach"].assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Re-checks that must never register a number
+# ---------------------------------------------------------------------------
+
+
+async def test_recheck_without_register_never_registers(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    """An open workspace's number whose flow can answer but is not
+    registered: a re-check that may not register leaves it off."""
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await async_session.commit()
+    number_id = number.id
+    assert number.inbound_registered_at is None
+
+    await call_flows.refresh_registration(
+        async_session, livekit_mock, number, allow_register=False
+    )
+    await async_session.commit()
+    # Nothing changes, so a server with no LiveKit settings does not fail.
+    await call_flows.refresh_registration(
+        async_session, None, number, allow_register=False
+    )
+    await call_flows.recheck_numbers(
+        async_session, livekit_mock, [number_id], allow_register=False
+    )
+    assert not await _is_registered(async_session, number_id)
+    inbound_hooks["attach"].assert_not_awaited()
+    livekit_mock.add_inbound_number.assert_not_awaited()
+
+
+async def test_recheck_without_register_still_unregisters(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    number_id = number.id
+    await call_flows.delete_flow(async_session, number)
+    await call_flows.recheck_numbers(
+        async_session, livekit_mock, [number_id], allow_register=False
+    )
+    assert not await _is_registered(async_session, number_id)
+    inbound_hooks["detach"].assert_awaited_once()
+
+
+async def test_refresh_never_registers_a_closed_workspaces_number(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(
+        async_session, number, call_flows.agent_flow(agent.id)
+    )
+    async_session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=datetime.now(timezone.utc),
+            source="test",
+        )
+    )
+    await async_session.commit()
+    number_id = number.id
+
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    await call_flows.refresh_number_ids(async_session, livekit_mock, [number_id])
+    assert not await _is_registered(async_session, number_id)
+    inbound_hooks["attach"].assert_not_awaited()
+    livekit_mock.add_inbound_number.assert_not_awaited()

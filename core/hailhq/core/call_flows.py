@@ -25,6 +25,7 @@ from hailhq.core.models import (
     CallFlowNode,
     CallFlowTarget,
     Contact,
+    OrgClosure,
     PhoneNumber,
 )
 from hailhq.core.phone_checks import verified_phones
@@ -80,7 +81,13 @@ def start_agent(flow: FlowIn) -> UUID | None:
     nodes = {n.key: n for n in flow.nodes}
     for e in flow.edges:
         src, dst = nodes.get(e.from_key), nodes.get(e.to_key)
-        if src and dst and src.kind == "start" and dst.kind == "agent":
+        if (
+            src
+            and dst
+            and src.kind == "start"
+            and dst.kind == "agent"
+            and e.kind == "next"
+        ):
             return dst.agent_id
     return None
 
@@ -160,7 +167,9 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
             errs.append(FlowError(k, "A ring step needs a ring time. Set one."))
         elif not lo <= node.ring_seconds <= hi:
             errs.append(
-                FlowError(k, f"Ring time must be between {lo} and {hi} seconds.")
+                FlowError(
+                    k, f"Ring time must be between {lo} and {hi} seconds. Change it."
+                )
             )
         if node.answer_check == "detect" and not DETECT_ENABLED:
             errs.append(FlowError(k, NOT_AVAILABLE_YET))
@@ -274,8 +283,11 @@ def _cycle_and_reach_errors(
     for s in starts:
         if s not in state:
             visit(s)
+    # Walked again below only to find loops: what those walks reach is
+    # still unreachable from the start.
+    from_start = set(reached)
     for key in nodes:
-        if key not in reached:
+        if key not in from_start:
             if key not in state:
                 visit(key)
             errs.append(
@@ -698,15 +710,37 @@ async def flow_can_answer(
     return can_answer(flow, live, rings)
 
 
+async def _org_closed(db: AsyncSession, organization_id: UUID | None) -> bool:
+    if organization_id is None:
+        return False
+    found = await db.execute(
+        select(OrgClosure.organization_id).where(
+            OrgClosure.organization_id == organization_id
+        )
+    )
+    return found.first() is not None
+
+
 async def refresh_registration(
-    db: AsyncSession, lk: LiveKitClient | None, number: PhoneNumber
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    number: PhoneNumber,
+    *,
+    allow_register: bool = True,
 ) -> None:
     """Register the number for inbound calls while its flow can answer,
     else unregister it. ``lk`` may be None only when nothing changes: else
     this raises :class:`InboundNotConfigured`.
-    :class:`inbound_routing.InboundRoutingError` passes through."""
+    :class:`inbound_routing.InboundRoutingError` passes through.
+
+    It never registers a number when ``allow_register`` is False (a re-check
+    after an erasure or a purge only takes answering away) or when the
+    number's workspace is closed (its release may have been refused). It
+    still unregisters."""
     want = await flow_can_answer(db, number)
     if want == (number.inbound_registered_at is not None):
+        return
+    if want and (not allow_register or await _org_closed(db, number.organization_id)):
         return
     if lk is None:
         raise InboundNotConfigured()
@@ -784,10 +818,15 @@ async def numbers_using(
 
 
 async def refresh_number_ids(
-    db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    number_ids: Iterable[UUID],
+    *,
+    allow_register: bool = True,
 ) -> list[UUID]:
-    """:func:`refresh_registration` for each number, in id order. Returns
-    the ids whose carrier or LiveKit step failed.
+    """:func:`refresh_registration` for each number, in id order, with
+    ``allow_register``. Returns the ids whose carrier or LiveKit step
+    failed.
 
     Commits per number: the carrier and LiveKit work is done once it
     returns, so a later failure must not roll it back. It first commits the
@@ -811,7 +850,7 @@ async def refresh_number_ids(
             # Read again under the lock: a save may have committed meanwhile.
             await db.refresh(number)
         try:
-            await refresh_registration(db, lk, number)
+            await refresh_registration(db, lk, number, allow_register=allow_register)
         except inbound_routing.InboundRoutingError as exc:
             # Rollback expires the row: read nothing from it after.
             await db.rollback()
@@ -876,10 +915,9 @@ async def registered_numbers(
     db: AsyncSession, number_ids: Iterable[UUID]
 ) -> list[UUID]:
     """The numbers among ``number_ids`` registered for inbound calls now.
-    A re-check after a delete only takes answering away, so it runs on
-    these alone: it must never register a number, such as a closed
-    workspace's number whose release was refused (flow kept, registration
-    cleared)."""
+    A re-check after a delete only takes answering away, so it need not
+    look at the others. It must still pass ``allow_register=False``: a
+    number can be unregistered between this read and its re-check."""
     ids = set(number_ids)
     if not ids:
         return []
@@ -892,15 +930,20 @@ async def registered_numbers(
 
 
 async def recheck_numbers(
-    db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    number_ids: Iterable[UUID],
+    *,
+    allow_register: bool = True,
 ) -> None:
     """:func:`refresh_number_ids` for work that must not fail on it (a
     contact edit, a stopped check, an erasure): logs the numbers it could
     not update and a server without LiveKit settings, never raises for
-    them. The voicebot re-checks every target at call time."""
+    them. The voicebot re-checks every target at call time. An erasure or
+    a purge passes ``allow_register=False``."""
     ids = sorted(set(number_ids))
     try:
-        failed = await refresh_number_ids(db, lk, ids)
+        failed = await refresh_number_ids(db, lk, ids, allow_register=allow_register)
     except InboundNotConfigured:
         # Ends the transaction, and with it the workspace lock it took.
         await db.rollback()

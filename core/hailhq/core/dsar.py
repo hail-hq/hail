@@ -396,7 +396,13 @@ async def delete_recipient_data(
     phone_checks_deleted = check_result.rowcount or 0
 
     await session.commit()
-    await recheck_numbers(session, lk, await registered_numbers(session, number_ids))
+    # An erasure only takes answering away: never register a number here.
+    await recheck_numbers(
+        session,
+        lk,
+        await registered_numbers(session, number_ids),
+        allow_register=False,
+    )
 
     return DeletionSummary(
         identifier=record.identifier,

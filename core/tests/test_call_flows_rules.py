@@ -11,7 +11,7 @@ from hailhq.core.call_flows import (
     ring_kind,
     start_agent,
 )
-from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn, FlowNodeOut
 from pydantic import ValidationError
 
 AGENT = uuid4()
@@ -171,6 +171,15 @@ def test_unreachable():
     assert any("cannot be reached" in x.msg for x in errs)
 
 
+def test_unreachable_chain_reports_every_step(rings_on):
+    f = flow(
+        [n("s", "start"), n("a", "agent"), n("r", "ring"), n("x", "end")],
+        [e("s", "a", "next"), e("r", "x", "no_answer")],
+    )
+    unreached = sorted(x.key for x in check_graph(f) if "cannot be reached" in x.msg)
+    assert unreached == ["r", "x"]
+
+
 def test_eleven_nodes():
     nodes = [n("s", "start"), n("a", "agent")] + [n(f"x{i}", "end") for i in range(9)]
     f = flow(nodes, [e("s", "a", "next")])
@@ -289,7 +298,8 @@ def test_unknown_edge_key():
     f2 = flow(
         [n("s", "start"), n("a", "agent")], [e("s", "a", "next"), e("zz", "a", "next")]
     )
-    assert check_graph(f2)
+    # The arrow's start is not a step, so the error names no step.
+    assert [x.key for x in check_graph(f2)] == [None]
 
 
 def test_duplicate_keys():
@@ -330,6 +340,45 @@ def test_ring_kind(rings_on):
 def test_start_agent():
     assert start_agent(t1()) == AGENT
     assert start_agent(t2()) is None
+
+
+def test_start_agent_needs_a_next_arrow():
+    f = flow([n("s", "start"), n("a", "agent")], [e("s", "a", "handover")])
+    assert start_agent(f) is None
+
+
+def test_ring_time_message_says_what_to_do(rings_on):
+    f = flow([n("s", "start"), n("r", "ring", ring_seconds=5)], [e("s", "r", "next")])
+    msgs = [x.msg for x in check_graph(f) if x.key == "r"]
+    assert "Ring time must be between 10 and 60 seconds. Change it." in msgs
+
+
+def test_edge_keys_are_bounded():
+    with pytest.raises(ValidationError):
+        FlowEdgeIn(from_key="s" * 65, to_key="a", kind="next")
+    with pytest.raises(ValidationError):
+        FlowEdgeIn(from_key="s", to_key="a" * 65, kind="next")
+
+
+def test_unknown_fields_are_refused():
+    with pytest.raises(ValidationError):
+        FlowEdgeIn(from_key="s", to_key="a", kind="next", knd="next")
+    with pytest.raises(ValidationError):
+        FlowIn(nodes=[], edges=[], show_caller_numbr=True)
+    with pytest.raises(ValidationError):
+        FlowNodeIn(key="s", kind="start", agentid=str(AGENT))
+
+
+def test_node_ignores_needs_targets_sent_back():
+    """A GET body can be sent back as is: ``needs_targets`` is read only."""
+    node = FlowNodeIn.model_validate(
+        {"key": "s", "kind": "start", "needs_targets": True}
+    )
+    assert "needs_targets" not in node.model_dump()
+    out = FlowNodeOut.model_validate(
+        {"key": "s", "kind": "start", "needs_targets": True}
+    )
+    assert out.needs_targets is True
 
 
 def test_can_answer_agent():

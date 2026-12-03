@@ -318,10 +318,9 @@ async def purge_expired_data(
     summary.emails_scrubbed = email_result.rowcount or 0
 
     # Every registered number with a flow, found before the deletes:
-    # contacts and checks both feed the flow's "can answer" rule. Only
-    # registered ones: a delete can only take answering away, and a number
-    # whose release was refused (registration cleared, flow kept) must
-    # never be registered again here.
+    # contacts and checks both feed the flow's "can answer" rule. A delete
+    # can only take answering away, so only registered ones, and the
+    # re-check below never registers a number.
     number_ids = list(
         (
             await session.execute(
@@ -358,7 +357,7 @@ async def purge_expired_data(
     )
 
     await session.commit()
-    await recheck_numbers(session, lk, number_ids)
+    await recheck_numbers(session, lk, number_ids, allow_register=False)
 
     # Public links must stop working once the account's data is gone. After
     # the commit, so an S3 failure never blocks the database scrub; every
