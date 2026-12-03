@@ -2,19 +2,12 @@
 
 import pytest
 from hailhq.core.providers.llm.bedrock import bedrock_client
-from hailhq.core.providers.llm.thinking import call_thinking
 from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import CALL_MAX_TOKENS, _FastAnthropicLLM
 from livekit.plugins import anthropic as anthropic_plugin
 
 SONNET = "eu.anthropic.claude-sonnet-5-5"
 HAIKU = "eu.anthropic.claude-haiku-5-5"
-
-
-def test_a_live_call_sends_sonnet_no_thinking_value():
-    assert call_thinking("claude-sonnet-5-5") is None
-    assert call_thinking(SONNET) is None
-    assert call_thinking(HAIKU) == {"type": "disabled"}
 
 
 @pytest.fixture
@@ -37,6 +30,12 @@ def bedrock_llm(model, **kwargs):
 def test_sonnet_on_a_bedrock_call_gets_low_effort_and_no_thinking_value(sent):
     bedrock_llm(SONNET, call=True).chat(chat_ctx=None)
     assert sent == [{"output_config": {"effort": "low"}}]
+
+
+def test_a_call_client_on_bedrock_gets_room_to_think():
+    assert bedrock_llm(SONNET, call=True)._opts.max_tokens == CALL_MAX_TOKENS
+    assert bedrock_llm(SONNET, call=True, max_tokens=300)._opts.max_tokens == 300
+    assert bedrock_llm(SONNET)._opts.max_tokens != CALL_MAX_TOKENS
 
 
 def test_sonnet_off_a_call_keeps_its_thinking_off_value(sent):
@@ -75,3 +74,18 @@ def test_only_the_call_chain_marks_its_clients_and_gives_thinking_room(
     assert on_call._call_values and on_call._opts.max_tokens == CALL_MAX_TOKENS
     assert not texting._call_values
     assert texting._opts.max_tokens != CALL_MAX_TOKENS
+
+
+def test_build_llm_makes_call_clients_only_for_calls(monkeypatch):
+    monkeypatch.setattr(pipeline.settings, "anthropic_bedrock_region", "eu-central-1")
+    monkeypatch.setattr(pipeline.settings, "anthropic_model", SONNET)
+    monkeypatch.setattr(pipeline.settings, "anthropic_backup_model", "")
+    monkeypatch.setattr(pipeline.settings, "openai_model", "")
+    monkeypatch.setattr(pipeline.settings, "google_model", "")
+    seen = []
+    monkeypatch.setattr(
+        pipeline, "_fallback_chain", lambda llms, **kwargs: seen.append(llms)
+    )
+    pipeline.build_llm(None, retry_on_chunk_sent=True)
+    pipeline.build_llm(None)
+    assert [llm._call_values for llms in seen for llm in llms] == [True, False]

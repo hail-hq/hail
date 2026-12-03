@@ -240,9 +240,12 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
     Anthropic accepts (docs/operations/voice-llm.md)."""
 
     def __init__(self, *, call: bool = False, **kwargs: Any) -> None:
+        # Measured on Bedrock only, so only there. The client is built before
+        # the plugin sees it, so its type is known here.
+        self._call_values = call and is_bedrock_client(kwargs.get("client"))
+        if self._call_values:
+            kwargs.setdefault("max_tokens", CALL_MAX_TOKENS)
         super().__init__(**kwargs)
-        # Measured on Bedrock only, so only there.
-        self._call_values = call and is_bedrock_client(self._client)
 
     async def _prewarm_impl(self) -> None:
         # The plugin prewarms with models.list, which the Bedrock client
@@ -273,7 +276,6 @@ def house_anthropic(model: str, *, call: bool = False) -> agents_llm.LLM:
     # with the Sonnet model: second request read all prompt tokens.
     if not settings.anthropic_bedrock_region:
         return _FastAnthropicLLM(model=model, caching="ephemeral")
-    limits = {"max_tokens": CALL_MAX_TOKENS} if call else {}
     # The plugin insists on a key even when handed a client; Bedrock signs
     # with the AWS credential chain instead.
     return _FastAnthropicLLM(
@@ -282,7 +284,6 @@ def house_anthropic(model: str, *, call: bool = False) -> agents_llm.LLM:
         api_key="bedrock",
         caching="ephemeral",
         call=call,
-        **limits,
     )
 
 
