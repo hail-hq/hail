@@ -41,7 +41,6 @@ from hailhq.core.agent_tools import transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
-from hailhq.core.billing import RECORDING_USAGE_REF_SUFFIX
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
 from hailhq.core.call_legs import record_call_legs
@@ -1323,7 +1322,7 @@ async def speak_greeting(
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
     if generate_opening and not inbound:
-        # The turn detector can wait up to max_delay (2.5 s) on a bare pickup
+        # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
         # generated opening only through pickup_transcript (AMD's transcript,
@@ -2479,11 +2478,8 @@ async def on_call_end(
                 organization_id=organization_id,
                 channel="voice",
                 units=duration_ms,
-                ref=(
-                    f"{call_id}{RECORDING_USAGE_REF_SUFFIX}"
-                    if (call_metadata or {}).get("recording_enabled")
-                    else str(call_id)
-                ),
+                # Recording is included in the call price.
+                ref=str(call_id),
             )
             session.add(usage)
             await session.flush()

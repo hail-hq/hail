@@ -33,7 +33,7 @@ from hailhq.core.provider_config import (
 from hailhq.core.provider_validation import validate_provider_key
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.voice_catalog import validate_voice_language
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,6 +55,14 @@ class ProviderConfigIn(BaseModel):
     params: dict = {}
     fallback_enabled: bool = False
     verify_voice_language: bool = False
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str | None) -> str | None:
+        # A blank key would be saved and then fail on every call.
+        if v is not None and not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
 
 class ValidateIn(BaseModel):

@@ -50,6 +50,7 @@ from hailhq.core import (
     verification_hold,
 )
 from hailhq.core.carrier_offer import (
+    SEARCH_OFFERS_PER_CARRIER,
     CarrierOffer,
     NumberOptionsResponse,
     NumberQuotesResponse,
@@ -822,8 +823,18 @@ async def quote_numbers(
     A number support orders by hand comes back as an offer with
     `by_request: true` and no `e164`, after the offers you can buy. It is never
     recommended and POST /numbers refuses it: ask support. Its `quote_id`
-    works for GET /verifications/requirements and POST /verifications. Without
-    `area_code` or `city` only.
+    works for GET /verifications/requirements and POST /verifications. Only
+    without `area_code`, `city`, `contains`, `ends_with` and `e164`.
+
+    Search by digits with `contains` (such as 777) or `ends_with` (such as
+    2026): every offer has those digits after the country code. A search
+    (digits, `area_code`, `city` or one `number_type`) returns a longer list
+    than a plain look. No match is an empty `offers` list, not an error.
+
+    Send `e164` to quote one exact number again, for example after its quote
+    expired, with the same `capabilities` and `number_type` as before. The
+    answer holds its offer while it is still free, or no offers once it is no
+    longer available.
 
     Each offer lists `subject_types` (who may verify for it: a person, a
     business, or both) and the `verifications` you can buy it with, each
@@ -840,10 +851,11 @@ async def quote_numbers(
     """
 
     # Numbers support orders by hand: catalog offers, not live stock, so a
-    # place search (area code or city) leaves them out. Only carriers Hail
+    # place or digit search (area code, city, digits, one exact number)
+    # leaves them out. Only carriers Hail
     # can file a verification with.
     def asked_by_request(kind: str) -> list[CarrierOffer]:
-        if body.area_code or body.city:
+        if body.area_code or body.city or body.contains or body.ends_with or body.e164:
             return []
         return by_request_offers(
             body.country_code,
@@ -898,6 +910,14 @@ async def quote_numbers(
         for kind in kinds
     }
     verifications = await _offer_verifications(db, principal.organization_id)
+    # A search shows a longer list to pick from; a plain look, or one exact
+    # number, keeps each carrier's usual few (limits and stored rows:
+    # carrier_offer.py).
+    searched = body.number_type is not None or any(
+        v is not None
+        for v in (body.area_code, body.city, body.contains, body.ends_with)
+    )
+    count = SEARCH_OFFERS_PER_CARRIER if searched and body.e164 is None else None
     # Carrier discovery takes seconds. End the transaction the auth lookup
     # opened so this request does not hold a pooled connection while it waits.
     await db.commit()
@@ -917,10 +937,14 @@ async def quote_numbers(
                     if telephony_catalog.capabilities(body.country_code, kind, p)
                     is not None
                 ],
+                e164=body.e164,
                 area_code=body.area_code,
                 city=body.city,
                 region=body.region,
                 approvals=approvals[kind],
+                contains=body.contains,
+                ends_with=body.ends_with,
+                count=count,
             )
             for kind in kinds
         )

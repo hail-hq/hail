@@ -11,10 +11,19 @@ made because we never invoke ``.chat()``.
 
 from __future__ import annotations
 
+import json
+
+import httpx2 as httpx
 import pytest
-from hailhq.voicebot.pipeline import ResolvedLayer, build_llm, build_session, build_stt
+from hailhq.voicebot.pipeline import (
+    ProviderKeyError,
+    ResolvedLayer,
+    build_llm,
+    build_session,
+    build_stt,
+)
 from livekit.agents import AgentSession
-from livekit.agents.llm import FallbackAdapter
+from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
@@ -91,6 +100,93 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
         "gpt-4.1",
         "gemini-3.5-flash-lite",
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "endpoint", "responses"),
+    [
+        ("call", "https://api.openai.com/v1", True),
+        ("call", "https://eu.api.openai.com/v1", True),
+        ("call", "https://api.openai.com./v1", True),
+        ("call", "https://api.openai.com.example/v1", False),
+        ("workspace", "https://api.openai.com/v1/", True),
+        ("workspace", "https://compatible.example/v1", False),
+        ("house", "https://api.openai.com/v1", True),
+        ("house", "https://compatible.example/v1", False),
+        ("call", "https://compatible.example/v1", False),
+    ],
+)
+async def test_openai_requests_keep_function_tools(
+    monkeypatch, source, endpoint, responses
+) -> None:
+    """OpenAI's own API gets the Responses API, which takes tools on every
+    OpenAI model; other endpoints keep Chat Completions. Hail adds no
+    per-model value to either request."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.pipeline import house_llm
+
+    requests = []
+
+    async def respond(_transport, request):
+        requests.append((request.url, json.loads(request.content)))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content="data: [DONE]\n\n",
+        )
+
+    @function_tool
+    async def check_availability() -> str:
+        """Check availability."""
+        return "available"
+
+    model = "test-model"
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setattr(settings, "openai_api_base_url", endpoint)
+    # The client's own base URL wins over the SDK's environment variable.
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://env-only.example/v1")
+    if source == "house":
+        model_client = house_llm("openai", model)
+    elif source == "workspace":
+        model_client = build_llm(
+            None,
+            ResolvedLayer(
+                provider="openai-compatible",
+                api_key="test-key",
+                params={"base_url": endpoint, "model": model},
+                fallback_enabled=False,
+            ),
+        )
+    else:
+        model_client = build_llm(
+            {"base_url": endpoint, "model": model, "api_key": "test-key"},
+        )
+
+    expected = openai_plugin.responses.LLM if responses else openai_plugin.LLM
+    assert type(model_client) is expected
+    try:
+        chat = ChatContext()
+        chat.add_message(role="user", content="Check availability.")
+        async with model_client.chat(
+            chat_ctx=chat, tools=[check_availability]
+        ) as stream:
+            async for _ in stream:
+                pass
+    finally:
+        await model_client.aclose()
+
+    ((url, body),) = requests
+    assert url.host == httpx.URL(endpoint).host
+    assert body["model"] == model
+    assert "reasoning_effort" not in body
+    assert "reasoning" not in body
+    if responses:
+        assert url.path == "/v1/responses"
+        assert body["tools"][0]["name"] == "check_availability"
+        assert body["store"] is False
+    else:
+        assert url.path == "/v1/chat/completions"
+        assert body["tools"][0]["function"]["name"] == "check_availability"
 
 
 def test_house_chain_gives_each_model_one_try(monkeypatch) -> None:
@@ -818,3 +914,26 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     ]
     assert len(eleven) == 2
     assert {inst._opts.language.language for inst in eleven} == {"fil"}
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://api.openai.com/v1", "https://compatible.example/v1"]
+)
+@pytest.mark.parametrize("api_key", ["", "   "])
+@pytest.mark.parametrize("layer", ["call", "workspace"])
+def test_openai_config_without_key_fails_at_setup(base_url, api_key, layer) -> None:
+    """A blank key stops the call when it is built, on the per-call config
+    and on the workspace's saved one, instead of failing on every turn."""
+    with pytest.raises(ProviderKeyError):
+        if layer == "call":
+            build_llm({"base_url": base_url, "model": "gpt-4.1", "api_key": api_key})
+        else:
+            build_llm(
+                None,
+                ResolvedLayer(
+                    "openai-compatible",
+                    api_key,
+                    {"base_url": base_url, "model": "gpt-4.1"},
+                    True,
+                ),
+            )

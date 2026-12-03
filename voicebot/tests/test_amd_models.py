@@ -40,9 +40,21 @@ def layers(monkeypatch):
     google = Mock(return_value=FakeLLM())
     monkeypatch.setattr(amd.openai, "STT", transcribe)
     monkeypatch.setattr(amd.deepgram, "STT", Mock(return_value=object()))
-    monkeypatch.setattr(amd.openai, "LLM", Mock(return_value=FakeLLM()))
+    openai_llm = Mock(return_value=FakeLLM())
+    # OpenAI's own API gets the Responses client; patch both with one mock.
+    monkeypatch.setattr(amd.openai, "LLM", openai_llm)
+    monkeypatch.setattr(amd.openai.responses, "LLM", openai_llm)
     monkeypatch.setattr(pipeline.google_plugin, "LLM", google)
     return session, transcribe, google
+
+
+def test_house_greeting_transcription_uses_the_openai_base_url(layers, monkeypatch):
+    """The pickup transcriber goes to the same OpenAI endpoint as the house
+    chat model, set by OPENAI_API_BASE_URL."""
+    session, transcribe, _google = layers
+    monkeypatch.setattr(settings, "openai_api_base_url", "https://eu.api.openai.com/v1")
+    amd.build_amd_models(session, language="en")
+    assert transcribe.call_args.kwargs["base_url"] == "https://eu.api.openai.com/v1"
 
 
 def test_house_greeting_transcription_does_not_pin_the_call_language(layers):

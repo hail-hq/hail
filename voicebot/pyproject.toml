@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "httpx2",
     "pytest",
     "pytest-asyncio>=0.23",
     "ruff",

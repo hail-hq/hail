@@ -286,6 +286,7 @@ def build_amd_models(
                 model=settings.openai_transcribe_model,
                 detect_language=True,
                 api_key=settings.openai_api_key,
+                base_url=settings.openai_api_base_url,
                 **({"vad": session.vad} if session.vad is not None else {}),
             )
             models.owned.append(models.stt)
