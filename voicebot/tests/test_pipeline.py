@@ -924,6 +924,28 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
     assert first.model == "sonic-3.6"
 
 
+@pytest.mark.parametrize("voice", ["picked-voice", "house-default"])
+def test_house_key_voice_row_keeps_the_model_set_in_advanced(
+    monkeypatch: pytest.MonkeyPatch, voice: str
+) -> None:
+    """A row on Hail's key that names a model still speaks with that model."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
+    from livekit.plugins import cartesia as cartesia_plugin
+
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key=None,
+        params={"voice_id": voice, "model": "sonic-2", "language": "fr"},
+        fallback_enabled=False,
+    )
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-2"
+
+
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     """ElevenLabs spells Tagalog "fil", on the org row and on the house chain."""
     from hailhq.voicebot.pipeline import ResolvedLayer, build_tts

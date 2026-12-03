@@ -34,6 +34,7 @@ from typing import Literal
 
 import httpx
 from hailhq.core.config import settings
+from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.provider_config import TTS_PRESET_MODELS, provider_cipher, tts_preset
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.urls import join_url
@@ -171,6 +172,42 @@ async def validate_tts_options(
         raise ValueError(f"No Hail credentials are available for {provider} speech.")
 
 
+async def require_hail_voice(
+    provider: str,
+    params: dict,
+    api_key: str | None,
+    stored_key: str | None,
+    *,
+    saved_voice_id: str | None,
+) -> None:
+    """Without the workspace's own key, a speech row saves only Hail's voices.
+
+    A row with no language is checked against every language's voices. A
+    provider that cannot speak the row's language is not checked: Hail's
+    other voices speak those calls, never this voice.
+    """
+    voice = params.get("voice_id")
+    if api_key is not None or stored_key is not None:
+        return
+    if voice in (None, "", saved_voice_id):
+        return
+    language = params.get("language")
+    codes = [language] if language else list(SUPPORTED_LANGUAGES)
+    codes = [
+        c
+        for c in codes
+        if c in SUPPORTED_LANGUAGES and provider in SUPPORTED_LANGUAGES[c].tts
+    ]
+    for code in codes:
+        if await is_hail_voice(provider, voice, code) is not False:
+            return
+    if codes:
+        raise ValueError(
+            "This voice is not one of Hail's voices. Choose one of Hail's "
+            "voices, or add your own key for its voice provider."
+        )
+
+
 async def validate_tts_voice_selection(
     provider: str,
     params: dict,
@@ -187,17 +224,9 @@ async def validate_tts_voice_selection(
             raise ValueError("Choose a suggested voice or update Advanced.")
         return
 
-    voice = params.get("voice_id")
-    if (
-        api_key is None
-        and stored_key is None
-        and voice not in (None, "", saved_voice_id)
-        and await is_hail_voice(provider, voice, params["language"]) is False
-    ):
-        # Without the workspace's own key, only Hail's voices can be saved.
-        raise ValueError(
-            "Choose one of Hail's voices, or add your own key in Advanced."
-        )
+    await require_hail_voice(
+        provider, params, api_key, stored_key, saved_voice_id=saved_voice_id
+    )
     if api_key is None and stored_key is not None:
         api_key = provider_cipher().decrypt(stored_key)
     if provider == "cartesia":

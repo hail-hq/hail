@@ -60,7 +60,7 @@ import asyncio
 import dataclasses
 import logging
 import os
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -645,8 +645,11 @@ def _house_tts(
     gemini_last: bool = False,
     override_provider: TTSProvider | None = None,
     voice_provider: str | None = None,
+    models: Mapping[str, str] | None = None,
 ) -> list[agents_tts.TTS]:
+    """``models`` names a model per provider that replaces Hail's default."""
     allowed = tts_providers_for(language)
+    models = models or {}
     legacy: dict[str, agents_tts.TTS] = {}
     # A preset voice ID means nothing to Cartesia or ElevenLabs.
     preset = (
@@ -664,11 +667,17 @@ def _house_tts(
 
     def legacy_tts(provider: str, voice: str) -> agents_tts.TTS:
         if provider == "cartesia":
-            kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
+            kwargs: dict[str, Any] = {
+                "model": models.get("cartesia") or settings.cartesia_model,
+                "voice": voice,
+            }
             if language:
                 kwargs["language"] = language
             return cartesia_plugin.TTS(**kwargs)
-        kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
+        kwargs = {
+            "voice_id": voice,
+            "model": models.get("elevenlabs") or settings.elevenlabs_model,
+        }
         if language:
             kwargs["language"] = elevenlabs_language(language)
         return elevenlabs_plugin.TTS(**kwargs)
@@ -688,9 +697,10 @@ def _house_tts(
         if voice_id_override == default:
             instances.append(legacy.pop(override_provider))
         else:
-            selection = ResolvedLayer(
-                override_provider, None, {"voice_id": voice_id_override}, False
-            )
+            params = {"voice_id": voice_id_override}
+            if models.get(override_provider):
+                params["model"] = models[override_provider]
+            selection = ResolvedLayer(override_provider, None, params, False)
             instances.append(_org_tts(selection, None, language))
     instances.extend(legacy.values())
     # Every configured preset joins the chain, so a call speaks while any
@@ -844,6 +854,7 @@ def build_tts(
     # Saved with the voice; older saves name only a default voice.
     voice_provider = voice_provider or default_voice_owner(voice_id_override)
     override_provider = None
+    row_models: dict[str, str] = {}
     if org is not None and org.api_key is None:
         # A row without the workspace's own key is a choice among Hail's
         # voices, not BYO. The agent's or call's voice leads; the row's voice
@@ -853,6 +864,9 @@ def build_tts(
                 org.provider
             )
             voice_provider = org.provider if voice_id_override else None
+        if org.provider in ("cartesia", "elevenlabs") and org.params.get("model"):
+            # The model an admin set in Advanced still speaks this provider.
+            row_models[org.provider] = org.params["model"]
         org = None
     if (
         org is not None
@@ -928,6 +942,7 @@ def build_tts(
         language,
         override_provider=override_provider,
         voice_provider=voice_provider,
+        models=row_models,
     )
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.

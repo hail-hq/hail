@@ -591,8 +591,15 @@ async def create_call(
 
     # The voice's provider is saved with the call, so the call never looks it
     # up. Found before the pool number is locked: a voice list can be slow.
-    # The agent's own voice is not new, so its saved provider is kept.
-    saved_voice = agent.voice_config if agent and not voice_config_sent else None
+    # The agent's own voice is not new, so its saved provider is kept. A call
+    # that sends that same voice again is not choosing a new one either.
+    agent_voice = (agent.voice_config or {}) if agent else {}
+    saved_voice = (
+        agent_voice
+        if not voice_config_sent
+        or body.voice_config.voice_id == agent_voice.get("voice_id")
+        else None
+    )
     try:
         voice_config = (
             await with_voice_provider(

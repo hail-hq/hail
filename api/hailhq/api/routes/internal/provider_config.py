@@ -31,6 +31,7 @@ from hailhq.core.provider_config import (
     provider_cipher,
 )
 from hailhq.core.provider_validation import (
+    require_hail_voice,
     validate_provider_key,
     validate_tts_options,
     validate_tts_voice_selection,
@@ -293,6 +294,21 @@ async def upsert_provider_config(
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        if body.provider not in TTS_PRESET_MODELS:
+            # Every writer (console picker, Advanced, CLI, SDK), whether or
+            # not it asks for the language check below.
+            try:
+                await require_hail_voice(
+                    body.provider,
+                    params,
+                    body.api_key,
+                    row.encrypted_api_key if row is not None else None,
+                    saved_voice_id=(
+                        row.params.get("voice_id") if row is not None else None
+                    ),
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
     # A provider outside the language's TTS set only passed the gate above
     # through fallback consent: the house chain speaks, so there is nothing
     # to verify on this provider.

@@ -558,6 +558,19 @@ class VoiceNeedsOwnKey(ValueError):
     """A voice outside Hail's voices, saved without the workspace's own key."""
 
 
+async def _picker_provider(voice_id: str, language: str) -> str | None:
+    """The provider of this voice in Hail's Cartesia and ElevenLabs picker."""
+    if not (settings.cartesia_api_key or settings.eleven_api_key):
+        return None
+    try:
+        catalogue = await voice_catalogue(language)
+    except ValueError:
+        return None
+    return next(
+        (v["provider"] for v in catalogue["voices"] if v["id"] == voice_id), None
+    )
+
+
 async def is_hail_voice(
     provider: str | None, voice_id: str, language: str
 ) -> bool | None:
@@ -633,10 +646,17 @@ async def with_voice_provider(
         provider = await preset_voice_owner(
             voice_id
         ) or configured_house_voice_provider(voice_id, voice_config.language or "en")
-        if provider is None and carried and sent not in _LISTED_PROVIDERS:
-            # No list knows this provider's voices, so a list cannot say the
-            # voice is not its own: keep the provider the client sent.
-            provider = sent
+        # No list names this provider's voices, or its list has not loaded.
+        unlisted = sent not in _LISTED_PROVIDERS or (
+            _list_key(sent) and sent not in _preset_lists
+        )
+        if provider is None and carried and sent is not None and unlisted:
+            # No list can say the voice is not this provider's own. Hail's
+            # picker can: a voice it shows takes the picker's provider.
+            # Otherwise keep the provider the client sent.
+            provider = (
+                await _picker_provider(voice_id, voice_config.language or "en") or sent
+            )
     if unchanged:
         provider = provider or saved.get("voice_provider")
     elif not (own_key_provider and provider in (None, own_key_provider)):

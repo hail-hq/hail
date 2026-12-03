@@ -906,3 +906,55 @@ async def test_a_workspace_voice_on_hails_key_must_be_one_of_hails(
     await select("cloned-voice", api_key="workspace-key")
     await select("cloned-voice", saved="cloned-voice")
     assert checked == ["picked", "cloned-voice", "cloned-voice"]
+
+
+@respx.mock
+async def test_a_carried_provider_gives_way_to_hails_picker(hail_picker):
+    # MCP and the CLI send the old provider with a new voice.
+    saved = {"voice_id": "account-voice", "voice_provider": "elevenlabs"}
+    new = VoiceConfig(voice_id="picked", voice_provider="elevenlabs")
+
+    out = await catalog.with_voice_provider(new, saved)
+
+    assert out.voice_provider == "cartesia"
+
+
+@respx.mock
+async def test_a_listed_provider_is_kept_while_its_list_cannot_load(live_lists):
+    respx.get("https://api.x.ai/v1/tts/voices").respond(500)
+    respx.get("https://generativelanguage.googleapis.com/v1beta/voices").respond(
+        200, json={"voices": []}
+    )
+    saved = {"voice_id": "ara", "voice_provider": "xai"}
+
+    out = await catalog.with_voice_provider(
+        VoiceConfig(voice_id="eve", voice_provider="xai"), saved
+    )
+
+    assert out.voice_provider == "xai"
+
+
+@respx.mock
+async def test_a_gemini_voice_on_a_cloud_project_is_not_kept(hail_picker, monkeypatch):
+    # A Cloud project has no Gemini list, and Hail offers only Charon there:
+    # the old provider is dropped, so Hail's picker voice is saved.
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+    saved = {"voice_id": "Charon", "voice_provider": "gemini"}
+
+    out = await catalog.with_voice_provider(
+        VoiceConfig(voice_id="picked", voice_provider="gemini"), saved
+    )
+
+    assert out.voice_id == "picked" and out.voice_provider is None
+
+
+@respx.mock
+async def test_a_row_without_a_language_is_checked_in_every_language(hail_picker):
+    params = {"voice_id": "picked"}
+    await provider_validation.require_hail_voice(
+        "cartesia", params, None, None, saved_voice_id=None
+    )
+    with pytest.raises(ValueError, match="Hail's voices"):
+        await provider_validation.require_hail_voice(
+            "cartesia", {"voice_id": "cloned-voice"}, None, None, saved_voice_id=None
+        )
