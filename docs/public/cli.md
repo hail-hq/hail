@@ -82,7 +82,7 @@ hail numbers acquire --country US --type local          # buys the cheapest read
 hail numbers acquire --country US --quote-id <quote-id>  # buys one exact offer from POST /numbers/quotes
 hail numbers quotes --country GB --type mobile           # lists live offers and the verifications that can buy each one
 hail numbers quotes --country US --area-code 415 --ends-with 2026  # numbers in 415 that end with 2026
-hail numbers places nyc --country US                     # places with numbers in stock: city, region, place
+hail numbers places nyc --country US                     # places with local numbers in stock: city, region, place
 hail numbers acquire --country US --e164 +14155550123   # buys one exact number again after its quote expired
 hail numbers acquire --country GB --quote-id <quote-id> --verification-id <id>  # buys with one approved verification
 hail numbers list
@@ -95,7 +95,7 @@ hail numbers register-sms --subject-type business --field legal_name="Acme Inc" 
 
 `quotes` takes the same `--country`, `--type`, `--area-code`, `--city`, `--region`, `--contains`, `--ends-with`, `--e164`, `--voice-only` and `--sms-only` flags and buys nothing. A digit search returns a longer list; `(no offers)` means no free number has those digits now, or that the `--e164` number is no longer available. Each offer prints its number, type, monthly and setup price, readiness and `quote_id`. Under it are the verifications that can buy it: id, name (or `(no name)`), person or company, and state. Pass an approved one's id as `--verification-id`. `--json` prints the raw [`POST /numbers/quotes`](../../openapi/openapi.yaml) response.
 
-`places <query>` turns what you typed (a city, a nickname like `nyc`, a borough) into up to 5 places with numbers in stock, best match first ([`GET /numbers/places`](../../openapi/openapi.yaml)). Each line shows the city, the region (US state or Canadian province, or `-`) and the place in words. Send them to `quotes` or `acquire` as `--city` and `--region`. Flags: `--country` (required), `--type` (default `local`), `--capability` (`voice` or `sms`, repeat for both; default `voice`), `--json`.
+`places <query>` turns what you typed (2 to 64 characters: a city, a nickname like `nyc`, a borough) into up to 5 places with local numbers in stock, best match first ([`GET /numbers/places`](../../openapi/openapi.yaml)). Each line shows the city, the region (US state or Canadian province, or `-`) and the place in words. Send them to `quotes` or `acquire` as `--type local --city <city> --region <region>`. A last line says when a carrier did not answer and the list may be short: search again in a moment. Flags: `--country` (required), `--capability` (`voice` or `sms`, repeat for both; default `voice`), `--json`.
 
 `register-sms` files a US SMS registration (`purpose=sms` on [`POST /verifications`](../../openapi/openapi.yaml)). `--subject-type` (`person` or `business`) is required. Hail picks the carrier from your US numbers. Pass `--number-id <id>` when your US numbers are with more than one carrier.
 

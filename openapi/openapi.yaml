@@ -2816,20 +2816,27 @@ paths:
         - numbers
       summary: Find Number Places
       description:
-        "Places that match what a person typed and have numbers in stock.
+        "Places that match what a person typed and have local numbers in
+        stock.
 
 
         Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
 
-        5 places, best match first, each with a `number_type` number that has
+        5 places, best match first, each with a local number that has
 
-        `capabilities` in stock now. Send a place's `city` and `region` to
+        `capabilities` in stock now. Only local numbers belong to a city. Send a
 
-        POST /numbers/quotes. The text as typed is also checked as an exact city
+        place's `city` and `region` to POST /numbers/quotes with
 
-        name. No match is an empty `places` list, not an error. Answers are
+        `number_type: local`. When no place name matches, the text as typed is
 
-        checked live and kept for 10 minutes."
+        checked as an exact city name. No match is an empty `places` list, not
+
+        an error. `incomplete: true` means a carrier did not answer, so the list
+
+        may be short: try again in a moment. Stock answers are kept for 10
+
+        minutes."
       operationId: find_number_places_v1_numbers_places_get
       parameters:
         - name: country_code
@@ -2848,29 +2855,15 @@ paths:
           required: true
           schema:
             type: string
-            minLength: 1
+            minLength: 2
             maxLength: 64
             description:
-              "What the person typed: a city, a nickname such as NYC, or
-              a part of a city such as Brooklyn."
+              "What the person typed, 2 to 64 characters: a city, a nickname
+              such as NYC, or a part of a city such as Brooklyn."
             title: Query
           description:
-            "What the person typed: a city, a nickname such as NYC, or a
-            part of a city such as Brooklyn."
-        - name: number_type
-          in: query
-          required: false
-          schema:
-            enum:
-              - local
-              - mobile
-              - toll_free
-              - national
-            type: string
-            description: The kind of number to find stock for.
-            default: local
-            title: Number Type
-          description: The kind of number to find stock for.
+            "What the person typed, 2 to 64 characters: a city, a nickname
+            such as NYC, or a part of a city such as Brooklyn."
         - name: capabilities
           in: query
           required: false
@@ -12635,11 +12628,19 @@ components:
           type: array
           title: Places
           description:
-            Up to 5 places with numbers in stock, best match first. Empty
-            when none has stock.
+            Up to 5 places with local numbers in stock, best match first.
+            Empty when none has stock.
+        incomplete:
+          type: boolean
+          title: Incomplete
+          description:
+            "True when a carrier did not answer for a place that showed
+            no stock: that place may have numbers, so the list may be short. Try again
+            in a moment."
       type: object
       required:
         - places
+        - incomplete
       title: NumberPlacesResponse
     NumberQuoteRequest:
       properties:

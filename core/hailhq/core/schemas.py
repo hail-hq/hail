@@ -1078,7 +1078,10 @@ class NumberPlace(BaseModel):
 
 class NumberPlacesResponse(BaseModel):
     places: list[NumberPlace] = Field(
-        description="Up to 5 places with numbers in stock, best match first. Empty when none has stock."
+        description="Up to 5 places with local numbers in stock, best match first. Empty when none has stock."
+    )
+    incomplete: bool = Field(
+        description="True when a carrier did not answer for a place that showed no stock: that place may have numbers, so the list may be short. Try again in a moment."
     )
 
 

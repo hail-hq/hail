@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Number search by place: `GET /numbers/places` turns what a person typed (a city, a nickname like NYC, a borough) into places with numbers in stock, in the API, MCP `find_number_places`, the SDK (`numbers.places()`) and the CLI (`hail numbers places`).
+- Number search by place: `GET /numbers/places` turns what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock, in the API, MCP `find_number_places`, the SDK (`numbers.places()`) and the CLI (`hail numbers places`).
 
 ### Changed
 

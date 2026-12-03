@@ -903,24 +903,24 @@ class _NumbersResource:
         country_code: str,
         query: str,
         *,
-        number_type: NumberType = "local",
         capabilities: list[Literal["voice", "sms"]] | None = None,
     ) -> NumberPlacesResponse:
-        """Places with numbers in stock for what a person typed.
+        """Places with local numbers in stock for what a person typed.
 
-        ``query`` is a city, a nickname (``"nyc"``) or a part of a city
-        (``"Brooklyn"``). Returns up to 5 places, best match first, each
-        with a ``number_type`` number that has ``capabilities`` (default
-        ``["voice"]``) in stock now. Pass a place's ``city`` and ``region``
-        to :meth:`quotes`. No match is an empty ``places`` list.
+        ``query`` (2 to 64 characters) is a city, a nickname (``"nyc"``) or
+        a part of a city (``"Brooklyn"``). Returns up to 5 places, best
+        match first, each with a local number that has ``capabilities``
+        (default ``["voice"]``) in stock now. Pass a place's ``city`` and
+        ``region`` to :meth:`quotes` with ``number_type="local"``. No match
+        is an empty ``places`` list. ``incomplete`` is True when a carrier
+        did not answer, so the list may be short: try again in a moment.
         """
         params: dict[str, Any] = {
             "country_code": country_code.upper(),
             "query": query,
-            "number_type": number_type,
         }
         if capabilities is not None:
-            params["capabilities"] = capabilities
+            params["capabilities"] = list(dict.fromkeys(capabilities))
         data = await self._http.request("GET", "/numbers/places", params=params)
         return NumberPlacesResponse.model_validate(data)
 

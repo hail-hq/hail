@@ -1010,22 +1010,22 @@ func (e ProviderConfigEntryLayer) Valid() bool {
 
 // Defines values for QuoteOfferNumberType.
 const (
-	QuoteOfferNumberTypeLocal    QuoteOfferNumberType = "local"
-	QuoteOfferNumberTypeMobile   QuoteOfferNumberType = "mobile"
-	QuoteOfferNumberTypeNational QuoteOfferNumberType = "national"
-	QuoteOfferNumberTypeTollFree QuoteOfferNumberType = "toll_free"
+	Local    QuoteOfferNumberType = "local"
+	Mobile   QuoteOfferNumberType = "mobile"
+	National QuoteOfferNumberType = "national"
+	TollFree QuoteOfferNumberType = "toll_free"
 )
 
 // Valid indicates whether the value is a known member of the QuoteOfferNumberType enum.
 func (e QuoteOfferNumberType) Valid() bool {
 	switch e {
-	case QuoteOfferNumberTypeLocal:
+	case Local:
 		return true
-	case QuoteOfferNumberTypeMobile:
+	case Mobile:
 		return true
-	case QuoteOfferNumberTypeNational:
+	case National:
 		return true
-	case QuoteOfferNumberTypeTollFree:
+	case TollFree:
 		return true
 	default:
 		return false
@@ -1851,30 +1851,6 @@ func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesSms:
 		return true
 	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesVoice:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for FindNumberPlacesV1NumbersPlacesGetParamsNumberType.
-const (
-	FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeLocal    FindNumberPlacesV1NumbersPlacesGetParamsNumberType = "local"
-	FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeMobile   FindNumberPlacesV1NumbersPlacesGetParamsNumberType = "mobile"
-	FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeNational FindNumberPlacesV1NumbersPlacesGetParamsNumberType = "national"
-	FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeTollFree FindNumberPlacesV1NumbersPlacesGetParamsNumberType = "toll_free"
-)
-
-// Valid indicates whether the value is a known member of the FindNumberPlacesV1NumbersPlacesGetParamsNumberType enum.
-func (e FindNumberPlacesV1NumbersPlacesGetParamsNumberType) Valid() bool {
-	switch e {
-	case FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeLocal:
-		return true
-	case FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeMobile:
-		return true
-	case FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeNational:
-		return true
-	case FindNumberPlacesV1NumbersPlacesGetParamsNumberTypeTollFree:
 		return true
 	default:
 		return false
@@ -3820,7 +3796,10 @@ type NumberPlace struct {
 
 // NumberPlacesResponse defines model for NumberPlacesResponse.
 type NumberPlacesResponse struct {
-	// Places Up to 5 places with numbers in stock, best match first. Empty when none has stock.
+	// Incomplete True when a carrier did not answer for a place that showed no stock: that place may have numbers, so the list may be short. Try again in a moment.
+	Incomplete bool `json:"incomplete"`
+
+	// Places Up to 5 places with local numbers in stock, best match first. Empty when none has stock.
 	Places []NumberPlace `json:"places"`
 }
 
@@ -5562,19 +5541,13 @@ type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	// CountryCode ISO alpha-2 country code, such as US. Case-insensitive.
 	CountryCode string `form:"country_code" json:"country_code"`
 
-	// Query What the person typed: a city, a nickname such as NYC, or a part of a city such as Brooklyn.
+	// Query What the person typed, 2 to 64 characters: a city, a nickname such as NYC, or a part of a city such as Brooklyn.
 	Query string `form:"query" json:"query"`
-
-	// NumberType The kind of number to find stock for.
-	NumberType *FindNumberPlacesV1NumbersPlacesGetParamsNumberType `form:"number_type,omitempty" json:"number_type,omitempty"`
 
 	// Capabilities Channels the number must support. Repeat to ask for both.
 	Capabilities  *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
 	Authorization *string                                                 `json:"authorization,omitempty"`
 }
-
-// FindNumberPlacesV1NumbersPlacesGetParamsNumberType defines parameters for FindNumberPlacesV1NumbersPlacesGet.
-type FindNumberPlacesV1NumbersPlacesGetParamsNumberType string
 
 // FindNumberPlacesV1NumbersPlacesGetParamsCapabilities defines parameters for FindNumberPlacesV1NumbersPlacesGet.
 type FindNumberPlacesV1NumbersPlacesGetParamsCapabilities string
@@ -12233,22 +12206,6 @@ func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNum
 					queryValues.Add(k, v2)
 				}
 			}
-		}
-
-		if params.NumberType != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "number_type", *params.NumberType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
 		}
 
 		if params.Capabilities != nil {

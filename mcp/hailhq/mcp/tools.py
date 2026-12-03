@@ -142,7 +142,14 @@ from hailhq.mcp.hail_client import (
     PreviewShapeError,
 )
 from hailhq.mcp.output_schemas import OUTPUT_SCHEMAS
-from pydantic import BaseModel, Field, StrictBool, ValidationError, WithJsonSchema
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    ValidationError,
+    WithJsonSchema,
+)
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
@@ -804,15 +811,11 @@ async def find_number_places(
     client: HailClient,
     country_code: str,
     query: str,
-    number_type: str = "local",
     capabilities: list[str] | None = None,
 ) -> dict[str, Any]:
     try:
         return await client.find_number_places(
-            country_code=country_code,
-            query=query,
-            number_type=number_type,
-            capabilities=capabilities,
+            country_code=country_code, query=query, capabilities=capabilities
         )
     except HailAPIError as exc:
         return _format_api_error(exc)
@@ -2113,6 +2116,11 @@ async def _actor_for(client: HailClient, cache_key: str | None = None):
 # Input descriptions. Each lands on its parameter's JSON schema, where clients
 # and directories show it. Shared text lives here; one-off text sits inline.
 # --------------------------------------------------------------------------- #
+
+
+def _unique_list(value: Any) -> Any:
+    """Repeats dropped before the length check, as the API does."""
+    return list(dict.fromkeys(value)) if isinstance(value, list) else value
 
 
 def _d(text: str) -> Any:
@@ -3737,38 +3745,42 @@ def register_tools(
         ],
         query: Annotated[
             str,
-            Field(min_length=1, max_length=64),
+            Field(min_length=2, max_length=64),
             _d(
                 "What the person typed: a city, a nickname such as ``NYC``, or "
                 "a part of a city such as ``Brooklyn``."
             ),
         ],
-        number_type: Annotated[
-            NumberType,
-            _d("The kind of number to find stock for. Default ``local``."),
-        ] = "local",
         capabilities: Annotated[
             list[Capability] | None,
+            BeforeValidator(_unique_list),
             Field(min_length=1, max_length=2),
-            _d("Channels the number must support. Omitted: ``voice``."),
+            _d(
+                "Channels the local number must support. Repeats count once. "
+                "Omitted: ``voice``."
+            ),
         ] = None,
     ) -> dict[str, Any]:
         """Turn what a person typed (a city, a nickname like NYC, a borough) into places where Hail has numbers in stock.
 
         A place's ``city`` and ``region`` are the city and region inputs of
         ``quote_numbers``.
-        Returns ``places``: up to 5, best match first, each with ``city``,
-        ``region`` (a US state or Canadian province code, or null) and
-        ``label`` (the place in words, to show the person). An empty list
-        means no matching place has stock now. Nothing is bought or held.
-        An upstream failure returns an error."""
+        Searches local numbers only: they are the numbers that belong to a
+        city. Returns ``places``: up to 5, best match first, each with
+        ``city``, ``region`` (a US state or Canadian province code, or null)
+        and ``label`` (the place in words, to show the person), and
+        ``incomplete``. ``incomplete=true`` means a carrier did not answer
+        for some place, so the list may be short: the same search a moment
+        later can find more. An empty list with ``incomplete=false`` means no
+        matching place has local numbers in stock now. Nothing is bought or
+        held. A bad input (such as a country without local numbers) returns
+        an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await find_number_places(
                     client=client,
                     country_code=country_code,
                     query=query,
-                    number_type=number_type,
                     capabilities=capabilities,
                 )
         except RuntimeError as exc:

@@ -474,16 +474,11 @@ class HailClient:
         *,
         country_code: str,
         query: str,
-        number_type: str = "local",
         capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "country_code": country_code,
-            "query": query,
-            "number_type": number_type,
-        }
+        params: dict[str, Any] = {"country_code": country_code, "query": query}
         if capabilities:
-            params["capabilities"] = capabilities
+            params["capabilities"] = list(dict.fromkeys(capabilities))
         resp = await self._client.get("/numbers/places", params=params)
         return NumberPlacesResponse.model_validate(_decode(resp)).model_dump(
             mode="json"

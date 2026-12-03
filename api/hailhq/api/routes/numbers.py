@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -86,11 +86,11 @@ from hailhq.core.schemas import (
     NumberAcquireRequest,
     NumberPlacesResponse,
     NumberQuoteRequest,
-    NumberType,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
 )
+from pydantic import BeforeValidator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -617,6 +617,11 @@ async def list_number_regions(
 _PLACE_CAPABILITIES: list[Capability] = ["voice"]
 
 
+def _unique(value: Any) -> Any:
+    """Repeats dropped before the length check: voice,voice,sms is two."""
+    return list(dict.fromkeys(value)) if isinstance(value, list) else value
+
+
 # Declared before "/{number_id}": that route would read "places" as an id.
 @router.get("/places", response_model=NumberPlacesResponse)
 async def find_number_places(
@@ -634,20 +639,17 @@ async def find_number_places(
     query: Annotated[
         str,
         Query(
-            min_length=1,
+            min_length=2,
             max_length=64,
             description=(
-                "What the person typed: a city, a nickname such as NYC, or a "
-                "part of a city such as Brooklyn."
+                "What the person typed, 2 to 64 characters: a city, a nickname "
+                "such as NYC, or a part of a city such as Brooklyn."
             ),
         ),
     ],
-    number_type: Annotated[
-        NumberType,
-        Query(description="The kind of number to find stock for."),
-    ] = "local",
     capabilities: Annotated[
         list[Capability],
+        BeforeValidator(_unique),
         Query(
             min_length=1,
             max_length=2,
@@ -655,34 +657,35 @@ async def find_number_places(
         ),
     ] = _PLACE_CAPABILITIES,
 ) -> NumberPlacesResponse:
-    """Places that match what a person typed and have numbers in stock.
+    """Places that match what a person typed and have local numbers in stock.
 
     Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
-    5 places, best match first, each with a `number_type` number that has
-    `capabilities` in stock now. Send a place's `city` and `region` to
-    POST /numbers/quotes. The text as typed is also checked as an exact city
-    name. No match is an empty `places` list, not an error. Answers are
-    checked live and kept for 10 minutes."""
+    5 places, best match first, each with a local number that has
+    `capabilities` in stock now. Only local numbers belong to a city. Send a
+    place's `city` and `region` to POST /numbers/quotes with
+    `number_type: local`. When no place name matches, the text as typed is
+    checked as an exact city name. No match is an empty `places` list, not
+    an error. `incomplete: true` means a carrier did not answer, so the list
+    may be short: try again in a moment. Stock answers are kept for 10
+    minutes."""
     country = country_code.upper()
     text = query.strip()
-    if not text:
-        raise unprocessable("query must not be blank", loc=["query", "query"])
-    if telephony_catalog.capabilities(country, number_type, "auto") is None:
+    if len(text) < 2:
         raise unprocessable(
-            f"we don't offer a {number_type} number in {country} yet",
-            loc=["query", "number_type"],
+            "query must have at least 2 characters", loc=["query", "query"]
+        )
+    if telephony_catalog.capabilities(country, "local", "auto") is None:
+        raise unprocessable(
+            f"we don't offer local numbers in {country} yet",
+            loc=["query", "country_code"],
         )
     # Google and the carriers take seconds. End the transaction the auth
     # lookup opened so this request does not hold a pooled connection.
     await db.commit()
-    places = await number_places.find_number_places(
-        principal.organization_id,
-        country,
-        text,
-        number_type,
-        list(dict.fromkeys(capabilities)),
+    found = await number_places.find_number_places(
+        principal.organization_id, country, text, capabilities
     )
-    return NumberPlacesResponse(places=places)
+    return NumberPlacesResponse(places=found.places, incomplete=found.incomplete)
 
 
 # Declared before "/{number_id}": that route would read "options" as an id.

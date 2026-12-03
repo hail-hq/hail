@@ -262,36 +262,37 @@ async def test_numbers_regions(base_url: str, api_key: str) -> None:
 async def test_numbers_places(base_url: str, api_key: str) -> None:
     place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
     route = respx.get(f"{base_url}/numbers/places").mock(
-        return_value=httpx.Response(200, json={"places": [place]})
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": False})
     )
     async with Client(api_key=api_key, base_url=base_url) as c:
         result = await c.numbers.places(
-            "us", "nyc", number_type="local", capabilities=["voice", "sms"]
+            "us", "nyc", capabilities=["voice", "voice", "sms"]
         )
     assert result.places[0].city == "New York"
     assert result.places[0].region == "NY"
+    assert result.incomplete is False
     params = route.calls.last.request.url.params
     assert params["country_code"] == "US"
     assert params["query"] == "nyc"
-    assert params["number_type"] == "local"
+    # Place search is for local numbers; repeats are sent once.
+    assert "number_type" not in params
     assert params.get_list("capabilities") == ["voice", "sms"]
 
 
 @respx.mock
-async def test_numbers_places_defaults_and_no_region(
+async def test_numbers_places_defaults_no_region_and_incomplete(
     base_url: str, api_key: str
 ) -> None:
     place = {"city": "Manchester", "region": None, "label": "Manchester, UK"}
     route = respx.get(f"{base_url}/numbers/places").mock(
-        return_value=httpx.Response(200, json={"places": [place]})
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": True})
     )
     async with Client(api_key=api_key, base_url=base_url) as c:
         result = await c.numbers.places("GB", "manchester")
     assert result.places[0].region is None
-    params = route.calls.last.request.url.params
-    assert params["number_type"] == "local"
+    assert result.incomplete is True
     # The API's default (voice) applies.
-    assert "capabilities" not in params
+    assert "capabilities" not in route.calls.last.request.url.params
 
 
 @respx.mock
@@ -300,8 +301,8 @@ async def test_numbers_places_unsold_country_raises(
 ) -> None:
     detail = [
         {
-            "loc": ["query", "number_type"],
-            "msg": "we don't offer a local number in ZZ yet",
+            "loc": ["query", "country_code"],
+            "msg": "we don't offer local numbers in ZZ yet",
             "type": "value_error",
         }
     ]
