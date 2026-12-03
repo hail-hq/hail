@@ -1,7 +1,7 @@
 """Pickup speech must not queue an introduction ahead of Hail's greeting."""
 
 import asyncio
-from unittest.mock import AsyncMock, Mock, PropertyMock
+from unittest.mock import Mock
 
 import pytest
 from hailhq.voicebot.agent import (
@@ -89,10 +89,6 @@ async def test_generated_opening_answers_words_held_during_greeting(monkeypatch)
             await finish.wait()
 
     session = Session()
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
-    )
     greeting = asyncio.create_task(
         speak_greeting(session, {}, on_opened=agent.release_opening)
     )

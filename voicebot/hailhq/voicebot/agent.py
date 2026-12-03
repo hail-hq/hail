@@ -134,7 +134,7 @@ from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_t
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError
-from livekit.agents.voice import AgentSession, ConversationItemAddedEvent
+from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
@@ -256,6 +256,8 @@ class SpeechSanitizingAgent(Agent):
         self.knowledge = knowledge
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
+        # The turn the phone menu is classifying (see on_user_turn_completed).
+        self.menu_turn: Any = None
         self.speech_length = SpeechLength()
 
     def release_opening(self) -> str | None:
@@ -287,39 +289,43 @@ class SpeechSanitizingAgent(Agent):
             if new_message is not None:
                 if text := (new_message.text_content or "").strip():
                     self._held_words.append(text)
-                await self._keep_turn(new_message)
+                self.keep_turn(new_message)
             raise StopResponse()
         if self.phone_menu is not None and self.phone_menu.active:
             self.release_opening()
-            category = await self.phone_menu.observe(
-                (new_message.text_content or "") if new_message is not None else ""
-            )
+            # The greeting keeps this turn if the words are a person's.
+            self.menu_turn = new_message
+            try:
+                category = await self.phone_menu.observe(
+                    (new_message.text_content or "") if new_message is not None else ""
+                )
+            finally:
+                self.menu_turn = None
             # Discard a preemptive reply made before classification completed.
             self.release_opening()
             if category in (AMDCategory.MACHINE_VM, AMDCategory.MACHINE_UNAVAILABLE):
                 raise StopResponse()
             if category == AMDCategory.HUMAN:
-                # The greeting was just said, after these words, and the
-                # opening (when the call has no first message) answers them
-                # with their reason in its instructions. A reply here would
-                # come after the agent's own greeting with nothing new to
-                # answer: Claude 4.6 and later reject that request, and
-                # other models add a second turn the person did not ask for.
-                if new_message is not None:
-                    await self._keep_turn(new_message)
+                # The greeting kept these words and was just said after them,
+                # and the opening (when the call has no first message)
+                # answers them. A reply here would come after the agent's own
+                # greeting with nothing new to answer: Claude 4.6 and later
+                # reject that request, and other models add a second turn the
+                # person did not ask for.
                 raise StopResponse()
 
-    async def _keep_turn(self, new_message: Any) -> None:
-        """Keep a turn that StopResponse drops: later replies answer it and
-        the transcript records it. Placed by time, so words said before a
-        greeting stay before it."""
-        chat_ctx = self.chat_ctx.copy()
-        chat_ctx.insert(new_message)
-        await self.update_chat_ctx(chat_ctx)
-        self.session.emit(
-            "conversation_item_added",
-            ConversationItemAddedEvent(item=new_message),
-        )
+    def keep_turn(self, message: Any) -> None:
+        """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
+        does not answer (``skip_reply`` in agent_activity.py): in the
+        agent's history, placed by time, and in the session's history and
+        transcript. Later replies answer it. Private in livekit-agents
+        1.8.8; test_ivr.py fails if it moves."""
+        if message is None or self._chat_ctx.get_by_id(message.id) is not None:
+            return
+        self._chat_ctx.insert(message)
+        # No activity once the session closed (a hang-up): nothing to report.
+        if self._activity is not None:
+            self._activity.session._conversation_item_added(message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
@@ -1425,6 +1431,11 @@ def arm_deferred_greeting(
     """
 
     async def greet(text: str) -> None:
+        if text:
+            # The person spoke first: their words go before the greeting, so
+            # the opening's request has them (the knowledge base looks up
+            # the last thing the person said).
+            agent.keep_turn(agent.menu_turn)
         agent._opening_pending = True
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)

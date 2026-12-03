@@ -4,7 +4,8 @@ import asyncio
 import contextlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, PropertyMock
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
@@ -82,8 +83,6 @@ async def test_menu_generation_without_send_dtmf_names_no_tool():
 
 
 async def test_next_recorded_prompt_does_not_mean_person_detected(monkeypatch):
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     session = _FakeAmdSession()
@@ -353,8 +352,6 @@ async def test_new_remote_speech_discards_a_pending_human_verdict(monkeypatch):
 
 
 async def test_silent_menu_narration_is_not_written_as_spoken_transcript(monkeypatch):
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     events = []
@@ -375,16 +372,10 @@ async def test_silent_menu_narration_is_not_written_as_spoken_transcript(monkeyp
 
 
 async def test_database_marker_cannot_delay_the_human_greeting(monkeypatch):
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     session = _FakeAmdSession()
     agent = SpeechSanitizingAgent(instructions="test")
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
-    )
     finish = asyncio.Event()
 
     async def slow_write(*args):
@@ -619,8 +610,6 @@ async def test_late_progress_after_uncertain_verdict_still_greets(monkeypatch):
 async def test_failed_greeting_after_unconfirmed_speech_never_hangs_up(
     monkeypatch,
 ):
-    from uuid import UUID
-
     from hailhq.voicebot import ivr
 
     from .test_amd import _FakeAmdSession
@@ -661,8 +650,6 @@ async def test_failed_greeting_after_unconfirmed_speech_never_hangs_up(
 
 
 async def test_menu_keypress_reaches_the_phone_menu(monkeypatch):
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     session = _FakeAmdSession()
@@ -684,8 +671,6 @@ async def test_menu_keypress_reaches_the_phone_menu(monkeypatch):
 
 
 async def _greet_with(monkeypatch, agent, speak):
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     async def write(*args):
@@ -703,10 +688,6 @@ async def _greet_with(monkeypatch, agent, speak):
         agent=agent,
         on_machine=AsyncMock(),
         classifier=_FakeAmdSession().llm,
-    )
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
     )
     # The opening answers the person, so the turn loop's reply is stopped.
     with pytest.raises(StopResponse):
@@ -730,15 +711,23 @@ async def test_person_on_a_menu_is_answered_by_the_opening(monkeypatch):
     assert spoken[0]["pickup_transcript"] == "Hello, reception."
     # Words the person starts saying now are kept.
     assert spoken[0]["clear_pickup_turn"] is False
-    # StopResponse drops the turn, so the hook keeps it in the history.
-    kept = agent.update_chat_ctx.await_args.args[0]
-    assert [m.text_content for m in kept.messages()] == ["Hello, reception."]
+    # StopResponse drops the turn, so the greeting keeps it in the history.
+    assert [m.text_content for m in agent.chat_ctx.messages()] == ["Hello, reception."]
 
 
-async def _person_after_menu(monkeypatch, metadata):
+class _Knowledge:
+    """A knowledge base that records what it was asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def context_for(self, text):
+        self.asked.append(text)
+        return "Reference: tables for two are held for 15 minutes."
+
+
+async def _person_after_menu(monkeypatch, metadata, knowledge=None):
     """Drive a real session: a person answers after a phone menu."""
-    from uuid import UUID
-
     requests = []
 
     class Recording(FakeLLM):
@@ -750,7 +739,7 @@ async def _person_after_menu(monkeypatch, metadata):
         pass
 
     monkeypatch.setattr(agent_mod, "write_call_event", write)
-    agent = SpeechSanitizingAgent(instructions="test")
+    agent = SpeechSanitizingAgent(instructions="test", knowledge=knowledge)
     reply = "We have a table at eight."
     async with AgentSession(llm=Recording(reply=reply)) as session:
         await session.start(agent=agent)
@@ -781,6 +770,10 @@ async def _person_after_menu(monkeypatch, metadata):
             for m in agent.chat_ctx.messages()
             if m.role != "system"
         ]
+        # The session's own history (its report) has the person's turn too.
+        assert "Hello, reception." in [
+            m.text_content for m in session.history.messages()
+        ]
     return requests, history
 
 
@@ -796,6 +789,38 @@ async def test_opening_after_a_menu_ends_on_a_user_turn(monkeypatch):
     # The person spoke before the greeting, and the history says so.
     assert [role for role, _ in history] == ["user", "assistant", "assistant"]
     assert history[0][1] == "Hello, reception."
+
+
+async def test_opening_after_a_menu_looks_up_what_the_person_said(monkeypatch):
+    """The opening's request holds the person's words, so the knowledge base
+    answers them, as it would for a normal reply."""
+    knowledge = _Knowledge()
+    requests, _ = await _person_after_menu(
+        monkeypatch, {"org_name": "Acme"}, knowledge=knowledge
+    )
+    assert knowledge.asked == ["Hello, reception."]
+    assert "Hello, reception." in [m.text_content for m in requests[0].messages()]
+
+
+def test_kept_turns_use_livekits_own_path():
+    """keep_turn reports through the session's private item hook, as LiveKit
+    does for a turn it does not answer."""
+    from livekit.agents.voice.agent_activity import AgentActivity
+
+    assert callable(getattr(AgentSession, "_conversation_item_added", None))
+    assert isinstance(AgentActivity.session, property)
+
+
+async def test_closed_session_does_not_break_the_turn_hook(monkeypatch):
+    """After a hang-up the agent has no activity: the hook still drops the
+    turn quietly, without patching the session."""
+
+    async def speak(session, metadata, **kwargs):
+        kwargs["on_opened"]()
+
+    agent = SpeechSanitizingAgent(instructions="test")
+    assert agent._activity is None
+    assert await _greet_with(monkeypatch, agent, speak) == [True]
 
 
 async def test_first_message_after_a_menu_is_the_only_reply(monkeypatch):
@@ -822,8 +847,6 @@ async def test_failed_deferred_greeting_does_not_escape_the_turn_hook(monkeypatc
 
 
 async def _timer_greeting(monkeypatch, metadata, *, said_over_greeting=None):
-    from uuid import UUID
-
     from hailhq.voicebot import ivr
 
     from .test_amd import _FakeAmdSession
@@ -892,8 +915,6 @@ async def test_timer_greeting_answers_words_said_over_the_greeting(monkeypatch):
 async def test_menu_check_never_uses_the_call_chain():
     """The call's chain starts with Sonnet 5.5, which rejects a forced tool.
     With no classifier, the menu check is skipped (speech stays uncertain)."""
-    from uuid import UUID
-
     from .test_amd import _FakeAmdSession
 
     session = _FakeAmdSession()
