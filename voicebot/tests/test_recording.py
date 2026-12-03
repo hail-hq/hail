@@ -338,6 +338,73 @@ async def test_stop_keeps_an_egress_saved_during_its_lookup(async_session):
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-race"
 
 
+async def test_stop_finds_the_egress_of_a_timed_out_start(async_session):
+    """The start timed out, so the row is "unavailable" with no Egress id,
+    but LiveKit started the Egress anyway. The stop finds it by room, stops
+    it and saves its id, so its upload is matched and deleted when it ends."""
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "unavailable",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+    info = api.EgressInfo(
+        egress_id="egress-orphan", room_name=call.livekit_room, status=api.EGRESS_ACTIVE
+    )
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            list_egress=AsyncMock(return_value=SimpleNamespace(items=[info])),
+            stop_egress=AsyncMock(return_value=info),
+        )
+    )
+    await stop_recording(call_id, lk, call.livekit_room)
+
+    await async_session.refresh(call)
+    assert call.recording_status == "unavailable"
+    assert call.metadata_["recording_egress_id"] == "egress-orphan"
+    lk.egress.stop_egress.assert_awaited_once()
+    assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-orphan"
+
+
+async def test_erasure_during_a_slow_start_stops_the_egress(async_session, monkeypatch):
+    """A deletion request came in while LiveKit was starting the Egress. The
+    start stops it at once instead of recording until the room closes."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "s3_bucket", "recordings-test")
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {"recording_enabled": True, "recording_status": "requested"}
+    await async_session.commit()
+    info = api.EgressInfo(
+        egress_id="egress-erased",
+        room_name=call.livekit_room,
+        status=api.EGRESS_STARTING,
+    )
+
+    async def slow_start(request):
+        async with session_scope() as db:
+            await recording_state(db, call_id, recording_status="erased")
+            await db.commit()
+        return info
+
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            start_room_composite_egress=AsyncMock(side_effect=slow_start),
+            stop_egress=AsyncMock(return_value=info),
+        )
+    )
+    await start_recording(call_id, call.livekit_room, lk)
+
+    await async_session.refresh(call)
+    assert call.recording_status == "erased"
+    lk.egress.stop_egress.assert_awaited_once()
+    assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-erased"
+
+
 async def test_upload_of_unavailable_recording_is_deleted(async_session, monkeypatch):
     """The late Egress stopped after the call gave up still uploads what it
     captured. That object is deleted and the call keeps no recording."""
