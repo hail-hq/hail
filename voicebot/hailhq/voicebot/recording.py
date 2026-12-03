@@ -141,7 +141,16 @@ async def stop_recording(call_id: UUID, lkapi, room_name: str | None = None) -> 
                 if egress_id:
                     await recording_state(db, call_id, recording_egress_id=egress_id)
                 else:
-                    await recording_state(db, call_id, recording_status="unavailable")
+                    # The start can save its Egress id while the lookup runs
+                    # (LiveKit lists an Egress a moment after it starts).
+                    # Re-read under a row lock: stop that Egress rather than
+                    # mark it unavailable, which deletes its upload.
+                    await db.refresh(call, with_for_update=True)
+                    egress_id = (call.metadata_ or {}).get("recording_egress_id")
+                    if not egress_id:
+                        await recording_state(
+                            db, call_id, recording_status="unavailable"
+                        )
                 await db.commit()
         if not egress_id:
             return

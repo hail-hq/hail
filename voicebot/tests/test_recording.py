@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.core.config import settings
+from hailhq.core.db import session_scope
 from hailhq.core.models import Call, UsageEvent
 from hailhq.core.recordings import (
     apply_egress_info,
@@ -302,6 +303,39 @@ async def test_late_start_after_give_up_stops_egress(async_session, monkeypatch)
     assert call.recording_status == "unavailable"
     lk.egress.stop_egress.assert_awaited_once()
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-late"
+
+
+async def test_stop_keeps_an_egress_saved_during_its_lookup(async_session):
+    """The stop path looks the Egress up by room before LiveKit lists it, and
+    the start saves its id meanwhile. The stop stops that Egress and never
+    marks the recording unavailable, which would delete its upload."""
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {"recording_enabled": True, "recording_status": "starting"}
+    await async_session.commit()
+    info = api.EgressInfo(
+        egress_id="egress-race", room_name=call.livekit_room, status=api.EGRESS_ACTIVE
+    )
+
+    async def lookup_while_start_saves(request):
+        async with session_scope() as db:
+            await recording_state(db, call_id, recording_egress_id="egress-race")
+            await db.commit()
+        return SimpleNamespace(items=[])
+
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            list_egress=AsyncMock(side_effect=lookup_while_start_saves),
+            stop_egress=AsyncMock(return_value=info),
+        )
+    )
+    await stop_recording(call_id, lk, call.livekit_room)
+
+    await async_session.refresh(call)
+    assert call.recording_status != "unavailable"
+    lk.egress.stop_egress.assert_awaited_once()
+    assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-race"
 
 
 async def test_upload_of_unavailable_recording_is_deleted(async_session, monkeypatch):
