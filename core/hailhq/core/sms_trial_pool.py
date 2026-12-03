@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from hailhq.core.models import Call, CarrierVerification, PhoneNumber
+from hailhq.core.call_flows import delete_flow
+from hailhq.core.models import Call, CallFlow, CarrierVerification, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.sms_trial import (
     APPROVED_AT_KEY,
@@ -198,7 +199,15 @@ async def move(db: AsyncSession, e164: str, *, apply: bool) -> list[str]:
                 f"({registration.id}). Move only a number with its own "
                 "toll-free registration."
             )
-    if number.voice_agent_id is not None or number.sms_agent_id is not None:
+    has_flow = await db.scalar(
+        select(CallFlow.id).where(CallFlow.phone_number_id == number.id)
+    )
+    if has_flow is not None:
+        raise TrialPoolError(
+            f"{e164}: has a call flow. Delete it first "
+            "(DELETE /v1/numbers/{id}/call-flow)."
+        )
+    if number.sms_agent_id is not None:
         raise TrialPoolError(
             f"{e164}: an agent answers it. Remove the agent from the number first."
         )
@@ -216,6 +225,8 @@ async def move(db: AsyncSession, e164: str, *, apply: bool) -> list[str]:
             "toll-free verification at the carrier."
         )
     if apply:
+        # A pool number has no workspace, so it can keep no flow.
+        await delete_flow(db, number)
         number.organization_id = None
         number.is_pool = True
         number.pool_purpose = POOL_PURPOSE

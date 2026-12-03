@@ -23,6 +23,7 @@ from hailhq.api.audit import write_audit_log
 from hailhq.api.check_calls import finish_check_call
 from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_flows import delete_flow
 from hailhq.core.carrier_routing import voice_route
 from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.db import org_lock, session_scope
@@ -681,9 +682,10 @@ async def remove_connected_number(
     except ConnectedNumberError:
         await db.rollback()
         raise
+    # A released number takes no calls: its flow goes with it.
+    await delete_flow(db, number)
     number.provisioning_state = "released"
     number.released_at = datetime.now(timezone.utc)
-    number.voice_agent_id = None
     number.sms_agent_id = None
     number.inbound_registered_at = None
     try:

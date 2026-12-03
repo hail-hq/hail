@@ -1165,7 +1165,8 @@ class PhoneNumberResponse(BaseModel):
         default=False,
         description=(
             "True while the number is attached for inbound calls at the carrier "
-            "and on Hail's LiveKit inbound trunk. Set when voice_agent_id is set."
+            "and on Hail's LiveKit inbound trunk. Set while the number's call "
+            "flow can answer a call."
         ),
     )
     subject_type: Literal["person", "business"] | None = Field(
@@ -1443,9 +1444,11 @@ class PhoneNumberRoutingUpdate(BaseModel):
     voice_agent_id: UUID | None = Field(
         default=None,
         description=(
-            "Agent that answers calls to this number. Setting it registers the "
-            "number for inbound calls at the carrier and at LiveKit; null "
-            "unregisters it. The number needs the voice capability."
+            "Agent that answers calls to this number. Setting it saves the call "
+            "flow where this agent answers and registers the number for inbound "
+            "calls; null deletes the call flow and unregisters it. Refused with "
+            "409 when the number's call flow is anything else. The number "
+            "needs the voice capability."
         ),
     )
     sms_agent_id: UUID | None = Field(

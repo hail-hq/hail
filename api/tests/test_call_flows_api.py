@@ -18,9 +18,9 @@ from hailhq.api.routes.call_flows import (
     FLOW_CHANGED,
     NO_VOICE,
     PBX_ONLY_AGENT,
-    REGISTRATION_FAILED,
     check_targets,
 )
+from hailhq.api.routes.numbers import REGISTRATION_FAILED
 from hailhq.core import call_flows, carrier_routing
 from hailhq.core.call_flows import (
     BAD_TARGET_ID,

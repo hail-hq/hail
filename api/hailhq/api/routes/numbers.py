@@ -49,6 +49,17 @@ from hailhq.core import (
     telephony_catalog,
     verification_hold,
 )
+from hailhq.core.call_flows import (
+    FlowSaveError,
+    InboundNotConfigured,
+    agent_flow,
+    delete_flow,
+    is_plain_agent_flow,
+    load_flow,
+    refresh_registration,
+    replace_flow,
+    start_agent,
+)
 from hailhq.core.carrier_offer import (
     SEARCH_OFFERS_PER_CARRIER,
     CarrierOffer,
@@ -337,7 +348,8 @@ async def release_org_number(
             )
         # The row is a tombstone after this call: never leave it "registered".
         number.inbound_registered_at = None
-    number.voice_agent_id = None
+    # A released number takes no calls: its flow goes with it.
+    await delete_flow(db, number)
     number.sms_agent_id = None
     await _unlink_from_sms_registration(db, number)
     try:
@@ -431,9 +443,21 @@ async def release_number(
         )
 
 
+FLOW_NOT_PLAIN = "This number has a call flow. Change it with the call flow settings."
+NOT_CONFIGURED = "inbound calls are not configured on this server"
+REGISTRATION_FAILED = (
+    "Could not set up incoming calls for this number. Try again in a few minutes."
+)
+
 _ROUTING_RESPONSES: dict = {
     404: {
         "description": "The number or the agent does not exist for this organization."
+    },
+    409: {
+        "description": (
+            "The number has a call flow other than one agent answering. "
+            "Change it with PUT /numbers/{number_id}/call-flow."
+        )
     },
     422: {"description": "The number lacks the capability the agent would answer on."},
     502: {
@@ -471,8 +495,7 @@ def _routing_http_error(exc: inbound_routing.InboundRoutingError) -> HTTPExcepti
             detail="inbound calls are not configured for this carrier",
         )
     return HTTPException(
-        status_code=http_status.HTTP_502_BAD_GATEWAY,
-        detail=f"could not register the number for inbound calls (stage: {exc.stage})",
+        status_code=http_status.HTTP_502_BAD_GATEWAY, detail=REGISTRATION_FAILED
     )
 
 
@@ -490,11 +513,13 @@ async def route_number(
 ) -> PhoneNumberResponse:
     """Choose which agent answers this number.
 
-    Setting ``voice_agent_id`` registers the number for inbound calls at the
-    carrier and on Hail's LiveKit inbound trunk; ``null`` unregisters it, and
-    calls ring out again. ``sms_agent_id`` needs the sms capability and sets the
-    number up for SMS at the carrier if that has not happened yet. A field left
-    out keeps its value.
+    Setting ``voice_agent_id`` saves the call flow "the agent answers" and
+    registers the number for inbound calls; ``null`` deletes the call flow
+    and unregisters the number. A number whose call flow is anything other
+    than one agent answering gets 409: change it with ``PUT
+    /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
+    capability and sets the number up for SMS at the carrier if that has not
+    happened yet. A field left out keeps its value.
     """
     # Same org lock release_org_number takes: a PATCH racing a release (or
     # another PATCH) must not commit an agent onto a released row or leave a
@@ -515,6 +540,15 @@ async def route_number(
         if not agent.voice_enabled:
             raise unprocessable(
                 "this agent does not answer calls", loc=["body", "voice_agent_id"]
+            )
+    current_flow = None
+    if "voice_agent_id" in fields:
+        # Only a flow this route could have written is replaced or deleted
+        # here. Checked before the SMS setup below, which reaches the carrier.
+        current_flow = await load_flow(db, number.id)
+        if current_flow is not None and not is_plain_agent_flow(current_flow):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_NOT_PLAIN
             )
     if "sms_agent_id" in fields and body.sms_agent_id is not None:
         if "sms" not in number.capabilities:
@@ -546,25 +580,27 @@ async def route_number(
 
     try:
         if "voice_agent_id" in fields:
-            # LiveKit is only touched to register a number or to unregister a
-            # registered one: a server without LiveKit settings still routes
-            # texts and clears the agent off an unregistered number.
-            if (
-                body.voice_agent_id is not None
-                or number.inbound_registered_at is not None
+            if body.voice_agent_id is None:
+                await delete_flow(db, number)
+            elif current_flow is None or start_agent(current_flow) != (
+                body.voice_agent_id
             ):
-                if lk is None:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="inbound calls are not configured on this server",
-                    )
-                if body.voice_agent_id is None:
-                    await inbound_routing.unregister(db, lk, number)
-                else:
-                    await inbound_routing.register(db, lk, number)
-            number.voice_agent_id = body.voice_agent_id
+                await replace_flow(db, number, agent_flow(body.voice_agent_id))
+            # LiveKit is only touched when the registration changes: a server
+            # without LiveKit settings still routes texts and clears the
+            # agent off an unregistered number.
+            await refresh_registration(db, lk, number)
         if "sms_agent_id" in fields:
             number.sms_agent_id = body.sms_agent_id
+    except FlowSaveError as exc:
+        await db.rollback()
+        raise unprocessable(exc.msg, loc=["body", "voice_agent_id"]) from exc
+    except InboundNotConfigured as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=NOT_CONFIGURED,
+        ) from exc
     except inbound_routing.InboundRoutingError as exc:
         # Rollback expires the row; log the path id, not the ORM attribute.
         await db.rollback()

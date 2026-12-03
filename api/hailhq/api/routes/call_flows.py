@@ -21,6 +21,7 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.numbers import (
+    NOT_CONFIGURED,
     _get_org_number_or_404,
     _reject_if_released,
     _routing_http_error,
@@ -70,10 +71,6 @@ AGENT_NO_CALLS = (
 PBX_ONLY_AGENT = (
     "A number on your phone system can only send calls to one agent. "
     "Keep one start step and one agent step."
-)
-NOT_CONFIGURED = "inbound calls are not configured on this server"
-REGISTRATION_FAILED = (
-    "Could not set up incoming calls for this number. Try again in a few minutes."
 )
 
 _FLOW_RESPONSES: dict = {
@@ -297,12 +294,7 @@ async def _refresh_or_raise(
             exc.stage,
             exc_info=True,
         )
-        if exc.config:
-            raise _routing_http_error(exc) from exc
-        # Not _routing_http_error's 502: its stage names the provider.
-        raise HTTPException(
-            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=REGISTRATION_FAILED
-        ) from exc
+        raise _routing_http_error(exc) from exc
 
 
 @router.get(
