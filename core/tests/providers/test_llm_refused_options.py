@@ -15,6 +15,7 @@ import anthropic
 import httpx2
 import pytest
 from hailhq.core.providers.llm import refused_options
+from hailhq.core.providers.llm.bedrock import bedrock_client
 from hailhq.core.providers.llm.refused_options import REFUSED_OPTIONS
 
 EFFORT_REFUSED = "This model does not support the effort parameter."
@@ -226,14 +227,119 @@ async def test_other_400_on_a_stream_still_raises_with_its_message() -> None:
 
 
 async def test_nothing_kept_when_the_retry_fails_too() -> None:
-    """A 400 that only mentions effort, while the request is wrong for
-    another reason: the retry fails, so no change is kept."""
+    """Effort refused, then the retry fails for another reason: no change
+    is kept."""
     seen: list[dict[str, Any]] = []
-    client = _api(lambda body: "effort and something else are wrong", seen)
+
+    def refuse(body: dict[str, Any]) -> str:
+        return _no_effort(body) or "messages: text content blocks must be non-empty"
+
+    client = _api(refuse, seen)
     with pytest.raises(anthropic.BadRequestError):
         await _send(client, "claude-haiku-4-5", **FAST)
     assert len(seen) == 2
     assert refused_options._learned == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "output_config.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'",
+        "effort can't change mid-conversation with thinking disabled",
+        (
+            "thinking blocks in the latest assistant message cannot be modified; "
+            'thinking was "disabled"'
+        ),
+    ],
+)
+async def test_a_400_that_only_mentions_an_option_is_not_learned(text: str) -> None:
+    """Only the probed refusal texts count, not a word in another error."""
+    seen: list[dict[str, Any]] = []
+    client = _api(lambda body: text, seen)
+    with pytest.raises(anthropic.BadRequestError):
+        await _send(client, "claude-haiku-4-5", **FAST)
+    assert len(seen) == 1
+    assert refused_options._learned == {}
+
+
+def _timed(
+    seen: list[dict[str, Any]], timeouts: list[float]
+) -> anthropic.AsyncAnthropic:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        timeouts.append(request.extensions["timeout"]["read"])
+        text = _no_effort(body)
+        if text is None:
+            return httpx2.Response(200, json=MESSAGE)
+        return httpx2.Response(400, json=_api_body(text))
+
+    return anthropic.AsyncAnthropic(
+        api_key="test",
+        max_retries=0,
+        middleware=[REFUSED_OPTIONS],
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+
+
+async def test_a_retry_gets_only_the_time_left() -> None:
+    seen: list[dict[str, Any]] = []
+    timeouts: list[float] = []
+    client = _timed(seen, timeouts)
+    await _send(client, "claude-haiku-4-5", timeout=10.0, **FAST)
+    assert len(seen) == 2
+    assert timeouts[0] == 10.0
+    assert 9.0 < timeouts[1] < 10.0
+
+
+async def test_no_retry_when_too_little_time_is_left() -> None:
+    """The caller gets the 400 and its own fallback goes on; nothing kept."""
+    seen: list[dict[str, Any]] = []
+    timeouts: list[float] = []
+    client = _timed(seen, timeouts)
+    with pytest.raises(anthropic.BadRequestError):
+        await _send(client, "claude-haiku-4-5", timeout=1.0, **FAST)
+    assert len(seen) == 1
+    assert refused_options._learned == {}
+
+
+async def test_changes_merge_and_warn_once(caplog) -> None:
+    """A request keeps what another request learned for the same model, and
+    the same change is not logged twice."""
+    refused_options._learned["claude-x"] = {"thinking": "between_tools"}
+    seen: list[dict[str, Any]] = []
+    client = _api(_no_effort, seen)
+    with caplog.at_level("WARNING", logger=refused_options.__name__):
+        await _send(client, "claude-x", **FAST)
+        refused_options._remember("claude-x", {"effort": False})
+    assert refused_options._learned["claude-x"] == {
+        "thinking": "between_tools",
+        "effort": False,
+    }
+    assert seen[0]["thinking"] == {"type": "between_tools"}
+    assert len(caplog.records) == 1
+    assert "claude-x" in caplog.records[0].getMessage()
+
+
+async def test_a_request_without_fixes_writes_nothing() -> None:
+    seen: list[dict[str, Any]] = []
+    client = _api(lambda body: None, seen)
+    await _send(client, "claude-haiku-5-5", **FAST)
+    assert refused_options._learned == {}
+
+
+def test_clients_keep_the_plugin_http_settings() -> None:
+    """Connections stay open 120 s between turns (the SDK default is 5 s)."""
+    for client in (
+        refused_options.api_client("test"),
+        bedrock_client("eu-central-1"),
+    ):
+        assert client.timeout == httpx2.Timeout(5.0, read=30.0)
+        pool = client._client._transport._pool
+        assert pool._keepalive_expiry == 120
+        assert pool._max_keepalive_connections == 100
+        assert pool._max_connections == 1000
+        assert REFUSED_OPTIONS in client.middleware
 
 
 async def test_a_request_that_asks_for_thinking_keeps_it() -> None:

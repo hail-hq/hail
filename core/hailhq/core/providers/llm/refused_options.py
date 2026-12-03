@@ -18,27 +18,57 @@ hook the SDK's own refusal fallback uses). It sees the request before the
 Bedrock client rewrites it, so one rule serves both platforms. On such a
 400 it sends the same request again with that option changed: effort is
 left out; thinking moves to the next value of ``_THINKING_OFF``, then is
-left out. Once a changed request succeeds, the change is kept for that
-model id for the rest of the process, so later requests are right the
-first time. Anthropic's Models API reports these capabilities too, but
-Bedrock does not serve it.
+left out. Only these probed refusal texts count: any other 400 passes
+through. Once a changed request succeeds, the change is kept for that model
+id for the rest of the process, so later requests are right the first time.
+A retry gets only the time left of the request's own timeout, and none when
+under ``_MIN_RETRY_S`` is left. Anthropic's Models API reports these
+capabilities too, but Bedrock does not serve it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 
 import anthropic
+import httpx2
 
-__all__ = ["REFUSED_OPTIONS", "RefusedOptionsMiddleware", "api_client"]
+__all__ = [
+    "HTTP_TIMEOUT",
+    "REFUSED_OPTIONS",
+    "RefusedOptionsMiddleware",
+    "api_client",
+    "http_client",
+]
 
 logger = logging.getLogger(__name__)
 
 # Thinking-off values, tried in this order. After the last one, thinking is
 # left out (the model's own default).
 _THINKING_OFF = ("disabled", "between_tools")
+
+# The probed refusal texts (lower case). ``{sent}`` is the thinking type
+# the request sent.
+_EFFORT_REFUSED = "does not support the effort parameter"
+_THINKING_REFUSED = (
+    '"thinking.type.{sent}" is not supported',
+    'instead of {{"type": "{sent}"}}',
+)
+
+# A retry needs at least this much of the request's timeout left.
+_MIN_RETRY_S = 1.0
+
+# The LiveKit Anthropic plugin's own HTTP settings (livekit-plugins-anthropic
+# 1.8.8, ``llm.py``): a short connect, 30 s between streamed chunks, and
+# connections kept for 120 s, so a pause in a call does not cost a new TLS
+# handshake on the next turn (the SDK keeps them 5 s).
+HTTP_TIMEOUT = httpx2.Timeout(5.0, read=30.0)
+_LIMITS = httpx2.Limits(
+    max_connections=1000, max_keepalive_connections=100, keepalive_expiry=120
+)
 
 # The model id -> its changes: ``effort`` False (leave effort out) and/or
 # ``thinking`` (the thinking-off value it takes, or None to leave it out).
@@ -89,16 +119,15 @@ def _apply(body: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fix(body: dict[str, Any], message: str) -> tuple[dict[str, Any], str, Any] | None:
-    """The body without the option the 400 names, with the change to keep,
-    or None when the 400 is about something else. Thinking first: Opus 5.5
-    refusing a thinking value also names ``output_config.effort``."""
+    """The body without the option the 400 refuses, with the change to
+    keep, or None when the 400 is not one of the probed refusals."""
     text = message.lower()
     sent = _thinking_off_type(body)
-    if sent is not None and "thinking" in text and sent in text:
+    if sent is not None and any(p.format(sent=sent) in text for p in _THINKING_REFUSED):
         index = _THINKING_OFF.index(sent) + 1
         value = _THINKING_OFF[index] if index < len(_THINKING_OFF) else None
         return _with_thinking(body, value), "thinking", value
-    if _has_effort(body) and "effort" in text:
+    if _has_effort(body) and _EFFORT_REFUSED in text:
         return _without_effort(body), "effort", False
     return None
 
@@ -115,6 +144,15 @@ async def _error_message(response: Any) -> str:
     error = data.get("error")
     message = error.get("message") if isinstance(error, dict) else data.get("message")
     return message if isinstance(message, str) else ""
+
+
+def _time_left(request: anthropic.APIRequest, started: float) -> float | None:
+    """What is left of a request's own timeout in seconds, or None when it
+    has no single number (then the client's timeout applies, unchanged)."""
+    timeout = request.timeout
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return None
+    return timeout - (time.monotonic() - started)
 
 
 class RefusedOptionsMiddleware(anthropic.Middleware):
@@ -134,40 +172,65 @@ class RefusedOptionsMiddleware(anthropic.Middleware):
         ):
             return await call_next(request)
         model = body["model"]
-        changes = dict(_learned.get(model, {}))
-        sent = _apply(body, changes)
+        started = time.monotonic()
+        sent = _apply(body, _learned.get(model, {}))
         if sent != body:
             request = request.copy(body=sent)
+        fixes: dict[str, Any] = {}
         # Each fix removes an option or moves thinking one step, so this
         # ends: at most effort plus every thinking-off value.
-        for _ in range(len(_THINKING_OFF) + 1):
+        for _ in range(len(_THINKING_OFF) + 2):
             response = await call_next(request)
             if response.http_response.status_code != 400:
                 break
             fix = _fix(sent, await _error_message(response))
             if fix is None:
                 break
+            left = _time_left(request, started)
+            if left is not None and left < _MIN_RETRY_S:
+                # Too little of the caller's time left: the caller gets the
+                # 400, and its own fallback goes on.
+                break
             sent, key, value = fix
-            changes[key] = value
-            request = request.copy(body=sent)
-        else:
-            response = await call_next(request)
-        if response.http_response.is_success and changes != _learned.get(model, {}):
-            _learned[model] = changes
-            logger.info(
-                "anthropic model %s refused an option; sending %s from now on",
-                model,
-                changes,
+            fixes[key] = value
+            request = request.copy(
+                body=sent, timeout=request.timeout if left is None else left
             )
+        if fixes and response.http_response.is_success:
+            _remember(model, fixes)
         return response
+
+
+def _remember(model: str, fixes: dict[str, Any]) -> None:
+    """Adds this request's fixes to what is known for the model. Merged, so
+    requests running at the same time do not undo each other."""
+    known = _learned.get(model, {})
+    merged = {**known, **fixes}
+    if merged != known:
+        _learned[model] = merged
+        logger.warning(
+            "anthropic model %s refused a request option; sending %s from now on",
+            model,
+            merged,
+        )
 
 
 REFUSED_OPTIONS = RefusedOptionsMiddleware()
 
 
+def http_client() -> anthropic.DefaultAsyncHttpxClient:
+    """The SDK's HTTP client with the LiveKit plugin's limits."""
+    return anthropic.DefaultAsyncHttpxClient(timeout=HTTP_TIMEOUT, limits=_LIMITS)
+
+
 def api_client(api_key: str) -> anthropic.AsyncAnthropic:
-    """A client for Anthropic's API with ``REFUSED_OPTIONS``. No retries: the
-    callers fall back to another model instead."""
+    """A client for Anthropic's API with ``REFUSED_OPTIONS`` and the plugin's
+    HTTP settings. No retries: the callers fall back to another model
+    instead."""
     return anthropic.AsyncAnthropic(
-        api_key=api_key, max_retries=0, middleware=[REFUSED_OPTIONS]
+        api_key=api_key,
+        max_retries=0,
+        timeout=HTTP_TIMEOUT,
+        http_client=http_client(),
+        middleware=[REFUSED_OPTIONS],
     )

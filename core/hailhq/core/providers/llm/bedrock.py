@@ -6,17 +6,25 @@ from __future__ import annotations
 from typing import Any
 
 import anthropic
-from hailhq.core.providers.llm.refused_options import REFUSED_OPTIONS
+from hailhq.core.providers.llm.refused_options import (
+    HTTP_TIMEOUT,
+    REFUSED_OPTIONS,
+    http_client,
+)
 
 __all__ = ["bedrock_client", "is_bedrock_client"]
 
 
 def bedrock_client(region: str) -> anthropic.AsyncAnthropicBedrock:
     """A Bedrock client signed with the AWS credential chain, with
-    ``REFUSED_OPTIONS``. No retries: the voicebot's fallback chain moves to
-    the next model instead."""
+    ``REFUSED_OPTIONS`` and the LiveKit plugin's HTTP settings. No retries:
+    the voicebot's fallback chain moves to the next model instead."""
     return anthropic.AsyncAnthropicBedrock(
-        aws_region=region, max_retries=0, middleware=[REFUSED_OPTIONS]
+        aws_region=region,
+        max_retries=0,
+        timeout=HTTP_TIMEOUT,
+        http_client=http_client(),
+        middleware=[REFUSED_OPTIONS],
     )
 
 

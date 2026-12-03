@@ -119,10 +119,13 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   400 and names it. The Anthropic clients carry a middleware
   ([`refused_options.py`](../../core/hailhq/core/providers/llm/refused_options.py))
   that sends the request again without it, or with the next thinking-off
-  value, and keeps that for the model id for the rest of the process. One
-  voicebot process serves one call, so such a model pays one refused request
-  (under 1 s) on the first turn of each call. Example: Haiku 4.5 has no
-  effort parameter.
+  value, and keeps that for the model id for the rest of the process. It
+  logs a warning when it learns a change (`anthropic model ... refused a
+  request option`). Only the refusal texts probed on both platforms count,
+  and a retry gets only what is left of the request's timeout (none under
+  1 s). One voicebot process serves one call, so such a model pays one
+  refused request (under 1 s) on the first turn of each call. Example:
+  Haiku 4.5 has no effort parameter.
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
 - A model missing from `THINKING_OFF` starts with thinking `disabled`; the
