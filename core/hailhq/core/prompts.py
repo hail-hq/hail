@@ -830,10 +830,16 @@ def build_email_instructions(
 # The other party made sound more than once and no word came out of it
 # (voicebot recovery.py). A tool-free reply turn gets this instruction.
 UNCLEAR_LINE_INSTRUCTIONS = (
-    "You heard sound from the other party more than once, but no words came "
-    "through. In the conversation's language, tell them in one short sentence "
-    "that you cannot hear them clearly, and ask them to say it again closer "
-    "to the phone or from somewhere quieter. Say nothing else."
+    "You hear sound from the other party, but no words come through. In the "
+    "conversation's language, tell them in one short sentence that you cannot "
+    "hear them clearly, and ask them to say it again closer to the phone or "
+    "from somewhere quieter. Say nothing else."
+)
+
+# Sent when a call has stalled: nothing usable was heard for a long time.
+STALL_PROMPT_INSTRUCTIONS = (
+    "In the conversation's language, briefly tell the caller you are "
+    "having trouble hearing them and ask them to repeat. One sentence."
 )
 
 

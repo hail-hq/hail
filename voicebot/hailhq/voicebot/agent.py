@@ -3127,6 +3127,8 @@ async def _run_call(
             # phone picks up the agent is muted.
             and not bridge_state.get("picked_up")
             and not bridge_state.get("connected")
+            # A phone menu is not a person: it is told nothing.
+            and not (agent.phone_menu is not None and agent.phone_menu.active)
         ),
         call_id=call_id,
     )

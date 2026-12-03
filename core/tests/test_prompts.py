@@ -179,7 +179,10 @@ def test_prompt_text_is_pinned() -> None:
         "315f0381186b96baa682c0ee42a4fafb7cafb83a652083a56ee750790c237e85"
     )
     assert _sha(prompts.UNCLEAR_LINE_INSTRUCTIONS) == (
-        "10da62a56a237c0300a42e5b62c653163a342de5af0cba0417a0a0871470e5fa"
+        "ab4599e420bff1f21b328b89a5d2bd930d48fd6b6a6019fba475431ae6eb7cc0"
+    )
+    assert _sha(prompts.STALL_PROMPT_INSTRUCTIONS) == (
+        "38eeb3cc36a26d4499ea498b54e6b5cd7e11e45142ad9444e4531a44fe7b5612"
     )
     assert _sha(prompts.greeting_fit_instructions(True)) == (
         "4febd2cfa2b265837d77a29a73b77c9a3f762e0d4e29c21f2cd20e287ef32fc4"

@@ -18,7 +18,7 @@ import time
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
-from hailhq.core.prompts import UNCLEAR_LINE_INSTRUCTIONS
+from hailhq.core.prompts import STALL_PROMPT_INSTRUCTIONS, UNCLEAR_LINE_INSTRUCTIONS
 from hailhq.voicebot.short_speech import VAD_SILENCE_SECONDS
 from livekit.agents import AgentSession
 
@@ -35,7 +35,9 @@ WORDLESS_WINDOW_SECONDS = 30.0
 WORDLESS_ONGOING_SECONDS = 6.0
 # At most this many notices on one call: a noisy line is not nagged.
 MAX_UNCLEAR_NOTICES = 2
-# No notice this close before the stall prompt: it says the same thing.
+# No notice this close before the stall prompt, and no stall prompt this soon
+# after a notice ended: they say the same thing, and the other party needs
+# time to answer the first one.
 NOTICE_BEFORE_STALL_SECONDS = 8.0
 
 
@@ -68,7 +70,9 @@ class ConversationRecovery:
         self._wordless: list[float] = []  # when each wordless stretch ended
         # Text of a turn that has not ended yet: a notice would throw it away.
         self._text_pending = False
+        self._last_text = ""
         self._notices = 0
+        self._notice_ended: float | None = None
         # True while the notice is spoken: it is not progress, so the stall
         # timer runs as if it was never said.
         self._telling = False
@@ -79,7 +83,13 @@ class ConversationRecovery:
             if event.new_state == "speaking":
                 # Sound over the agent's own speech is judged elsewhere
                 # (short_speech.py drops its text): it is not counted here.
-                over_agent = session.agent_state == "speaking"
+                # Nor is sound while a reply or the notice is prepared: the
+                # session may hear none of it (a line that cannot be talked
+                # over gets silence in place of the other party's audio).
+                over_agent = self._telling or session.agent_state in (
+                    "speaking",
+                    "thinking",
+                )
                 self._sound_started = None if over_agent else now
                 self._sound_has_words = False
             elif self._sound_started is not None:
@@ -97,6 +107,7 @@ class ConversationRecovery:
                 self._wordless.clear()
                 self._sound_has_words = True
                 self._text_pending = True
+                self._last_text = event.transcript.strip()
                 self._last_progress = clock()
                 # Interim text protects an ongoing utterance, but may never
                 # become a usable turn. Only final speech earns another prompt.
@@ -105,7 +116,13 @@ class ConversationRecovery:
 
         @session.on("conversation_item_added")
         def on_item(event) -> None:
-            if getattr(getattr(event, "item", None), "role", None) == "user":
+            item = getattr(event, "item", None)
+            if getattr(item, "role", None) != "user":
+                return
+            # A user item can also be a text they sent during the call: only
+            # the item with the spoken words ends the spoken turn.
+            text = getattr(item, "text_content", None)
+            if text is None or self._last_text in text:
                 self._text_pending = False  # their turn ended with its text
 
         @session.on("agent_state_changed")
@@ -114,6 +131,8 @@ class ConversationRecovery:
                 if not self._telling:
                     self._last_progress = clock()
             else:
+                if self._telling:
+                    self._notice_ended = clock()
                 self._telling = False
                 # Sound that goes on is judged from the moment the agent is
                 # quiet, also when it began while the agent spoke.
@@ -134,7 +153,9 @@ class ConversationRecovery:
     def start(self) -> None:
         if self._task is None and self._timeout > 0 and not self._finished:
             self._last_progress = self._clock()
-            # Sound from before the opening (the pickup) is not judged.
+            # Sound from before the opening (the pickup) is not judged, and
+            # the pickup's words were answered by the opening.
+            self._text_pending = False
             self._pending.clear()
             self._wordless.clear()
             self._restart_ongoing_sound()
@@ -173,16 +194,21 @@ class ConversationRecovery:
                 allow_interruptions=False,
             )
         except Exception:
-            # Often the call just ended. A failed notice is not counted.
+            # Often the call just ended. A failed notice is not counted, and
+            # the same sound does not ask for it again every second.
             logger.warning(
                 "call_id=%s could not tell the caller the line is unclear",
                 self._call_id,
                 exc_info=True,
             )
+            self._forget_sound()
             return
         logger.info("call_id=%s sound without words; telling the caller", self._call_id)
         self._notices += 1
         self._telling = True
+        self._forget_sound()
+
+    def _forget_sound(self) -> None:
         self._pending.clear()
         self._wordless.clear()
         self._restart_ongoing_sound()
@@ -190,11 +216,17 @@ class ConversationRecovery:
     async def check(self) -> None:
         if self._finished or self._timeout <= 0:
             return
+        if not self._can_recover():
+            # A phone menu, or a call handed over: sound from that time is
+            # never told once the conversation is back.
+            self._pending.clear()
+            self._wordless.clear()
+            self._sound_started = None
+            if not self._telling:
+                self._last_progress = self._clock()
+            return
         unclear = self._sound_without_words()
-        if not self._can_recover() or self._session.agent_state in (
-            "speaking",
-            "thinking",
-        ):
+        if self._session.agent_state in ("speaking", "thinking"):
             if not self._telling:
                 self._last_progress = self._clock()
             return
@@ -209,6 +241,12 @@ class ConversationRecovery:
             ):
                 self._tell_unclear_line()
             return
+        if (
+            not self._attempted
+            and self._notice_ended is not None
+            and self._clock() - self._notice_ended < NOTICE_BEFORE_STALL_SECONDS
+        ):
+            return  # they are still answering the notice
         self._last_progress = self._clock()
         if self._attempted:
             self._finished = True
@@ -226,10 +264,7 @@ class ConversationRecovery:
         # No tools during a recovery prompt. Uninterruptible playout breaks a
         # repeated noise/false-interruption loop; the prompt uses the call language.
         self._session.generate_reply(
-            instructions=(
-                "In the conversation's language, briefly tell the caller you are "
-                "having trouble hearing them and ask them to repeat. One sentence."
-            ),
+            instructions=STALL_PROMPT_INSTRUCTIONS,
             tool_choice="none",
             allow_interruptions=False,
         )
