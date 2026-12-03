@@ -427,6 +427,27 @@ def agent_flow(agent_id: UUID) -> FlowIn:
     )
 
 
+def with_agent(flow: FlowIn, agent_id: UUID) -> FlowIn:
+    """A plain agent flow (:func:`is_plain_agent_flow`) with another agent.
+    The step names and the layout stay, so the console's drawing still
+    matches the steps."""
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(
+                key=n.key,
+                kind=n.kind,
+                agent_id=agent_id if n.kind == "agent" else None,
+            )
+            for n in flow.nodes
+        ],
+        edges=[
+            FlowEdgeIn(from_key=e.from_key, to_key=e.to_key, kind=e.kind)
+            for e in flow.edges
+        ],
+        layout=flow.layout,
+    )
+
+
 def _parse_target(key: str, wire: str) -> tuple[Literal["contact", "member"], UUID]:
     try:
         return parse_contact_id(wire)
@@ -870,32 +891,6 @@ async def refresh_number_ids(
             continue
         await db.commit()
     return failed
-
-
-async def refresh_numbers(
-    db: AsyncSession,
-    lk: LiveKitClient | None,
-    *,
-    agent_id: UUID | None = None,
-    contact_id: UUID | None = None,
-    user_id: UUID | None = None,
-    phone_e164: str | None = None,
-    organization_id: UUID,
-) -> list[UUID]:
-    """Re-check registration for every number of the workspace whose flow
-    uses the agent, contact, member or phone. Commits per number and
-    returns the ids that failed, as :func:`refresh_number_ids`. For a
-    deleted agent or contact, call :func:`numbers_using` before the delete
-    and :func:`refresh_number_ids` after it."""
-    ids = await numbers_using(
-        db,
-        organization_id=organization_id,
-        agent_id=agent_id,
-        contact_id=contact_id,
-        user_id=user_id,
-        phone_e164=phone_e164,
-    )
-    return await refresh_number_ids(db, lk, ids)
 
 
 async def numbers_targeting(

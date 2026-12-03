@@ -59,6 +59,7 @@ from hailhq.core.call_flows import (
     refresh_registration,
     replace_flow,
     start_agent,
+    with_agent,
 )
 from hailhq.core.carrier_offer import (
     SEARCH_OFFERS_PER_CARRIER,
@@ -587,10 +588,12 @@ async def route_number(
         if "voice_agent_id" in fields:
             if body.voice_agent_id is None:
                 await delete_flow(db, number)
-            elif current_flow is None or start_agent(current_flow) != (
-                body.voice_agent_id
-            ):
+            elif current_flow is None:
                 await replace_flow(db, number, agent_flow(body.voice_agent_id))
+            elif start_agent(current_flow) != body.voice_agent_id:
+                await replace_flow(
+                    db, number, with_agent(current_flow, body.voice_agent_id)
+                )
             # LiveKit is only touched when the registration changes: a server
             # without LiveKit settings still routes texts and clears the
             # agent off an unregistered number.

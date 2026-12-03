@@ -608,7 +608,8 @@ async def delete_agent(
     # Safety net: the numbers that needed it are unregistered above. This
     # re-checks each one under its lock and only logs what it cannot do.
     try:
-        failed = await refresh_number_ids(db, lk, refresh_ids)
+        # Only takes answering away: a number unregistered meanwhile stays so.
+        failed = await refresh_number_ids(db, lk, refresh_ids, allow_register=False)
     except InboundNotConfigured:
         # Ends the transaction, and with it the workspace lock it took.
         await db.rollback()

@@ -216,6 +216,44 @@ async def test_patch_other_agent_replaces_the_plain_flow(
     assert inbound_hooks["attach"].await_count == 1
 
 
+async def test_patch_other_agent_keeps_the_drawing(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """A plain flow saved from the console keeps its step names and layout
+    when PATCH swaps its agent."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    first = await _agent(async_session, org_id)
+    second = await _agent(async_session, org_id)
+    layout = {"in": {"x": 10, "y": 20}, "bot": {"x": 10, "y": 120}}
+    await call_flows.replace_flow(
+        async_session,
+        number,
+        FlowIn(
+            nodes=[
+                FlowNodeIn(key="in", kind="start"),
+                FlowNodeIn(key="bot", kind="agent", agent_id=first),
+            ],
+            edges=[FlowEdgeIn(from_key="in", to_key="bot", kind="next")],
+            layout=layout,
+        ),
+    )
+    await async_session.commit()
+
+    r = await client.patch(
+        f"/v1/numbers/{number_id}",
+        json={"voice_agent_id": str(second)},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert flow is not None and flow.version == 2
+    assert call_flows.start_agent(flow) == second
+    assert sorted(n.key for n in flow.nodes) == ["bot", "in"]
+    assert flow.layout == layout
+
+
 async def test_patch_null_deletes_the_flow(
     client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:

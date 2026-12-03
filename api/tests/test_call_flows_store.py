@@ -342,9 +342,10 @@ async def test_ring_with_stopped_check_needs_targets_and_unregisters(
     ring = next(n for n in out.nodes if n.kind == "ring")
     assert ring.needs_targets is True
     assert all(not n.needs_targets for n in out.nodes if n.kind != "ring")
-    await call_flows.refresh_numbers(
-        async_session, livekit_mock, phone_e164=CONTACT_PHONE, organization_id=org_id
+    ids = await call_flows.numbers_using(
+        async_session, organization_id=org_id, phone_e164=CONTACT_PHONE
     )
+    await call_flows.refresh_number_ids(async_session, livekit_mock, ids)
     await async_session.commit()
     assert number.inbound_registered_at is None
 
@@ -383,7 +384,7 @@ async def test_dialable_targets(async_session, org_id) -> None:
     assert kept == [f"member:{member}", str(verified.id), str(extension_only.id)]
 
 
-async def test_refresh_numbers_finds_flows_by_target(
+async def test_numbers_using_finds_flows_by_target(
     async_session, org_id, number, add_phone_number, livekit_mock, inbound_hooks
 ) -> None:
     other_number = await add_phone_number(async_session, org_id, e164="+14155550199")
@@ -420,9 +421,10 @@ async def test_refresh_numbers_finds_flows_by_target(
 
     # The member's phone gets a check: the flow can now answer.
     await _check(async_session, org_id, MEMBER_PHONE)
-    await call_flows.refresh_numbers(
-        async_session, livekit_mock, user_id=member, organization_id=org_id
+    ids = await call_flows.numbers_using(
+        async_session, organization_id=org_id, user_id=member
     )
+    await call_flows.refresh_number_ids(async_session, livekit_mock, ids)
     await async_session.commit()
     assert other_number.inbound_registered_at is not None
     assert number.inbound_registered_at is None
