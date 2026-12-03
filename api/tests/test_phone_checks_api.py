@@ -654,6 +654,7 @@ async def test_list_and_stop(client, org_and_key, sms_mock, session_factory):
     listed = await client.get("/v1/phone-checks", headers=_auth(plain))
     assert listed.status_code == 200
     assert [c["id"] for c in listed.json()["items"]] == [check_id]
+    assert listed.json()["next_cursor"] is None
 
     resp = await client.delete(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
     assert resp.status_code == 200, resp.text
@@ -665,6 +666,29 @@ async def test_list_and_stop(client, org_and_key, sms_mock, session_factory):
         AuditLog.action == "phone_check.stop",
     )
     assert [a.resource_id for a in audit] == [uuid.UUID(check_id)]
+
+
+async def test_list_pages_with_a_cursor(client, org_and_key, sms_mock):
+    _, _, plain = org_and_key
+    ids = [
+        (await _start(client, plain, phone)).json()["id"]
+        for phone in (FR_PHONE, "+33639981235", "+33639981236")
+    ]
+    first = await client.get(
+        "/v1/phone-checks", params={"limit": 2}, headers=_auth(plain)
+    )
+    assert first.status_code == 200
+    page = first.json()
+    assert [c["id"] for c in page["items"]] == ids[:0:-1]
+    assert page["next_cursor"]
+    second = await client.get(
+        "/v1/phone-checks",
+        params={"limit": 2, "cursor": page["next_cursor"]},
+        headers=_auth(plain),
+    )
+    page = second.json()
+    assert [c["id"] for c in page["items"]] == ids[:1]
+    assert page["next_cursor"] is None
 
 
 async def test_other_workspace_check_is_404(

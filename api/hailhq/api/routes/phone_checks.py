@@ -19,13 +19,14 @@ from typing import Annotated
 from uuid import UUID
 
 import phonenumbers
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi import status as http_status
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.check_calls import place_code_call
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import FUNDS_RESPONSES, require_funds
+from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
     merge_rate_limited_responses,
@@ -113,6 +114,8 @@ _GATE_OTHER = "Hail cannot send a code to this phone. Use another phone."
 _US_CA = frozenset({"US", "CA"})
 
 _NOT_FOUND_RESPONSE: dict = {404: {"description": "Phone check not found."}}
+_DEFAULT_LIST_LIMIT = 50
+_MAX_LIST_LIMIT = 200
 
 
 def _response(row: PhoneCheck) -> PhoneCheckResponse:
@@ -504,16 +507,28 @@ async def confirm_phone_check(
 async def list_phone_checks(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=_DEFAULT_LIST_LIMIT, ge=1, le=_MAX_LIST_LIMIT),
 ) -> PhoneCheckListResponse:
-    """List the workspace's phone checks, newest first."""
-    rows = (
-        await db.execute(
-            select(PhoneCheck)
-            .where(PhoneCheck.organization_id == principal.organization_id)
-            .order_by(PhoneCheck.created_at.desc(), PhoneCheck.id.desc())
-        )
-    ).scalars()
-    return PhoneCheckListResponse(items=[_response(r) for r in rows])
+    """List the workspace's phone checks, newest first.
+
+    Cursor-paginated: pass the returned next_cursor to fetch the next page;
+    a null next_cursor means there are no more results.
+    """
+    rows, next_cursor = await fetch_cursor_page(
+        db,
+        select(PhoneCheck).where(
+            PhoneCheck.organization_id == principal.organization_id
+        ),
+        PhoneCheck.created_at,
+        PhoneCheck.id,
+        cursor=cursor,
+        limit=limit,
+        newest_first=True,
+    )
+    return PhoneCheckListResponse(
+        items=[_response(r) for r in rows], next_cursor=next_cursor
+    )
 
 
 @router.delete(

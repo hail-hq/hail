@@ -819,7 +819,11 @@ class PhoneCheckResponse(BaseModel):
 
 class PhoneCheckListResponse(BaseModel):
     items: list[PhoneCheckResponse] = Field(
-        description="The workspace's phone checks, newest first."
+        description="The workspace's phone checks in this page, newest first."
+    )
+    next_cursor: str | None = Field(
+        default=None,
+        description="Opaque cursor for the next page. Null when there are no more results.",
     )
 
 

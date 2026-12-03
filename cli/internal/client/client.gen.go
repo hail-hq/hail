@@ -4620,8 +4620,11 @@ type PhoneCheckCreateMethod string
 
 // PhoneCheckListResponse defines model for PhoneCheckListResponse.
 type PhoneCheckListResponse struct {
-	// Items The workspace's phone checks, newest first.
+	// Items The workspace's phone checks in this page, newest first.
 	Items []PhoneCheckResponse `json:"items"`
+
+	// NextCursor Opaque cursor for the next page. Null when there are no more results.
+	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
 // PhoneCheckResponse defines model for PhoneCheckResponse.
@@ -4638,7 +4641,7 @@ type PhoneCheckResponse struct {
 	// PhoneE164 The checked phone in E.164.
 	PhoneE164 string `json:"phone_e164"`
 
-	// Status 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': never dialed until a new code is confirmed.
+	// Status 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
 	Status PhoneCheckResponseStatus `json:"status"`
 
 	// VerifiedAt When the phone was last verified. Null until then.
@@ -4648,7 +4651,7 @@ type PhoneCheckResponse struct {
 // PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
 type PhoneCheckResponseMethod string
 
-// PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': never dialed until a new code is confirmed.
+// PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
 type PhoneCheckResponseStatus string
 
 // PhoneNumberListResponse defines model for PhoneNumberListResponse.
@@ -6282,6 +6285,8 @@ type EnableSmsV1NumbersNumberIdEnableSmsPostParams struct {
 
 // ListPhoneChecksV1PhoneChecksGetParams defines parameters for ListPhoneChecksV1PhoneChecksGet.
 type ListPhoneChecksV1PhoneChecksGetParams struct {
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -13504,6 +13509,44 @@ func NewListPhoneChecksV1PhoneChecksGetRequest(server string, params *ListPhoneC
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
