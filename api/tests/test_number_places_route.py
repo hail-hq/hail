@@ -3,6 +3,8 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.core import number_places
+from hailhq.core.config import settings
 from hailhq.core.schemas import NumberPlace
 
 NEW_YORK = NumberPlace(city="New York", region="NY", label="New York, NY, USA")
@@ -95,9 +97,6 @@ async def test_places_need_an_api_key(client, find):
 async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatch):
     """End to end through the core module, Google off: "places" is its own
     route, and the text as typed is checked as an exact city name."""
-    from hailhq.core import number_places
-    from hailhq.core.config import settings
-
     _, _, key = org_and_key
     monkeypatch.setattr(settings, "google_api_key", "")
     monkeypatch.setattr(number_places, "_stock_cache", {})
