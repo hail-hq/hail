@@ -16,6 +16,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID
 
 import pytest
@@ -2913,8 +2914,6 @@ class _CodeRoom:
 
 
 def _code_ctx(status: str = SIP_CALL_STATUS_ACTIVE, language: str = "fr"):
-    from unittest.mock import AsyncMock, Mock
-
     return SimpleNamespace(
         room=_CodeRoom(status),
         job=SimpleNamespace(
@@ -2935,8 +2934,6 @@ def _code_ctx(status: str = SIP_CALL_STATUS_ACTIVE, language: str = "fr"):
 @pytest.fixture()
 def line_session(monkeypatch):
     """The TTS-only session that says the line, and what else could start."""
-    from unittest.mock import AsyncMock, MagicMock
-
     sess = MagicMock()
     sess.start = AsyncMock()
     sess.say = AsyncMock()
