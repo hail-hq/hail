@@ -580,6 +580,48 @@ async def test_refresh_number_ids_commits_per_number(
     assert rows[second_id] is None
 
 
+async def test_same_person_twice_on_a_ring_step_refused(
+    async_session, org_id, number
+) -> None:
+    contact = await _contact(async_session, org_id)
+    # The same id written two ways is still one person.
+    flow = _ring_flow([str(contact.id), str(contact.id).upper()])
+    with pytest.raises(call_flows.FlowSaveError) as err:
+        await call_flows.replace_flow(async_session, number, flow)
+    assert err.value.key == "ring"
+    assert err.value.msg == call_flows.DUPLICATE_TARGET
+    assert await _flow_rows(async_session, number.id) == 0
+
+
+async def test_refresh_number_ids_skips_any_failed_number(
+    async_session, org_id, add_phone_number, livekit_mock, inbound_hooks, monkeypatch
+) -> None:
+    """Not only a carrier or LiveKit error: a database error on one number
+    is rolled back and logged, and the others go on."""
+    agent = await _agent(async_session, org_id)
+    a = await add_phone_number(async_session, org_id, e164="+14155550143")
+    b = await add_phone_number(async_session, org_id, e164="+14155550144")
+    for n in (a, b):
+        await call_flows.replace_flow(async_session, n, call_flows.agent_flow(agent.id))
+    await async_session.commit()
+    first, second = sorted([a, b], key=lambda n: n.id)
+    first_id, second_id = first.id, second.id
+    real = call_flows.refresh_registration
+
+    async def _refresh(db, lk, number, **kwargs):
+        if number.id == first_id:
+            raise RuntimeError("database went away")
+        return await real(db, lk, number, **kwargs)
+
+    monkeypatch.setattr(call_flows, "refresh_registration", _refresh)
+    failed = await call_flows.refresh_number_ids(
+        async_session, livekit_mock, [first_id, second_id]
+    )
+    assert failed == [first_id]
+    assert not await _is_registered(async_session, first_id)
+    assert await _is_registered(async_session, second_id)
+
+
 async def _registered_ring_number(
     session: AsyncSession, number: PhoneNumber, target: str, livekit_mock
 ) -> None:

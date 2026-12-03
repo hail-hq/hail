@@ -61,7 +61,11 @@ from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
 from hailhq.core.models import Call, CallEvent, UsageEvent
-from hailhq.core.phone_checks import PHONE_CHECK_LINE_SECONDS, PHONE_CHECK_RING_SECONDS
+from hailhq.core.phone_checks import (
+    PHONE_CHECK_LINE_SECONDS,
+    PHONE_CHECK_RING_SECONDS,
+    PHONE_CHECK_SETUP_SECONDS,
+)
 from hailhq.core.pool import CALL_META_FROM_POOL, release_pool_reservation
 from hailhq.core.prompts import (
     VOICE_PREAMBLE,
@@ -80,6 +84,7 @@ from hailhq.core.sip_connections import (
     CHECK_CODE_SECONDS,
     CHECK_RING_SECONDS,
     CHECK_SEND_DELAY_SECONDS,
+    CHECK_SETUP_SECONDS,
     PBX_CHECK_LINE_SECONDS,
     carrier_caller,
     check_outcomes,
@@ -1900,8 +1905,9 @@ async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
     )
 
 
-# Phone check code call: how long the dialed phone may take to answer.
-PHONE_CHECK_ANSWER_WAIT_SECONDS = PHONE_CHECK_RING_SECONDS + 5
+# Phone check code call: how long the dialed phone may take to answer,
+# timed from when the voicebot joins, before the API dials.
+PHONE_CHECK_ANSWER_WAIT_SECONDS = PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
 
 
 async def say_phone_check_code(
@@ -1956,8 +1962,9 @@ async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
 # second send could never help. It waits CHECK_ARRIVAL_WAIT_SECONDS for
 # "arrived", then CHECK_SEND_DELAY_SECONDS (both in core: the API derives
 # its result wait from them).
-# How long the dialed leg may take to answer.
-CHECK_ANSWER_WAIT_SECONDS = CHECK_RING_SECONDS + 5
+# How long the dialed leg may take to answer, timed from when the voicebot
+# joins, before the API dials.
+CHECK_ANSWER_WAIT_SECONDS = CHECK_SETUP_SECONDS + CHECK_RING_SECONDS
 # How often to look for "arrived".
 CHECK_ARRIVAL_POLL_SECONDS = 0.25
 

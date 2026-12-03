@@ -369,6 +369,37 @@ async def test_patch_voice_on_a_drawn_flow_is_409(
     inbound_hooks["detach"].assert_not_awaited()
 
 
+async def test_patch_echoing_the_start_agent_on_a_drawn_flow_is_allowed(
+    client, org, async_session, inbound_hooks, livekit_mock, sms_mock
+) -> None:
+    """A client that sends back the voice_agent_id it read keeps its other
+    changes: the same agent changes nothing in the flow."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    other = await _agent(async_session, org_id)
+    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164="+14155550111")
+    async_session.add(contact)
+    await async_session.commit()
+    await call_flows.replace_flow(
+        async_session, number, _handover_flow(agent, contact.id)
+    )
+    await async_session.commit()
+
+    r = await client.patch(
+        f"/v1/numbers/{number_id}",
+        json={"voice_agent_id": str(agent), "sms_agent_id": str(other)},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_agent_id"] == str(agent)
+    assert r.json()["sms_agent_id"] == str(other)
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert flow is not None and flow.version == 1
+    assert len(flow.nodes) == 3
+
+
 async def test_patch_registration_failure_is_plain_and_keeps_nothing(
     client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:

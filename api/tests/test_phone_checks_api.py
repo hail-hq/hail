@@ -281,6 +281,30 @@ async def test_text_send_error_is_502_keeps_the_code_and_bills_it(
     ]
 
 
+async def test_slow_text_send_is_cut_off_and_keeps_the_code(
+    client, org_and_key, sms_mock, session_factory, monkeypatch
+):
+    """The workspace lock is held during the send: a carrier slower than the
+    bound is cut off, and the send counts as an unknown outcome."""
+    org_id, _, plain = org_and_key
+    monkeypatch.setattr(phone_check_routes, "_CODE_TEXT_SEND_SECONDS", 0.05)
+
+    async def _slow(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    sms_mock.send_sms.side_effect = _slow
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 502
+    assert _msg(resp) == (
+        "Hail could not confirm the code was sent. It may still arrive. If it "
+        "does not, ask for a new code."
+    )
+    rows = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    assert len(rows) == 1 and len(rows[0].send_log) == 1
+
+
 async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
     client, org_and_key, sms_mock, session_factory
 ):

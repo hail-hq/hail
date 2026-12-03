@@ -14,6 +14,7 @@ the code call carries it only in the voicebot's dispatch.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Annotated
@@ -88,6 +89,10 @@ router = APIRouter(
     tags=["phone-checks"],
     responses=GENERAL_RATE_LIMITED_RESPONSES,
 )
+
+# How long a code text may take at the carrier while the workspace lock
+# is held.
+_CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
@@ -345,16 +350,22 @@ async def _send_code_text(
 
     send_error = False
     try:
-        result = await provider.send_sms(
-            from_e164=from_e164,
-            to_e164=phone,
-            body=_code_text(code, opt_out=opt_out),
-            status_callback_url=None,
-            **(
-                {"messaging_service_sid": messaging_service_sid}
-                if messaging_service_sid
-                else {}
+        # Bounded: the workspace lock is held until the commit below, and
+        # a slow carrier would block every flow save in the workspace. A
+        # timeout is an unknown outcome: the code and its send are kept.
+        result = await asyncio.wait_for(
+            provider.send_sms(
+                from_e164=from_e164,
+                to_e164=phone,
+                body=_code_text(code, opt_out=opt_out),
+                status_callback_url=None,
+                **(
+                    {"messaging_service_sid": messaging_service_sid}
+                    if messaging_service_sid
+                    else {}
+                ),
             ),
+            timeout=_CODE_TEXT_SEND_SECONDS,
         )
     except Exception as exc:
         # The type only: an error text may hold the message body.

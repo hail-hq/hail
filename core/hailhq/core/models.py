@@ -836,6 +836,21 @@ class CallFlowTarget(Base):
         ),
         Index("call_flow_targets_node_idx", "node_id"),
         Index("call_flow_targets_contact_idx", "contact_id"),
+        # A ring step rings each person once.
+        Index(
+            "call_flow_targets_node_contact_key",
+            "node_id",
+            "contact_id",
+            unique=True,
+            postgresql_where=text("contact_id IS NOT NULL"),
+        ),
+        Index(
+            "call_flow_targets_node_user_key",
+            "node_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("user_id IS NOT NULL"),
+        ),
     )
 
 

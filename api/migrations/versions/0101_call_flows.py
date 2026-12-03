@@ -146,6 +146,15 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX call_flow_targets_contact_idx ON call_flow_targets (contact_id)"
     )
+    # A ring step rings each person once.
+    op.execute(
+        "CREATE UNIQUE INDEX call_flow_targets_node_contact_key"
+        " ON call_flow_targets (node_id, contact_id) WHERE contact_id IS NOT NULL"
+    )
+    op.execute(
+        "CREATE UNIQUE INDEX call_flow_targets_node_user_key"
+        " ON call_flow_targets (node_id, user_id) WHERE user_id IS NOT NULL"
+    )
     op.execute(f"""
         CREATE TABLE phone_checks (
           id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -1468,8 +1468,9 @@ class PhoneNumberRoutingUpdate(BaseModel):
             "Agent that answers calls to this number. Setting it saves the call "
             "flow where this agent answers and registers the number for inbound "
             "calls; null deletes the call flow and unregisters it. Refused with "
-            "409 when the number's call flow is anything else. The number "
-            "needs the voice capability."
+            "409 when the number's call flow is anything else, unless it is the "
+            "agent the flow already starts with. The number needs the voice "
+            "capability."
         ),
     )
     sms_agent_id: UUID | None = Field(

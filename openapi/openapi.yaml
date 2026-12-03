@@ -2630,9 +2630,11 @@ paths:
 
         and unregisters the number. A number whose call flow is anything other
 
-        than one agent answering gets 409: change it with ``PUT
+        than one agent answering gets 409 (unless ``voice_agent_id`` is the
 
-        /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
+        agent the flow already starts with, which changes nothing): change it
+
+        with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
 
         capability and sets the number up for SMS at the carrier if that has not
 
@@ -13986,8 +13988,8 @@ components:
             Agent that answers calls to this number. Setting it saves the
             call flow where this agent answers and registers the number for inbound
             calls; null deletes the call flow and unregisters it. Refused with 409
-            when the number's call flow is anything else. The number needs the voice
-            capability.
+            when the number's call flow is anything else, unless it is the agent the
+            flow already starts with. The number needs the voice capability.
         sms_agent_id:
           anyOf:
             - type: string

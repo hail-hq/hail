@@ -45,9 +45,11 @@ PHONE_CHECK_RING_SECONDS = 30
 # How long the line may take after the answer: the voicebot's limit for
 # saying it and the API's wait before it ends the call.
 PHONE_CHECK_LINE_SECONDS = 30
+# Room, dispatch and dial set-up before the phone rings.
+PHONE_CHECK_SETUP_SECONDS = 15
 # The Call row's bound for the stale call sweeper: setup, ring, line.
 PHONE_CHECK_MAX_DURATION_SECONDS = (
-    15 + PHONE_CHECK_RING_SECONDS + PHONE_CHECK_LINE_SECONDS
+    PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS + PHONE_CHECK_LINE_SECONDS
 )
 # Code calls a workspace may have open at once. Each holds a shared pool
 # line, and an unanswered one costs nothing.

@@ -396,6 +396,7 @@ MISSING_STEP = (
     "An arrow leads to a step that does not exist. Remove the arrow or add the step."
 )
 DUPLICATE_KEY = "Two steps have the same name. Rename one."
+DUPLICATE_TARGET = "This ring step lists the same person twice. Remove one."
 
 
 class FlowSaveError(ValueError):
@@ -461,12 +462,17 @@ async def _check_flow_ids(
     flow: FlowIn,
     targets: dict[str, list[tuple[Literal["contact", "member"], UUID]]],
 ) -> None:
-    """Refuse duplicate step names, edges to missing steps, and agents or
-    people outside the number's workspace. Writes nothing."""
+    """Refuse duplicate step names, a person listed twice on one ring step,
+    edges to missing steps, and agents or people outside the number's
+    workspace. Writes nothing."""
     counts = Counter(n.key for n in flow.nodes)
     for key, count in counts.items():
         if count > 1:
             raise FlowSaveError(key, DUPLICATE_KEY)
+    for key, parsed in targets.items():
+        # Parsed ids, so the same id written two ways still counts as one.
+        if len(set(parsed)) != len(parsed):
+            raise FlowSaveError(key, DUPLICATE_TARGET)
     for e in flow.edges:
         if e.from_key not in counts or e.to_key not in counts:
             raise FlowSaveError(
@@ -860,36 +866,43 @@ async def refresh_number_ids(
     caller's pending work (and so ends the caller's transaction and its
     locks). Each number is checked under its workspace lock, held until
     that number's commit, so a flow save or routing change in between is
-    seen, never undone. A failed number is rolled back, logged and skipped;
-    the others go on. :class:`InboundNotConfigured` is raised at once (it
-    hits every number the same way); numbers before it stay committed."""
+    seen, never undone. A failed number (a carrier, LiveKit or database
+    error) is rolled back, logged and skipped; the others go on.
+    :class:`InboundNotConfigured` is raised at once (it hits every number
+    the same way); numbers before it stay committed."""
     ids = sorted(set(number_ids))
     failed: list[UUID] = []
     if not ids:
         return failed
     await db.commit()
     for number_id in ids:
-        number = await db.get(PhoneNumber, number_id, populate_existing=True)
-        if number is None:
-            continue
-        if number.organization_id is not None:
-            await org_lock(db, number.organization_id)
-            # Read again under the lock: a save may have committed meanwhile.
-            await db.refresh(number)
         try:
+            number = await db.get(PhoneNumber, number_id, populate_existing=True)
+            if number is None:
+                continue
+            if number.organization_id is not None:
+                await org_lock(db, number.organization_id)
+                # Read again under the lock: a save may have committed meanwhile.
+                await db.refresh(number)
             await refresh_registration(db, lk, number, allow_register=allow_register)
-        except inbound_routing.InboundRoutingError as exc:
+            await db.commit()
+        except InboundNotConfigured:
+            raise
+        except Exception as exc:
             # Rollback expires the row: read nothing from it after.
             await db.rollback()
+            stage = (
+                exc.stage
+                if isinstance(exc, inbound_routing.InboundRoutingError)
+                else None
+            )
             logger.warning(
                 "number %s: inbound registration refresh failed stage=%s",
                 number_id,
-                exc.stage,
+                stage,
                 exc_info=True,
             )
             failed.append(number_id)
-            continue
-        await db.commit()
     return failed
 
 

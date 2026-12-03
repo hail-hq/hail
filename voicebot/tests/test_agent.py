@@ -40,6 +40,7 @@ from hailhq.core.prompts import (
     fit_to_tools,
     other_party_section,
 )
+from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
@@ -2996,3 +2997,11 @@ async def test_phone_check_call_never_logs_the_code(line_session, caplog):
         assert PHONE_CHECK_CODE not in text
         assert " ".join(PHONE_CHECK_CODE) not in text
     ctx.delete_room.assert_awaited_once()
+
+
+def test_phone_check_answer_wait_covers_setup_and_ring() -> None:
+    """The wait starts when the voicebot joins, before the API dials: it
+    must cover the call set-up as well as the ring time."""
+    assert agent_mod.PHONE_CHECK_ANSWER_WAIT_SECONDS >= (
+        PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
+    )
