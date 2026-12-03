@@ -33,6 +33,7 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.usage import write_usage_event
 from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.call_flows import numbers_using, recheck_numbers
 from hailhq.core.carrier_routing import sms_route
 from hailhq.core.compliance_gate import (
     GateResult,
@@ -515,9 +516,11 @@ async def stop_phone_check(
     check_id: UUID,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> PhoneCheckResponse:
     """Stop a phone: Hail never forwards or hands calls to it until a new
-    code is confirmed. Any open code ends."""
+    code is confirmed. Any open code ends. A number whose call flow can no
+    longer answer without this phone stops taking calls."""
     try:
         row = await stop_check(db, principal.organization_id, check_id)
     except CheckNotFound as exc:
@@ -528,6 +531,12 @@ async def stop_phone_check(
     response = _response(row)
     await db.commit()
     await _audit(principal, "phone_check.stop", response)
+    number_ids = await numbers_using(
+        db,
+        organization_id=principal.organization_id,
+        phone_e164=response.phone_e164,
+    )
+    await recheck_numbers(db, lk, number_ids)
     return response
 
 

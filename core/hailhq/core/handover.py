@@ -34,6 +34,14 @@ _log = logging.getLogger("hailhq.core.handover")
 
 MAX_HANDOVER_CONTACTS = 10
 
+# A newly added handover contact's phone needs a verified, not stopped
+# phone check. Off until the console has a step to send the code (owner
+# decision, 2026-12-02).
+HANDOVER_PHONE_CHECK_ENABLED = False
+# Said when a phone Hail would forward or hand calls to has no verified,
+# not stopped check: call flow targets and agent handover contacts.
+UNCHECKED_PHONE = "Confirm this phone with a code first."
+
 # Said when the person to hand over to is the other party on the call:
 # dialing them would ring the phone already in use.
 ON_CALL_LINE = (
@@ -268,14 +276,31 @@ async def validate_handover(
     """Check the whole list's shape, and each person's number and gate.
     Items are contacts or members (wire ids). Those in ``unchanged`` (already
     linked to the agent) skip the number and gate checks, so editing
-    something else never fails on an old link. The runtime /handover route
-    re-checks before every dial."""
+    something else never fails on an old link. While
+    ``HANDOVER_PHONE_CHECK_ENABLED``, a new person's phone also needs a
+    verified, not stopped phone check (an extension needs none). The
+    runtime /handover route re-checks before every dial."""
     if len(items) > MAX_HANDOVER_CONTACTS:
         raise HandoverInvalid(f"at most {MAX_HANDOVER_CONTACTS} handover contacts")
     ids = [i.contact_id for i in items]
     if len(set(ids)) != len(ids):
         raise HandoverInvalid("a contact is listed twice")
     people = await resolve_people(db, org_id, ids)
+    checked: set[str] = set()
+    if HANDOVER_PHONE_CHECK_ENABLED:
+        # Here, not at the top: phone_checks imports sip_connections, whose
+        # imports (agent_tools, threads) import this module.
+        from hailhq.core.phone_checks import verified_phones
+
+        checked = await verified_phones(
+            db,
+            org_id,
+            {
+                p.phone_e164
+                for wire, p in people.items()
+                if p.phone_e164 and wire not in unchanged
+            },
+        )
     for index, item in enumerate(items):
         person = people.get(item.contact_id)
         if person is None:
@@ -304,6 +329,8 @@ async def validate_handover(
         gate = await check_handover_allowed(db, org_id, person.phone_e164)
         if not gate.allowed:
             raise HandoverInvalid(f"{person.name}'s number cannot be called", index)
+        if HANDOVER_PHONE_CHECK_ENABLED and person.phone_e164 not in checked:
+            raise HandoverInvalid(UNCHECKED_PHONE, index)
 
 
 async def replace_handover(

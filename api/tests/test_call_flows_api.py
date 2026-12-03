@@ -28,11 +28,11 @@ from hailhq.core.call_flows import (
     FOREIGN_TARGET,
     NOT_AVAILABLE_YET,
     NOT_AVAILABLE_YET_SETTING,
-    UNCHECKED_PHONE,
 )
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
+from hailhq.core.handover import UNCHECKED_PHONE
 from hailhq.core.models import Agent, AuditLog, Contact, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.secret_cipher import generate_key

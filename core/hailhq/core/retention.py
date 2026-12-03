@@ -49,8 +49,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from hailhq.core.call_flows import numbers_targeting, recheck_numbers
 from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.file_uploads import delete_org_verification_uploads
+from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     Call,
     CarrierVerification,
@@ -197,7 +199,9 @@ class PurgeSummary:
     calls_with_unexpected_recording: int = 0
 
 
-async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSummary:
+async def purge_expired_data(
+    session: AsyncSession, now: datetime, lk: LiveKitClient | None = None
+) -> PurgeSummary:
     """Scrub transcript/email content for orgs closed over 12 months ago.
 
     For every ``organization_id`` in ``org_closures`` with
@@ -220,7 +224,9 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
       the documents' ``file_uploads`` rows with them.
     * ``Contact`` rows scoped to the org are deleted outright — see module
       docstring; this is the explicit replacement for the FK cascade that
-      isn't possible across the two databases.
+      isn't possible across the two databases. A number the org still holds
+      (its release was refused) whose call flow rang them is re-checked for
+      inbound calls after the commit (``lk`` may be None; it then only logs).
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -303,6 +309,8 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
     )
     summary.emails_scrubbed = email_result.rowcount or 0
 
+    # Found before the delete, which removes the contacts' flow targets.
+    number_ids = await numbers_targeting(session, Contact.organization_id.in_(org_ids))
     contact_result = await session.execute(
         delete(Contact)
         .where(Contact.organization_id.in_(org_ids))
@@ -320,6 +328,7 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
     )
 
     await session.commit()
+    await recheck_numbers(session, lk, number_ids)
 
     # Public links must stop working once the account's data is gone. After
     # the commit, so an S3 failure never blocks the database scrub; every
@@ -368,8 +377,16 @@ async def _main() -> None:
     logging.basicConfig(level=logging.INFO)
     from hailhq.core.db import session_scope
 
-    async with session_scope() as session:
-        summary = await purge_expired_data(session, datetime.now(timezone.utc))
+    try:
+        lk: LiveKitClient | None = LiveKitClient()
+    except ValueError:  # no LiveKit settings: the re-check only logs
+        lk = None
+    try:
+        async with session_scope() as session:
+            summary = await purge_expired_data(session, datetime.now(timezone.utc), lk)
+    finally:
+        if lk is not None:
+            await lk.aclose()
 
     _log_summary(summary)
 

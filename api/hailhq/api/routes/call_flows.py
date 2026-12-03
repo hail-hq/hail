@@ -34,7 +34,6 @@ from hailhq.core.call_flows import (
     MAX_EDGES,
     MAX_NODES,
     MAX_RING_TARGETS,
-    UNCHECKED_PHONE,
     FlowError,
     FlowSaveError,
     InboundNotConfigured,
@@ -47,7 +46,12 @@ from hailhq.core.call_flows import (
 from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.handover import country_of, pbx_extension, resolve_people
+from hailhq.core.handover import (
+    UNCHECKED_PHONE,
+    country_of,
+    pbx_extension,
+    resolve_people,
+)
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, CallFlow, PhoneNumber
 from hailhq.core.phone_checks import is_hail_number, verified_phones

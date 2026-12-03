@@ -13,9 +13,11 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
+from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
 from hailhq.core.dsar import delete_recipient_data, export_recipient_data
+from hailhq.core.livekit import LiveKitClient
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,8 +57,9 @@ async def dsar_export(
 async def dsar_delete(
     body: DSARIdentifierIn,
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> dict:
-    summary = await delete_recipient_data(db, body.identifier)
+    summary = await delete_recipient_data(db, body.identifier, lk)
     return {
         "identifier": summary.identifier,
         "calls_scrubbed": summary.calls_scrubbed,

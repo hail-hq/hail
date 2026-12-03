@@ -15,7 +15,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.call_flows import numbers_targeting, recheck_numbers
 from hailhq.core.compliance_gate import normalize_recipient
+from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import AuditLog, Call, Contact, Email, Sms, Suppression
 from hailhq.core.recordings import delete_recording
 from sqlalchemy import (
@@ -267,7 +269,7 @@ async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
 
 
 async def delete_recipient_data(
-    session: AsyncSession, identifier: str
+    session: AsyncSession, identifier: str, lk: LiveKitClient | None = None
 ) -> DeletionSummary:
     """Scrub call transcripts, SMS bodies, and email body content for one
     recipient, on request (GDPR Art. 17 "right to erasure"). Manual contact
@@ -289,6 +291,10 @@ async def delete_recipient_data(
     * ``audit_log`` rows are **kept**. Retained for legitimate security /
       legal-obligation purposes — a narrow exception GDPR Art. 17(3)
       itself carves out, not a loophole to skip deletion work elsewhere.
+
+    A deleted contact leaves the call flows that rang it: their numbers are
+    re-checked for inbound calls after the commit (``lk`` may be None; the
+    re-check then only logs).
     """
     record = await lookup_recipient(session, identifier)
 
@@ -322,19 +328,19 @@ async def delete_recipient_data(
     # rows (phone_e164 exact / email case-insensitive), rather than a
     # per-row session.delete() loop over record.contacts — same bulk
     # pattern as hailhq.core.retention's purge sweep.
+    is_recipient = or_(
+        Contact.phone_e164 == record.identifier,
+        func.lower(Contact.email) == record.identifier,
+    )
+    # Found before the delete, which removes the contacts' flow targets.
+    number_ids = await numbers_targeting(session, is_recipient)
     contact_result = await session.execute(
-        delete(Contact)
-        .where(
-            or_(
-                Contact.phone_e164 == record.identifier,
-                func.lower(Contact.email) == record.identifier,
-            )
-        )
-        .execution_options(synchronize_session=False)
+        delete(Contact).where(is_recipient).execution_options(synchronize_session=False)
     )
     contacts_deleted = contact_result.rowcount or 0
 
     await session.commit()
+    await recheck_numbers(session, lk, number_ids)
 
     return DeletionSummary(
         identifier=record.identifier,

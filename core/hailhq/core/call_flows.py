@@ -24,6 +24,7 @@ from hailhq.core.models import (
     CallFlowEdge,
     CallFlowNode,
     CallFlowTarget,
+    Contact,
     PhoneNumber,
 )
 from hailhq.core.phone_checks import verified_phones
@@ -34,7 +35,7 @@ from hailhq.core.schemas import (
     FlowNodeOut,
     FlowOut,
 )
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -382,8 +383,6 @@ MISSING_STEP = (
     "An arrow leads to a step that does not exist. Remove the arrow or add the step."
 )
 DUPLICATE_KEY = "Two steps have the same name. Rename one."
-# The handover contact check on agents uses the same words.
-UNCHECKED_PHONE = "Confirm this phone with a code first."
 
 
 class FlowSaveError(ValueError):
@@ -852,3 +851,46 @@ async def refresh_numbers(
         phone_e164=phone_e164,
     )
     return await refresh_number_ids(db, lk, ids)
+
+
+async def numbers_targeting(
+    db: AsyncSession, *where: ColumnElement[bool]
+) -> list[UUID]:
+    """Ids of numbers in any workspace whose flow rings a target matching
+    ``where``: conditions on :class:`CallFlowTarget` or on the target's
+    :class:`Contact`. For changes that span workspaces (a member's phone is
+    on the user, shared by every workspace) or many contacts at once (an
+    erasure, the retention purge). Call it before a delete."""
+    rows = await db.execute(
+        select(CallFlow.phone_number_id)
+        .join(CallFlowNode, CallFlowNode.flow_id == CallFlow.id)
+        .join(CallFlowTarget, CallFlowTarget.node_id == CallFlowNode.id)
+        .outerjoin(Contact, Contact.id == CallFlowTarget.contact_id)
+        .where(*where)
+        .distinct()
+    )
+    return sorted(rows.scalars())
+
+
+async def recheck_numbers(
+    db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
+) -> None:
+    """:func:`refresh_number_ids` for work that must not fail on it (a
+    contact edit, a stopped check, an erasure): logs the numbers it could
+    not update and a server without LiveKit settings, never raises for
+    them. The voicebot re-checks every target at call time."""
+    ids = sorted(set(number_ids))
+    try:
+        failed = await refresh_number_ids(db, lk, ids)
+    except InboundNotConfigured:
+        logger.warning(
+            "%d numbers not re-checked for inbound calls: no LiveKit settings",
+            len(ids),
+        )
+        return
+    if failed:
+        logger.warning(
+            "%d numbers failed their inbound re-check: %s",
+            len(failed),
+            ", ".join(str(i) for i in failed),
+        )

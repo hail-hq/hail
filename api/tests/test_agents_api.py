@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from hailhq.api.routes.numbers import NOT_CONFIGURED
-from hailhq.core import carrier_routing
+from hailhq.core import carrier_routing, handover
 from hailhq.core.config import settings
-from hailhq.core.models import AuditLog, EmailDomain, PhoneNumber
+from hailhq.core.handover import UNCHECKED_PHONE
+from hailhq.core.models import AuditLog, EmailDomain, PhoneCheck, PhoneNumber
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1040,6 +1042,194 @@ async def test_agent_handover_team_member_rejected(
         headers=headers,
     )
     assert r.status_code == 422, r.text
+
+
+async def _verify_phone(s: AsyncSession, org_id, phone: str) -> None:
+    s.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164=phone,
+            method="sms",
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    await s.commit()
+
+
+@pytest.fixture()
+def handover_check_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handover, "HANDOVER_PHONE_CHECK_ENABLED", True)
+
+
+async def test_handover_check_is_off_by_default(client, org) -> None:
+    """Owner decision: built but off until the console has a code step."""
+    _, headers = org
+    assert handover.HANDOVER_PHONE_CHECK_ENABLED is False
+    cid = await _contact(client, headers)
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Desk",
+            "system_prompt": "Help.",
+            "handover_contacts": [{"contact_id": cid, "note": "Billing"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+
+
+async def test_handover_new_contact_needs_a_confirmed_phone(
+    client, org, async_session, handover_check_on
+) -> None:
+    org_id, headers = org
+    checked = await _contact(client, headers)
+    await _verify_phone(async_session, org_id, "+14155550111")
+    unchecked = await _contact(client, headers, name="Kim", phone="+14155550122")
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Desk",
+            "system_prompt": "Help.",
+            "handover_contacts": [
+                {"contact_id": checked, "note": "Billing"},
+                {"contact_id": unchecked, "note": "Sales"},
+            ],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"][0]
+    assert detail["loc"] == ["body", "handover_contacts", 1]
+    assert detail["msg"] == UNCHECKED_PHONE
+
+
+async def test_handover_member_needs_a_confirmed_phone(
+    client, org, async_session, handover_check_on
+) -> None:
+    org_id, headers = org
+    mid = await _team_member(async_session, org_id)
+    body = {
+        "name": "Desk",
+        "system_prompt": "Help.",
+        "handover_contacts": [{"contact_id": mid, "note": "Sales"}],
+    }
+    r = await client.post("/agents", json=body, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "handover_contacts", 0]
+    await _verify_phone(async_session, org_id, "+14155550140")
+    r = await client.post("/agents", json=body, headers=headers)
+    assert r.status_code == 201, r.text
+
+
+async def test_handover_stopped_check_is_refused(
+    client, org, async_session, handover_check_on
+) -> None:
+    org_id, headers = org
+    cid = await _contact(client, headers)
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164="+14155550111",
+            method="sms",
+            verified_at=now,
+            stopped_at=now,
+        )
+    )
+    await async_session.commit()
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Desk",
+            "system_prompt": "Help.",
+            "handover_contacts": [{"contact_id": cid, "note": "Billing"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+
+
+async def test_handover_confirmed_phone_saves(
+    client, org, async_session, handover_check_on
+) -> None:
+    org_id, headers = org
+    cid = await _contact(client, headers)
+    await _verify_phone(async_session, org_id, "+14155550111")
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Desk",
+            "system_prompt": "Help.",
+            "handover_contacts": [{"contact_id": cid, "note": "Billing"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+
+
+async def test_handover_existing_contact_without_check_is_kept(
+    client, org, async_session, monkeypatch
+) -> None:
+    """A contact linked before the rule (no check) stays when the agent
+    is edited; only a newly added one needs a check."""
+    org_id, headers = org
+    old = await _contact(client, headers)
+    agent_id = (
+        await client.post(
+            "/agents",
+            json={
+                "name": "Desk",
+                "system_prompt": "Help.",
+                "handover_contacts": [{"contact_id": old, "note": "Billing"}],
+            },
+            headers=headers,
+        )
+    ).json()["id"]
+    monkeypatch.setattr(handover, "HANDOVER_PHONE_CHECK_ENABLED", True)
+    r = await client.patch(
+        f"/agents/{agent_id}",
+        json={
+            "name": "Desk 2",
+            "handover_contacts": [{"contact_id": old, "note": "Billing"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    new = await _contact(client, headers, name="Kim", phone="+14155550122")
+    both = [
+        {"contact_id": old, "note": "Billing"},
+        {"contact_id": new, "note": "Sales"},
+    ]
+    r = await client.patch(
+        f"/agents/{agent_id}", json={"handover_contacts": both}, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "handover_contacts", 1]
+    await _verify_phone(async_session, org_id, "+14155550122")
+    r = await client.patch(
+        f"/agents/{agent_id}", json={"handover_contacts": both}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+
+
+async def test_handover_extension_only_contact_needs_no_check(
+    client, org, handover_check_on
+) -> None:
+    _, headers = org
+    r = await client.post(
+        "/contacts", json={"name": "Desk line", "extension": "204"}, headers=headers
+    )
+    assert r.status_code == 201, r.text
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Desk",
+            "system_prompt": "Help.",
+            "handover_contacts": [{"contact_id": r.json()["id"], "note": "Front"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
 
 
 async def test_email_enabled_defaults_on_and_can_be_changed(client, org) -> None:

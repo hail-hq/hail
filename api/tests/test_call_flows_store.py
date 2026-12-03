@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import call_flows, carrier_routing
 from hailhq.core.config import settings
+from hailhq.core.dsar import delete_recipient_data
 from hailhq.core.models import (
     Agent,
     CallFlow,
     CallFlowNode,
     CallFlowTarget,
     Contact,
+    OrgClosure,
     PhoneCheck,
     PhoneNumber,
 )
+from hailhq.core.retention import RETENTION_PERIOD_AFTER_CLOSURE, purge_expired_data
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.testing.fixtures import seed_member
 from sqlalchemy import delete, func, select
@@ -570,3 +573,84 @@ async def test_refresh_number_ids_commits_per_number(
     )
     assert rows[first_id] is not None
     assert rows[second_id] is None
+
+
+async def _registered_ring_number(
+    session: AsyncSession, number: PhoneNumber, target: str, livekit_mock
+) -> None:
+    await call_flows.replace_flow(session, number, _ring_flow([target]))
+    await call_flows.refresh_registration(session, livekit_mock, number)
+    await session.commit()
+    assert number.inbound_registered_at is not None
+
+
+async def _is_registered(session: AsyncSession, number_id: uuid.UUID) -> bool:
+    await session.rollback()
+    return (
+        await session.scalar(
+            select(PhoneNumber.inbound_registered_at).where(PhoneNumber.id == number_id)
+        )
+    ) is not None
+
+
+async def test_stopping_a_check_unregisters_its_ring_numbers(
+    client, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    org_id, _key, plain = await insert_org_and_key(async_session)
+    number = await add_phone_number(async_session, org_id, e164="+14155550100")
+    contact = await _contact(async_session, org_id)
+    check = await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    number_id, check_id = number.id, check.id
+    r = await client.delete(
+        f"/phone-checks/{check_id}", headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "stopped"
+    assert not await _is_registered(async_session, number_id)
+    inbound_hooks["detach"].assert_awaited_once()
+
+
+async def test_dsar_delete_unregisters_ring_numbers_of_the_contact(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    contact = await _contact(async_session, org_id)
+    await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    number_id = number.id
+    summary = await delete_recipient_data(async_session, CONTACT_PHONE, livekit_mock)
+    assert summary.contacts_deleted == 1
+    assert not await _is_registered(async_session, number_id)
+
+
+async def test_dsar_delete_without_livekit_still_erases(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    contact = await _contact(async_session, org_id)
+    await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    summary = await delete_recipient_data(async_session, CONTACT_PHONE)
+    assert summary.contacts_deleted == 1
+
+
+async def test_retention_purge_unregisters_ring_numbers_of_closed_org(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    """A closed org keeps a number only when its release was refused; its
+    ring steps lose their contacts in the purge."""
+    contact = await _contact(async_session, org_id)
+    await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    number_id = number.id
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=now - RETENTION_PERIOD_AFTER_CLOSURE - timedelta(days=1),
+            source="test",
+        )
+    )
+    await async_session.commit()
+    summary = await purge_expired_data(async_session, now, livekit_mock)
+    assert summary.contacts_deleted == 1
+    assert not await _is_registered(async_session, number_id)
