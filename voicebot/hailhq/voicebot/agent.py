@@ -257,6 +257,9 @@ class SpeechSanitizingAgent(Agent):
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
         self.speech_length = SpeechLength()
+        # Set when a stretch of speech ended and made the dropped words
+        # insisting: the speech filter passes them on.
+        self.insisting = asyncio.Event()
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -338,7 +341,9 @@ class SpeechSanitizingAgent(Agent):
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
         events = Agent.default.stt_node(self, audio, model_settings)
-        async for event in drop_short_speech(events, self._short_speech_verdict):
+        async for event in drop_short_speech(
+            events, self._short_speech_verdict, insisting=self.insisting
+        ):
             yield event
 
     def _short_speech_verdict(self) -> Verdict:
@@ -351,19 +356,6 @@ class SpeechSanitizingAgent(Agent):
         if self.phone_menu is not None and self.phone_menu.active:
             return None
         return Agent.default.tts_node(self, _sanitize_tts_stream(text), model_settings)
-
-
-def _stop_for_insisting(session: AgentSession) -> None:
-    """Stop the agent's speech: short words said over it added up to
-    insisting, and no text arrived after the last one to stop it."""
-    speech = session.current_speech
-    if speech is None or not speech.allow_interruptions:
-        return
-    try:
-        session.interrupt()
-    except Exception:
-        # Often the call just ended.
-        logger.debug("could not stop the agent for insisting", exc_info=True)
 
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
@@ -2962,7 +2954,7 @@ async def _run_call(
             agent_speaking=session.agent_state == "speaking",
         )
         if insists:
-            _stop_for_insisting(session)
+            agent.insisting.set()
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
