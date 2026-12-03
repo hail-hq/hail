@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
 
 ### Changed
