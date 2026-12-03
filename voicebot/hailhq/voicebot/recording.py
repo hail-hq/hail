@@ -136,13 +136,16 @@ async def stop_recording(call_id: UUID, lkapi, room_name: str | None = None) -> 
             status = meta.get("recording_status")
             if not egress_id and (
                 status == "starting"
-                or (status == "unavailable" and meta.get("recording_object_key"))
+                or (
+                    status in {"unavailable", "erased"}
+                    and meta.get("recording_object_key")
+                )
             ):
                 # The start was cancelled, or timed out, before LiveKit
                 # answered. LiveKit may still have started the Egress, so
                 # look it up by room and stop it; never leave the row
-                # "starting". An "unavailable" row keeps its status, and the
-                # Egress's upload is deleted when it ends.
+                # "starting". An "unavailable" or "erased" row keeps its
+                # status, and the Egress's upload is deleted when it ends.
                 egress_id = await _active_egress_id(room_name, lkapi)
                 if egress_id:
                     await recording_state(db, call_id, recording_egress_id=egress_id)

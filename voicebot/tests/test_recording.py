@@ -338,16 +338,18 @@ async def test_stop_keeps_an_egress_saved_during_its_lookup(async_session):
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-race"
 
 
-async def test_stop_finds_the_egress_of_a_timed_out_start(async_session):
-    """The start timed out, so the row is "unavailable" with no Egress id,
-    but LiveKit started the Egress anyway. The stop finds it by room, stops
-    it and saves its id, so its upload is matched and deleted when it ends."""
+@pytest.mark.parametrize("status", ["unavailable", "erased"])
+async def test_stop_finds_the_egress_of_a_timed_out_start(async_session, status):
+    """The start timed out, so the row has no Egress id (and may have been
+    erased since), but LiveKit started the Egress anyway. The stop finds it
+    by room, stops it and saves its id, so its upload is matched and deleted
+    when it ends."""
     call_id = await _make_call_row(async_session)
     call = await async_session.get(Call, call_id)
     call.livekit_room = f"hail-{call_id}"
     call.metadata_ = {
         "recording_enabled": True,
-        "recording_status": "unavailable",
+        "recording_status": status,
         "recording_object_key": "recordings/org/call/audio.ogg",
     }
     await async_session.commit()
@@ -363,7 +365,7 @@ async def test_stop_finds_the_egress_of_a_timed_out_start(async_session):
     await stop_recording(call_id, lk, call.livekit_room)
 
     await async_session.refresh(call)
-    assert call.recording_status == "unavailable"
+    assert call.recording_status == status
     assert call.metadata_["recording_egress_id"] == "egress-orphan"
     lk.egress.stop_egress.assert_awaited_once()
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-orphan"
