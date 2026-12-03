@@ -505,3 +505,36 @@ async def test_deleting_an_agent_unregisters_a_drawn_flow_that_used_it(
     row = await _number_row(async_session, number_id)
     assert row.inbound_registered_at is None
     inbound_hooks["detach"].assert_awaited_once()
+
+
+async def test_failed_unregister_keeps_the_delete_and_patch_null_retries(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """The agent is deleted even when its number cannot be unregistered.
+    A later PATCH with a null voice_agent_id deletes the flow and retries."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    r = await client.patch(
+        f"/v1/numbers/{number_id}",
+        json={"voice_agent_id": str(agent)},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    inbound_hooks["detach"].side_effect = RuntimeError("carrier down")
+    r = await client.delete(f"/v1/agents/{agent}", headers=headers)
+    assert r.status_code == 204, r.text
+    async_session.expire_all()
+    assert await async_session.get(Agent, agent) is None
+    row = await _number_row(async_session, number_id)
+    assert row.inbound_registered_at is not None
+
+    inbound_hooks["detach"].side_effect = None
+    r = await client.patch(
+        f"/v1/numbers/{number_id}", json={"voice_agent_id": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["inbound_registered"] is False
+    assert await _flow_count(async_session, number_id) == 0
