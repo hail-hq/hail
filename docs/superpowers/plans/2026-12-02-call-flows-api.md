@@ -21,7 +21,7 @@
 - Phone check: 6-digit code; HMAC keyed from `HAIL_PROVIDER_SECRET_KEY` with its own label; expires 10 minutes after sending; 5 wrong codes end the code.
 - Send limits per 24 hours: 5 codes per phone per workspace; 10 per phone across all workspaces (from every row's `send_log`); 20 different phones per workspace.
 - Code text sender (owner decision, 2026-12-02): the `HAIL` sender name where `resolve_sender` allows it (`settings.sender_id_sms_carrier`), else Hail's shared US texting number (`sms_trial.trial_sender`) for US and CA phones, else 422 that says to use a call. Code call: a Hail pool voice number.
-- Code texts and calls are billed like any other text and call.
+- Code texts and calls are free (owner, 2026-12-04): no usage event. The funds check stays, so only a paying workspace can send a code.
 - Every flow write sets `phone_numbers.voice_agent_id` to the agent of a `start → agent` edge, else null.
 - Customer-facing errors name no carrier or vendor, state no limit numbers except in the message shown when the limit is hit, and say the next step.
 - No real names, numbers or customers in code, tests or docs: use 555 or Ofcom test numbers.

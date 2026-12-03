@@ -233,12 +233,14 @@ async def test_move_puts_a_workspace_number_in_the_trial_pool(async_session):
     assert await claim_pool_number(async_session) is None
 
 
-async def test_move_refuses_a_number_an_agent_answers(async_session):
+@pytest.mark.parametrize("field", ["sms_agent_id", "voice_agent_id"])
+async def test_move_refuses_a_number_an_agent_answers(async_session, field):
+    """voice_agent_id too: a number with no flow row can still name an agent."""
     org = await _org(async_session)
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Be brief.")
     async_session.add(agent)
     await async_session.flush()
-    await _number(async_session, org=org, sms_agent_id=agent.id)
+    await _number(async_session, org=org, **{field: agent.id})
     with pytest.raises(TrialPoolError, match="an agent answers it"):
         await sms_trial_pool.move(async_session, E164, apply=True)
 

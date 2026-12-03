@@ -832,6 +832,14 @@ class PhoneCheckResponse(BaseModel):
     verified_at: datetime | None = Field(
         description="When the phone was last verified. Null until then."
     )
+    last_send: Literal["sent", "unconfirmed"] | None = Field(
+        description=(
+            "The last code send. 'sent': the carrier took the text, or the "
+            "call was placed. 'unconfirmed': the carrier did not answer in "
+            "time, so the code may still arrive; offer a new code if none "
+            "comes. Null when no code send is on record (method 'existing')."
+        )
+    )
     created_at: datetime = Field(description="When the first code was sent.")
 
 

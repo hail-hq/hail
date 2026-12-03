@@ -1030,7 +1030,14 @@ async def check_connected_number(
                 )
         # 8. Finalize, also when cancelled: the pool line must come back.
         await finish_check_call(
-            db, call_id, org_id, room_name, started_at, answered_at, failure
+            db,
+            call_id,
+            org_id,
+            room_name,
+            started_at,
+            answered_at,
+            failure,
+            billed=True,
         )
 
     if failure in _CHECK_SETUP_FAILURES:

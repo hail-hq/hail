@@ -264,10 +264,8 @@ class UsageEvent(Base):
                prices them like the bare UUID.
       * sms:   ``sms:{uuid}:{tier}`` where tier is us/ca/row
                (rows written before the tiered rates shipped are bare
-               ``sms:{uuid}``; the rater must treat those as ``us``);
-               a phone check code text is
-               ``phone_check:{check uuid}:{tier}:{send time in epoch ms}``,
-               the tier in the same third field
+               ``sms:{uuid}``; the rater must treat those as ``us``).
+               Phone check code texts and calls are free: they write no row.
       * email: ``email:{uuid}``; forwards use ``email-forward:{id}``
     """
 

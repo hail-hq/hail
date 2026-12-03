@@ -3356,9 +3356,16 @@ paths:
 
         The code expires in 10 minutes. A new code replaces the old one. Code
 
-        texts and calls are billed like any other text and call. Confirm the
+        texts and calls are free, but the workspace needs credits or a plan to
 
-        code with `POST /v1/phone-checks/{id}/confirm`."
+        send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+
+
+        `last_send` is `unconfirmed` when the carrier did not answer in time:
+
+        the code may still arrive. Show the code screen as usual, and offer a
+
+        new code if none comes."
       operationId: start_phone_check_v1_phone_checks_post
       parameters:
         - name: authorization
@@ -3417,10 +3424,7 @@ paths:
             country Hail does not serve, could not be texted, or a text cannot carry
             a code there (use a call).
         "502":
-          description:
-            Hail could not send the code text (any earlier code still works),
-            or could not confirm it was sent (it may still arrive). The message says
-            which.
+          description: Hail could not send the code text. Any earlier code still works.
         "503":
           description:
             Hail could not place the code call now, or phone checks are
@@ -11886,8 +11890,8 @@ components:
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. This type
-            is stored; the PUT request's own `Content-Type` header is not used.
+            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
+            PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -12892,8 +12896,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed.
-            `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. `failed`:
+            see `error`."
         error:
           anyOf:
             - type: string
@@ -13032,7 +13036,9 @@ components:
             - type: integer
             - type: "null"
           title: Row
-          description: Where the piece starts in a CSV or Excel table (a row number), or null.
+          description:
+            Where the piece starts in a CSV or Excel table (a row number),
+            or null.
         score:
           type: number
           title: Score
@@ -13076,8 +13082,8 @@ components:
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. The upload
-            must send this type."
+            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
+            type."
         size_bytes:
           type: integer
           minimum: 1.0
@@ -13815,6 +13821,19 @@ components:
             - type: "null"
           title: Verified At
           description: When the phone was last verified. Null until then.
+        last_send:
+          anyOf:
+            - type: string
+              enum:
+                - sent
+                - unconfirmed
+            - type: "null"
+          title: Last Send
+          description:
+            "The last code send. 'sent': the carrier took the text, or
+            the call was placed. 'unconfirmed': the carrier did not answer in time,
+            so the code may still arrive; offer a new code if none comes. Null when
+            no code send is on record (method 'existing')."
         created_at:
           type: string
           format: date-time
@@ -13827,6 +13846,7 @@ components:
         - method
         - status
         - verified_at
+        - last_send
         - created_at
       title: PhoneCheckResponse
     PhoneNumberListResponse:

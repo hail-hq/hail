@@ -2,8 +2,8 @@
 
 The phone system ownership check (``hailhq.api.connected_numbers``) and the
 phone check code call (``hailhq.api.routes.phone_checks``) both close their
-call here. Neither sends a customer webhook; both bill the answered time
-like any other call from a pool line.
+call here. Neither sends a customer webhook. The ownership check bills the
+answered time like any other call from a pool line; the code call is free.
 """
 
 from __future__ import annotations
@@ -46,10 +46,13 @@ async def finish_check_call(
     started_at: datetime | None,
     answered_at: datetime | None,
     failure: str | None,
+    *,
+    billed: bool,
 ) -> None:
     """Close a check call once (a call another writer closed stays as it
-    is and is not billed), free the pool line, bill the answered time. Also
-    closes the phone check code call (``hailhq.api.routes.phone_checks``)."""
+    is and is not billed), free the pool line, and bill the answered time
+    when ``billed``. Also closes the phone check code call
+    (``hailhq.api.routes.phone_checks``), which is free."""
     ended_at = datetime.now(timezone.utc)
     if failure is not None and answered_at is None:
         status, end_reason = "failed", failure
@@ -79,7 +82,7 @@ async def finish_check_call(
                     payload={"from": "ringing", "to": status, "reason": end_reason},
                 )
             )
-            if answered_at is not None:
+            if billed and answered_at is not None:
                 usage = UsageEvent(
                     organization_id=organization_id,
                     channel="voice",
@@ -159,8 +162,8 @@ async def place_code_call(
 ) -> None:
     """Dial the phone from the pool line; the voicebot says the code once
     the phone answers, then hangs up. When the room is gone (at most
-    ``PHONE_CHECK_LINE_SECONDS`` after the answer), close the call, bill
-    the answered time and free the line. Runs after the response, in its
+    ``PHONE_CHECK_LINE_SECONDS`` after the answer), close the call (free,
+    never billed) and free the line. Runs after the response, in its
     own session. Never logs the code: errors by type only, since the
     dispatch request holds it.
 
@@ -261,4 +264,6 @@ async def place_code_call(
                     started_at,
                     answered_at,
                     failure,
+                    # Phone check codes are free.
+                    billed=False,
                 )

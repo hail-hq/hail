@@ -31,7 +31,6 @@ from hailhq.core.phone_checks import (
     PHONE_CHECK_CALL_META,
     PHONE_CHECK_MAX_DURATION_SECONDS,
     open_code_calls,
-    send_ms,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, sweep_pool_reservations
 from hailhq.core.providers.sms import ProviderSmsResult
@@ -58,6 +57,14 @@ TRIAL_E164 = "+18005550199"
 @pytest.fixture(autouse=True)
 def secret_key(monkeypatch):
     monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+
+
+@pytest.fixture(autouse=True)
+def sender_carrier_set_up(monkeypatch):
+    """The sender-name carrier has credentials, as in production."""
+    monkeypatch.setattr(settings, "sender_id_sms_carrier", "twilio")
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test_token")
 
 
 @pytest.fixture(autouse=True)
@@ -125,19 +132,18 @@ async def test_text_to_sender_name_country_uses_hail(
         "pending",
     )
     assert body["verified_at"] is None
+    assert body["last_send"] == "sent"
     sent = sms_mock.send_sms.call_args.kwargs
     assert (sent["from_e164"], sent["to_e164"]) == ("HAIL", FR_PHONE)
     assert re.search(r"code is \d{6}", sent["body"])
     assert "STOP" not in sent["body"]
     # No Sms row: the code never reaches anything the workspace reads.
     assert await _rows(session_factory, Sms, Sms.organization_id == org_id) == []
-    usage = await _rows(
-        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    # Phone check codes are free.
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
     )
-    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == body["id"])
-    assert [(u.channel, u.units, u.ref) for u in usage] == [
-        ("sms", 1, f"phone_check:{body['id']}:row:{send_ms(row.send_log[-1])}")
-    ]
 
 
 async def test_text_normalizes_the_phone(client, org_and_key, sms_mock):
@@ -169,15 +175,10 @@ async def test_text_to_us_uses_the_shared_number(
     )
     # This text says "Reply STOP": a STOP to the shared number now counts.
     assert check.shared_sender_at is not None
-    usage = await _rows(
-        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
     )
-    (row,) = await _rows(
-        session_factory, PhoneCheck, PhoneCheck.id == resp.json()["id"]
-    )
-    assert [u.ref for u in usage] == [
-        f"phone_check:{resp.json()['id']}:us:{send_ms(row.send_log[-1])}"
-    ]
 
 
 async def test_stop_to_a_code_text_refuses_the_next_code_text(
@@ -256,29 +257,101 @@ async def test_text_refused_by_carrier_is_422_and_keeps_no_send(
     )
 
 
-async def test_text_send_error_is_502_keeps_the_code_and_bills_it(
+async def test_text_send_error_is_201_unconfirmed_and_keeps_the_code(
     client, org_and_key, sms_mock, session_factory
 ):
-    """A timeout may come after the carrier sent the code: the send counts
-    toward the limits and is billed as one text."""
+    """A timeout may come after the carrier sent the code: the check comes
+    back so the person can type the code, marked unconfirmed. The send
+    counts toward the limits. Nothing is billed."""
     org_id, _, plain = org_and_key
     sms_mock.send_sms.side_effect = TimeoutError("slow")
     resp = await _start(client, plain, FR_PHONE)
-    assert resp.status_code == 502
-    assert _msg(resp) == (
-        "Hail could not confirm the code was sent. It may still arrive. If it "
-        "does not, ask for a new code."
-    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert (body["status"], body["last_send"]) == ("pending", "unconfirmed")
     rows = await _rows(
         session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
     )
     assert len(rows) == 1 and len(rows[0].send_log) == 1
-    usage = await _rows(
-        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    assert str(rows[0].id) == body["id"]
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
     )
-    assert [(u.channel, u.units, u.ref) for u in usage] == [
-        ("sms", 1, f"phone_check:{rows[0].id}:row:{send_ms(rows[0].send_log[-1])}")
-    ]
+    # The code that may have arrived still confirms.
+    confirm = await client.post(
+        f"/v1/phone-checks/{body['id']}/confirm",
+        json={"code": _code(sms_mock)},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json()["last_send"] == "unconfirmed"
+
+
+async def test_sender_carrier_not_set_up_is_422_and_bills_nothing(
+    client, org_and_key, sms_mock, session_factory, monkeypatch
+):
+    """A server whose sender-name carrier has no credentials cannot text a
+    code: it says so, sends nothing, and counts nothing."""
+    org_id, _, plain = org_and_key
+    monkeypatch.setattr(settings, "twilio_account_sid", "")
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 422
+    assert _msg(resp) == phone_check_routes._NO_TEXT_SENDER
+    sms_mock.send_sms.assert_not_awaited()
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
+    )
+
+
+async def test_shared_number_carrier_not_set_up_is_422(
+    client, org_and_key, sms_mock, async_session, monkeypatch
+):
+    """The shared US number's carrier needs credentials too: without them
+    the code never leaves, so say so instead of 'may still arrive'."""
+    _, _, plain = org_and_key
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    monkeypatch.setattr(settings, "twilio_account_sid", "")
+    resp = await _start(client, plain, US_PHONE)
+    assert resp.status_code == 422
+    assert _msg(resp) == phone_check_routes._NO_TEXT_SENDER
+    sms_mock.send_sms.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_no_funds_is_402(client, async_session, sms_mock, livekit_mock, method):
+    """Codes are free, but only a paying workspace can send one."""
+    _, _, plain = await insert_org_and_key(
+        async_session, org_slug="broke", initial_credit_cents=0
+    )
+    resp = await _start(client, plain, FR_PHONE, method=method)
+    assert resp.status_code == 402
+    sms_mock.send_sms.assert_not_called()
+    livekit_mock.create_sip_participant.assert_not_called()
+
+
+async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(
+    client, org_and_key, sms_mock, session_factory, monkeypatch
+):
+    """The sender set-up runs under the workspace lock too: a slow carrier
+    is cut off before anything is sent or counted."""
+    org_id, _, plain = org_and_key
+    monkeypatch.setattr(phone_check_routes, "_CODE_TEXT_SEND_SECONDS", 0.05)
+    sms_mock.sender_id_needs_messaging_service = True
+
+    async def _slow(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    sms_mock.ensure_messaging_service.side_effect = _slow
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 502
+    assert _msg(resp) == phone_check_routes._SEND_FAILED
+    sms_mock.send_sms.assert_not_awaited()
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
+    )
 
 
 async def test_slow_text_send_is_cut_off_and_keeps_the_code(
@@ -294,11 +367,8 @@ async def test_slow_text_send_is_cut_off_and_keeps_the_code(
 
     sms_mock.send_sms.side_effect = _slow
     resp = await _start(client, plain, FR_PHONE)
-    assert resp.status_code == 502
-    assert _msg(resp) == (
-        "Hail could not confirm the code was sent. It may still arrive. If it "
-        "does not, ask for a new code."
-    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["last_send"] == "unconfirmed"
     rows = await _rows(
         session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
     )
@@ -309,9 +379,8 @@ async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
     client, org_and_key, sms_mock, session_factory
 ):
     """A send error that proves the text never left (the connection was
-    never made) bills nothing and counts nothing: the earlier code still
-    works."""
-    org_id, _, plain = org_and_key
+    never made) counts nothing: the earlier code still works."""
+    _, _, plain = org_and_key
     check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
     first_code = _code(sms_mock)
 
@@ -323,10 +392,6 @@ async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
     )
     (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
     assert len(row.send_log) == 1
-    usage = await _rows(
-        session_factory, UsageEvent, UsageEvent.organization_id == org_id
-    )
-    assert len(usage) == 1
     confirm = await client.post(
         f"/v1/phone-checks/{check_id}/confirm",
         json={"code": first_code},
@@ -388,15 +453,6 @@ async def test_call_gate_denial_is_403(
     assert resp.status_code == 403
     assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
     livekit_mock.create_sip_participant.assert_not_called()
-
-
-async def test_no_funds_is_402(client, async_session, sms_mock):
-    _, _, plain = await insert_org_and_key(
-        async_session, org_slug="broke", initial_credit_cents=0
-    )
-    resp = await _start(client, plain, FR_PHONE)
-    assert resp.status_code == 402
-    sms_mock.send_sms.assert_not_called()
 
 
 async def test_country_not_sold_is_422(client, org_and_key, sms_mock, monkeypatch):
@@ -461,24 +517,24 @@ async def test_call_places_one_code_call(
     (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
     assert meta["call_id"] == str(call.id)
     assert call.metadata_ == {
-        CALL_META_BILLED: True,
+        CALL_META_BILLED: False,
         CALL_META_FROM_POOL: True,
         PHONE_CHECK_CALL_META: check_id,
     }
     assert call.voice_config == {}
     assert call.max_duration_seconds is not None
-    # Answered, then closed and billed by the API.
+    # Answered, then closed by the API. Free: no usage.
     assert call.status == "completed"
-    usage = await _rows(
-        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
     )
-    assert [(u.channel, u.ref) for u in usage] == [("voice", str(call.id))]
     (line,) = await _rows(session_factory, PhoneNumber, PhoneNumber.id == pool.id)
     assert line.reserved_call_id is None
     livekit_mock.delete_room.assert_called()
 
 
-async def test_call_not_answered_is_not_billed(
+async def test_call_not_answered_is_closed_as_no_answer(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
     org_id, _, plain = org_and_key
@@ -1031,8 +1087,8 @@ async def test_stuck_code_call_stops_blocking_after_its_bound(
 async def test_code_call_ends_when_the_voicebot_hangs_up(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
-    """The API stops waiting once the room is gone, bills the real time and
-    does not delete a room that no longer exists."""
+    """The API stops waiting once the room is gone, closes the call with
+    the real time and does not delete a room that no longer exists."""
     org_id, _, plain = org_and_key
     await _pool(async_session)
     monkeypatch.setattr(check_calls, "PHONE_CHECK_LINE_SECONDS", 5)
@@ -1044,13 +1100,7 @@ async def test_code_call_ends_when_the_voicebot_hangs_up(
     livekit_mock.delete_room.assert_not_called()
     (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
     assert call.status == "completed"
-    (usage,) = await _rows(
-        session_factory,
-        UsageEvent,
-        UsageEvent.organization_id == org_id,
-        UsageEvent.channel == "voice",
-    )
-    assert usage.units < 2_000
+    assert (call.ended_at - call.answered_at).total_seconds() < 2
 
 
 @pytest.mark.parametrize(

@@ -1464,6 +1464,24 @@ func (e PhoneCheckCreateMethod) Valid() bool {
 	}
 }
 
+// Defines values for PhoneCheckResponseLastSend.
+const (
+	PhoneCheckResponseLastSendSent        PhoneCheckResponseLastSend = "sent"
+	PhoneCheckResponseLastSendUnconfirmed PhoneCheckResponseLastSend = "unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseLastSend enum.
+func (e PhoneCheckResponseLastSend) Valid() bool {
+	switch e {
+	case PhoneCheckResponseLastSendSent:
+		return true
+	case PhoneCheckResponseLastSendUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PhoneCheckResponseMethod.
 const (
 	PhoneCheckResponseMethodCall     PhoneCheckResponseMethod = "call"
@@ -2414,28 +2432,28 @@ func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	Failed      ListSmsV1SmsGetParamsStatus = "failed"
-	Queued      ListSmsV1SmsGetParamsStatus = "queued"
-	Received    ListSmsV1SmsGetParamsStatus = "received"
-	Sent        ListSmsV1SmsGetParamsStatus = "sent"
-	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
+	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
+	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
+	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
+	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case Delivered:
+	case ListSmsV1SmsGetParamsStatusDelivered:
 		return true
-	case Failed:
+	case ListSmsV1SmsGetParamsStatusFailed:
 		return true
-	case Queued:
+	case ListSmsV1SmsGetParamsStatusQueued:
 		return true
-	case Received:
+	case ListSmsV1SmsGetParamsStatusReceived:
 		return true
-	case Sent:
+	case ListSmsV1SmsGetParamsStatusSent:
 		return true
-	case Undelivered:
+	case ListSmsV1SmsGetParamsStatusUndelivered:
 		return true
 	default:
 		return false
@@ -4635,6 +4653,9 @@ type PhoneCheckResponse struct {
 	// Id The phone check's id.
 	Id openapi_types.UUID `json:"id"`
 
+	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
+
 	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
 	Method PhoneCheckResponseMethod `json:"method"`
 
@@ -4647,6 +4668,9 @@ type PhoneCheckResponse struct {
 	// VerifiedAt When the phone was last verified. Null until then.
 	VerifiedAt *time.Time `json:"verified_at"`
 }
+
+// PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+type PhoneCheckResponseLastSend string
 
 // PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
 type PhoneCheckResponseMethod string

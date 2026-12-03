@@ -330,13 +330,6 @@ async def undo_code(
     await db.flush()
 
 
-def send_ms(entry: dict) -> int:
-    """A ``send_log`` entry's send time in epoch milliseconds. It keeps each
-    code text's usage ref unique: a count of the log would repeat once old
-    sends are pruned."""
-    return int(datetime.fromisoformat(entry["at"]).timestamp() * 1000)
-
-
 async def _get_row(db: AsyncSession, org_id: UUID, check_id: UUID) -> PhoneCheck:
     row = (
         await db.execute(

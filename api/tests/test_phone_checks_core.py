@@ -35,7 +35,6 @@ async def test_per_phone_budget(async_session, org_and_key):
     row, _, _ = await pc.issue_code(async_session, org, phone(1), "sms", now=later)
     # Sends older than the window are pruned from the log.
     assert row.send_log == [{"at": later.isoformat()}]
-    assert pc.send_ms(row.send_log[-1]) == int(later.timestamp() * 1000)
 
 
 async def test_budget_across_workspaces(async_session):

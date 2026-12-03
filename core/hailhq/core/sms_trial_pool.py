@@ -207,7 +207,8 @@ async def move(db: AsyncSession, e164: str, *, apply: bool) -> list[str]:
             f"{e164}: has a call flow. Delete it first "
             "(DELETE /v1/numbers/{id}/call-flow)."
         )
-    if number.sms_agent_id is not None:
+    # voice_agent_id too: a number with no flow row can still name an agent.
+    if number.voice_agent_id is not None or number.sms_agent_id is not None:
         raise TrialPoolError(
             f"{e164}: an agent answers it. Remove the agent from the number first."
         )

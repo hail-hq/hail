@@ -34,10 +34,9 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.routes.calls import get_livekit_optional
-from hailhq.api.usage import write_usage_event
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
-from hailhq.core.carrier_routing import sms_route
+from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import (
     GateResult,
     check_call_allowed,
@@ -62,11 +61,9 @@ from hailhq.core.phone_checks import (
     confirm_code,
     issue_code,
     open_code_calls,
-    send_ms,
     stop_check,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
-from hailhq.core.pricing_tier import classify_pricing_tier
 from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
     PhoneCheckConfirm,
@@ -90,8 +87,8 @@ router = APIRouter(
     responses=GENERAL_RATE_LIMITED_RESPONSES,
 )
 
-# How long a code text may take at the carrier while the workspace lock
-# is held.
+# How long each carrier step of a code text (sender set-up, send) may take
+# while the workspace lock is held.
 _CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
@@ -99,10 +96,6 @@ _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another cou
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
 _TEXT_REFUSED = "Hail could not text this phone. Check the number, or use a call."
 _SEND_FAILED = "Hail could not send the code. Any earlier code still works. Try again."
-_SEND_UNKNOWN = (
-    "Hail could not confirm the code was sent. It may still arrive. If it does "
-    "not, ask for a new code."
-)
 _NO_CALL_LINE = (
     "Hail could not place the call right now. Try again in a few minutes, or "
     "use a text."
@@ -136,11 +129,17 @@ def _response(row: PhoneCheck) -> PhoneCheckResponse:
         status = "verified"
     else:
         status = "pending"
+    last = row.send_log[-1] if row.send_log else None
     return PhoneCheckResponse(
         id=row.id,
         phone_e164=row.phone_e164,
         method=row.method,
         status=status,
+        last_send=(
+            None
+            if last is None
+            else "unconfirmed" if last.get("unconfirmed") else "sent"
+        ),
         verified_at=row.verified_at,
         created_at=row.created_at,
     )
@@ -160,13 +159,6 @@ def _code_text(code: str, *, opt_out: bool) -> str:
     text = f"Your Hail code is {code}. It expires in 10 minutes."
     # A shared US number takes STOP and HELP; a sender name cannot.
     return f"{text} Reply STOP to opt out, HELP for help." if opt_out else text
-
-
-def _usage_ref(check_id: UUID, phone: str, sent_ms: int) -> str:
-    """The rater reads the price tier from the third field, as for
-    ``sms:{id}:{tier}``. The send time (epoch ms) keeps each code text's ref
-    unique."""
-    return f"phone_check:{check_id}:{classify_pricing_tier(phone)}:{sent_ms}"
 
 
 @router.post(
@@ -208,9 +200,7 @@ def _usage_ref(check_id: UUID, phone: str, sent_ms: int) -> str:
         ),
         502: {
             "description": (
-                "Hail could not send the code text (any earlier code still "
-                "works), or could not confirm it was sent (it may still "
-                "arrive). The message says which."
+                "Hail could not send the code text. Any earlier code still works."
             )
         },
         503: {
@@ -238,8 +228,12 @@ async def start_phone_check(
     this send does not count. Any earlier code keeps working.
 
     The code expires in 10 minutes. A new code replaces the old one. Code
-    texts and calls are billed like any other text and call. Confirm the
-    code with `POST /v1/phone-checks/{id}/confirm`.
+    texts and calls are free, but the workspace needs credits or a plan to
+    send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+
+    `last_send` is `unconfirmed` when the carrier did not answer in time:
+    the code may still arrive. Show the code screen as usual, and offer a
+    new code if none comes.
     """
     phone = _normalize(body.phone_e164)
     country = country_of(phone)
@@ -307,9 +301,13 @@ async def _send_code_text(
     # Hail's shared US number for US and Canada phones.
     carrier = settings.sender_id_sms_carrier
     resolution = resolve_sender(phone, None, carrier=carrier)
-    if resolution.kind == "alphanumeric":
+    if resolution.kind == "alphanumeric" and sms_route_configured(carrier):
         from_e164, provider_name, opt_out = resolution.sender_id, carrier, False
-    elif country in _US_CA and (shared := await trial_sender(db)) is not None:
+    elif (
+        country in _US_CA
+        and (shared := await trial_sender(db)) is not None
+        and sms_route_configured(shared.provider)
+    ):
         from_e164, provider_name, opt_out = shared.e164, shared.provider, True
     else:
         raise unprocessable(_NO_TEXT_SENDER, loc=["body", "method"])
@@ -317,24 +315,29 @@ async def _send_code_text(
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
         raise _gate_denied(gate)
+    # Free, but only for a paying workspace (credits, or a plan whose texts
+    # cover this phone): a free signup must not make Hail send codes.
     await require_funds(db, principal, None, "text", to=phone)
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
-    check_id, sent_ms = row.id, send_ms(row.send_log[-1])
     if opt_out:
         # This text says "Reply STOP": a STOP to the shared number then opts
         # the phone out of this workspace (``sms_ingest``).
         row.shared_sender_at = datetime.fromisoformat(row.send_log[-1]["at"])
-    provider = sms_route(provider_name)
     try:
+        provider = sms_route(provider_name)
         messaging_service_sid = None
         if resolution.kind == "alphanumeric" and (
             provider.sender_id_needs_messaging_service
         ):
             # As deliver_sms: a sender-name send names the workspace's
             # messaging service. issue_code holds the workspace lock.
-            messaging_service_sid = await provider.ensure_messaging_service(
-                org_id, await org_messaging_service_sid(db, org_id, provider_name)
+            # Bounded like the send below. A late finish leaves one service,
+            # found by name on the next send.
+            existing_sid = await org_messaging_service_sid(db, org_id, provider_name)
+            messaging_service_sid = await asyncio.wait_for(
+                provider.ensure_messaging_service(org_id, existing_sid),
+                timeout=_CODE_TEXT_SEND_SECONDS,
             )
     except Exception as exc:
         # Nothing sent yet: drop the code and its send.
@@ -348,7 +351,7 @@ async def _send_code_text(
             status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
         ) from None
 
-    send_error = False
+    unconfirmed = False
     try:
         # Bounded: the workspace lock is held until the commit below, and
         # a slow carrier would block every flow save in the workspace. A
@@ -376,14 +379,14 @@ async def _send_code_text(
         )
         if send_never_left(exc):
             # The text never left: drop the new code and its send, so the
-            # previous code still works and nothing is billed.
+            # previous code still works and the send does not count.
             await db.rollback()
             raise HTTPException(
                 status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
             ) from None
         # A timeout may come after the carrier sent the code: keep the code
         # and its send, or a script gets unlimited code texts.
-        send_error = True
+        unconfirmed = True
     else:
         if result.error_code is not None or result.status.lower() in {
             "failed",
@@ -393,20 +396,13 @@ async def _send_code_text(
             await db.rollback()
             raise unprocessable(_TEXT_REFUSED, loc=["body", "phone_e164"])
 
+    if unconfirmed:
+        # The code may still arrive: answer with the check so the person can
+        # type it, and say the send is not confirmed. Code texts are free.
+        row.send_log = [*row.send_log[:-1], {**row.send_log[-1], "unconfirmed": True}]
+    response = _response(row)
     await db.commit()
-    # The send counts toward the limits and may have been delivered, so it
-    # is billed too: one segment, the length of a code text.
-    await write_usage_event(
-        organization_id=org_id,
-        channel="sms",
-        units=1 if send_error else result.segment_count,
-        ref=_usage_ref(check_id, phone, sent_ms),
-    )
-    if send_error:
-        raise HTTPException(
-            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_UNKNOWN
-        )
-    return _response(row)
+    return response
 
 
 async def _send_code_call(
@@ -425,6 +421,7 @@ async def _send_code_call(
     gate = await check_call_allowed(db, org_id, phone)
     if not gate.allowed:
         raise _gate_denied(gate)
+    # Free, but only for a paying workspace, as for code texts.
     await require_funds(db, principal, None, "call")
     if lk is None:
         raise HTTPException(
@@ -464,7 +461,8 @@ async def _send_code_call(
         voice_config={},
         max_duration_seconds=PHONE_CHECK_MAX_DURATION_SECONDS,
         metadata_={
-            CALL_META_BILLED: True,
+            # Phone check codes are free.
+            CALL_META_BILLED: False,
             CALL_META_FROM_POOL: True,
             PHONE_CHECK_CALL_META: str(row.id),
         },

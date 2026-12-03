@@ -1915,7 +1915,8 @@ async def say_phone_check_code(
 ) -> None:
     """The phone check code call: once the phone answers, say the code line
     (it reads the code twice), then hang up. No conversation, transcript or
-    call event; the API closes and bills the call. Never logs the code."""
+    call event; the API closes the call (free, never billed). Never logs
+    the code."""
     try:
         if await _check_leg_answered(ctx.room, PHONE_CHECK_ANSWER_WAIT_SECONDS):
             line = spoken_lines(language).phone_check_code.format(code=" ".join(code))
@@ -2768,8 +2769,8 @@ async def _run_call(
         return
 
     if metadata.get("phone_check_code"):
-        # Phone check code call: only the code line. The API closes and
-        # bills the call; no session, no transcript, no event, no webhook.
+        # Phone check code call: only the code line. The API closes the call
+        # (free); no session, no transcript, no event, no webhook.
         language = metadata.get("phone_check_language")
         await say_phone_check_code(
             ctx,
