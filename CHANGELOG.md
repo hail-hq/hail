@@ -4,10 +4,20 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
+### Added
+
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+
 ### Changed
 
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Agents that use Hail's English voice now speak with Charon; saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
 
 ## [0.49.0] (2026-12-03)
 
@@ -36,11 +46,6 @@ No database migration.
 ### Added
 
 - Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
-- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
-- Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
-- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
-- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
-- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
 
 ### Changed
 
@@ -48,9 +53,6 @@ No database migration.
 - Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
 - Call recording is included in the call price. The API and `hail call --recording` help say so.
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
-- Agents that use Hail's English voice now speak with Charon; saved voices stay.
-- A voice that is not one of Hail's voices needs your own key for its voice provider.
-- If a voice stops working during a call, the agent goes on in another voice and says so once.
 
 ### Fixed
 
