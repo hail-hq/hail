@@ -556,7 +556,7 @@ async def test_add_list_get_delete(client, async_session, org_and_key, s3) -> No
     assert not (await async_session.execute(select(KnowledgeDocument))).all()
 
 
-async def test_xlsx_upload_link_creates_a_document_without_search_results(
+async def test_xlsx_upload_link_creates_a_document_to_read(
     client, async_session, org_and_key, s3
 ) -> None:
     org, _, plain = org_and_key
@@ -569,12 +569,8 @@ async def test_xlsx_upload_link_creates_a_document_without_search_results(
     )
     assert created.status_code == 201, created.text
     doc = created.json()
-    assert (doc["status"], doc["piece_count"]) == ("ready", 0)
-    found = await client.post(
-        "/v1/knowledge/search", json={"query": "Parts"}, headers=_auth(plain)
-    )
-    assert found.status_code == 200
-    assert found.json()["results"] == []
+    # Read in the background like any other format, not ready at once.
+    assert (doc["status"], doc["piece_count"]) == ("pending", 0)
 
 
 @pytest.mark.parametrize(

@@ -3238,8 +3238,7 @@ class KnowledgeDocument(Base):
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
-    (``error`` says why, in words for the customer). XLSX files start
-    ``ready`` for viewing without producing pieces. ``attempts`` and
+    (``error`` says why, in words for the customer). ``attempts`` and
     ``claimed_at`` are the worker's lease: a ``processing`` row whose claim
     is old is taken again. The bytes stay in ``file_uploads``; deleting that
     row deletes this one and its pieces."""
@@ -3405,8 +3404,9 @@ class KnowledgePiece(Base):
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    # Where the piece starts: a PDF page, or a CSV data row (1 = the first
-    # row under the header). Null for other files.
+    # Where the piece starts: a PDF page, or the row number where a table
+    # piece starts in its CSV file or Excel sheet (pieces stored before
+    # table pieces count the first data row as 1). Null for other files.
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     csv_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The unit vector and the model id that made it, both set or both null.

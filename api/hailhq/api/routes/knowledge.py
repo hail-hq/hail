@@ -2,9 +2,8 @@
 
 Add a file with an upload link (``POST /uploads`` with purpose
 ``knowledge_document``, then the PUT), then ``POST /knowledge/documents``
-with its id. XLSX files are ready to open as soon as they are stored. For
-other formats, the ingest worker (``hailhq.core.knowledge.ingest``) reads
-the file in the background: ``pending``, ``processing``, then ``ready``
+with its id. The ingest worker (``hailhq.core.knowledge.ingest``) reads
+every file in the background: ``pending``, ``processing``, then ``ready``
 or ``failed``. ``DELETE`` removes the file and its pieces.
 ``POST /knowledge/search`` runs the same hybrid search the text and email
 agents use.
@@ -43,7 +42,6 @@ from hailhq.core.db import get_session
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     KNOWLEDGE_MAX_FILE_BYTES,
-    XLSX_TYPE,
     delete_upload_objects,
 )
 from hailhq.core.knowledge.access import (
@@ -228,8 +226,8 @@ async def add_document(
     limits: OrganizationKnowledge,
     name: str | None,
 ) -> KnowledgeDocumentResponse:
-    """Turn a stored upload into a document and commit. XLSX is ready to
-    open. Other formats start pending for the ingest worker to read.
+    """Turn a stored upload into a document and commit. Every format
+    starts pending for the ingest worker to read.
     The caller holds the workspace's knowledge lock and the upload's row
     lock. 409 when the upload is already a document, the
     workspace holds its limit of documents, or storage is full; 413 over
@@ -248,7 +246,7 @@ async def add_document(
         name=name or upload.filename,
         content_type=upload.content_type,
         size_bytes=upload.size_bytes or 0,
-        status="ready" if upload.content_type == XLSX_TYPE else "pending",
+        status="pending",
     )
     upload.first_used_at = func.now()
     db.add(doc)
@@ -299,11 +297,11 @@ async def create_knowledge_document(
     """Add an uploaded file to the knowledge base.
 
     Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
-    before calling this endpoint. XLSX is immediately `ready` for viewing
-    and downloading and has zero searchable pieces. Hail indexes PDFs
-    with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
-    background. Poll `GET /v1/knowledge/documents/{id}` until `status`
-    is `ready` or `failed` (`error` says why).
+    before calling this endpoint. Hail reads PDFs with text, DOCX, TXT,
+    Markdown, CSV and XLSX in the background (a table is cut into pieces
+    of up to 25 rows, each with its column names). Poll
+    `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+    `failed` (`error` says why).
     """
     org = principal.organization_id
     await knowledge_lock(db, org)

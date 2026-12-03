@@ -4,6 +4,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Documents: Excel files are read and searchable, sheet by sheet, and long tables are searchable down to one row.
+- Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
+
 ## [0.48.0] (2026-12-03)
 
 Search for a phone number by its digits, or quote one exact number again, in the API,
