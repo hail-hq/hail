@@ -124,21 +124,44 @@ _CODE_CALL_LIVE = text(
 )
 
 
+def _open_code_call_filters(org_id: UUID) -> tuple:
+    return (
+        Call.organization_id == org_id,
+        Call.metadata_.has_key(PHONE_CHECK_CALL_META),
+        Call.status.not_in(TERMINAL_CALL_STATUSES),
+        _CODE_CALL_LIVE.bindparams(
+            max_s=PHONE_CHECK_MAX_DURATION_SECONDS,
+            grace_s=settings.hail_pool_release_grace_seconds,
+        ),
+    )
+
+
 async def open_code_calls(db: AsyncSession, org_id: UUID) -> int:
     """The workspace's code calls that have not ended."""
     return await db.scalar(
-        select(func.count())
-        .select_from(Call)
-        .where(
-            Call.organization_id == org_id,
-            Call.metadata_.has_key(PHONE_CHECK_CALL_META),
-            Call.status.not_in(TERMINAL_CALL_STATUSES),
-            _CODE_CALL_LIVE.bindparams(
-                max_s=PHONE_CHECK_MAX_DURATION_SECONDS,
-                grace_s=settings.hail_pool_release_grace_seconds,
-            ),
+        select(func.count()).select_from(Call).where(*_open_code_call_filters(org_id))
+    )
+
+
+async def code_call_retry_after(
+    db: AsyncSession, org_id: UUID, *, now: datetime | None = None
+) -> int:
+    """Seconds until the workspace's first open code call stops counting
+    as open: the time left to the same bound :func:`open_code_calls` uses.
+    At least 1. The call may end sooner."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    rows = await db.execute(
+        select(Call.started_at, Call.requested_at, Call.max_duration_seconds).where(
+            *_open_code_call_filters(org_id)
         )
     )
+    grace = settings.hail_pool_release_grace_seconds
+    ends = [
+        (started or requested)
+        + timedelta(seconds=(max_s or PHONE_CHECK_MAX_DURATION_SECONDS) + grace)
+        for started, requested, max_s in rows.all()
+    ]
+    return _retry_after(min(ends), now) if ends else 1
 
 
 def _times(log: list, cutoff: datetime) -> list[datetime]:

@@ -6,6 +6,7 @@ import pytest
 from hailhq.core import phone_checks as pc
 from hailhq.core.config import settings
 from hailhq.core.models import PhoneCheck
+from hailhq.core.secret_cipher import SecretKeyMissing
 from sqlalchemy import select
 
 from tests.conftest import insert_org_and_key
@@ -134,8 +135,6 @@ async def test_hail_number_refused(async_session, org_and_key, add_phone_number)
 
 
 async def test_secret_missing(async_session, org_and_key, monkeypatch):
-    from hailhq.core.secret_cipher import SecretKeyMissing
-
     monkeypatch.setattr(settings, "hail_provider_secret_key", "")
     org, _, _ = org_and_key
     with pytest.raises(SecretKeyMissing):

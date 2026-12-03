@@ -55,6 +55,7 @@ from hailhq.core.phone_checks import (
     CodeWrong,
     PhoneIsHailNumber,
     TooManyCodes,
+    code_call_retry_after,
     confirm_code,
     issue_code,
     open_code_calls,
@@ -396,12 +397,13 @@ async def _send_code_call(
     # rings one phone at a time. Code calls stay out of the plan's
     # live-call count: a workspace at its limit can still check a phone.
     if await open_code_calls(db, org_id) >= MAX_OPEN_CODE_CALLS:
+        retry_after = await code_call_retry_after(db, org_id)
         # Neither the code nor its send counts.
         await db.rollback()
         raise HTTPException(
             status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
             detail=_CALL_RINGING,
-            headers={"Retry-After": str(PHONE_CHECK_MAX_DURATION_SECONDS)},
+            headers={"Retry-After": str(retry_after)},
         )
     pool = await claim_pool_number(db, capability="voice")
     if pool is None:

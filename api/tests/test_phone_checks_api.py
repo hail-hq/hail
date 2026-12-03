@@ -35,6 +35,7 @@ from hailhq.core.providers.sms import ProviderSmsResult
 from hailhq.core.reconcile import sweep_stale_calls
 from hailhq.core.schemas import CallCreate
 from hailhq.core.secret_cipher import generate_key
+from livekit.api import SipCallError
 from pydantic import ValidationError
 from sqlalchemy import select, update
 
@@ -374,8 +375,6 @@ async def test_call_places_one_code_call(
 async def test_call_not_answered_is_not_billed(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
-    from livekit.api import SipCallError
-
     org_id, _, plain = org_and_key
     await _pool(async_session)
 
@@ -656,7 +655,9 @@ async def test_second_code_call_waits_for_the_first(
     assert _msg(resp) == (
         "A code call is already ringing. Wait for it to end, then try again."
     )
-    assert int(resp.headers["Retry-After"]) == PHONE_CHECK_MAX_DURATION_SECONDS
+    # The time left on the open call: its bound, as the open count uses it.
+    bound = PHONE_CHECK_MAX_DURATION_SECONDS + settings.hail_pool_release_grace_seconds
+    assert bound - 2 <= int(resp.headers["Retry-After"]) <= bound + 1
     (row,) = await _rows(
         session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
     )
@@ -666,6 +667,20 @@ async def test_second_code_call_waits_for_the_first(
     assert sorted(str(n.reserved_call_id) for n in lines) == sorted(
         [str(call.id), "None"]
     )
+
+    # 40 seconds later, the wait is 40 seconds shorter.
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call.id)
+        .values(
+            started_at=None,
+            requested_at=datetime.now(timezone.utc) - timedelta(seconds=40),
+        )
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 429
+    assert bound - 42 <= int(resp.headers["Retry-After"]) <= bound - 39
 
     # Once the first call ends, a new one goes out.
     await async_session.execute(
