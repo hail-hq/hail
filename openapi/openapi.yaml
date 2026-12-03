@@ -13082,6 +13082,7 @@ components:
         api_key:
           anyOf:
             - type: string
+              minLength: 1
             - type: "null"
           title: Api Key
           description:

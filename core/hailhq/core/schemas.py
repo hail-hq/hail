@@ -4186,6 +4186,7 @@ class ProviderConfigUpsert(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
+        min_length=1,
         description="API key for this provider. Omit to edit params without resending the key. Write-only — never echoed back.",
     )
     params: dict[str, Any] = Field(
@@ -4200,6 +4201,14 @@ class ProviderConfigUpsert(BaseModel):
         default=None,
         description="Whether to fall back to Hail's default provider on failure. Omit to leave unchanged; defaults to false on a new row.",
     )
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str | None) -> str | None:
+        # A blank key would be saved and then fail on every call.
+        if v is not None and not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
 
 class ProviderActivateRequest(BaseModel):
