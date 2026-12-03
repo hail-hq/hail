@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
@@ -37,7 +39,7 @@ from hailhq.core.reconcile import sweep_stale_calls
 from hailhq.core.schemas import CallCreate
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.sms_ingest import ingest_inbound_sms
-from livekit.api import SipCallError
+from livekit.api import ServerError, SipCallError
 from pydantic import ValidationError
 from sqlalchemy import select, update
 
@@ -126,6 +128,7 @@ async def test_text_to_sender_name_country_uses_hail(
     sent = sms_mock.send_sms.call_args.kwargs
     assert (sent["from_e164"], sent["to_e164"]) == ("HAIL", FR_PHONE)
     assert re.search(r"code is \d{6}", sent["body"])
+    assert "STOP" not in sent["body"]
     # No Sms row: the code never reaches anything the workspace reads.
     assert await _rows(session_factory, Sms, Sms.organization_id == org_id) == []
     usage = await _rows(
@@ -161,6 +164,11 @@ async def test_text_to_us_uses_the_shared_number(
     assert resp.status_code == 201, resp.text
     sent = sms_mock.send_sms.call_args.kwargs
     assert (sent["from_e164"], sent["to_e164"]) == (TRIAL_E164, US_PHONE)
+    (check,) = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    # This text says "Reply STOP": a STOP to the shared number now counts.
+    assert check.shared_sender_at is not None
     usage = await _rows(
         session_factory, UsageEvent, UsageEvent.organization_id == org_id
     )
@@ -267,6 +275,34 @@ async def test_text_send_error_is_502_keeps_the_code_and_bills_it(
     assert [(u.channel, u.units, u.ref) for u in usage] == [
         ("sms", 1, f"phone_check:{rows[0].id}:row:{send_ms(rows[0].send_log[-1])}")
     ]
+
+
+async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
+    client, org_and_key, sms_mock, session_factory
+):
+    """A send error that proves the text never left (the connection was
+    never made) bills nothing and counts nothing: the earlier code still
+    works."""
+    org_id, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    first_code = _code(sms_mock)
+
+    sms_mock.send_sms.side_effect = httpx.ConnectError("connection refused")
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 502
+    assert _msg(resp) == "Hail could not send the code. Try again."
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
+    assert len(row.send_log) == 1
+    usage = await _rows(
+        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    )
+    assert len(usage) == 1
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": first_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
 
 
 # --- Gates ----------------------------------------------------------------
@@ -463,6 +499,87 @@ async def test_code_call_failing_before_it_rings_keeps_the_previous_code(
     )
     assert confirm.status_code == 200, confirm.text
     assert confirm.json()["status"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "code, undone",
+    [
+        ("not_found", True),
+        ("invalid_argument", True),
+        ("permission_denied", True),
+        ("unauthenticated", True),
+        ("failed_precondition", True),
+        ("unavailable", False),
+        ("deadline_exceeded", False),
+    ],
+)
+async def test_code_call_refused_by_livekit_keeps_the_previous_code(
+    client,
+    org_and_key,
+    sms_mock,
+    livekit_mock,
+    async_session,
+    session_factory,
+    code,
+    undone,
+):
+    """LiveKit refusing the dial request itself means no call went out:
+    the earlier code comes back. An error with an unknown outcome keeps
+    the new code and its send."""
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    livekit_mock.create_sip_participant.side_effect = ServerError(
+        code, "refused", status=400
+    )
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
+    assert (len(row.send_log), row.method) == ((1, "sms") if undone else (2, "call"))
+
+
+async def test_failed_first_code_call_leaves_no_row(
+    client, org_and_key, livekit_mock, async_session, session_factory
+):
+    """A first code call to a new phone that fails before it rings leaves
+    nothing behind: no row, no send."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    livekit_mock.create_room.side_effect = RuntimeError("room service down")
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
+        == []
+    )
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "failed"
+
+
+async def test_cancelled_undo_still_closes_the_call(
+    client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
+):
+    """The undo runs before the call is closed. If it is cancelled, the
+    call is still closed and its line freed."""
+    org_id, _, plain = org_and_key
+    pool = await _pool(async_session)
+    dial = []
+
+    async def _later(*args):
+        dial.append(args)
+
+    monkeypatch.setattr(phone_check_routes, "place_code_call", _later)
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+
+    async def _cancelled(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(check_calls, "undo_code", _cancelled)
+    livekit_mock.create_room.side_effect = RuntimeError("room service down")
+    with pytest.raises(asyncio.CancelledError):
+        await check_calls.place_code_call(*dial[0])
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "failed"
+    (line,) = await _rows(session_factory, PhoneNumber, PhoneNumber.id == pool.id)
+    assert line.reserved_call_id is None
 
 
 async def test_code_call_not_answered_keeps_the_new_code(

@@ -15,6 +15,7 @@ the code call carries it only in the voicebot's dispatch.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -65,6 +66,7 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.pricing_tier import classify_pricing_tier
+from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
     PhoneCheckConfirm,
     PhoneCheckCreate,
@@ -219,12 +221,14 @@ async def start_phone_check(
     calls to.
 
     `sms` texts the code. `call` places a short call that reads the code
-    twice, in `language`, for phones that cannot get texts; it returns
-    before the phone rings. If the call cannot be placed, the previous code
-    still works and the send does not count. The code expires in 10
-    minutes and a new code replaces the old one. Code texts and calls are billed like any
-    other text and call. Confirm the code with
-    `POST /v1/phone-checks/{id}/confirm`.
+    twice, in `language`, for phones that cannot get texts. It returns
+    before the phone rings. If the call fails before the phone can ring,
+    and no one has tried the new code yet, the previous code keeps working
+    and this send does not count.
+
+    The code expires in 10 minutes. A new code replaces the old one. Code
+    texts and calls are billed like any other text and call. Confirm the
+    code with `POST /v1/phone-checks/{id}/confirm`.
     """
     phone = _normalize(body.phone_e164)
     country = country_of(phone)
@@ -306,6 +310,10 @@ async def _send_code_text(
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
     check_id, sent_ms = row.id, send_ms(row.send_log[-1])
+    if opt_out:
+        # This text says "Reply STOP": a STOP to the shared number then opts
+        # the phone out of this workspace (``sms_ingest``).
+        row.shared_sender_at = datetime.fromisoformat(row.send_log[-1]["at"])
     provider = sms_route(provider_name)
     try:
         messaging_service_sid = None
@@ -343,14 +351,21 @@ async def _send_code_text(
             ),
         )
     except Exception as exc:
-        # A timeout may come after the carrier sent the code: keep the code
-        # and its send, or a script gets unlimited code texts. The type
-        # only: an error text may hold the message body.
+        # The type only: an error text may hold the message body.
         logger.warning(
             "phone check code send failed for organization_id=%s (%s)",
             org_id,
             type(exc).__name__,
         )
+        if send_never_left(exc):
+            # The text never left: drop the new code and its send, so the
+            # previous code still works and nothing is billed.
+            await db.rollback()
+            raise HTTPException(
+                status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
+            ) from None
+        # A timeout may come after the carrier sent the code: keep the code
+        # and its send, or a script gets unlimited code texts.
         send_error = True
     else:
         if result.error_code is not None or result.status.lower() in {

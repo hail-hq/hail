@@ -204,9 +204,10 @@ async def _trial_number_keyword(
     also sends phone check codes to US and Canada phones. STOP opts the
     phone out in every workspace that holds it as its trial phone
     (verified, waiting for its code, or the new phone waiting beside a
-    verified one) or has a phone check for it. The consent check then
-    refuses trial texts, and ``start_phone_proof`` and ``POST
-    /phone-checks`` send no more code texts. START removes only those
+    verified one) or sent it a phone check code text from this number
+    (``phone_checks.shared_sender_at``). The consent check then refuses
+    trial texts, and ``start_phone_proof`` and ``POST /phone-checks`` send
+    no more code texts. START removes only those
     opt-outs (``TRIAL_STOP_SOURCE``); a workspace's own STOP stays. Every
     other text (HELP too), and a phone no workspace holds, is dropped:
     Hail does not read replies."""
@@ -220,7 +221,8 @@ async def _trial_number_keyword(
             )
         )
         checks = select(PhoneCheck.organization_id).where(
-            PhoneCheck.phone_e164 == from_e164
+            PhoneCheck.phone_e164 == from_e164,
+            PhoneCheck.shared_sender_at.is_not(None),
         )
         organization_ids = sorted(
             set((await db.execute(trial)).scalars())

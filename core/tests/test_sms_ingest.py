@@ -717,10 +717,20 @@ async def test_start_to_a_trial_number_keeps_a_workspaces_own_stop(async_session
     assert not await is_suppressed(async_session, trial_only, phone, "sms")
 
 
-async def _phone_check(session, phone="+14155550142") -> uuid.UUID:
+async def _phone_check(
+    session, phone="+14155550142", *, shared: bool = True
+) -> uuid.UUID:
+    """A phone check row. ``shared``: it got a code text from the shared
+    number."""
     org = uuid.uuid4()
     session.add(
-        PhoneCheck(organization_id=org, phone_e164=phone, method="sms", send_log=[])
+        PhoneCheck(
+            organization_id=org,
+            phone_e164=phone,
+            method="sms" if shared else "call",
+            send_log=[],
+            shared_sender_at=datetime.now(timezone.utc) if shared else None,
+        )
     )
     await session.commit()
     return org
@@ -730,21 +740,24 @@ async def test_stop_to_the_shared_number_suppresses_phone_check_workspaces(
     async_session,
 ):
     """The shared number also sends phone check codes, which say "Reply
-    STOP to opt out". STOP opts the phone out in every workspace with a
-    phone check for it, and in its trial workspaces; START undoes only
-    that."""
+    STOP to opt out". STOP opts the phone out in every workspace that sent
+    it a code text from that number, and in its trial workspaces; START
+    undoes only that. A workspace that only called the phone, or texted it
+    from another sender, is left alone."""
     phone = "+14155550142"
     await _trial_number(async_session)
-    checked = await _phone_check(async_session, phone)
-    also_checked = await _phone_check(async_session, phone)
+    texted = await _phone_check(async_session, phone)
+    also_texted = await _phone_check(async_session, phone)
+    call_only = await _phone_check(async_session, phone, shared=False)
     trial = await _verified_trial_phone(async_session, phone)
     unrelated = await _phone_check(async_session, "+14155550143")
 
     result = await _reply(async_session, "STOP", sender=phone)
     await async_session.commit()
     assert result.sms_id is None and result.dropped_reason == "trial_number_keyword"
-    for org in (checked, also_checked, trial):
+    for org in (texted, also_texted, trial):
         assert await is_suppressed(async_session, org, phone, "sms")
+    assert not await is_suppressed(async_session, call_only, phone, "sms")
     assert not await is_suppressed(async_session, unrelated, phone, "sms")
     sources = {
         r.source for r in (await async_session.execute(select(Suppression))).scalars()
@@ -753,8 +766,16 @@ async def test_stop_to_the_shared_number_suppresses_phone_check_workspaces(
 
     await _reply(async_session, "START", sender=phone)
     await async_session.commit()
-    for org in (checked, also_checked, trial):
+    for org in (texted, also_texted, trial):
         assert not await is_suppressed(async_session, org, phone, "sms")
+
+
+async def test_stop_from_a_call_only_phone_check_is_dropped(async_session):
+    await _trial_number(async_session)
+    await _phone_check(async_session, shared=False)
+    result = await _reply(async_session, "STOP")
+    assert result.dropped_reason == "unknown_number"
+    assert (await async_session.execute(select(Suppression))).first() is None
 
 
 async def test_help_to_the_shared_number_from_a_phone_check_phone(async_session):
