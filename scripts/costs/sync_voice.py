@@ -14,8 +14,11 @@ Read-only: only GET requests, no account changes.
 Carriers:
 - Twilio: Elastic SIP Trunking rates from the Pricing API
   (pricing.twilio.com/v2/Trunking/Countries).
-- Telnyx and DIDWW: no rate API is known yet. They are reported as not
-  synced, and any rows they already have stay as they are.
+- Telnyx: no rate API is known yet. Its rows are added by hand from the
+  Mission Control rate file.
+- DIDWW: not synced yet. Its rows are added by hand from the public rate
+  files on didww.com.
+  Both are reported as not synced, and their rows stay as they are.
 
 Merge rules:
 - A synced carrier's rows are replaced by what the carrier returns. A row
@@ -47,7 +50,7 @@ VOICE_FILE = ROOT / "costs" / "voice.json"
 PROVIDERS = ("twilio", "telnyx", "didww")
 NO_RATE_SOURCE = {
     "telnyx": "no rate API known yet; the rate deck is a file in Mission Control",
-    "didww": "no rate API known yet",
+    "didww": "not synced yet; rates are added by hand from didww.com's public rate files",
 }
 # Refuse a fetch with fewer countries than this share of the existing ones.
 SHRINK_FLOOR = Decimal("0.8")

@@ -6,7 +6,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
 - Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
+
+### Changed
+
+- Calls: the agent answers sooner after the other party stops talking.
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
 
 ## [0.47.0] (2026-12-02)
 

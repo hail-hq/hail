@@ -160,6 +160,10 @@ export interface TelephonyNumberRow extends TelephonyProvenance {
   receive_only?: boolean;
   /** The carrier picks the number at order time. Hail's team orders it on request. */
   by_request?: boolean;
+  /** The carrier had a number of this type for sale at the last weekly check. */
+  in_stock?: boolean;
+  /** Date of that check (YYYY-MM-DD). */
+  stock_checked_at?: string;
   setup_usd?: string;
   notes?: string;
 }
