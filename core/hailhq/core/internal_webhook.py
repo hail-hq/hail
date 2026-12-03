@@ -178,7 +178,7 @@ class CallQuote(NamedTuple):
     """A call's price from hail-website's private rater.
 
     ``plan_minutes_per_minute``: plan minutes one call minute uses (its
-    legs' group weights, plus plan minutes for Other legs and recording;
+    legs' group weights, plus plan minutes for Other legs;
     0 when a plan pays none of it).
     ``plan_cents_per_minute``: the part of ``cents_per_minute`` those plan
     minutes pay (the whole price when the plan pays every part); any rest
@@ -234,14 +234,17 @@ def _plan_share(payload: dict, per_minute: Decimal) -> tuple[Decimal, Decimal]:
 
 
 async def quote_call_price(
-    organization_id: str, legs: list[dict[str, str]], recording: bool
+    organization_id: str, legs: list[dict[str, str]]
 ) -> CallQuote | None:
     """What a call with these legs costs, from hail-website's private rater
     (``CallQuote``). Each leg is ``{direction, carrier, number_e164,
     caller_e164}``. ``None`` on any failure (unset config, timeout, non-200,
     bad body). Never raises."""
+    # Recording is included in the call price, so the website ignores
+    # "recording". It is still sent because the quote route required it
+    # before that change: either repo can deploy first.
     parts = _signed_body(
-        {"organization_id": organization_id, "recording": recording, "legs": legs}
+        {"organization_id": organization_id, "recording": False, "legs": legs}
     )
     if parts is None:
         return None

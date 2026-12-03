@@ -12,7 +12,12 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls: the agent answers sooner after the other party stops talking.
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
+### Fixed
+
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
 

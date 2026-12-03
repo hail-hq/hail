@@ -295,7 +295,13 @@ class CallCreate(ConsentAttestationMixin):
     )
     recording_enabled: bool | None = Field(
         default=None,
-        description="Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.",
+        description=(
+            "Best-effort audio recording for this call. True enables recording "
+            "and false disables it, overriding the agent and workspace. "
+            "Null inherits the agent, then the workspace. "
+            "Recording failure never prevents the call. Recording is included "
+            "in the call price."
+        ),
     )
     ai_disclosure: bool = Field(
         default=True,
@@ -484,7 +490,10 @@ class CallResponse(BaseModel):
     )
     recording_enabled: bool = Field(
         default=False,
-        description="Whether the recording-enabled call rate applies, regardless of capture outcome.",
+        description=(
+            "Whether recording was enabled for this call. "
+            "See recording_status for the capture outcome."
+        ),
     )
     recording_status: str = Field(
         default="disabled",

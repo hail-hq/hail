@@ -2210,10 +2210,9 @@ async def _handover_cap(
         "caller_e164": hail_number or "",
     }
     org = str(call.organization_id)
-    recording = bool(call.metadata_.get("recording_enabled"))
     alone, both = await asyncio.gather(
-        quote_call_price(org, [main], recording),
-        quote_call_price(org, [main, second], recording),
+        quote_call_price(org, [main]),
+        quote_call_price(org, [main, second]),
     )
     # The agent's own handover limit: the voicebot stops the handover there.
     limit = handover_limit(
