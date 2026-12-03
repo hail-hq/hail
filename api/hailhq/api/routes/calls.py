@@ -421,6 +421,8 @@ async def create_call(
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
     voice_id_explicit = bool(body.voice_config.voice_id)
+    # Read before the agent fills it in: that marks voice_config as sent.
+    voice_config_sent = "voice_config" in body.model_fields_set
     if body.agent_id is not None:
         agent = (
             await db.execute(
@@ -585,9 +587,16 @@ async def create_call(
 
     # The voice's provider is saved with the call, so the call never looks it
     # up. Found before the pool number is locked: a voice list can be slow.
+    # The agent's own voice is not new, so its saved provider is kept.
+    saved_voice = agent.voice_config if agent and not voice_config_sent else None
     try:
-        voice_config = (await with_voice_provider(body.voice_config)).model_dump()
+        voice_config = (
+            await with_voice_provider(body.voice_config, saved_voice)
+        ).model_dump()
     except VoiceListUnavailable as exc:
+        # Transient: let a same-key retry run again (see the pool 503 below).
+        if idem is not None:
+            await idem.release()
         raise HTTPException(503, str(exc)) from exc
 
     await require_funds(db, principal, idem, "call")

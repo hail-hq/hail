@@ -54,6 +54,7 @@ from hailhq.core.schemas import (
     AgentUpdate,
     HandoverContactOut,
     HttpToolIn,
+    VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
@@ -221,7 +222,9 @@ def _save_conflict(exc: IntegrityError) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=detail)
 
 
-async def _saved_voice(voice_config, saved=None):
+async def _saved_voice(
+    voice_config: VoiceConfig, saved: dict | None = None
+) -> VoiceConfig:
     """The voice config with its provider, or 503 while that cannot be found."""
     try:
         return await with_voice_provider(voice_config, saved)

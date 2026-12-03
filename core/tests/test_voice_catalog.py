@@ -786,6 +786,10 @@ async def test_a_changed_voice_does_not_keep_the_old_provider(live_lists, monkey
     # The same voice keeps it; a provider the client chose is kept.
     assert await provider("rex", "xai") == "xai"
     assert await provider("unknown-voice", "elevenlabs") == "elevenlabs"
+    # A provider no list knows keeps a new voice of its own.
+    saved = {"voice_id": "account-voice-a", "voice_provider": "elevenlabs"}
+    assert await provider("account-voice-b", "elevenlabs") == "elevenlabs"
+    assert await provider("rex", "elevenlabs") == "xai"
 
 
 def test_clearing_the_voice_clears_its_provider():
@@ -805,6 +809,12 @@ async def test_a_voice_is_not_saved_while_a_list_has_never_loaded(live_lists):
     # A saved default needs no list.
     saved = await catalog.with_voice_provider(VoiceConfig(voice_id="ara"))
     assert saved.voice_provider == "xai"
+    # The voice already saved is not new, so it is not refused.
+    kept = await catalog.with_voice_provider(
+        VoiceConfig(voice_id="account-voice", language="fr"),
+        {"voice_id": "account-voice", "voice_provider": None},
+    )
+    assert kept.voice_id == "account-voice" and kept.voice_provider is None
 
 
 def test_an_empty_voice_provider_is_not_sent():

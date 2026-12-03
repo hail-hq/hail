@@ -394,6 +394,11 @@ def _gemini_list_key() -> str:
     return "" if settings.google_cloud_project else settings.google_api_key.strip()
 
 
+# Providers whose voices a list can name. Any other provider's voices
+# (Cartesia, ElevenLabs, AssemblyAI) are only known from the client.
+_LISTED_PROVIDERS = frozenset({"gemini", "xai"})
+
+
 def _list_key(provider: str) -> str:
     if provider == "gemini":
         return _gemini_list_key()
@@ -574,16 +579,30 @@ async def with_voice_provider(
     if not voice_id:
         return voice_config
     saved = saved if isinstance(saved, Mapping) else {}
-    carried = voice_id != saved.get(
-        "voice_id"
-    ) and voice_config.voice_provider == saved.get("voice_provider")
+    unchanged = voice_id == saved.get("voice_id")
+    carried = not unchanged and voice_config.voice_provider == saved.get(
+        "voice_provider"
+    )
     if voice_config.voice_provider is not None and not carried:
         return voice_config
     provider = await preset_voice_owner(voice_id) or configured_house_voice_provider(
         voice_id, voice_config.language or "en"
     )
     if provider is None and not all(_list_loaded(p) for p in TTS_PRESET_MODELS):
+        if unchanged:
+            # The saved voice is not new: keep what was saved with it.
+            return voice_config.model_copy(
+                update={"voice_provider": saved.get("voice_provider")}
+            )
         raise VoiceListUnavailable("This voice could not be checked. Try again soon.")
+    if (
+        provider is None
+        and carried
+        and voice_config.voice_provider not in _LISTED_PROVIDERS
+    ):
+        # No list knows this provider's voices, so a list cannot say the
+        # voice is not its own: keep the provider the client sent.
+        provider = voice_config.voice_provider
     return voice_config.model_copy(update={"voice_provider": provider})
 
 
