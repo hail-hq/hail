@@ -7,7 +7,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ## [0.48.0] (2026-12-03)
 
 Search for a phone number by its digits, or quote one exact number again, in the API,
-MCP server, SDK and CLI. Calls answer sooner, and call recording is part of the call price.
+MCP server, SDK and CLI. Calls answer sooner, call recording is part of the call price, and
+plan minutes can pay a call's per-call fee.
 
 Component versions cut alongside this release:
 **`sdk-v0.30.0`** (PyPI), **`cli-v0.43.0`** (Homebrew + GitHub Releases), MCP registry **0.7.0**.
@@ -21,11 +22,13 @@ No database migration.
 ### Changed
 
 - Calls: the agent answers sooner after the other party stops talking.
+- Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
 - Call recording is included in the call price. The API and `hail call --recording` help say so.
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
 
 ### Fixed
 
+- Voice: OpenAI reasoning models get tool requests that OpenAI accepts. The house chat model and pickup transcription read `OPENAI_API_BASE_URL` (blank: OpenAI's default).
 - A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
