@@ -72,6 +72,7 @@ from hailhq.core.call_allowance import (
     HANDOVER_RING_MINUTES,
     available_cents,
     cap_seconds,
+    fees_from_plan,
     forget_price,
     handover_dials,
     hold,
@@ -2258,8 +2259,24 @@ async def _handover_cap(
     # talked and the ring at the call's own plan share, then the handover.
     plan_left = (
         await plan_minutes_left(db, call.organization_id, exclude=call.id, now=now)
-        if both.plan_minutes_per_minute > 0 or alone.plan_minutes_per_minute > 0
+        if both.plan_minutes_per_minute > 0
+        or alone.plan_minutes_per_minute > 0
+        or both.plan_minutes_per_call > 0
+        or alone.plan_minutes_per_call > 0
         else Decimal(0)
+    )
+    # The per-call fees first, as at call start: the call's own, then this
+    # dial's and each earlier dial's, from the plan while its minutes cover
+    # them. One by one, so the call keeps a fee the plan paid at start.
+    dial_fee = per_call - alone.cents_per_call
+    # Fee shares add up across lines (CallQuote), so the dial's is the rest.
+    dial_fee_plan = max(
+        Decimal(0), both.plan_minutes_per_call - alone.plan_minutes_per_call
+    )
+    fee_paid, plan_left, fee_plan = fees_from_plan(
+        plan_left,
+        [(alone.cents_per_call, alone.plan_minutes_per_call)]
+        + [(dial_fee, dial_fee_plan)] * (tries + 1),
     )
     talked_on_plan = (
         min(talked, int(plan_left // alone.plan_minutes_per_minute))
@@ -2273,6 +2290,7 @@ async def _handover_cap(
         + (per_minute - alone.cents_per_minute + per_call - alone.cents_per_call)
         * tries
         + per_call
+        - fee_paid
     )
     available = await available_cents(
         db, call.organization_id, exclude=call.id, now=now
@@ -2297,7 +2315,9 @@ async def _handover_cap(
             cents_per_minute=per_minute,
             cents_per_call=per_call,
             dial=True,
-            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan + plan,
+            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
+            + plan
+            + fee_plan,
         )
     await db.commit()
     return seconds

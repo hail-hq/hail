@@ -177,17 +177,36 @@ def quotes_enabled() -> bool:
 class CallQuote(NamedTuple):
     """A call's price from hail-website's private rater.
 
-    ``plan_minutes_per_minute``: plan minutes one call minute uses (the sum
-    of its legs' group weights; 0 when a plan pays none of it).
+    ``plan_minutes_per_minute``: plan minutes one call minute uses (its
+    legs' group weights, plus plan minutes for Other legs and recording;
+    0 when a plan pays none of it).
     ``plan_cents_per_minute``: the part of ``cents_per_minute`` those plan
-    minutes pay; the rest (recording, legs a plan never pays) is paid from
-    credits. Both 0 when the rater sends neither: the cap is the balance's
+    minutes pay (the whole price when the plan pays every part); any rest
+    is paid from credits. Both 0 when the rater sends neither: the cap is the balance's
     alone (hailhq.core.call_allowance)."""
 
     cents_per_minute: Decimal
     cents_per_call: Decimal
     plan_minutes_per_minute: Decimal = Decimal(0)
     plan_cents_per_minute: Decimal = Decimal(0)
+    # Plan minutes that pay ``cents_per_call`` (a per-call fee); 0 when the
+    # plan never pays it (hailhq.core.call_allowance.fees_from_plan). It is
+    # proportional to the fee, so it adds up across lines: a two-line
+    # quote's share less the one-line share is the second line's.
+    plan_minutes_per_call: Decimal = Decimal(0)
+
+
+def _plan_fee_share(payload: dict, per_call: Decimal) -> Decimal:
+    """The quote's optional ``plan_minutes_per_call``, or 0 when absent,
+    out of range, or sent with no per-call fee."""
+    try:
+        minutes = Decimal(str(payload.get("plan_minutes_per_call") or 0))
+    except Exception:
+        minutes = Decimal(-1)
+    if not minutes.is_finite() or minutes < 0 or (minutes > 0 and per_call <= 0):
+        logger.warning("[internal_webhook] call quote plan fee ignored: %s", payload)
+        return Decimal(0)
+    return minutes
 
 
 def _plan_share(payload: dict, per_minute: Decimal) -> tuple[Decimal, Decimal]:
@@ -250,7 +269,10 @@ async def quote_call_price(
     if not per_minute.is_finite() or per_minute <= 0 or per_call < 0:
         logger.warning("[internal_webhook] call quote out of range: %s", payload)
         return None
-    return CallQuote(per_minute, per_call, *_plan_share(payload, per_minute))
+    weight, share = _plan_share(payload, per_minute)
+    return CallQuote(
+        per_minute, per_call, weight, share, _plan_fee_share(payload, per_call)
+    )
 
 
 def _fire(path: str, payload: dict[str, Any]) -> None:

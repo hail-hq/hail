@@ -309,3 +309,27 @@ async def test_quote_reads_the_plan_share(monkeypatch, configured, extra, share)
     quote = await quote_call_price("org-1", [_LEG])
     assert quote is not None and quote.cents_per_minute == 21
     assert (quote.plan_minutes_per_minute, quote.plan_cents_per_minute) == share
+
+
+@pytest.mark.parametrize(
+    ("per_call", "extra", "minutes"),
+    [
+        (300, {"plan_minutes_per_call": 40}, 40),
+        (300, {}, 0),
+        # Out of range, or a fee share with no fee: ignored.
+        (300, {"plan_minutes_per_call": -1}, 0),
+        (300, {"plan_minutes_per_call": "x"}, 0),
+        (0, {"plan_minutes_per_call": 5}, 0),
+    ],
+)
+async def test_quote_reads_the_plan_fee_share(
+    monkeypatch, configured, per_call, extra, minutes
+):
+    session = _FakeSession(
+        _FakeResponse(
+            payload={"cents_per_minute": 21, "cents_per_call": per_call, **extra}
+        )
+    )
+    _install(monkeypatch, session)
+    quote = await quote_call_price("org-1", [_LEG], True)
+    assert quote is not None and quote.plan_minutes_per_call == minutes
