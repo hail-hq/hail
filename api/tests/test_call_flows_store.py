@@ -780,3 +780,76 @@ async def test_retention_purge_deletes_phone_checks_of_closed_org(
     assert await _check_count(async_session, MEMBER_PHONE, org_id) == 0
     assert await _check_count(async_session, MEMBER_PHONE, other_org) == 1
     assert not await _is_registered(async_session, number_id)
+
+
+def _ring_then_agent_flow(target: str, agent_id: uuid.UUID) -> FlowIn:
+    """Rings ``target``; the agent answers when no one does. It can answer
+    without the target."""
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(
+                key="ring",
+                kind="ring",
+                ring_seconds=20,
+                answer_check="press_1",
+                targets=[target],
+            ),
+            FlowNodeIn(key="agent", kind="agent", agent_id=agent_id),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="ring", kind="next"),
+            FlowEdgeIn(from_key="ring", to_key="agent", kind="no_answer"),
+            FlowEdgeIn(from_key="ring", to_key="agent", kind="failed"),
+        ],
+    )
+
+
+async def _refused_release_number(
+    session: AsyncSession, org_id: uuid.UUID, number: PhoneNumber
+) -> uuid.UUID:
+    """A closed org's number whose release the carrier refused: the release
+    cleared its registration and kept its flow, which can still answer."""
+    contact = await _contact(session, org_id)
+    await _check(session, org_id, CONTACT_PHONE)
+    agent = await _agent(session, org_id)
+    await call_flows.replace_flow(
+        session, number, _ring_then_agent_flow(str(contact.id), agent.id)
+    )
+    await session.commit()
+    assert number.inbound_registered_at is None
+    session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=datetime.now(timezone.utc)
+            - RETENTION_PERIOD_AFTER_CLOSURE
+            - timedelta(days=1),
+            source="test",
+        )
+    )
+    await session.commit()
+    return number.id
+
+
+async def test_retention_never_registers_a_closed_orgs_number(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    number_id = await _refused_release_number(async_session, org_id, number)
+    summary = await purge_expired_data(
+        async_session, datetime.now(timezone.utc), livekit_mock
+    )
+    assert summary.contacts_deleted == 1
+    assert not await _is_registered(async_session, number_id)
+    livekit_mock.add_inbound_number.assert_not_awaited()
+    inbound_hooks["attach"].assert_not_awaited()
+
+
+async def test_dsar_erase_never_registers_an_unregistered_number(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    number_id = await _refused_release_number(async_session, org_id, number)
+    summary = await delete_recipient_data(async_session, CONTACT_PHONE, livekit_mock)
+    assert summary.contacts_deleted == 1
+    assert not await _is_registered(async_session, number_id)
+    livekit_mock.add_inbound_number.assert_not_awaited()
+    inbound_hooks["attach"].assert_not_awaited()

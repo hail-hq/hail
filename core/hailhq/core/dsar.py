@@ -15,7 +15,12 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.call_flows import numbers_targeting, numbers_using, recheck_numbers
+from hailhq.core.call_flows import (
+    numbers_targeting,
+    numbers_using,
+    recheck_numbers,
+    registered_numbers,
+)
 from hailhq.core.compliance_gate import normalize_recipient
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -328,8 +333,9 @@ async def delete_recipient_data(
     workspace needs a new code before Hail rings the phone again.
 
     A deleted contact or phone check leaves the call flows that rang that
-    person: their numbers are re-checked for inbound calls after the commit
-    (``lk`` may be None; the re-check then only logs).
+    person: those numbers that are registered now are re-checked for
+    inbound calls after the commit. The re-check never registers a number.
+    ``lk`` may be None; the re-check then only logs.
     """
     record = await lookup_recipient(session, identifier)
 
@@ -390,7 +396,7 @@ async def delete_recipient_data(
     phone_checks_deleted = check_result.rowcount or 0
 
     await session.commit()
-    await recheck_numbers(session, lk, number_ids)
+    await recheck_numbers(session, lk, await registered_numbers(session, number_ids))
 
     return DeletionSummary(
         identifier=record.identifier,

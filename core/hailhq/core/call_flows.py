@@ -872,6 +872,25 @@ async def numbers_targeting(
     return sorted(rows.scalars())
 
 
+async def registered_numbers(
+    db: AsyncSession, number_ids: Iterable[UUID]
+) -> list[UUID]:
+    """The numbers among ``number_ids`` registered for inbound calls now.
+    A re-check after a delete only takes answering away, so it runs on
+    these alone: it must never register a number, such as a closed
+    workspace's number whose release was refused (flow kept, registration
+    cleared)."""
+    ids = set(number_ids)
+    if not ids:
+        return []
+    rows = await db.execute(
+        select(PhoneNumber.id).where(
+            PhoneNumber.id.in_(ids), PhoneNumber.inbound_registered_at.is_not(None)
+        )
+    )
+    return sorted(rows.scalars())
+
+
 async def recheck_numbers(
     db: AsyncSession, lk: LiveKitClient | None, number_ids: Iterable[UUID]
 ) -> None:

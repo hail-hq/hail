@@ -62,6 +62,7 @@ from hailhq.core.models import (
     FileUpload,
     OrgClosure,
     PhoneCheck,
+    PhoneNumber,
     Sms,
 )
 from hailhq.core.recordings import delete_recording
@@ -229,10 +230,11 @@ async def purge_expired_data(
       docstring; this is the explicit replacement for the FK cascade that
       isn't possible across the two databases.
     * ``PhoneCheck`` rows of the org are deleted outright: each holds a
-      phone and its code send times. A number the org still holds (its
-      release was refused) is re-checked for inbound calls after the commit,
-      as its flow may have rung those contacts or phones (``lk`` may be
-      None; the re-check then only logs).
+      phone and its code send times. A number of the org that is still
+      registered for inbound calls is re-checked after the commit, as its
+      flow may have rung those contacts or phones. The re-check never
+      registers a number, such as one whose release was refused. ``lk``
+      may be None; the re-check then only logs.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -315,13 +317,19 @@ async def purge_expired_data(
     )
     summary.emails_scrubbed = email_result.rowcount or 0
 
-    # Every number with a flow, found before the deletes: contacts and
-    # checks both feed the flow's "can answer" rule.
+    # Every registered number with a flow, found before the deletes:
+    # contacts and checks both feed the flow's "can answer" rule. Only
+    # registered ones: a delete can only take answering away, and a number
+    # whose release was refused (registration cleared, flow kept) must
+    # never be registered again here.
     number_ids = list(
         (
             await session.execute(
-                select(CallFlow.phone_number_id).where(
-                    CallFlow.organization_id.in_(org_ids)
+                select(CallFlow.phone_number_id)
+                .join(PhoneNumber, PhoneNumber.id == CallFlow.phone_number_id)
+                .where(
+                    CallFlow.organization_id.in_(org_ids),
+                    PhoneNumber.inbound_registered_at.is_not(None),
                 )
             )
         ).scalars()

@@ -813,6 +813,7 @@ async def test_member_phone_change_rechecks_other_workspaces(
     number = await _ring_number(
         async_session, other_org, add_phone_number, livekit_mock, f"member:{uid}"
     )
+    assert await _registered(async_session, number)
     resp = await client.put(
         f"/members/{uid}/phone", json={"phone_e164": "+14155550122"}, headers=headers
     )
