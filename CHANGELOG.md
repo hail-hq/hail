@@ -46,6 +46,7 @@ No database migration.
 ### Added
 
 - Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
+- Number search by digits (`contains`, `ends_with`) and by exact number (`e164`) on `POST /numbers/quotes`, MCP `quote_numbers`, the SDK (`numbers.quotes()`, `numbers.acquire()`) and the CLI (`--contains`, `--ends-with`, `--e164` on `hail numbers quotes` and `hail numbers acquire`).
 
 ### Changed
 
@@ -140,6 +141,7 @@ migrations (call limits, integration connections).
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+- Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
 
 ## [0.43.0] (2026-11-28)
 
