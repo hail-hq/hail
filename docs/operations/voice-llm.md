@@ -110,6 +110,25 @@ GOOGLE_MODEL=gemini-3.5-flash-lite
 Before you set a new id, list the provider's models and send one real request
 with the deploy's own keys. A wrong id fails every call over to the next model.
 
+- OpenAI's own API (`https` on `api.openai.com` or a regional host such as
+  `eu.api.openai.com`) gets the Responses API, for house, workspace and
+  per-call models (`is_openai_api` in
+  [`openai_api.py`](../../core/hailhq/core/providers/llm/openai_api.py)).
+  Responses takes function tools on every OpenAI model; some reasoning
+  models refuse them in Chat Completions. Hail sends no per-model value and
+  `store=false`, so OpenAI does not keep the conversation. It uses HTTP, not
+  the plugin's WebSocket, which needs a LiveKit job context that texts and
+  emails do not have.
+- Every other OpenAI-compatible endpoint (gateways, proxies such as
+  Helicone, other providers) stays on Chat Completions with nothing added.
+- Before you set a new OpenAI model, send one tool-enabled request through
+  the Responses API. The model list only confirms access.
+  [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)
+- `OPENAI_API_BASE_URL` in [`.env.example`](../../.env.example) is the base
+  URL of the house OpenAI chat model and the pickup transcription. Blank
+  means OpenAI's default endpoint. Hail passes it to each client, so the
+  SDK's own `OPENAI_BASE_URL` variable has no effect. Workspace and
+  per-call model URLs are in [Bring your own LLM](../public/byo-llm.md).
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
   (`THINKING_OFF` in
   [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared

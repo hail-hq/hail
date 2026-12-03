@@ -102,6 +102,20 @@ async def test_put_rejects_wrong_provider_and_bad_params(
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize("key", ["", "   "])
+async def test_put_rejects_a_blank_key(
+    client, internal_secret_set, provider_key_set, key  # noqa: F811
+) -> None:
+    # A blank key would be saved and then fail on every call.
+    body = (
+        b'{"provider":"openai-compatible","api_key":"' + key.encode() + b'",'
+        b'"params":{"model":"m","base_url":"https://api.openai.com/v1"},'
+        b'"fallback_enabled":true}'
+    )
+    resp = await client.put(f"{BASE}/llm", content=body, headers=_signed(body))
+    assert resp.status_code == 422
+
+
 async def test_put_key_without_cipher_key_is_503(
     client, internal_secret_set, monkeypatch  # noqa: F811
 ) -> None:

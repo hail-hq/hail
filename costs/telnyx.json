@@ -33,11 +33,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AR",
@@ -67,11 +69,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -102,11 +106,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -141,11 +147,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -179,11 +187,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -217,11 +227,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -267,11 +279,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -305,11 +319,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BD",
@@ -342,11 +358,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -378,11 +396,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -413,11 +433,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BM",
@@ -449,11 +471,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BO",
@@ -485,12 +509,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BR",
@@ -522,11 +548,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BS",
@@ -556,11 +584,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BS",
@@ -596,11 +626,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BW",
@@ -614,12 +646,14 @@
       "verification_required": false,
       "available": true,
       "setup_usd": "40.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BZ",
@@ -657,7 +691,9 @@
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CA",
@@ -672,11 +708,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CA",
@@ -691,11 +729,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CD",
@@ -710,11 +750,13 @@
       "available": true,
       "setup_usd": "27.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CH",
@@ -746,11 +788,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -782,11 +826,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -820,11 +866,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -856,11 +904,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CM",
@@ -894,12 +944,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CO",
@@ -929,12 +981,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CO",
@@ -949,11 +1003,13 @@
       "available": true,
       "setup_usd": "20.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-19",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CR",
@@ -981,12 +1037,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1020,11 +1078,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1058,11 +1118,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1096,11 +1158,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CZ",
@@ -1134,11 +1198,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CZ",
@@ -1172,11 +1238,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DE",
@@ -1219,11 +1287,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DE",
@@ -1237,7 +1307,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "40.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -1270,7 +1340,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1301,11 +1373,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1314,7 +1388,7 @@
       "dial_code": "45",
       "usd_per_month": "8.00",
       "voice": true,
-      "sms": false,
+      "sms": true,
       "mms": false,
       "verification_required": true,
       "available": true,
@@ -1341,11 +1415,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-12-03",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1375,11 +1451,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DO",
@@ -1411,12 +1489,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EC",
@@ -1454,11 +1534,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EC",
@@ -1494,11 +1576,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EE",
@@ -1528,11 +1612,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EE",
@@ -1564,11 +1650,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EG",
@@ -1600,11 +1688,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1640,11 +1730,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1678,12 +1770,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1719,11 +1813,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1753,11 +1849,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1791,7 +1889,9 @@
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1821,11 +1921,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FR",
@@ -1859,11 +1961,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FR",
@@ -1897,11 +2001,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FR",
@@ -1931,11 +2037,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -1969,11 +2077,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2007,11 +2117,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2040,11 +2152,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2078,11 +2192,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GE",
@@ -2115,11 +2231,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-13",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GE",
@@ -2157,11 +2275,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GF",
@@ -2193,11 +2313,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GH",
@@ -2229,12 +2351,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
-      "verified_by": "telnyx-pricing-page",
-      "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "verified_by": "telnyx-api-sync",
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GH",
@@ -2248,7 +2371,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "30.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -2277,7 +2400,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GR",
@@ -2312,11 +2437,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HK",
@@ -2354,11 +2481,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HN",
@@ -2396,11 +2525,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HR",
@@ -2430,11 +2561,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2468,11 +2601,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2506,11 +2641,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2544,11 +2681,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IE",
@@ -2596,11 +2735,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IE",
@@ -2614,7 +2755,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "20.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -2637,7 +2778,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2666,11 +2809,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2700,11 +2845,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2736,11 +2883,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IN",
@@ -2785,11 +2934,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IQ",
@@ -2821,11 +2972,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IS",
@@ -2855,11 +3008,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IS",
@@ -2889,11 +3044,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IT",
@@ -2941,11 +3098,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IT",
@@ -2975,12 +3134,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "JM",
@@ -2994,7 +3155,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "34.65",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -3019,7 +3180,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "JP",
@@ -3057,11 +3220,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KE",
@@ -3095,11 +3260,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KN",
@@ -3135,11 +3302,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LC",
@@ -3171,11 +3340,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3205,11 +3376,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3241,11 +3414,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3275,12 +3450,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3310,11 +3487,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LU",
@@ -3343,11 +3522,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LU",
@@ -3379,11 +3560,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LV",
@@ -3413,12 +3596,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LV",
@@ -3448,11 +3633,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MC",
@@ -3484,11 +3671,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MD",
@@ -3518,11 +3707,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ME",
@@ -3558,11 +3749,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MQ",
@@ -3576,7 +3769,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "10.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -3599,7 +3792,9 @@
             "company_registration"
           ]
         }
-      }
+      },
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MT",
@@ -3613,7 +3808,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "120.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -3638,7 +3833,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3670,11 +3867,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3704,11 +3903,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-13",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3740,11 +3941,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MZ",
@@ -3776,11 +3979,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NI",
@@ -3810,11 +4015,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3844,11 +4051,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3878,11 +4087,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3914,12 +4125,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NO",
@@ -3952,11 +4165,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NO",
@@ -3993,12 +4208,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NZ",
@@ -4028,11 +4245,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NZ",
@@ -4064,11 +4283,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PA",
@@ -4100,11 +4321,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PE",
@@ -4118,7 +4341,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "13.50",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -4139,7 +4362,9 @@
             "company_registration"
           ]
         }
-      }
+      },
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PH",
@@ -4171,11 +4396,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PH",
@@ -4207,11 +4434,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PK",
@@ -4249,11 +4478,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4293,11 +4524,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4331,11 +4564,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4370,11 +4605,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PR",
@@ -4389,11 +4626,13 @@
       "available": true,
       "setup_usd": "3.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PR",
@@ -4408,11 +4647,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PT",
@@ -4444,11 +4685,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PY",
@@ -4480,11 +4723,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "QA",
@@ -4516,11 +4761,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RO",
@@ -4554,11 +4801,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RO",
@@ -4592,11 +4841,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RO",
@@ -4630,11 +4881,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RS",
@@ -4670,11 +4923,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RU",
@@ -4707,11 +4962,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4744,11 +5001,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4782,11 +5041,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4818,11 +5079,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4856,12 +5119,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SG",
@@ -4895,11 +5160,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SG",
@@ -4934,7 +5201,9 @@
           ]
         }
       },
-      "notes": "Price changed 2026-11-07: 5.00 a month and 5.00 setup, confirmed by hand in a Telnyx number search; this is also the last price the API showed (2026-09-28). Was 7.00 a month and 8.00 setup; carrier lists this type but had no numbers in stock at the last check"
+      "notes": "Price changed 2026-11-07: 5.00 a month and 5.00 setup, confirmed by hand in a Telnyx number search; this is also the last price the API showed (2026-09-28). Was 7.00 a month and 8.00 setup; carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SI",
@@ -4966,12 +5235,14 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
       "source_url": "https://telnyx.com/pricing.md",
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SK",
@@ -5001,11 +5272,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SK",
@@ -5034,11 +5307,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SV",
@@ -5070,11 +5345,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TC",
@@ -5106,11 +5383,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TH",
@@ -5124,7 +5403,7 @@
       "verification_required": true,
       "available": true,
       "setup_usd": "15.00",
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-pricing-page",
@@ -5151,7 +5430,9 @@
           ]
         }
       },
-      "notes": "carrier lists this type but had no numbers in stock at the last check"
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TT",
@@ -5183,11 +5464,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5220,11 +5503,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5256,11 +5541,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5293,11 +5580,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-13",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5329,11 +5618,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "US",
@@ -5348,11 +5639,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "US",
@@ -5367,11 +5660,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VC",
@@ -5403,11 +5698,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VG",
@@ -5443,11 +5740,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VI",
@@ -5462,11 +5761,13 @@
       "available": true,
       "setup_usd": "3.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-05",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VI",
@@ -5481,11 +5782,13 @@
       "available": true,
       "setup_usd": "1.00",
       "requirements": null,
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "YT",
@@ -5517,11 +5820,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5551,11 +5856,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5589,11 +5896,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5623,11 +5932,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5660,11 +5971,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-30",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
-      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers"
+      "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     }
   ],
   "capability_monthly_fees": [

@@ -4,9 +4,22 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
+- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
+- Number search by digits in the SDK and CLI: `contains`, `ends_with` and `e164` on `numbers.quotes()` and `numbers.acquire()`, and `--contains`, `--ends-with` and `--e164` on `hail numbers quotes` and `hail numbers acquire`.
+
 ### Changed
 
+- Calls: the agent answers sooner after the other party stops talking.
 - Calls: the agent says when it cannot hear the other party clearly, and asks them to say it again.
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
+### Fixed
+
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
 

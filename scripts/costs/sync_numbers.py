@@ -175,6 +175,8 @@ def _row(
 
 # -- Twilio -------------------------------------------------------------------
 
+_TWILIO_NO_STOCK = "no numbers offered to this account"
+
 TWILIO_TYPE_PATH = {
     "local": "Local",
     "mobile": "Mobile",
@@ -228,9 +230,7 @@ def map_twilio(
                 continue
             sample = samples.get((iso, number_type), [])
             if not sample:
-                skipped.append(
-                    f"{iso}:{number_type}: no numbers offered to this account"
-                )
+                skipped.append(f"{iso}:{number_type}: {_TWILIO_NO_STOCK}")
                 continue
             price = prices.get(number_type)
             if price is None:
@@ -834,9 +834,7 @@ def map_didww(
         # and kept exactly as it was.
         for number_type in sorted(listed - set(by_type)):
             if number_type in stocked_unpriced:
-                skipped.append(
-                    f"{iso}:{number_type}: listed, an area on sale has no price"
-                )
+                skipped.append(f"{iso}:{number_type}: {_DIDWW_STOCKED_UNPRICED}")
             elif not unstocked[number_type]:
                 skipped.append(f"{iso}:{number_type}: listed, no price on any group")
         groups_by_type = [(t, g, False) for t, g in by_type.items()] + [
@@ -861,9 +859,109 @@ def map_didww(
     return rows, skipped
 
 
+_DIDWW_STOCKED_UNPRICED = "listed, an area on sale has no price"
+# Stock probes stop after this many failures in a row (probe_stock).
+PROBE_FAILURE_LIMIT = 3
+
 # Set by a mapper on a row read while the carrier had no numbers in stock.
 # merge() removes it before the row is written.
 NO_STOCK = "_no_stock"
+
+
+def stock_seen(rows: list[dict], skipped: list[str]) -> dict[str, bool]:
+    """Stock for every "ISO:type" the carrier answered this run: True when
+    it had a number for sale, False when it lists the type with none (a
+    DIDWW row marked ``NO_STOCK``, a Twilio or Telnyx type skipped for
+    having no number). A key it did not answer about is left out."""
+    stock = {
+        f"{r['country_code']}:{r['number_type']}": not r.get(NO_STOCK) for r in rows
+    }
+    for key, _, reason in (line.partition(": ") for line in skipped):
+        if reason in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK):
+            stock.setdefault(key, False)
+        elif reason == _DIDWW_STOCKED_UNPRICED or reason.startswith(
+            (
+                "no price from the Pricing API",
+                "non-USD price",
+                "capabilities not checked",
+                "no dial code known",
+            )
+        ):
+            # Numbers were on sale; only the price could not be used.
+            stock.setdefault(key, True)
+    return stock
+
+
+def probe_stock(
+    http: Http, provider: str, keys: Iterable[str], account_sid: str = ""
+) -> tuple[dict[str, bool], list[str]]:
+    """Stock for catalog keys the run did not answer about: one number
+    search each (Twilio's account listing leaves some countries and types
+    out). DIDWW lists every type it sells, so it needs no probe. Only an
+    answer with or without numbers counts: any error (a 404 can mean the
+    account lacks the country) leaves the key unanswered and is returned as
+    a line for the summary. After ``PROBE_FAILURE_LIMIT`` outages in a row
+    (timeouts, 5xx and 429 after retries) the rest are not asked, so a
+    carrier outage cannot hold up the run."""
+    stock: dict[str, bool] = {}
+    failed: list[str] = []
+    in_a_row = 0
+    for key in sorted(keys):
+        if in_a_row >= PROBE_FAILURE_LIMIT:
+            failed.append(f"{key}: stock probe not sent, the carrier kept failing")
+            continue
+        iso, _, number_type = key.partition(":")
+        if number_type not in NUMBER_TYPES:
+            continue
+        if provider == "twilio":
+            url = (
+                f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}"
+                f"/AvailablePhoneNumbers/{iso}/{TWILIO_TYPE_PATH[number_type]}.json"
+            )
+            params = {"PageSize": 1}
+            found = "available_phone_numbers"
+        elif provider == "telnyx":
+            url = "https://api.telnyx.com/v2/available_phone_numbers"
+            params = {
+                "filter[country_code]": iso,
+                "filter[phone_number_type]": number_type,
+                "filter[limit]": 1,
+            }
+            found = "data"
+        else:
+            failed.append(f"{key}: stock not checked (no probe for this carrier)")
+            continue
+        progress(f"{provider} {key} (stock probe)")
+        try:
+            stock[key] = bool(http.get(url, params=params).get(found))
+            in_a_row = 0
+        except requests.HTTPError as exc:
+            # A 4xx is an answer about this key (often: the account cannot
+            # see this country or type), not an outage.
+            status = exc.response.status_code if exc.response is not None else None
+            failed.append(f"{key}: stock probe failed, HTTP {status}")
+            in_a_row = 0
+        except requests.RequestException as exc:
+            failed.append(f"{key}: stock probe failed, {exc.__class__.__name__}")
+            in_a_row += 1
+    return stock, failed
+
+
+def mark_stock(numbers: list[dict], stock: dict[str, bool], today: str) -> None:
+    """Write ``in_stock`` and ``stock_checked_at`` on each row the carrier
+    answered about this run. Stock alone never changes ``available``, the
+    price or ``last_changed_at``: the website keeps showing the row, and the
+    console offers what the carrier has when someone searches."""
+    for n in numbers:
+        if not n.get("available", True):
+            # Off sale: stock says nothing about a number anyone can buy.
+            n.pop("in_stock", None)
+            n.pop("stock_checked_at", None)
+            continue
+        key = f"{n['country_code']}:{n['number_type']}"
+        if key in stock:
+            n["in_stock"] = stock[key]
+            n["stock_checked_at"] = today
 
 
 def fetch_didww(http: Http) -> tuple[list[dict], list[str], dict[str, str]]:
@@ -1617,6 +1715,8 @@ def run_provider(
         requirement_errors,
         kept_rows,
     )
+    # Read before merge() drops the NO_STOCK marks.
+    stock = stock_seen(rows, skipped)
     numbers, report = merge(
         existing,
         rows,
@@ -1646,6 +1746,22 @@ def run_provider(
         listed = {*confirmed, *differs}
         report["unobserved"] = [k for k in report["unobserved"] if k not in listed]
         skipped = [line for line in skipped if line.partition(": ")[0] not in listed]
+    # A row still on sale that the fetch did not answer about is asked directly.
+    unanswered = {
+        f"{n['country_code']}:{n['number_type']}"
+        for n in numbers
+        if n.get("available", True)
+    } - stock.keys()
+    stock_failed: list[str] = []
+    if unanswered:
+        probed, stock_failed = probe_stock(
+            http_factory(session),
+            provider,
+            unanswered,
+            config.get("TWILIO_ACCOUNT_SID", ""),
+        )
+        stock.update(probed)
+    mark_stock(numbers, stock, today)
     write_catalog(path, provider, numbers)
     summary.append(
         f"## {provider}: {len(numbers)} rows, {len(countries)} countries"
@@ -1665,8 +1781,34 @@ def run_provider(
         list(differs.values()),
         cap=len(differs),
     )
+    noted = {line.partition(": ")[0] for line in report["no_stock"]}
+    listed_no_stock = sorted(
+        row_key
+        for n in numbers
+        if n.get("in_stock") is False
+        and stock.get(row_key := f"{n['country_code']}:{n['number_type']}") is False
+        # Already listed under the pricing-page or no-stock sections.
+        and row_key not in confirmed and row_key not in differs and row_key not in noted
+    )
+    _section(
+        summary,
+        "Listed with no numbers in stock (still shown on hail.so)",
+        listed_no_stock,
+    )
+    _section(summary, "Stock not checked", stock_failed)
     _section(summary, "Requirements not refreshed", requirement_errors)
-    _section(summary, "Skipped by the sync", skipped)
+    # A no-stock skip already listed under "Listed with no numbers in stock"
+    # is not repeated here.
+    _section(
+        summary,
+        "Skipped by the sync",
+        [
+            line
+            for line in skipped
+            if line.partition(": ")[2] not in (_TWILIO_NO_STOCK, _TELNYX_NO_STOCK)
+            or line.partition(": ")[0] not in listed_no_stock
+        ],
+    )
     return True
 
 
