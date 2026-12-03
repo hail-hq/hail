@@ -155,7 +155,7 @@ async def test_reserve_picks_the_key_under_the_org_folder(
     assert row.link_expires_at is not None and row.size_bytes == len(_MD)
 
 
-async def test_xlsx_direct_upload_keeps_the_original_without_queuing_ingest(
+async def test_xlsx_direct_upload_keeps_the_original_and_queues_ingest(
     client, async_session, org_and_key, s3
 ) -> None:
     org, _, plain = org_and_key
@@ -175,7 +175,7 @@ async def test_xlsx_direct_upload_keeps_the_original_without_queuing_ingest(
     assert completed.status_code == 201, completed.text
     doc = completed.json()
     assert (doc["name"], doc["content_type"]) == ("parts.xlsx", _XLSX)
-    assert (doc["status"], doc["piece_count"], doc["error"]) == ("ready", 0, None)
+    assert (doc["status"], doc["piece_count"], doc["error"]) == ("pending", 0, None)
     assert list(s3.objects.values()) == [(raw, _XLSX)]
 
 

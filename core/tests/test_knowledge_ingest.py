@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import builtins
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -87,6 +88,14 @@ def s3() -> FakeS3:
 @pytest.fixture()
 def fake() -> FakeEmbedder:
     return FakeEmbedder()
+
+
+@pytest.fixture()
+def one_row_pieces(monkeypatch):
+    """Tables in one-row pieces, for tests that need several pieces."""
+    from hailhq.core.knowledge import text as text_module
+
+    return lambda: monkeypatch.setattr(text_module, "ROWS_PER_PIECE", 1)
 
 
 @pytest.fixture()
@@ -182,8 +191,9 @@ async def test_csv_rows_and_keyword_search(async_session, worker, s3) -> None:
     await add_document(async_session, s3, org, csv, "text/csv")
     await worker.tick()
     hits = await search_pieces(async_session, org, "price of ns bat 48 v 100", None, 5)
-    assert hits[0].piece.csv_row == 1
-    assert "Battery" in hits[0].piece.text
+    # Both rows are one piece, with the column names first.
+    assert hits[0].piece.csv_row == 2
+    assert hits[0].piece.text.startswith("Columns: Part | Name\nRow 2: NS-BAT-48V-100")
 
 
 async def test_search_never_crosses_workspaces(async_session, worker, s3) -> None:
@@ -219,11 +229,43 @@ async def test_vector_hits_need_the_floor(
     assert not await search_pieces(async_session, org, "zzz", vector, 2, model=model)
 
 
+async def test_excel_sheets_become_table_pieces_found_by_serial(
+    async_session, worker, s3
+) -> None:
+    import io
+
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Serials"
+    sheet.append(["Serial", "Model"])
+    for i in range(60):
+        sheet.append([f"SNTEST{i:05d}", "NS-5000"])
+    out = io.BytesIO()
+    book.save(out)
+    org = uuid.uuid4()
+    doc_id = await add_document(
+        async_session,
+        s3,
+        org,
+        out.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert (doc.status, doc.piece_count) == ("ready", 3)
+    hits = await search_pieces(async_session, org, "serial SNTEST00042", None, 3)
+    assert hits[0].piece.text.startswith("Sheet: Serials\nColumns: Serial | Model")
+    assert "SNTEST00042" in hits[0].piece.text
+
+
 async def test_piece_limit_refuses_the_file(async_session, worker, s3) -> None:
     org = uuid.uuid4()
     async_session.add(OrganizationKnowledge(organization_id=org, max_pieces=1))
     await async_session.commit()
-    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(5))
+    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(60))
     doc_id = await add_document(async_session, s3, org, rows.encode(), "text/csv")
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
@@ -732,13 +774,46 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
     assert doc.status == "failed" and "in time" in doc.error
 
 
+async def test_stale_counts_from_the_upload_even_after_waits(
+    async_session, worker, s3
+) -> None:
+    # A document that only waited (no try used, recent updated_at) still
+    # fails a day after it was added.
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello there.")
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=2)
+    doc.updated_at = datetime.now(timezone.utc)
+    doc.attempts = 0
+    await async_session.commit()
+    await worker.tick()
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "in time" in doc.error
+
+
 async def test_one_file_has_its_own_piece_cap(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
+    # A table has the table cap; the text cap does not apply to it.
+    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 2)
+    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 1000)
     org = uuid.uuid4()
-    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(5))
+    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(100))
     doc_id = await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "one file gives at most 2" in doc.error
+
+
+async def test_text_files_keep_the_lower_piece_cap(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
+    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 1000)
+    org = uuid.uuid4()
+    text = "\n\n".join(f"# Part {i}\n\n" + ("Words here. " * 400) for i in range(6))
+    doc_id = await add_document(async_session, s3, org, text.encode())
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
@@ -1112,11 +1187,12 @@ async def test_vector_index_keeps_a_small_workspace_results(
 
 
 async def test_refused_piece_never_holds_up_the_others(
-    async_session, worker, s3, fake
+    async_session, worker, s3, fake, one_row_pieces
 ) -> None:
     """A batch the API refuses is sent again one piece at a time: the
     refused piece is skipped (keywords only), every other piece gets its
     vector, and no backoff starts."""
+    one_row_pieces()
     org = uuid.uuid4()
     rows = "Part,Name\n" + "\n".join(f"P-{i},Item {i}" for i in range(5))
     await add_document(
@@ -1132,6 +1208,43 @@ async def test_refused_piece_never_holds_up_the_others(
     assert fake.calls == calls
 
 
+def test_a_429_halves_the_batch_and_success_restores_it(worker) -> None:
+    worker._back_off(EmbeddingUnavailable("HTTP 429", status=429), 100)
+    assert worker._embed_batch == 50
+    for _ in range(10):
+        worker._back_off(
+            EmbeddingUnavailable("HTTP 429", status=429, retry_after=59.0), 1
+        )
+    assert worker._embed_batch == ingest_module.EMBED_MIN_BATCH
+    assert worker._embed_after - time.monotonic() == pytest.approx(59.0, abs=1.0)
+    # Another failure never shrinks it.
+    worker._embed_batch = 40
+    worker._back_off(EmbeddingUnavailable("HTTP 503", status=503), 1)
+    assert worker._embed_batch == 40
+
+
+async def test_smaller_batches_after_a_429_until_it_passes(
+    async_session, worker, s3, fake, one_row_pieces
+) -> None:
+    one_row_pieces()
+    org = uuid.uuid4()
+    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(30))
+    await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    worker._embed_batch = 10
+    sizes: list[int] = []
+    real = fake.embed
+
+    async def counting(texts):
+        sizes.append(len(texts))
+        return await real(texts)
+
+    fake.embed = counting
+    await worker.tick()
+    assert sizes[:2] == [10, 20]
+    pieces = await pieces_of(async_session, org)
+    assert all(p.embedding is not None for p in pieces)
+
+
 def test_backoff_never_overflows(worker) -> None:
     worker._embed_failures = 5000
     worker._back_off(EmbeddingUnavailable("HTTP 401"), 1)
@@ -1139,11 +1252,12 @@ def test_backoff_never_overflows(worker) -> None:
 
 
 async def test_refused_everything_is_a_setting_error(
-    async_session, worker, s3, fake
+    async_session, worker, s3, fake, one_row_pieces
 ) -> None:
     """When the probe text is refused too (a bad key or width also answers
     400), nothing is skipped: the pass backs off and tries every piece
     later."""
+    one_row_pieces()
     org = uuid.uuid4()
     rows = "Part,Name\n" + "\n".join(f"P-{i},Item {i}" for i in range(6))
     await add_document(async_session, s3, org, rows.encode(), "text/csv")
@@ -1162,10 +1276,11 @@ async def test_refused_everything_is_a_setting_error(
 
 
 async def test_refused_first_pieces_never_stop_the_rest(
-    async_session, worker, s3, fake
+    async_session, worker, s3, fake, one_row_pieces
 ) -> None:
     """Refused pieces at the front of the queue are skipped; the rest get
     their vectors in the same pass."""
+    one_row_pieces()
     org = uuid.uuid4()
     rows = "Part,Name\n" + "\n".join(
         f"P-{i},{'poison' if i < 4 else 'Item'} {i}" for i in range(8)
@@ -1228,10 +1343,11 @@ async def test_one_workspace_refused_pieces_never_stop_another(
 
 
 async def test_never_refused_pieces_go_before_refused_ones(
-    async_session, worker, s3, fake, monkeypatch
+    async_session, worker, s3, fake, monkeypatch, one_row_pieces
 ) -> None:
     """In a workspace's turn, a piece this model refused a day ago comes
     after pieces never refused."""
+    one_row_pieces()
     org = uuid.uuid4()
     rows = "Part,Name\nP-1,first\nP-2,second\n"
     await add_document(async_session, s3, org, rows.encode(), "text/csv")

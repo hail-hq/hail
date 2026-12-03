@@ -94,6 +94,34 @@ async def test_batches_and_long_texts_are_cut(requests) -> None:
     ("reply", "retry_after"),
     [
         (lambda r: httpx.Response(429, headers={"Retry-After": "7"}), 7.0),
+        (
+            lambda r: httpx.Response(
+                429,
+                json=[
+                    {
+                        "error": {
+                            "code": 429,
+                            "details": [
+                                {
+                                    "@type": "type.googleapis.com/google.rpc.QuotaFailure"
+                                },
+                                {
+                                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                    "retryDelay": "59s",
+                                },
+                            ],
+                        }
+                    }
+                ],
+            ),
+            59.0,
+        ),
+        (
+            lambda r: httpx.Response(
+                429, json={"error": {"details": [{"retryDelay": "12s"}]}}
+            ),
+            12.0,
+        ),
         (lambda r: httpx.Response(500, json={"error": "x"}), None),
         (lambda r: httpx.Response(200, json={"data": "nope"}), None),
         (lambda r: httpx.Response(200, json=answer(["a", "b"])), None),

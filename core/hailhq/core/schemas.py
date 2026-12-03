@@ -3340,7 +3340,7 @@ class FileUploadCreate(BaseModel):
             "`image/png` or `application/pdf` only. A `knowledge_document` takes "
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. This type is "
             "stored; the PUT request's own `Content-Type` header is not used."
         )
@@ -4588,7 +4588,7 @@ class KnowledgeUploadCreate(BaseModel):
         description=(
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. The upload must "
             "send this type."
         )
@@ -4763,14 +4763,14 @@ class KnowledgeDocumentResponse(BaseModel):
         description=(
             "`pending`: waiting to be read. `processing`: being read and "
             "indexed. `ready`: available to open, and searchable if indexed. "
-            "XLSX is ready for viewing only. `failed`: see `error`."
+            "`failed`: see `error`."
         )
     )
     error: str | None = Field(
         description="Why the document failed, in plain words. Null otherwise."
     )
     piece_count: int = Field(
-        description="Searchable pieces made from the file (0 until indexed, always 0 for XLSX)."
+        description="Searchable pieces made from the file (0 until indexed)."
     )
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
@@ -4810,7 +4810,7 @@ class KnowledgeSearchResult(BaseModel):
     text: str = Field(description="The piece's text.")
     page: int | None = Field(description="The PDF page it starts on, or null.")
     row: int | None = Field(
-        description="The CSV data row (1 = first row under the header), or null."
+        description="Where the piece starts in a CSV or Excel table (a row number), or null."
     )
     score: float = Field(
         description="Fused rank score; higher is better. Compare within one response only."
