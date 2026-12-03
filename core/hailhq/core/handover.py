@@ -39,8 +39,8 @@ MAX_HANDOVER_CONTACTS = 10
 # phone check. Off until the console has a step to send the code (owner
 # decision, 2026-12-02).
 HANDOVER_PHONE_CHECK_ENABLED = False
-# Said when a phone Hail would forward or hand calls to has no verified,
-# not stopped check: call flow targets and agent handover contacts.
+# Said when an agent handover contact's phone has no verified, not stopped
+# check. A call flow's ring step names the person in its own message.
 UNCHECKED_PHONE = "Confirm this phone with a code first."
 
 # Said when the person to hand over to is the other party on the call:

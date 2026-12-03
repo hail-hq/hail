@@ -26,7 +26,7 @@ from hailhq.api.routes.numbers import (
     _reject_if_released,
     _routing_http_error,
 )
-from hailhq.core import inbound_routing
+from hailhq.core import call_flows, inbound_routing
 from hailhq.core.call_flows import (
     BAD_TARGET_ID,
     FOREIGN_AGENT,
@@ -46,12 +46,7 @@ from hailhq.core.call_flows import (
 from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.handover import (
-    UNCHECKED_PHONE,
-    country_of,
-    pbx_extension,
-    resolve_people,
-)
+from hailhq.core.handover import country_of, pbx_extension, resolve_people
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, CallFlow, PhoneNumber
 from hailhq.core.phone_checks import is_hail_number, verified_phones
@@ -176,7 +171,9 @@ async def _target_errors(
             )
             continue
         if phone not in checked:
-            errs.append(FlowError(key, UNCHECKED_PHONE))
+            errs.append(
+                FlowError(key, f"Confirm {person.name}'s phone with a code first.")
+            )
     return errs
 
 
@@ -257,7 +254,10 @@ async def _save_errors(
     if len(flow.nodes) > MAX_NODES or len(flow.edges) > MAX_EDGES:
         return errs
     errs.extend(await _agent_errors(db, org_id, flow))
-    errs.extend(await check_targets(db, org_id, flow))
+    # Ring steps are refused for now (check_graph says so): skip the
+    # per-person lookups until the call runtime can ring them.
+    if call_flows.RING_NODES_ENABLED:
+        errs.extend(await check_targets(db, org_id, flow))
     return errs
 
 
@@ -362,7 +362,14 @@ async def put_call_flow(
     await _refresh_or_raise(db, lk, number, number_id)
 
     flow = await load_flow(db, number.id)
-    assert flow is not None  # written above, in this transaction
+    if flow is None:
+        # Written above, in this transaction: never expected.
+        await db.rollback()
+        logger.error("number %s call flow: not found right after its save", number_id)
+        raise HTTPException(
+            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The call flow could not be saved. Try again.",
+        )
     e164 = number.e164
     voice_agent_id = number.voice_agent_id
     number.updated_at = datetime.now(timezone.utc)
@@ -390,7 +397,10 @@ async def put_call_flow(
     "/{number_id}/call-flow",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
-    responses={k: v for k, v in _FLOW_RESPONSES.items() if k in (404, 422, 502, 503)},
+    responses={
+        404: {"description": "The number does not exist."},
+        **{k: v for k, v in _FLOW_RESPONSES.items() if k in (502, 503)},
+    },
 )
 async def delete_call_flow(
     number_id: UUID,

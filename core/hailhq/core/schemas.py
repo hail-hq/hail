@@ -486,7 +486,7 @@ class CallResponse(BaseModel):
         description="The telephony provider's identifier for this call leg, if assigned."
     )
     livekit_room: str | None = Field(
-        description="Name of the LiveKit room hosting this call's media session, if one was created."
+        description="Name of the media room for this call, if one was created."
     )
     initial_prompt: str | None = Field(
         description="The system_prompt this call was created with, if any."
@@ -4869,6 +4869,21 @@ class KnowledgeSearchResponse(BaseModel):
 
 
 class FlowNodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, data: Any) -> Any:
+        # A GET body can be sent back as is: ``needs_targets`` is read only.
+        # FlowNodeOut declares it, so it keeps it.
+        if (
+            isinstance(data, dict)
+            and "needs_targets" in data
+            and "needs_targets" not in cls.model_fields
+        ):
+            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        return data
+
     key: str = Field(
         min_length=1,
         max_length=64,
@@ -4877,7 +4892,8 @@ class FlowNodeIn(BaseModel):
     kind: Literal["start", "agent", "ring", "end"] = Field(
         description=(
             "What the step does. `start` is where a call enters. `agent` hands the "
-            "call to a voice agent. `ring` rings phones. `end` hangs up."
+            "call to a voice agent. `ring` rings phones. `end` hangs up. "
+            "`ring` steps are not available yet: a save with one is refused."
         )
     )
     agent_id: UUID | None = Field(
@@ -4892,7 +4908,8 @@ class FlowNodeIn(BaseModel):
         default=None,
         description=(
             "How Hail knows a person picked up, not a voicemail box. `press_1` asks the "
-            "person to press 1. Only on `ring` steps. Defaults to `press_1`."
+            "person to press 1. Only on `ring` steps. Defaults to `press_1`. "
+            "`detect` is not available yet: a save with it is refused."
         ),
     )
     targets: list[str] = Field(
@@ -4906,8 +4923,10 @@ class FlowNodeIn(BaseModel):
 
 
 class FlowEdgeIn(BaseModel):
-    from_key: str = Field(description="The step this arrow leaves.")
-    to_key: str = Field(description="The step this arrow leads to.")
+    model_config = ConfigDict(extra="forbid")
+
+    from_key: str = Field(max_length=64, description="The step this arrow leaves.")
+    to_key: str = Field(max_length=64, description="The step this arrow leads to.")
     kind: Literal["next", "handover", "no_answer", "failed"] = Field(
         description=(
             "When the call takes this arrow. `next` leaves `start`. `handover` leaves an "
@@ -4918,6 +4937,8 @@ class FlowEdgeIn(BaseModel):
 
 
 class FlowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     nodes: list[FlowNodeIn] = Field(max_length=64, description="The steps of the flow.")
     edges: list[FlowEdgeIn] = Field(
         max_length=256, description="The arrows between steps."
@@ -4936,11 +4957,17 @@ class FlowIn(BaseModel):
 
     show_caller_number: bool = Field(
         default=False,
-        description="Show the caller's number on the phones that ring, not the Hail number.",
+        description=(
+            "Show the caller's number on the phones that ring, not the Hail number. "
+            "Not available yet: a save with `true` is refused."
+        ),
     )
     recording_enabled: bool = Field(
         default=False,
-        description="Record the whole call. The caller and each person who picks up hear a notice first.",
+        description=(
+            "Record the whole call. The caller and each person who picks up hear a "
+            "notice first. Not available yet: a save with `true` is refused."
+        ),
     )
     language: Language = Field(
         default="en",

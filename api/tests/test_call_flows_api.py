@@ -13,6 +13,7 @@ import pytest
 from hailhq.api.connected_numbers import create_connection
 from hailhq.api.main import app
 from hailhq.api.routes import call_flows as call_flows_routes
+from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes.call_flows import (
     AGENT_NO_CALLS,
     FLOW_CHANGED,
@@ -32,7 +33,6 @@ from hailhq.core.call_flows import (
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
-from hailhq.core.handover import UNCHECKED_PHONE
 from hailhq.core.models import Agent, AuditLog, Contact, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.secret_cipher import generate_key
@@ -134,8 +134,6 @@ def _end_flow(version=None) -> dict:
 def _remove_livekit_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``get_livekit_optional`` return None, as on a server with no
     LiveKit settings."""
-    from hailhq.api.routes import calls as calls_routes
-
     app.dependency_overrides.pop(calls_routes.get_livekit_optional, None)
     monkeypatch.setattr(settings, "livekit_url", "")
     monkeypatch.setattr(settings, "livekit_api_key", "")
@@ -228,6 +226,76 @@ async def test_put_template_then_get(
     assert logs[0].resource_id == number_id
     assert logs[0].payload["version"] == 1
     assert logs[0].payload["voice_agent_id"] == str(agent)
+
+
+async def test_get_body_can_be_sent_back(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    assert (
+        await client.put(url, json=_template(agent), headers=headers)
+    ).status_code == 200
+    got = (await client.get(url, headers=headers)).json()
+    assert all("needs_targets" in node for node in got["nodes"])
+    r = await client.put(url, json=got, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "where", ["flow", "node", "edge"], ids=["flow", "node", "edge"]
+)
+async def test_misspelled_field_is_refused(
+    client, org, async_session, inbound_hooks, where
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    body = _template(agent)
+    if where == "flow":
+        body["show_caller_numbr"] = True
+    elif where == "node":
+        body["nodes"][1]["agentid"] = str(agent)
+    else:
+        body["edges"][0]["knd"] = "next"
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert (
+        await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
+    ).status_code == 404
+
+
+async def test_ring_put_skips_the_people_checks(
+    client, org, async_session, inbound_hooks, monkeypatch
+) -> None:
+    """Ring steps are refused for now: the per-person lookups do not run."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
+    async_session.add(contact)
+    await async_session.commit()
+    people_checks = AsyncMock(return_value=[])
+    monkeypatch.setattr(call_flows_routes, "check_targets", people_checks)
+    body = _ring_flow([str(contact.id)]).model_dump(mode="json")
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert NOT_AVAILABLE_YET in _msgs(r)
+    people_checks.assert_not_awaited()
+
+
+def test_delete_declares_only_its_own_errors() -> None:
+    op = app.openapi()["paths"]["/v1/numbers/{number_id}/call-flow"]["delete"]
+    responses = op["responses"]
+    assert responses["404"]["description"] == "The number does not exist."
+    assert "rules" not in responses.get("422", {}).get("description", "")
+    assert {"502", "503"} <= set(responses)
 
 
 @pytest.mark.parametrize("setting", ["show_caller_number", "recording_enabled"])
@@ -688,7 +756,7 @@ async def test_check_targets_unverified_phone(async_session) -> None:
     contact = await _contact(async_session, org_id)
     errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
     assert [e.key for e in errs] == ["ring"]
-    assert errs[0].msg == UNCHECKED_PHONE
+    assert errs[0].msg == "Confirm Sam Lee's phone with a code first."
 
 
 async def test_check_targets_stopped_check_does_not_count(async_session) -> None:
@@ -706,7 +774,7 @@ async def test_check_targets_stopped_check_does_not_count(async_session) -> None
     )
     await async_session.commit()
     errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
-    assert len(errs) == 1
+    assert [e.msg for e in errs] == ["Confirm Sam Lee's phone with a code first."]
 
 
 async def test_check_targets_foreign_and_bad_ids(async_session) -> None:

@@ -610,6 +610,8 @@ async def delete_agent(
     try:
         failed = await refresh_number_ids(db, lk, refresh_ids)
     except InboundNotConfigured:
+        # Ends the transaction, and with it the workspace lock it took.
+        await db.rollback()
         logger.warning(
             "agent %s deleted; numbers not re-checked: no LiveKit settings", agent_id
         )
