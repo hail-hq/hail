@@ -18,6 +18,7 @@ from hailhq.voicebot.ivr import (
 )
 from livekit.agents import Agent, AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage, function_tool
+from livekit.agents.voice.agent_activity import AgentActivity
 from livekit.agents.voice.amd import AMDCategory
 
 from ._fakes import FakeLLM
@@ -805,8 +806,6 @@ async def test_opening_after_a_menu_looks_up_what_the_person_said(monkeypatch):
 def test_kept_turns_use_livekits_own_path():
     """keep_turn reports through the session's private item hook, as LiveKit
     does for a turn it does not answer."""
-    from livekit.agents.voice.agent_activity import AgentActivity
-
     assert callable(getattr(AgentSession, "_conversation_item_added", None))
     assert isinstance(AgentActivity.session, property)
 
