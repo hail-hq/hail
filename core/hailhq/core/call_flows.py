@@ -14,6 +14,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from hailhq.core import inbound_routing
+from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
 from hailhq.core.db import org_lock
 from hailhq.core.handover import pbx_extension, resolve_people
@@ -711,11 +712,16 @@ async def flow_can_answer(
 
 
 async def _org_closed(db: AsyncSession, organization_id: UUID | None) -> bool:
+    """Same rule as ``retention.org_is_closed`` (retention imports this
+    module, so the two conditions are repeated): closed by now, and the
+    self-hosted org is never closed."""
     if organization_id is None:
         return False
     found = await db.execute(
         select(OrgClosure.organization_id).where(
-            OrgClosure.organization_id == organization_id
+            OrgClosure.organization_id == organization_id,
+            OrgClosure.organization_id != SELF_HOSTED_ORG_ID,
+            OrgClosure.closed_at <= datetime.now(UTC),
         )
     )
     return found.first() is not None

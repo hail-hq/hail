@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import call_flows, carrier_routing
-from hailhq.core.config import settings
+from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.dsar import delete_recipient_data, export_recipient_data
 from hailhq.core.models import (
     Agent,
@@ -930,3 +930,34 @@ async def test_refresh_never_registers_a_closed_workspaces_number(
     assert not await _is_registered(async_session, number_id)
     inbound_hooks["attach"].assert_not_awaited()
     livekit_mock.add_inbound_number.assert_not_awaited()
+
+
+async def test_closed_workspace_rule_matches_retention(async_session, org_id) -> None:
+    now = datetime.now(timezone.utc)
+    other = uuid.uuid4()
+    async_session.add_all(
+        [
+            OrgClosure(
+                organization_id=org_id,
+                closed_at=now + timedelta(days=3),
+                source="hail_website",
+            ),
+            OrgClosure(
+                organization_id=other,
+                closed_at=now - timedelta(days=1),
+                source="hail_website",
+            ),
+            OrgClosure(
+                organization_id=SELF_HOSTED_ORG_ID,
+                closed_at=now - timedelta(days=1),
+                source="hail_website",
+            ),
+        ]
+    )
+    await async_session.flush()
+    # A future close date does not block registration yet.
+    assert not await call_flows._org_closed(async_session, org_id)
+    assert await call_flows._org_closed(async_session, other)
+    # The self-hosted org is never closed, even with a row.
+    assert not await call_flows._org_closed(async_session, SELF_HOSTED_ORG_ID)
+    assert not await call_flows._org_closed(async_session, None)
