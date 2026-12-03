@@ -271,3 +271,15 @@ def test_one_very_long_column_name_is_trimmed() -> None:
     assert estimate_tokens(chunk.text.split("\n")[0]) <= MAX_PIECE_TOKENS // 2
     assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
     assert "SN1" in chunk.text
+
+
+def test_a_trimmed_long_name_keeps_the_more_note() -> None:
+    table = {
+        "name": None,
+        "header": ["名" * 800, "B", "C"],
+        "rows": [{"r": 2, "c": ["SN1", "x", "y"]}],
+    }
+    (chunk,) = chunk_tables([table], estimate_tokens)
+    columns = chunk.text.split("\n")[0]
+    assert estimate_tokens(columns) <= MAX_PIECE_TOKENS // 2
+    assert columns.endswith("more)")

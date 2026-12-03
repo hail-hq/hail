@@ -2,9 +2,8 @@
 
 Add a file with an upload link (``POST /uploads`` with purpose
 ``knowledge_document``, then the PUT), then ``POST /knowledge/documents``
-with its id. XLSX files are ready to open as soon as they are stored. For
-other formats, the ingest worker (``hailhq.core.knowledge.ingest``) reads
-the file in the background: ``pending``, ``processing``, then ``ready``
+with its id. The ingest worker (``hailhq.core.knowledge.ingest``) reads
+every file in the background: ``pending``, ``processing``, then ``ready``
 or ``failed``. ``DELETE`` removes the file and its pieces.
 ``POST /knowledge/search`` runs the same hybrid search the text and email
 agents use.
@@ -227,8 +226,8 @@ async def add_document(
     limits: OrganizationKnowledge,
     name: str | None,
 ) -> KnowledgeDocumentResponse:
-    """Turn a stored upload into a document and commit. XLSX is ready to
-    open. Other formats start pending for the ingest worker to read.
+    """Turn a stored upload into a document and commit. Every format
+    starts pending for the ingest worker to read.
     The caller holds the workspace's knowledge lock and the upload's row
     lock. 409 when the upload is already a document, the
     workspace holds its limit of documents, or storage is full; 413 over

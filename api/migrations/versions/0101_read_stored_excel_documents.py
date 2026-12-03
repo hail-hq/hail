@@ -3,7 +3,9 @@
 Before this release an Excel upload was stored for viewing only: status
 ``ready`` with no pieces. Hail now reads Excel files, so those documents go
 back to ``pending`` and the ingest worker reads them like a new upload.
-Only Excel documents with no pieces are touched. Their ``created_at`` is
+Only Excel documents with no pieces, in a workspace whose knowledge base is
+on, are touched (elsewhere the worker would refuse them and a viewable file
+would turn failed). Their ``created_at`` is
 set to now: the worker fails a pending document older than a day and reads
 the oldest first, so an old date would fail them at once. The documents
 list then shows them as added today. No schema change.
@@ -34,6 +36,7 @@ def upgrade() -> None:
          WHERE content_type = '{XLSX}'
            AND status = 'ready'
            AND piece_count = 0
+           AND organization_id IN (SELECT organization_id FROM organization_knowledge)
     """)
 
 

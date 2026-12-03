@@ -430,9 +430,18 @@ def chunk_tables(
             )
             prefix = "\n".join([*lead, columns])
             prefix_tokens = count_tokens(prefix)
-        # One name alone can still be too long: trim the line itself.
-        while prefix_tokens > max_tokens // 2 and len(columns) > 40:
-            columns = _clip(columns, max(40, len(columns) * 3 // 4))
+        # A name can still be too long: trim the names shown, keeping the
+        # "(+N more)" note.
+        name_cap = 200
+        while prefix_tokens > max_tokens // 2 and name_cap > 10:
+            name_cap = name_cap * 3 // 4
+            more = f" | (+{len(names) - shown} more)" if shown < len(names) else ""
+            columns = _clip(
+                "Columns: "
+                + " | ".join(_clip(n, name_cap) for n in names[:shown])
+                + more,
+                _MAX_COLUMNS_LINE,
+            )
             prefix = "\n".join([*lead, columns])
             prefix_tokens = count_tokens(prefix)
         lines: list[str] = []

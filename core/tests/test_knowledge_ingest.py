@@ -774,6 +774,23 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
     assert doc.status == "failed" and "in time" in doc.error
 
 
+async def test_stale_counts_from_the_upload_even_after_waits(
+    async_session, worker, s3
+) -> None:
+    # A document that only waited (no try used, recent updated_at) still
+    # fails a day after it was added.
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello there.")
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=2)
+    doc.updated_at = datetime.now(timezone.utc)
+    doc.attempts = 0
+    await async_session.commit()
+    await worker.tick()
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "in time" in doc.error
+
+
 async def test_one_file_has_its_own_piece_cap(
     async_session, worker, s3, monkeypatch
 ) -> None:

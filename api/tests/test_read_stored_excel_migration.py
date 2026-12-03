@@ -60,8 +60,15 @@ async def _document(connection, org, content_type, status, pieces) -> uuid.UUID:
 
 async def test_only_unread_excel_documents_are_queued(db, monkeypatch):
     org = uuid.uuid4()
+    off = uuid.uuid4()
     async with db.begin() as connection:
+        await connection.execute(
+            text("INSERT INTO organization_knowledge (organization_id) VALUES (:o)"),
+            {"o": org},
+        )
         unread = await _document(connection, org, XLSX, "ready", 0)
+        # A workspace with the knowledge base off keeps its file viewable.
+        elsewhere = await _document(connection, off, XLSX, "ready", 0)
         read = await _document(connection, org, XLSX, "ready", 12)
         csv = await _document(connection, org, "text/csv", "ready", 0)
 
@@ -85,3 +92,4 @@ async def test_only_unread_excel_documents_are_queued(db, monkeypatch):
     assert rows[unread] == ("pending", 0, None, True)
     assert rows[read] == ("ready", 2, "old error", False)
     assert rows[csv] == ("ready", 2, "old error", False)
+    assert rows[elsewhere] == ("ready", 2, "old error", False)
