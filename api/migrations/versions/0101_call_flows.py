@@ -26,8 +26,9 @@ Other changes:
   forward ring).
 
 Data move:
-- Every number with a voice agent (not released or failed) gets a flow
-  ``start -> agent`` (version 1). ``voice_agent_id`` is not changed.
+- Every workspace number with a voice agent (not released or failed) gets
+  a flow ``start -> agent`` (version 1). ``voice_agent_id`` is not changed.
+  A pool number (no workspace) gets none: a flow needs a workspace.
 - Every phone of an existing handover contact (a contact's phone, or a
   member's phone) gets a verified ``phone_checks`` row with method
   ``existing``, one per workspace and phone. The ``users`` read is skipped
@@ -165,10 +166,6 @@ def upgrade() -> None:
           CONSTRAINT phone_checks_e164_check CHECK (phone_e164 ~ '{E164}')
         )
         """)
-    op.execute(
-        "CREATE INDEX phone_checks_send_log_idx ON phone_checks"
-        " USING gin (send_log jsonb_path_ops)"
-    )
     op.execute("CREATE INDEX phone_checks_phone_idx ON phone_checks (phone_e164)")
 
     op.execute("ALTER TABLE call_legs DROP CONSTRAINT call_legs_role_check")
@@ -183,6 +180,7 @@ def upgrade() -> None:
           INSERT INTO call_flows (organization_id, phone_number_id)
           SELECT organization_id, id FROM phone_numbers
           WHERE voice_agent_id IS NOT NULL
+            AND organization_id IS NOT NULL
             AND provisioning_state NOT IN ('released', 'failed')
           RETURNING id, phone_number_id
         ), s AS (

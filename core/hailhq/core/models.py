@@ -882,13 +882,7 @@ class PhoneCheck(Base):
         CheckConstraint(
             r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="phone_checks_e164_check"
         ),
-        # Narrows the per-phone code count across workspaces.
-        Index(
-            "phone_checks_send_log_idx",
-            "send_log",
-            postgresql_using="gin",
-            postgresql_ops={"send_log": "jsonb_path_ops"},
-        ),
+        # The per-phone code counts filter by phone, across workspaces.
         Index("phone_checks_phone_idx", "phone_e164"),
     )
 

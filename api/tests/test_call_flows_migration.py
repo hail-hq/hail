@@ -113,6 +113,30 @@ async def test_upgrade_moves_routed_numbers(db):
         ]
 
 
+async def test_upgrade_skips_a_pool_number_with_an_agent(db):
+    """No database rule stops a pool row (no workspace) from holding an
+    agent. A flow needs a workspace, so the data move leaves it out."""
+    async with db.begin() as conn:
+        await _downgrade(conn)
+        agent = await _agent(conn)
+        await conn.execute(
+            text(
+                "INSERT INTO phone_numbers (organization_id, e164, country_code,"
+                " number_type, provisioning_state, voice_agent_id, is_pool)"
+                " VALUES (NULL, '+442079460005', 'GB', 'local', 'active', :a, true)"
+            ),
+            {"a": agent},
+        )
+        routed = await _number(conn, "+442079460006", agent)
+        await _upgrade(conn)
+        flows = (
+            (await conn.execute(text("SELECT phone_number_id FROM call_flows")))
+            .scalars()
+            .all()
+        )
+        assert flows == [routed]
+
+
 async def test_upgrade_marks_existing_handover_phones(db):
     async with db.begin() as conn:
         await _downgrade(conn)
@@ -246,7 +270,7 @@ async def test_edge_to_other_flow_refused(db):
                 {"f": flows[1]},
             )
         ).scalar_one()
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="call_flow_edges_to_fk"):
             async with conn.begin_nested():
                 await conn.execute(
                     text(
@@ -318,6 +342,15 @@ async def test_downgrade_then_upgrade_and_forward_role(db):
                 )
             )
         ).scalar_one_or_none() == 1
+        # The send counts filter by phone: send_log needs no index of its own.
+        assert (
+            await conn.execute(
+                text(
+                    "SELECT 1 FROM pg_indexes WHERE tablename = 'phone_checks'"
+                    " AND indexdef LIKE '%send_log%'"
+                )
+            )
+        ).scalar_one_or_none() is None
 
 
 async def test_start_node_unique_per_flow(db):
@@ -327,7 +360,7 @@ async def test_start_node_unique_per_flow(db):
         await _number(conn, "+442079460041", agent)
         await _upgrade(conn)
         flow = (await conn.execute(text("SELECT id FROM call_flows"))).scalar_one()
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="call_flow_nodes_one_start"):
             async with conn.begin_nested():
                 await conn.execute(
                     text(
@@ -345,7 +378,7 @@ async def test_agent_id_only_on_agent_nodes(db):
         await _number(conn, "+442079460051", agent)
         await _upgrade(conn)
         flow = (await conn.execute(text("SELECT id FROM call_flows"))).scalar_one()
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="call_flow_nodes_settings_check"):
             async with conn.begin_nested():
                 await conn.execute(
                     text(
@@ -377,7 +410,7 @@ async def test_target_needs_exactly_one_of_contact_and_user(db):
                 {"o": ORG},
             )
         ).scalar_one()
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="call_flow_targets_one_target"):
             async with conn.begin_nested():
                 await conn.execute(
                     text(
