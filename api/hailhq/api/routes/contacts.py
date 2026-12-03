@@ -174,6 +174,9 @@ async def patch_contact(
     The contact must still have at least one of phone_e164, email or
     extension after the update. Fails with 409 on a duplicate phone/email.
     """
+    # The lock flow saves take: a save in progress commits before this
+    # change, so the re-check below sees its flow.
+    await org_lock(db, principal.organization_id)
     row = await _get_manual_or_404(db, principal.organization_id, contact_id)
     data = body.model_dump(exclude_unset=True)
     next_phone = data.get("phone_e164", row.phone_e164)

@@ -17,7 +17,6 @@ from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
-from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +29,12 @@ MAX_SENDS_PER_PHONE_ALL = 10
 # Different phones one workspace sends codes to, per CODE_WINDOW.
 MAX_PHONES_PER_DAY = 20
 CODE_WINDOW = timedelta(hours=24)
+
+# calls.metadata key on a phone system ownership check call
+# (``hailhq.core.sip_connections``). Every check key starts with
+# ``PBX_CHECK_METADATA_PREFIX``, which POST /calls rejects. Kept here so
+# this module imports nothing that imports the handover module.
+CHECK_CALL_META = "pbx_check_number_id"
 
 # The code call. calls.metadata key holding the check id; every key starts
 # with ``PHONE_CHECK_METADATA_PREFIX``, which POST /calls refuses.

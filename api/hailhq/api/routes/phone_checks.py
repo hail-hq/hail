@@ -457,6 +457,7 @@ async def confirm_phone_check(
     body: PhoneCheckConfirm,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> PhoneCheckResponse:
     """Confirm a phone with the code it received. The phone is then
     verified: Hail may forward or hand calls to it."""
@@ -488,6 +489,7 @@ async def confirm_phone_check(
     response = _response(row)
     await db.commit()
     await _audit(principal, "phone_check.verify", response)
+    await _recheck_numbers_ringing(db, lk, principal.organization_id, response)
     return response
 
 
@@ -531,13 +533,23 @@ async def stop_phone_check(
     response = _response(row)
     await db.commit()
     await _audit(principal, "phone_check.stop", response)
+    await _recheck_numbers_ringing(db, lk, principal.organization_id, response)
+    return response
+
+
+async def _recheck_numbers_ringing(
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    org_id: UUID,
+    check: PhoneCheckResponse,
+) -> None:
+    """Re-check inbound registration for the workspace's numbers whose call
+    flow rings this phone: a stop can leave a flow no one to ring, a
+    confirm can give it one again. Last in the route: it commits."""
     number_ids = await numbers_using(
-        db,
-        organization_id=principal.organization_id,
-        phone_e164=response.phone_e164,
+        db, organization_id=org_id, phone_e164=check.phone_e164
     )
     await recheck_numbers(db, lk, number_ids)
-    return response
 
 
 async def _audit(principal: Principal, action: str, check: PhoneCheckResponse) -> None:

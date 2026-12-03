@@ -25,6 +25,7 @@ from hailhq.core.models import (
     OrganizationMember,
     User,
 )
+from hailhq.core.phone_checks import verified_phones
 from hailhq.core.telephony_catalog import sells_in
 from sqlalchemy import Exists, delete, exists, select
 from sqlalchemy.exc import ProgrammingError
@@ -288,10 +289,6 @@ async def validate_handover(
     people = await resolve_people(db, org_id, ids)
     checked: set[str] = set()
     if HANDOVER_PHONE_CHECK_ENABLED:
-        # Here, not at the top: phone_checks imports sip_connections, whose
-        # imports (agent_tools, threads) import this module.
-        from hailhq.core.phone_checks import verified_phones
-
         checked = await verified_phones(
             db,
             org_id,

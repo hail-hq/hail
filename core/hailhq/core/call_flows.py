@@ -859,8 +859,8 @@ async def numbers_targeting(
     """Ids of numbers in any workspace whose flow rings a target matching
     ``where``: conditions on :class:`CallFlowTarget` or on the target's
     :class:`Contact`. For changes that span workspaces (a member's phone is
-    on the user, shared by every workspace) or many contacts at once (an
-    erasure, the retention purge). Call it before a delete."""
+    on the user, shared by every workspace) or many contacts at once (a
+    DSAR erasure). Call it before a delete."""
     rows = await db.execute(
         select(CallFlow.phone_number_id)
         .join(CallFlowNode, CallFlowNode.flow_id == CallFlow.id)
@@ -883,6 +883,8 @@ async def recheck_numbers(
     try:
         failed = await refresh_number_ids(db, lk, ids)
     except InboundNotConfigured:
+        # Ends the transaction, and with it the workspace lock it took.
+        await db.rollback()
         logger.warning(
             "%d numbers not re-checked for inbound calls: no LiveKit settings",
             len(ids),

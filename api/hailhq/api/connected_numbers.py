@@ -29,13 +29,13 @@ from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, CallEvent, PhoneNumber, SipConnection
+from hailhq.core.phone_checks import CHECK_CALL_META
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
-    CHECK_CALL_META,
     CHECK_CODE_DIGITS,
     CHECK_CODE_META,
     CHECK_EVENT_KIND,

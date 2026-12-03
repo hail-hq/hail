@@ -49,17 +49,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from hailhq.core.call_flows import numbers_targeting, recheck_numbers
+from hailhq.core.call_flows import recheck_numbers
 from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.file_uploads import delete_org_verification_uploads
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     Call,
+    CallFlow,
     CarrierVerification,
     Contact,
     Email,
     FileUpload,
     OrgClosure,
+    PhoneCheck,
     Sms,
 )
 from hailhq.core.recordings import delete_recording
@@ -193,6 +195,7 @@ class PurgeSummary:
     sms_scrubbed: int = 0
     emails_scrubbed: int = 0
     contacts_deleted: int = 0
+    phone_checks_deleted: int = 0
     evidence_files_deleted: int = 0
     verification_uploads_deleted: int = 0
     # Compatibility counter for older operator consumers. Audio is now optional.
@@ -224,9 +227,12 @@ async def purge_expired_data(
       the documents' ``file_uploads`` rows with them.
     * ``Contact`` rows scoped to the org are deleted outright — see module
       docstring; this is the explicit replacement for the FK cascade that
-      isn't possible across the two databases. A number the org still holds
-      (its release was refused) whose call flow rang them is re-checked for
-      inbound calls after the commit (``lk`` may be None; it then only logs).
+      isn't possible across the two databases.
+    * ``PhoneCheck`` rows of the org are deleted outright: each holds a
+      phone and its code send times. A number the org still holds (its
+      release was refused) is re-checked for inbound calls after the commit,
+      as its flow may have rung those contacts or phones (``lk`` may be
+      None; the re-check then only logs).
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -309,14 +315,30 @@ async def purge_expired_data(
     )
     summary.emails_scrubbed = email_result.rowcount or 0
 
-    # Found before the delete, which removes the contacts' flow targets.
-    number_ids = await numbers_targeting(session, Contact.organization_id.in_(org_ids))
+    # Every number with a flow, found before the deletes: contacts and
+    # checks both feed the flow's "can answer" rule.
+    number_ids = list(
+        (
+            await session.execute(
+                select(CallFlow.phone_number_id).where(
+                    CallFlow.organization_id.in_(org_ids)
+                )
+            )
+        ).scalars()
+    )
     contact_result = await session.execute(
         delete(Contact)
         .where(Contact.organization_id.in_(org_ids))
         .execution_options(synchronize_session=False)
     )
     summary.contacts_deleted = contact_result.rowcount or 0
+
+    check_result = await session.execute(
+        delete(PhoneCheck)
+        .where(PhoneCheck.organization_id.in_(org_ids))
+        .execution_options(synchronize_session=False)
+    )
+    summary.phone_checks_deleted = check_result.rowcount or 0
 
     await session.execute(
         delete(FileUpload)
@@ -360,13 +382,15 @@ def _log_summary(summary: PurgeSummary) -> None:
     logger.info(
         "retention sweep: %d org(s) past retention, %d call(s) scrubbed, "
         "%d sms scrubbed, %d email(s) scrubbed, %d contact(s) deleted, "
-        "%d evidence file(s) deleted, %d verification upload(s) deleted, "
+        "%d phone check(s) deleted, %d evidence file(s) deleted, "
+        "%d verification upload(s) deleted, "
         "%d unexpected recording anomaly(ies)",
         len(summary.organizations_purged),
         summary.calls_scrubbed,
         summary.sms_scrubbed,
         summary.emails_scrubbed,
         summary.contacts_deleted,
+        summary.phone_checks_deleted,
         summary.evidence_files_deleted,
         summary.verification_uploads_deleted,
         summary.calls_with_unexpected_recording,

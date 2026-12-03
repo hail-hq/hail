@@ -20,7 +20,7 @@ from hailhq.core.testing.fixtures import seed_member as _seed_member
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .conftest import insert_org_and_key  # noqa: F401
+from .conftest import insert_org_and_key
 
 # --------------------------------------------------------------------------- #
 # Helpers.
@@ -783,4 +783,38 @@ async def test_member_phone_change_rechecks_ring_numbers(
     assert await _registered(async_session, number)
     resp = await client.delete(f"/members/{uid}/phone", headers=headers)
     assert resp.status_code == 204, resp.text
+    assert not await _registered(async_session, number)
+
+
+async def test_member_phone_change_rechecks_other_workspaces(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    """The phone is on the user: a change made in one workspace re-checks
+    the numbers of every workspace whose flow rings the member."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    uid = await _seed_member(
+        async_session, org_id, name="Kai Park", email="kai@acme.com", phone=RING_PHONE
+    )
+    async_session.add(
+        OrganizationMember(
+            id=uuid.uuid4(),
+            user_id=uid,
+            organization_id=other_org,
+            role="member",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    await _verify(async_session, other_org, RING_PHONE)
+    number = await _ring_number(
+        async_session, other_org, add_phone_number, livekit_mock, f"member:{uid}"
+    )
+    resp = await client.put(
+        f"/members/{uid}/phone", json={"phone_e164": "+14155550122"}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
     assert not await _registered(async_session, number)

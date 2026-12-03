@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core import call_flows, carrier_routing
 from hailhq.core.config import settings
-from hailhq.core.dsar import delete_recipient_data
+from hailhq.core.dsar import delete_recipient_data, export_recipient_data
 from hailhq.core.models import (
     Agent,
     CallFlow,
@@ -21,8 +22,10 @@ from hailhq.core.models import (
     PhoneCheck,
     PhoneNumber,
 )
+from hailhq.core.phone_checks import issue_code
 from hailhq.core.retention import RETENTION_PERIOD_AFTER_CLOSURE, purge_expired_data
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.secret_cipher import generate_key
 from hailhq.core.testing.fixtures import seed_member
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -653,4 +656,127 @@ async def test_retention_purge_unregisters_ring_numbers_of_closed_org(
     await async_session.commit()
     summary = await purge_expired_data(async_session, now, livekit_mock)
     assert summary.contacts_deleted == 1
+    assert not await _is_registered(async_session, number_id)
+
+
+async def _check_count(session: AsyncSession, phone: str, org=None) -> int:
+    await session.rollback()
+    q = (
+        select(func.count())
+        .select_from(PhoneCheck)
+        .where(PhoneCheck.phone_e164 == phone)
+    )
+    if org is not None:
+        q = q.where(PhoneCheck.organization_id == org)
+    return await session.scalar(q)
+
+
+async def test_confirming_a_new_code_registers_the_number_again(
+    client, async_session, add_phone_number, livekit_mock, inbound_hooks, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    org_id, _key, plain = await insert_org_and_key(async_session)
+    headers = {"Authorization": f"Bearer {plain}"}
+    number = await add_phone_number(async_session, org_id, e164="+14155550100")
+    contact = await _contact(async_session, org_id)
+    check = await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    number_id, check_id = number.id, check.id
+    r = await client.delete(f"/phone-checks/{check_id}", headers=headers)
+    assert r.status_code == 200, r.text
+    assert not await _is_registered(async_session, number_id)
+    inbound_hooks["attach"].reset_mock()
+
+    _row, code = await issue_code(async_session, org_id, CONTACT_PHONE, "sms")
+    await async_session.commit()
+    r = await client.post(
+        f"/phone-checks/{check_id}/confirm", json={"code": code}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "verified"
+    assert await _is_registered(async_session, number_id)
+    inbound_hooks["attach"].assert_awaited_once()
+
+
+async def test_dsar_export_lists_phone_checks_of_every_workspace(
+    async_session, org_id
+) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    first = await _check(async_session, org_id, CONTACT_PHONE)
+    first.code_hash = "a" * 64
+    await async_session.commit()
+    await _check(async_session, other_org, CONTACT_PHONE, stopped=True)
+    await _check(async_session, org_id, MEMBER_PHONE)
+    data = await export_recipient_data(async_session, CONTACT_PHONE)
+    rows = data["phone_checks"]
+    assert sorted(r["organization_id"] for r in rows) == sorted(
+        [str(org_id), str(other_org)]
+    )
+    assert all(r["phone_e164"] == CONTACT_PHONE for r in rows)
+    # The code's hash never leaves the database.
+    assert all("code_hash" not in r for r in rows)
+    json.dumps(data)
+
+
+async def test_dsar_erase_deletes_phone_checks_and_unregisters_member_rings(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    member = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await _check(async_session, org_id, MEMBER_PHONE)
+    await _check(async_session, other_org, MEMBER_PHONE, stopped=True)
+    await _check(async_session, org_id, CONTACT_PHONE)
+    await _registered_ring_number(
+        async_session, number, f"member:{member}", livekit_mock
+    )
+    number_id = number.id
+    summary = await delete_recipient_data(async_session, MEMBER_PHONE, livekit_mock)
+    assert summary.phone_checks_deleted == 2
+    assert await _check_count(async_session, MEMBER_PHONE) == 0
+    assert await _check_count(async_session, CONTACT_PHONE) == 1
+    # No proof the phone agreed to take calls: the number stops ringing it.
+    assert not await _is_registered(async_session, number_id)
+
+
+async def test_retention_purge_deletes_phone_checks_of_closed_org(
+    async_session, org_id, number, livekit_mock, inbound_hooks
+) -> None:
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    member = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await _check(async_session, org_id, MEMBER_PHONE)
+    await _check(async_session, other_org, MEMBER_PHONE)
+    await _registered_ring_number(
+        async_session, number, f"member:{member}", livekit_mock
+    )
+    number_id = number.id
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=now - RETENTION_PERIOD_AFTER_CLOSURE - timedelta(days=1),
+            source="test",
+        )
+    )
+    await async_session.commit()
+    await purge_expired_data(async_session, now, livekit_mock)
+    assert await _check_count(async_session, MEMBER_PHONE, org_id) == 0
+    assert await _check_count(async_session, MEMBER_PHONE, other_org) == 1
     assert not await _is_registered(async_session, number_id)
