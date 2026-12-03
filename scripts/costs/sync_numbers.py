@@ -1788,9 +1788,7 @@ def run_provider(
         if n.get("in_stock") is False
         and stock.get(row_key := f"{n['country_code']}:{n['number_type']}") is False
         # Already listed under the pricing-page or no-stock sections.
-        and row_key not in confirmed
-        and row_key not in differs
-        and row_key not in noted
+        and row_key not in confirmed and row_key not in differs and row_key not in noted
     )
     _section(
         summary,
