@@ -2828,15 +2828,17 @@ paths:
 
         place's `city` and `region` to POST /numbers/quotes with
 
-        `number_type: local`. When no place name matches, the text as typed is
+        `number_type: local`. When none of the matching places has stock, the
 
-        checked as an exact city name. No match is an empty `places` list, not
+        text as typed is checked as an exact city name too, since a carrier can
 
-        an error. `incomplete: true` means a carrier did not answer, so the list
+        list a city under another spelling. No match is an empty `places` list,
 
-        may be short: try again in a moment. Stock answers are kept for 10
+        not an error. `incomplete: true` means a carrier did not answer in time,
 
-        minutes."
+        so the list may be short: try again in a moment. Answers are kept for 10
+
+        minutes. A workspace can search 60 times a minute; more returns 429."
       operationId: find_number_places_v1_numbers_places_get
       parameters:
         - name: country_code

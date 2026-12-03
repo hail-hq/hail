@@ -1,13 +1,19 @@
 """GET /numbers/places: places with local numbers in stock, from typed text."""
 
+import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.routes import numbers as numbers_routes
 from hailhq.core import number_places
 from hailhq.core.config import settings
-from hailhq.core.number_places import PlaceSearch
+from hailhq.core.models import ApiKey
+from hailhq.core.number_places import PlaceSearch, _TtlCache
 from hailhq.core.providers.places import google
 from hailhq.core.schemas import NumberPlace
+
+from tests.conftest import insert_org_and_key, mint_test_key
 
 NEW_YORK = NumberPlace(city="New York", region="NY", label="New York, NY, USA")
 
@@ -136,7 +142,8 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     _, _, key = org_and_key
     monkeypatch.setattr(settings, "google_api_key", "")
     monkeypatch.setattr(google, "_warned_no_key", True)
-    monkeypatch.setattr(number_places, "_stock_cache", {})
+    monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(10, 600))
+    monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
     discover = AsyncMock(return_value=([object()], []))
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
@@ -153,3 +160,49 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     assert discover.await_args.args[2] == "local"
     assert discover.await_args.kwargs["city"] == "London"
     assert discover.await_args.kwargs["region"] is None
+
+
+async def test_places_limit_is_per_workspace(
+    client, async_session, org_and_key, find, monkeypatch
+):
+    """Every key of one workspace shares one bucket; another workspace has
+    its own."""
+    monkeypatch.setattr(numbers_routes, "_PLACES_PER_MINUTE", 3)
+    _, first_key, first = org_and_key
+    now = datetime.now(timezone.utc)
+    second, hashed = mint_test_key()
+    async_session.add(
+        ApiKey(
+            id=uuid.uuid4(),
+            name="second-key",
+            start=second[:14],
+            reference_id=first_key.reference_id,
+            prefix="hl_live_",
+            key=hashed,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await async_session.commit()
+    params = {"country_code": "US", "query": "nyc"}
+
+    for key in (first, second, first):
+        ok = await client.get("/numbers/places", params=params, headers=_auth(key))
+        assert ok.status_code == 200, ok.text
+    limited = await client.get("/numbers/places", params=params, headers=_auth(second))
+
+    assert limited.status_code == 429
+    assert limited.json()["detail"] == (
+        "Too many place searches. Wait a moment, then try again."
+    )
+    assert int(limited.headers["Retry-After"]) >= 1
+    assert limited.headers["RateLimit-Limit"] == "3"
+    assert find.await_count == 3
+
+    other_org = await insert_org_and_key(
+        async_session, org_name="Northgate", org_slug="northgate"
+    )
+    other = await client.get(
+        "/numbers/places", params=params, headers=_auth(other_org[2])
+    )
+    assert other.status_code == 200, other.text

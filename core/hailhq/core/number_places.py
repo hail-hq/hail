@@ -8,9 +8,15 @@ a local number in stock. ``GET /numbers/places`` serves it, and a client
 sends a place's ``city`` and ``region`` to ``POST /numbers/quotes``.
 
 Only local numbers belong to a city, so the search is for local numbers.
-Google is optional: when it gives no places (no key, Places API (New) off,
-any failure, or no match), the text as typed is checked as an exact city
-name, as ``POST /numbers/quotes`` does.
+When none of Google's places has stock (or Google gives none: no key,
+Places API (New) off, a failure, no match), the text as typed is checked
+as an exact city name too, as ``POST /numbers/quotes`` does: a carrier can
+list a city under another spelling ("Saint Louis" for "St. Louis").
+
+Load stays bounded while people type: Google answers and stock answers are
+kept for 10 minutes, at most 4 stock checks ask the carriers at once per
+process, and a check that cannot start within a few seconds is skipped
+(the answer is then ``incomplete``).
 """
 
 from __future__ import annotations
@@ -18,7 +24,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import NamedTuple
+from collections import OrderedDict
+from typing import Generic, NamedTuple, TypeVar
 from uuid import UUID
 
 from hailhq.core import telephony_catalog
@@ -34,24 +41,73 @@ __all__ = ["MAX_PLACES", "PlaceSearch", "find_number_places"]
 MAX_PLACES = 5
 # Only local numbers belong to a city.
 _KIND = "local"
-# The same city's stock is asked once per 10 minutes, not on every keystroke.
-STOCK_TTL_SECONDS = 600.0
-# Typed text can add entries: cap the memory used.
-_STOCK_CACHE_MAX = 4096
+# Google and stock answers are kept this long, so typing the same text
+# again does not ask again.
+CACHE_TTL_SECONDS = 600.0
+# Typed text can add entries: cap the memory each cache uses.
+_CACHE_MAX = 4096
 # At most this many stock checks ask the carriers at once, per process, so
 # people typing fast cannot flood them.
 _CARRIER_CHECKS = 4
-# (country, capabilities, city as sent to the carriers, region)
-#   -> (expires at, in stock)
-_StockKey = tuple[str, tuple[str, ...], str, str | None]
-_stock_cache: dict[_StockKey, tuple[float, bool]] = {}
+# How long a check waits for one of those slots before it gives up (the
+# answer is then incomplete), so requests do not queue under load.
+_SLOT_WAIT_SECONDS = 3.0
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+class _TtlCache(Generic[K, V]):
+    """A size-capped cache where every entry lives ``ttl`` seconds. Entries
+    are kept in the order they were stored, which is also the order they
+    expire, so dropping the oldest and sweeping expired ones from the front
+    is O(1) per entry."""
+
+    def __init__(self, max_size: int, ttl: float) -> None:
+        self.max_size = max_size
+        self.ttl = ttl
+        self._items: OrderedDict[K, tuple[float, V]] = OrderedDict()
+
+    def get(self, key: K, now: float) -> tuple[V] | None:
+        """``(value,)`` while fresh, else None (a stored value can be falsy)."""
+        entry = self._items.get(key)
+        if entry is None:
+            return None
+        if entry[0] <= now:
+            del self._items[key]
+            return None
+        return (entry[1],)
+
+    def put(self, key: K, value: V, now: float) -> None:
+        self._items.pop(key, None)
+        self._items[key] = (now + self.ttl, value)
+        # Expired entries are at the front: drop them, then the oldest while
+        # the cache is too big.
+        while self._items and next(iter(self._items.values()))[0] <= now:
+            self._items.popitem(last=False)
+        while len(self._items) > self.max_size:
+            self._items.popitem(last=False)
+
+    def stored_keys(self) -> list[K]:
+        return list(self._items)
+
+
+# (country, capabilities, city as sent to the carriers, region) -> in stock
+_stock_cache: _TtlCache[tuple[str, tuple[str, ...], str, str | None], bool] = _TtlCache(
+    _CACHE_MAX, CACHE_TTL_SECONDS
+)
+# (country, typed text in lower case with single spaces) -> Google's places
+_google_cache: _TtlCache[tuple[str, str], list[NumberPlace]] = _TtlCache(
+    _CACHE_MAX, CACHE_TTL_SECONDS
+)
 _slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 
 
 class PlaceSearch(NamedTuple):
     places: list[NumberPlace]
-    # True when a carrier did not answer for a place that showed no stock:
-    # that place may have numbers, so the list may be short. Try again.
+    # True when a place that showed no stock could not be checked in full
+    # (a carrier did not answer, or no check slot came free in time): the
+    # list may be short. Try again.
     incomplete: bool
 
 
@@ -74,29 +130,29 @@ def _carrier_slots() -> asyncio.Semaphore:
     return _slots[1]
 
 
-def _candidates(guesses: list[NumberPlace], query: str) -> list[NumberPlace]:
-    """Google's guesses without repeats. With none, the text as typed, as an
-    exact city name."""
-    if not guesses:
-        return [NumberPlace(city=query, region=None, label=query)]
+async def _guesses(query: str, country: str) -> list[NumberPlace]:
+    """Google's places for ``query``, from the cache when Google answered
+    the same text in the last 10 minutes. A failed answer is not kept."""
+    key = (country, " ".join(query.lower().split()))
+    hit = _google_cache.get(key, _now())
+    if hit is not None:
+        return hit[0]
+    places = await google_guesses(query, country)
+    if places is None:
+        return []
+    _google_cache.put(key, places, _now())
+    return places
+
+
+def _unique(places: list[NumberPlace]) -> list[NumberPlace]:
     seen: set[tuple[str, str | None]] = set()
     unique: list[NumberPlace] = []
-    for place in guesses:
+    for place in places:
         key = (place.city.lower(), place.region)
         if key not in seen:
             seen.add(key)
             unique.append(place)
     return unique
-
-
-def _remember(key: _StockKey, in_stock: bool, now: float) -> None:
-    if len(_stock_cache) >= _STOCK_CACHE_MAX:
-        for old in [k for k, (expires, _) in _stock_cache.items() if expires <= now]:
-            del _stock_cache[old]
-    while len(_stock_cache) >= _STOCK_CACHE_MAX:
-        # Oldest first: dicts keep insertion order.
-        del _stock_cache[next(iter(_stock_cache))]
-    _stock_cache[key] = (now + STOCK_TTL_SECONDS, in_stock)
 
 
 async def _in_stock(
@@ -107,32 +163,35 @@ async def _in_stock(
     place: NumberPlace,
 ) -> _Stock:
     """Whether some carrier has a local number in this place. A carrier that
-    fails makes "no stock" incomplete; such an answer is not remembered, so
-    the next search asks again."""
-    key: _StockKey = (
-        country,
-        tuple(sorted(capabilities)),
-        place.city,
-        place.region,
-    )
-    hit = _stock_cache.get(key)
-    if hit is not None and hit[0] > _now():
-        return _Stock(hit[1], False)
+    fails, or no free check slot in time, makes "no stock" incomplete; such
+    an answer is not remembered, so the next search asks again."""
+    key = (country, tuple(sorted(capabilities)), place.city, place.region)
+    hit = _stock_cache.get(key, _now())
+    if hit is not None:
+        return _Stock(hit[0], False)
+    slots = _carrier_slots()
     try:
-        async with _carrier_slots():
-            offers, unavailable = await discover_offers(
-                org,
-                country,
-                _KIND,
-                capabilities,
-                providers=providers,
-                city=place.city,
-                region=place.region,
-                # The same count as a quote search: a carrier drops numbers
-                # it cannot sell after it fetches them (DIDWW), so one is
-                # too few to tell "none in stock".
-                count=SEARCH_OFFERS_PER_CARRIER,
-            )
+        async with asyncio.timeout(_SLOT_WAIT_SECONDS):
+            await slots.acquire()
+    except TimeoutError:
+        logger.warning(
+            "number place search: no free stock check slot: country=%s", country
+        )
+        return _Stock(False, True)
+    try:
+        offers, unavailable = await discover_offers(
+            org,
+            country,
+            _KIND,
+            capabilities,
+            providers=providers,
+            city=place.city,
+            region=place.region,
+            # The same count as a quote search: a carrier drops numbers it
+            # cannot sell after it fetches them (DIDWW), so one is too few
+            # to tell "none in stock".
+            count=SEARCH_OFFERS_PER_CARRIER,
+        )
     except Exception:
         logger.warning(
             "number place search: stock check failed: country=%s",
@@ -140,9 +199,11 @@ async def _in_stock(
             exc_info=True,
         )
         return _Stock(False, True)
+    finally:
+        slots.release()
     found = bool(offers)
     if found or not unavailable:
-        _remember(key, found, _now())
+        _stock_cache.put(key, found, _now())
     return _Stock(found, not found and bool(unavailable))
 
 
@@ -154,7 +215,9 @@ async def find_number_places(
 ) -> PlaceSearch:
     """Up to ``MAX_PLACES`` places in ``country`` that match ``query`` and
     have a local number with ``capabilities`` in stock, in Google's order.
-    ``country`` is an upper-case code the caller checked."""
+    When none of Google's places has stock, the text as typed is checked as
+    an exact city name. ``country`` is an upper-case code the caller
+    checked."""
     capabilities = list(dict.fromkeys(capabilities or ["voice"]))
     # The same carriers POST /numbers/quotes asks: those whose own catalog
     # lists local numbers here, so a place shown here has offers there too.
@@ -165,13 +228,27 @@ async def find_number_places(
     ]
     if not providers:
         return PlaceSearch([], False)
-    candidates = _candidates(await google_guesses(query, country), query)
-    checks = await asyncio.gather(
-        *(
-            _in_stock(org, country, capabilities, providers, place)
-            for place in candidates
+
+    async def check(places: list[NumberPlace]) -> list[_Stock]:
+        return list(
+            await asyncio.gather(
+                *(
+                    _in_stock(org, country, capabilities, providers, place)
+                    for place in places
+                )
+            )
         )
-    )
+
+    candidates = _unique(await _guesses(query, country))
+    checks = await check(candidates)
+    # The exact text as typed, unless a place already checked is that same
+    # city with no region.
+    if not any(c.found for c in checks) and not any(
+        c.city == query and c.region is None for c in candidates
+    ):
+        typed = NumberPlace(city=query, region=None, label=query)
+        candidates.append(typed)
+        checks += await check([typed])
     return PlaceSearch(
         places=[p for p, c in zip(candidates, checks) if c.found][:MAX_PLACES],
         incomplete=any(c.incomplete for c in checks),

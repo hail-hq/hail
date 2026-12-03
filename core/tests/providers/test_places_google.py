@@ -121,12 +121,13 @@ async def test_bad_suggestion_is_skipped_and_the_rest_kept():
         lambda request: httpx.Response(500),
         lambda request: httpx.Response(200, content=b"not json"),
         lambda request: httpx.Response(200, json=["not", "an", "object"]),
+        lambda request: httpx.Response(200, json={"suggestions": "odd"}),
     ],
-    ids=["403", "500", "bad-json", "wrong-shape"],
+    ids=["403", "500", "bad-json", "wrong-shape", "odd-suggestions"],
 )
 async def test_failure_gives_no_places(respond):
     async with _google(respond) as client:
-        assert await google.google_guesses("nyc", "US", client=client) == []
+        assert await google.google_guesses("nyc", "US", client=client) is None
 
 
 async def test_timeout_gives_no_places(caplog):
@@ -134,7 +135,7 @@ async def test_timeout_gives_no_places(caplog):
         raise httpx.ReadTimeout("slow", request=request)
 
     async with _google(handler) as client:
-        assert await google.google_guesses("nyc", "US", client=client) == []
+        assert await google.google_guesses("nyc", "US", client=client) is None
     assert "Google autocomplete failed" in caplog.text
 
 
@@ -145,6 +146,12 @@ async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
         raise AssertionError("Google must not be called without a key")
 
     async with _google(handler) as client:
-        assert await google.google_guesses("nyc", "US", client=client) == []
-        assert await google.google_guesses("nyc", "US", client=client) == []
+        assert await google.google_guesses("nyc", "US", client=client) is None
+        assert await google.google_guesses("nyc", "US", client=client) is None
     assert caplog.text.count("GOOGLE_API_KEY is not set") == 1
+
+
+@pytest.mark.parametrize("answer", [{}, {"suggestions": []}])
+async def test_no_match_is_an_empty_list_not_a_failure(answer):
+    async with _google(lambda request: httpx.Response(200, json=answer)) as client:
+        assert await google.google_guesses("zzzz", "US", client=client) == []

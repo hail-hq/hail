@@ -4,7 +4,12 @@ The number place search (``hailhq.core.number_places``) reads nicknames
 ("NYC") and city parts ("Brooklyn") through it. It uses ``GOOGLE_API_KEY``
 with Places API (New) turned on in that key's Google Cloud project. It
 never raises: no key, an HTTP error, a timeout or a bad answer logs a
-warning and gives no places.
+warning and gives None, so a caller can tell "Google failed" from "no
+match" and keep only real answers.
+
+Names come in English (``languageCode: "en"``): carriers list cities by
+their English names (a live quote finds Munich and Milan numbers at every
+carrier that has them, while München and Milano find only some).
 
 No ``sessionToken`` is sent. A session that never reaches Place Details is
 billed per request anyway, so a token would save nothing here.
@@ -33,12 +38,18 @@ _warned_no_key = False
 
 
 def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
-    """Places from an autocomplete answer. A suggestion with a missing or odd
-    field is skipped; the others are kept."""
-    suggestions = data.get("suggestions") if isinstance(data, dict) else None
+    """Places from an autocomplete answer. Google leaves ``suggestions`` out
+    when nothing matches: that is an empty list. An answer of another shape
+    raises TypeError. A suggestion with a missing or odd field is skipped;
+    the others are kept."""
+    if not isinstance(data, dict):
+        raise TypeError("autocomplete answer is not an object")
+    suggestions = data.get("suggestions", [])
+    if not isinstance(suggestions, list):
+        raise TypeError("autocomplete suggestions is not a list")
     regions = REGIONS.get(country, {})
     places: list[NumberPlace] = []
-    for suggestion in suggestions if isinstance(suggestions, list) else []:
+    for suggestion in suggestions:
         try:
             prediction = suggestion["placePrediction"]
             parts = prediction["structuredFormat"]
@@ -68,9 +79,10 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
 
 async def google_guesses(
     query: str, country: str, *, client: httpx.AsyncClient | None = None
-) -> list[NumberPlace]:
-    """Google's best places in ``country`` for ``query``, best first. Never
-    raises: any failure logs a warning and gives no places."""
+) -> list[NumberPlace] | None:
+    """Google's best places in ``country`` for ``query``, best first (an
+    empty list when nothing matches). Never raises: any failure, or no key,
+    logs a warning and gives None."""
     global _warned_no_key
     key = settings.google_api_key
     if not key:
@@ -81,7 +93,7 @@ async def google_guesses(
                 "number place search: GOOGLE_API_KEY is not set; "
                 "searching exact city names only"
             )
-        return []
+        return None
     body = {
         "input": query,
         # CLDR region codes, as the Places API (New) reference says.
@@ -108,4 +120,4 @@ async def google_guesses(
             else type(exc).__name__
         )
         logger.warning("number place search: Google autocomplete failed (%s)", status)
-        return []
+        return None
