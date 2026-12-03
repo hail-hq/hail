@@ -207,6 +207,24 @@ async def test_other_400_passes_through_and_teaches_nothing() -> None:
     assert refused_options._learned == {}
 
 
+async def test_other_400_on_a_stream_still_raises_with_its_message() -> None:
+    """The voicebot streams. The middleware reads the 400 body; the caller
+    must still get the API's error and text."""
+    seen: list[dict[str, Any]] = []
+    client = _api(lambda body: "messages: text content blocks must be non-empty", seen)
+    with pytest.raises(anthropic.BadRequestError) as raised:
+        await client.messages.create(
+            model="claude-haiku-4-5",
+            max_tokens=16,
+            messages=[{"role": "user", "content": "hi"}],
+            stream=True,
+            **FAST,
+        )
+    assert "text content blocks must be non-empty" in str(raised.value)
+    assert len(seen) == 1
+    assert refused_options._learned == {}
+
+
 async def test_nothing_kept_when_the_retry_fails_too() -> None:
     """A 400 that only mentions effort, while the request is wrong for
     another reason: the retry fails, so no change is kept."""
