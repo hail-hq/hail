@@ -79,12 +79,21 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
         if given_up:
             # The stop path gave up before LiveKit answered, so nothing else
             # stops this Egress.
-            await asyncio.wait_for(
-                lkapi.egress.stop_egress(
-                    api.StopEgressRequest(egress_id=info.egress_id)
-                ),
-                timeout=5,
-            )
+            try:
+                await asyncio.wait_for(
+                    lkapi.egress.stop_egress(
+                        api.StopEgressRequest(egress_id=info.egress_id)
+                    ),
+                    timeout=5,
+                )
+            except Exception:
+                logger.warning(
+                    "late Egress stop failed for call_id=%s egress_id=%s; "
+                    "it runs until the room closes",
+                    call_id,
+                    info.egress_id,
+                    exc_info=True,
+                )
     except Exception:
         logger.warning(
             "recording unavailable for call_id=%s; continuing call",

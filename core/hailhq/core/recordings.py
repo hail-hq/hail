@@ -116,23 +116,29 @@ EGRESS_TERMINAL = frozenset(
 
 async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) -> None:
     """Idempotent reconciliation. Never use a vendor-supplied object key."""
+    # The caller's row can be older than the Egress id, an erasure or a
+    # webhook that finished the recording, so reload it under a row lock
+    # before any check. delete_recording then writes back current metadata,
+    # never an old copy. The lock is held through one S3 delete at most.
+    await db.refresh(call, with_for_update=True)
     meta = call.metadata_ or {}
     if (
         meta.get("recording_egress_id") != info.egress_id
         or info.room_name != call.livekit_room
     ):
         return
-    # The caller's row can be older than an erasure or a webhook that
-    # finished the recording, so reload it under a row lock. delete_recording
-    # then writes back current metadata, never an old copy. The lock is held
-    # through the S3 delete on an erased call; that delete is one request.
-    await db.refresh(call, with_for_update=True)
-    meta = call.metadata_ or {}
     status = meta.get("recording_status")
     if status == "erased":
         # Uploads can finish after a deletion request. Remove that object too.
         if info.status in EGRESS_TERMINAL:
             await delete_recording(call)
+        return
+    if status == "unavailable":
+        # A late Egress was stopped after the call gave up on recording.
+        # Its partial upload is not kept: the call has no recording.
+        key = meta.get("recording_object_key")
+        if info.status in EGRESS_TERMINAL and key:
+            await _delete_object(key)
         return
     if status in {"ready", "failed"}:
         return
@@ -192,22 +198,26 @@ async def presign_recording(call: Call) -> str | None:
     )
 
 
+async def _delete_object(key: str) -> None:
+    await asyncio.to_thread(
+        recording_storage().delete_object, Bucket=settings.s3_bucket, Key=key
+    )
+
+
 async def delete_recording(call: Call) -> None:
     """Delete the object before clearing its reference. S3 delete is idempotent.
 
     Reloads the call under a row lock first. A caller's copy can predate an
     Egress update, and writing it back would drop the Egress id that lets a
-    late upload be found and deleted."""
+    late upload be found and deleted. The reload drops unsaved changes to
+    ``call``, so change it only after this returns. Bulk callers should visit
+    calls in a fixed order (by id) so two runs never lock rows crosswise."""
     session = async_object_session(call)
     if session is not None:
         await session.refresh(call, with_for_update=True)
     key = call.recording_s3_key or (call.metadata_ or {}).get("recording_object_key")
     if key:
-        await asyncio.to_thread(
-            recording_storage().delete_object,
-            Bucket=settings.s3_bucket,
-            Key=key,
-        )
+        await _delete_object(key)
     call.recording_s3_key = None
     call.recording_duration_ms = None
     call.metadata_ = {**(call.metadata_ or {}), "recording_status": "erased"}

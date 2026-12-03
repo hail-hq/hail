@@ -304,6 +304,76 @@ async def test_late_start_after_give_up_stops_egress(async_session, monkeypatch)
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-late"
 
 
+async def test_upload_of_unavailable_recording_is_deleted(async_session, monkeypatch):
+    """The late Egress stopped after the call gave up still uploads what it
+    captured. That object is deleted and the call keeps no recording."""
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "unavailable",
+        "recording_egress_id": "egress-late",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+    await apply_egress_info(
+        async_session,
+        call,
+        api.EgressInfo(
+            egress_id="egress-late",
+            room_name=call.livekit_room,
+            status=api.EGRESS_COMPLETE,
+            file_results=[api.FileInfo(size=12000, duration=3_000_000_000)],
+        ),
+    )
+    await async_session.commit()
+    await async_session.refresh(call)
+    storage.delete_object.assert_called_once()
+    assert storage.delete_object.call_args.kwargs["Key"] == (
+        "recordings/org/call/audio.ogg"
+    )
+    assert call.recording_status == "unavailable"
+    assert call.recording_s3_key is None
+
+
+async def test_copy_without_egress_id_still_deletes_late_upload(
+    async_session, session_factory, monkeypatch
+):
+    """The caller's copy was loaded before the Egress id was saved. The
+    update still matches the current row and deletes the erased upload."""
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {
+        "recording_enabled": True,
+        "recording_status": "starting",
+        "recording_object_key": "recordings/org/call/audio.ogg",
+    }
+    await async_session.commit()
+    async with session_factory() as other:
+        await recording_state(
+            other, call_id, recording_egress_id="egress-1", recording_status="erased"
+        )
+        await other.commit()
+    await apply_egress_info(
+        async_session,
+        call,
+        api.EgressInfo(
+            egress_id="egress-1",
+            room_name=call.livekit_room,
+            status=api.EGRESS_COMPLETE,
+            file_results=[api.FileInfo(size=12000, duration=3_000_000_000)],
+        ),
+    )
+    await async_session.commit()
+    storage.delete_object.assert_called_once()
+
+
 async def test_disabled_workspace_never_starts_egress(async_session, monkeypatch):
     monkeypatch.setattr(settings, "hail_recording_enabled", True)
     call_id = await _make_call_row(async_session)

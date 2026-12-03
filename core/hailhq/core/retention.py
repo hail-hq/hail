@@ -260,6 +260,8 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
                         Call.metadata_.has_key("recording_object_key"),
                     ),
                 )
+                # delete_recording locks each row: one order for every run.
+                .order_by(Call.id)
             )
         )
         .scalars()
