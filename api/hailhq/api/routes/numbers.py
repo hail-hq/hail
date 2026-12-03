@@ -492,7 +492,10 @@ def _routing_http_error(exc: inbound_routing.InboundRoutingError) -> HTTPExcepti
     if exc.config:
         return HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="inbound calls are not configured for this carrier",
+            detail=(
+                "Incoming calls are not set up for this number's carrier on this "
+                "server. Contact the server's operator."
+            ),
         )
     return HTTPException(
         status_code=http_status.HTTP_502_BAD_GATEWAY, detail=REGISTRATION_FAILED

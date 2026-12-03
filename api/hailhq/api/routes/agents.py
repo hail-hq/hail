@@ -511,6 +511,8 @@ async def delete_agent(
     to webhooks only. Addresses it answered stop getting replies."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     org_id = principal.organization_id
+    # Numbers this request unregistered, each committed in its own pass.
+    done: list[UUID] = []
     while True:
         # The org lock is the one flow saves and PATCH /numbers/{id} take.
         # Each pass holds it from the lookup to its commit, and the final
@@ -566,8 +568,6 @@ async def delete_agent(
         try:
             await inbound_routing.unregister(db, lk, pending)
         except inbound_routing.InboundRoutingError as exc:
-            # Numbers handled before this one stay committed as unregistered:
-            # their flows cannot answer once the agent is gone either.
             await db.rollback()
             logger.warning(
                 "agent %s delete: unregister of number %s failed stage=%s",
@@ -576,6 +576,18 @@ async def delete_agent(
                 exc.stage,
                 exc_info=True,
             )
+            # The agent stays, so the numbers unregistered in earlier passes
+            # can answer again: register them again. Best effort: the helper
+            # logs each failure, and a retry of the delete finishes the job.
+            if done:
+                try:
+                    await refresh_number_ids(db, lk, done)
+                except Exception:
+                    logger.warning(
+                        "agent %s delete: re-register after a failed pass failed",
+                        agent_id,
+                        exc_info=True,
+                    )
             raise HTTPException(
                 status_code=http_status.HTTP_502_BAD_GATEWAY,
                 detail=(
@@ -585,6 +597,7 @@ async def delete_agent(
             ) from exc
         # Commit per number: the carrier and LiveKit work is already done.
         await db.commit()
+        done.append(pending_id)
     # The foreign keys clear the routes. The audit row keeps the record.
     email_routes = await db.scalar(
         select(func.count(EmailDomain.id)).where(EmailDomain.email_agent_id == agent_id)

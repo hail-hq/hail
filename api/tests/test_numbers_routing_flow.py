@@ -54,15 +54,20 @@ def inbound_hooks(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     return {"attach": attach, "detach": detach}
 
 
-async def _seed_number(session: AsyncSession, org_id: uuid.UUID) -> PhoneNumber:
+async def _seed_number(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    e164: str = "+14155550100",
+    resource_id: str = "PN_test",
+) -> PhoneNumber:
     pn = PhoneNumber(
         organization_id=org_id,
-        e164="+14155550100",
+        e164=e164,
         country_code="US",
         number_type="local",
         capabilities=["voice", "sms"],
         provider="twilio",
-        provider_resource_id="PN_test",
+        provider_resource_id=resource_id,
         provisioning_state="active",
     )
     session.add(pn)
@@ -609,3 +614,43 @@ async def test_refresh_waits_for_a_routing_change_and_keeps_its_registration(
     assert row.voice_agent_id == second
     assert row.inbound_registered_at is not None
     inbound_hooks["detach"].assert_not_awaited()
+
+
+async def test_agent_delete_failing_on_a_later_number_registers_the_first_again(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """The agent stays after a 502, so a number unregistered in an earlier
+    pass of the same request can answer again: it is registered again."""
+    org_id, headers = org
+    agent = await _agent(async_session, org_id)
+    ids = []
+    for e164, resource in (("+14155550100", "PN_a"), ("+14155550101", "PN_b")):
+        number = await _seed_number(async_session, org_id, e164, resource)
+        ids.append(number.id)
+        r = await client.patch(
+            f"/v1/numbers/{number.id}",
+            json={"voice_agent_id": str(agent)},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+    assert inbound_hooks["attach"].await_count == 2
+
+    calls = {"n": 0}
+
+    async def detach(resource_id, e164):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("carrier down")
+
+    inbound_hooks["detach"].side_effect = detach
+    r = await client.delete(f"/v1/agents/{agent}", headers=headers)
+    assert r.status_code == 502, r.text
+    assert calls["n"] == 2
+    async_session.expire_all()
+    assert await async_session.get(Agent, agent) is not None
+    for number_id in ids:
+        row = await _number_row(async_session, number_id)
+        assert row.inbound_registered_at is not None
+        assert row.voice_agent_id == agent
+    # The first number was taken off, then registered again.
+    assert inbound_hooks["attach"].await_count == 3
