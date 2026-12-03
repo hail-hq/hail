@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 pytestmark = pytest.mark.recreate_schema
 spec = importlib.util.spec_from_file_location(
     "call_flows_migration",
-    Path(__file__).parents[1] / "migrations/versions/0101_call_flows.py",
+    Path(__file__).parents[1] / "migrations/versions/0102_call_flows.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
