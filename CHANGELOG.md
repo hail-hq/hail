@@ -8,8 +8,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Find numbers by place: type a city, a nickname like NYC, or a borough.
 
+## [0.49.0] (2026-12-03)
+
+Excel files and long tables in the knowledge base are searchable, down to one row.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.1`** (PyPI), **`cli-v0.43.1`** (Homebrew + GitHub Releases), MCP registry **0.7.1**.
+One data migration: stored Excel files are read again.
+
 ### Changed
 
+- Documents: the embedding key is read from `GEMINI_API_KEY` (empty: `GOOGLE_API_KEY`).
 - Documents: Excel files are read and searchable, sheet by sheet, and long tables are searchable down to one row.
 - Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
 
