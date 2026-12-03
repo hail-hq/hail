@@ -48,6 +48,7 @@ No database migration.
 - Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
 - Call recording is included in the call price. The API and `hail call --recording` help say so.
 - Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+- Agents that use Hail's English voice now speak with Charon; saved voices stay.
 
 ### Fixed
 
@@ -135,7 +136,6 @@ migrations (call limits, integration connections).
 - Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
 - Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
 - Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
-- Agents that use Hail's English voice now speak with Charon; saved voices stay.
 
 ## [0.43.0] (2026-11-28)
 

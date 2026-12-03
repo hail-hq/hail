@@ -37,7 +37,6 @@ from hailhq.core.provider_validation import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.urls import join_url, same_request_url
-from hailhq.core.voice_catalog import validate_voice_language
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
