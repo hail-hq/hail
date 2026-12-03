@@ -340,7 +340,8 @@ async def delete_recipient_data(
     record = await lookup_recipient(session, identifier)
 
     calls_scrubbed = 0
-    for call in record.calls:
+    # Id order, as retention uses: delete_recording locks each row.
+    for call in sorted(record.calls, key=lambda c: c.id):
         if call.recording_s3_key or (call.metadata_ or {}).get("recording_enabled"):
             await delete_recording(call)
         if call.transcript is not None:

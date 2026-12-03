@@ -145,10 +145,14 @@ async def test_refused_input_is_marked(requests) -> None:
 
 def test_google_key_only_for_google_url(monkeypatch) -> None:
     monkeypatch.setattr(settings, "hail_embedding_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_api_key", "google-key")
     google = "https://generativelanguage.googleapis.com/v1beta/openai"
     monkeypatch.setattr(settings, "hail_embedding_base_url", google)
     assert embed.embedding_config().api_key == "google-key"
+    # The Gemini key wins over the Google key.
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-key")
+    assert embed.embedding_config().api_key == "gemini-key"
     # Never sent to another host.
     monkeypatch.setattr(
         settings, "hail_embedding_base_url", "https://api.openai.com/v1"

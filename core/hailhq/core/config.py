@@ -23,6 +23,8 @@ SELF_HOSTED_ORG_ID = UUID(int=0)
 # used (inbound_calls.py, scripts/ops/sip_trunks.py), never at startup.
 SIP_SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
 
 class VoicePreference(BaseModel):
     """Optional editorial preference, still checked against live capabilities."""
@@ -52,9 +54,13 @@ class Settings(BaseSettings):
     hail_logfire_sample_rate: float = Field(default=1.0, ge=0, le=1)
 
     # LLM providers
-    openai_api_base_url: str = "https://api.openai.com/v1"
+    # Base URL of every house OpenAI client (chat models and the pickup
+    # transcription). Blank means OpenAI's default endpoint.
+    openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
     google_api_key: str = ""
+    # Knowledge base embeddings (Gemini). Empty: GOOGLE_API_KEY is used.
+    gemini_api_key: str = ""
     google_application_credentials: str = ""
     google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
@@ -388,7 +394,7 @@ class Settings(BaseSettings):
     hail_verification_poll_seconds: int = 600
     # Knowledge base embeddings: any OpenAI-compatible /embeddings API
     # (hailhq.core.knowledge.embed). Code defaults only. An empty key uses
-    # GOOGLE_API_KEY while the base URL is Google's; no key at all leaves the
+    # GEMINI_API_KEY, then GOOGLE_API_KEY, while the base URL is Google's; no key at all leaves the
     # knowledge base on keyword search. The width must match the
     # knowledge_pieces column (halfvec(1536)): another one needs a migration
     # and a re-embed (docs/operations/knowledge-base.md).
@@ -458,6 +464,11 @@ class Settings(BaseSettings):
         "You are resubscribed to Hail messages. Reply STOP to unsubscribe, "
         "HELP for help."
     )
+
+    @field_validator("openai_api_base_url")
+    @classmethod
+    def _openai_base_url_default(cls, value: str) -> str:
+        return value.strip() or OPENAI_DEFAULT_BASE_URL
 
     @field_validator("hail_recording_retention_days")
     @classmethod

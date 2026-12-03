@@ -259,8 +259,9 @@ class UsageEvent(Base):
     analytics primitive they can query directly.
 
     ``ref`` formats (the rater's parsing contract):
-      * voice: bare call UUID, or ``{uuid}:recording-v1`` for a recorded
-               call (``billing.RECORDING_USAGE_REF_SUFFIX``)
+      * voice: bare call UUID. Rows from before recording was included
+               in the call price may end in ``:recording-v1``; the rater
+               prices them like the bare UUID.
       * sms:   ``sms:{uuid}:{tier}`` where tier is us/ca/row
                (rows written before the tiered rates shipped are bare
                ``sms:{uuid}``; the rater must treat those as ``us``);

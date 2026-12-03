@@ -275,7 +275,6 @@ async def _cap_to_balance(
     db: AsyncSession,
     principal: Principal,
     idem: IdempotencyContext | None,
-    call_metadata: dict,
     max_duration_seconds: int,
     *,
     legs: list[dict[str, str]],
@@ -289,9 +288,7 @@ async def _cap_to_balance(
     402 when the balance is 0 or below: plan minutes cannot be set aside
     without a price."""
     org = principal.organization_id
-    quote = await quote_call_price(
-        str(org), legs, bool(call_metadata.get("recording_enabled"))
-    )
+    quote = await quote_call_price(str(org), legs)
     if quote is None:
         if await get_balance_cents(db, org) <= 0:
             await _refuse_unfunded(db, principal, idem, legs)
@@ -673,7 +670,6 @@ async def create_call(
             db,
             principal,
             idem,
-            call_metadata,
             max_duration_seconds,
             legs=[
                 {

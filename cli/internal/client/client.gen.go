@@ -2736,7 +2736,7 @@ type CallCreate struct {
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
 	RecipientConsent bool `json:"recipient_consent"`
 
-	// RecordingEnabled Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.
+	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Recording is included in the call price.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid.
@@ -2806,7 +2806,7 @@ type CallResponse struct {
 	// RecordingDurationMs Duration of captured audio, independent of billed call duration.
 	RecordingDurationMs *int `json:"recording_duration_ms,omitempty"`
 
-	// RecordingEnabled Whether the recording-enabled call rate applies, regardless of capture outcome.
+	// RecordingEnabled Whether recording was enabled for this call. See recording_status for the capture outcome.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// RecordingS3Key Internal storage key for the call recording. Not a directly fetchable URL.

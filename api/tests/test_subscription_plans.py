@@ -274,7 +274,7 @@ def quote(monkeypatch):
             Decimal(10), Decimal(0), Decimal(1), Decimal(10)
         )
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         return Quote.price
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -416,7 +416,7 @@ async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
     alone = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
     both = CallQuote(Decimal(20), Decimal(600), Decimal(2), Decimal(20), Decimal(80))
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         return both if len(legs) == 2 else alone
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -451,7 +451,7 @@ def inbound(monkeypatch):
         )
         quotes = 0
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         Inbound.quotes += 1
         return Inbound.price
 
