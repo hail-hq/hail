@@ -2125,6 +2125,65 @@ async def test_list_number_regions_returns_the_api_list(client: HailClient) -> N
 
 
 @respx.mock
+async def test_find_number_places_sends_the_search(
+    client: HailClient, tools_by_name
+) -> None:
+    place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place]})
+    )
+    result = await tools.find_number_places(
+        client=client,
+        country_code="US",
+        query="nyc",
+        capabilities=["voice", "sms"],
+    )
+    assert result == {"places": [place]}
+    params = route.calls[0].request.url.params
+    assert params["country_code"] == "US"
+    assert params["query"] == "nyc"
+    assert params["number_type"] == "local"
+    assert params.get_list("capabilities") == ["voice", "sms"]
+    validator = Draft202012Validator(tools_by_name["find_number_places"].output_schema)
+    assert validator.is_valid(result)
+
+
+@respx.mock
+async def test_find_number_places_omits_capabilities_by_default(
+    client: HailClient,
+) -> None:
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": []})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="GB", query="manchester", number_type="mobile"
+    )
+    assert result == {"places": []}
+    params = route.calls[0].request.url.params
+    assert params["number_type"] == "mobile"
+    assert "capabilities" not in params
+
+
+@respx.mock
+async def test_find_number_places_maps_api_errors(client: HailClient) -> None:
+    detail = [
+        {
+            "loc": ["query", "number_type"],
+            "msg": "we don't offer a local number in ZZ yet",
+            "type": "value_error",
+        }
+    ]
+    respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="ZZ", query="nyc"
+    )
+    assert "error" in result
+    assert "ZZ" in result["error"]
+
+
+@respx.mock
 async def test_list_numbers_sends_limit_and_cursor(client: HailClient) -> None:
     n = _number_response()
     route = respx.get(f"{_BASE_URL}/numbers").mock(

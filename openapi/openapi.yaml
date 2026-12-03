@@ -2810,6 +2810,126 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/places:
+    get:
+      tags:
+        - numbers
+      summary: Find Number Places
+      description:
+        "Places that match what a person typed and have numbers in stock.
+
+
+        Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+
+        5 places, best match first, each with a `number_type` number that has
+
+        `capabilities` in stock now. Send a place's `city` and `region` to
+
+        POST /numbers/quotes. The text as typed is also checked as an exact city
+
+        name. No match is an empty `places` list, not an error. Answers are
+
+        checked live and kept for 10 minutes."
+      operationId: find_number_places_v1_numbers_places_get
+      parameters:
+        - name: country_code
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 2
+            pattern: ^[A-Za-z]{2}$
+            description: ISO alpha-2 country code, such as US. Case-insensitive.
+            title: Country Code
+          description: ISO alpha-2 country code, such as US. Case-insensitive.
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            description:
+              "What the person typed: a city, a nickname such as NYC, or
+              a part of a city such as Brooklyn."
+            title: Query
+          description:
+            "What the person typed: a city, a nickname such as NYC, or a
+            part of a city such as Brooklyn."
+        - name: number_type
+          in: query
+          required: false
+          schema:
+            enum:
+              - local
+              - mobile
+              - toll_free
+              - national
+            type: string
+            description: The kind of number to find stock for.
+            default: local
+            title: Number Type
+          description: The kind of number to find stock for.
+        - name: capabilities
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              enum:
+                - voice
+                - sms
+              type: string
+            minItems: 1
+            maxItems: 2
+            description: Channels the number must support. Repeat to ask for both.
+            default:
+              - voice
+            title: Capabilities
+          description: Channels the number must support. Repeat to ask for both.
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberPlacesResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/numbers/options:
     get:
       tags:
@@ -11370,8 +11490,8 @@ components:
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. This type
-            is stored; the PUT request's own `Content-Type` header is not used.
+            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
+            PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -12018,8 +12138,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed.
-            `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. `failed`:
+            see `error`."
         error:
           anyOf:
             - type: string
@@ -12158,7 +12278,9 @@ components:
             - type: integer
             - type: "null"
           title: Row
-          description: Where the piece starts in a CSV or Excel table (a row number), or null.
+          description:
+            Where the piece starts in a CSV or Excel table (a row number),
+            or null.
         score:
           type: number
           title: Score
@@ -12202,8 +12324,8 @@ components:
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. The upload
-            must send this type."
+            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
+            type."
         size_bytes:
           type: integer
           minimum: 1.0
@@ -12477,6 +12599,48 @@ components:
         - needs_paperwork
         - types
       title: NumberOptionsResponse
+    NumberPlace:
+      properties:
+        city:
+          type: string
+          title: City
+          description:
+            City name the carriers list numbers under. Send it as city
+            to POST /numbers/quotes.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description:
+            US state or Canadian province code, such as NY, or null. Send
+            it as region to POST /numbers/quotes.
+        label:
+          type: string
+          title: Label
+          description:
+            The place in words, to show a person, such as New York, NY,
+            USA.
+      type: object
+      required:
+        - city
+        - region
+        - label
+      title: NumberPlace
+    NumberPlacesResponse:
+      properties:
+        places:
+          items:
+            $ref: "#/components/schemas/NumberPlace"
+          type: array
+          title: Places
+          description:
+            Up to 5 places with numbers in stock, best match first. Empty
+            when none has stock.
+      type: object
+      required:
+        - places
+      title: NumberPlacesResponse
     NumberQuoteRequest:
       properties:
         country_code:
@@ -12537,7 +12701,9 @@ components:
           title: City
           description:
             City name as the carriers list it, such as London or Phoenix.
-            Each offer's locality and region tell same-named cities apart.
+            Each offer's locality and region tell same-named cities apart. For what
+            a person typed (a nickname like NYC, a borough), GET /numbers/places first
+            and send a place's city and region.
         region:
           anyOf:
             - type: string

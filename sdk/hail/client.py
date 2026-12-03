@@ -54,6 +54,7 @@ from hail.models import (
     KnowledgeDocumentResponse,
     KnowledgeSearchResponse,
     LLMConfig,
+    NumberPlacesResponse,
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
@@ -896,6 +897,32 @@ class _NumbersResource:
         params = {"limit": limit, "cursor": cursor}
         data = await self._http.request("GET", "/numbers", params=params)
         return PhoneNumberListResponse.model_validate(data)
+
+    async def places(
+        self,
+        country_code: str,
+        query: str,
+        *,
+        number_type: NumberType = "local",
+        capabilities: list[Literal["voice", "sms"]] | None = None,
+    ) -> NumberPlacesResponse:
+        """Places with numbers in stock for what a person typed.
+
+        ``query`` is a city, a nickname (``"nyc"``) or a part of a city
+        (``"Brooklyn"``). Returns up to 5 places, best match first, each
+        with a ``number_type`` number that has ``capabilities`` (default
+        ``["voice"]``) in stock now. Pass a place's ``city`` and ``region``
+        to :meth:`quotes`. No match is an empty ``places`` list.
+        """
+        params: dict[str, Any] = {
+            "country_code": country_code.upper(),
+            "query": query,
+            "number_type": number_type,
+        }
+        if capabilities is not None:
+            params["capabilities"] = capabilities
+        data = await self._http.request("GET", "/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(data)
 
     async def regions(self) -> NumberRegionsResponse:
         """US state and Canadian province codes that :meth:`quotes` accepts

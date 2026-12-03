@@ -319,6 +319,17 @@ class NumberRegionsResponse(BaseModel):
     regions: list[NumberRegion]
 
 
+class NumberPlace(BaseModel):
+    # Send ``city`` and ``region`` as they are to ``numbers.quotes()``.
+    city: str
+    region: str | None = None
+    label: str
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace]
+
+
 class NumberQuotesResponse(BaseModel):
     offers: list[NumberOffer]
     recommended_quote_id: UUID | None
@@ -1121,6 +1132,8 @@ __all__ = [
     "KnowledgeSearchResult",
     "LLMConfig",
     "NumberOffer",
+    "NumberPlace",
+    "NumberPlacesResponse",
     "NumberQuotesResponse",
     "NumberRegion",
     "NumberRegionsResponse",

@@ -38,6 +38,7 @@ existing number doesn't support.`,
 	}
 	cmd.AddCommand(newNumberAcquireCmd(opts))
 	cmd.AddCommand(newNumberQuotesCmd(opts))
+	cmd.AddCommand(newNumberPlacesCmd(opts))
 	cmd.AddCommand(newNumberListCmd(opts))
 	cmd.AddCommand(newNumberGetCmd(opts))
 	cmd.AddCommand(newNumberEnableSmsCmd(opts))
@@ -477,6 +478,110 @@ func printQuotes(opts *Options, body *client.NumberQuotesResponse) error {
 		fmt.Fprintln(opts.Stdout, "\nSome offers did not load; the list may be incomplete. Try again later.")
 	}
 	return nil
+}
+
+// --------------------------------------------------------------------------- //
+// places
+// --------------------------------------------------------------------------- //
+
+type numberPlacesFlags struct {
+	country      string
+	numberType   string
+	capabilities []string
+}
+
+func newNumberPlacesCmd(opts *Options) *cobra.Command {
+	f := &numberPlacesFlags{}
+	cmd := &cobra.Command{
+		Use:   "places <query>",
+		Short: "Find places with numbers in stock from a city, a nickname or a borough",
+		Long: `hail numbers places: turn what you typed into places with numbers in stock.
+
+It calls GET /numbers/places. A city, a nickname (NYC) or a part of a city
+(Brooklyn) becomes up to 5 places, best match first, each with a number of
+--type and every --capability in stock now. Each line shows the city, the
+region (US state or Canadian province, or -) and the place in words. Pass
+the city and region to "hail numbers quotes --city <city> --region <region>".
+
+Examples:
+  hail numbers places nyc --country US
+  hail numbers places "san fran" --country US --capability voice --capability sms
+  hail numbers places manchester --country GB --type local --json`,
+		Args:    cobra.ExactArgs(1),
+		PreRunE: requireMarkedFlags,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runNumberPlaces(cmd.Context(), cmd, opts, f, args[0])
+		},
+	}
+	cmd.Flags().StringVar(&f.country, "country", "", "ISO 3166-1 alpha-2 country code (e.g. US)")
+	cmd.Flags().StringVar(&f.numberType, "type", "local", "Number type: local, mobile, toll_free, or national")
+	cmd.Flags().StringArrayVar(&f.capabilities, "capability", nil, "Channel the number must support: voice or sms. Repeat for both (default: voice)")
+	cmd.MarkFlagRequired("country")
+	return cmd
+}
+
+func runNumberPlaces(ctx context.Context, cmd *cobra.Command, opts *Options, f *numberPlacesFlags, query string) error {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return helpAndFail(cmd, "give a place to search for, such as nyc or London")
+	}
+	if len([]rune(query)) > 64 {
+		return helpAndFail(cmd, "the place to search for must be 64 characters or fewer")
+	}
+	switch f.numberType {
+	case "local", "mobile", "toll_free", "national":
+	default:
+		return helpAndFail(cmd, "--type must be 'local', 'mobile', 'toll_free', or 'national'")
+	}
+	var caps []client.FindNumberPlacesV1NumbersPlacesGetParamsCapabilities
+	for _, c := range f.capabilities {
+		if c != "voice" && c != "sms" {
+			return helpAndFail(cmd, "--capability must be 'voice' or 'sms'")
+		}
+		caps = append(caps, client.FindNumberPlacesV1NumbersPlacesGetParamsCapabilities(c))
+	}
+	nt := client.FindNumberPlacesV1NumbersPlacesGetParamsNumberType(f.numberType)
+	params := &client.FindNumberPlacesV1NumbersPlacesGetParams{
+		CountryCode: f.country,
+		Query:       query,
+		NumberType:  &nt,
+	}
+	if len(caps) > 0 {
+		params.Capabilities = &caps
+	}
+	apiClient, err := opts.newClient()
+	if err != nil {
+		return err
+	}
+	resp, err := apiClient.FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx, params)
+	if err != nil {
+		return fmt.Errorf("numbers API: %w", err)
+	}
+	if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
+		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+	}
+	return printPlaces(opts, resp.JSON200)
+}
+
+// printPlaces prints one line per place: city, region (or -), label.
+func printPlaces(opts *Options, body *client.NumberPlacesResponse) error {
+	if opts.JSON {
+		return printJSON(opts.Stdout, body)
+	}
+	if len(body.Places) == 0 {
+		fmt.Fprintln(opts.Stdout, "(no places with numbers in stock)")
+		return nil
+	}
+	w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "CITY\tREGION\tPLACE")
+	for _, p := range body.Places {
+		region := "-"
+		if p.Region != nil && *p.Region != "" {
+			region = *p.Region
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", p.City, region, p.Label)
+	}
+	return w.Flush()
 }
 
 // cents prints an amount in cents as dollars.

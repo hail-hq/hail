@@ -799,6 +799,25 @@ async def list_numbers(
         return _format_api_error(exc)
 
 
+async def find_number_places(
+    *,
+    client: HailClient,
+    country_code: str,
+    query: str,
+    number_type: str = "local",
+    capabilities: list[str] | None = None,
+) -> dict[str, Any]:
+    try:
+        return await client.find_number_places(
+            country_code=country_code,
+            query=query,
+            number_type=number_type,
+            capabilities=capabilities,
+        )
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
 async def list_number_regions(*, client: HailClient) -> dict[str, Any]:
     try:
         return await client.list_number_regions()
@@ -3505,7 +3524,11 @@ def register_tools(
         city: Annotated[
             str | None,
             *_rules(NumberQuoteRequest, "city"),
-            _d("City name as carriers list it, such as ``Austin``. Omitted: any city."),
+            _d(
+                "City name as carriers list it, such as ``Austin``. For a "
+                "nickname or a borough (``NYC``), ``find_number_places`` gives "
+                "the city and region to send. Omitted: any city."
+            ),
         ] = None,
         region: Annotated[
             str | None,
@@ -3691,6 +3714,63 @@ def register_tools(
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await list_numbers(client=client, limit=limit, cursor=cursor)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="find_number_places",
+        title="Find places with numbers",
+        annotations=ToolAnnotations(
+            title="Find places with numbers",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def find_number_places_tool(
+        ctx: Context,
+        country_code: Annotated[
+            str,
+            Field(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$"),
+            _COUNTRY_CODE,
+        ],
+        query: Annotated[
+            str,
+            Field(min_length=1, max_length=64),
+            _d(
+                "What the person typed: a city, a nickname such as ``NYC``, or "
+                "a part of a city such as ``Brooklyn``."
+            ),
+        ],
+        number_type: Annotated[
+            NumberType,
+            _d("The kind of number to find stock for. Default ``local``."),
+        ] = "local",
+        capabilities: Annotated[
+            list[Capability] | None,
+            Field(min_length=1, max_length=2),
+            _d("Channels the number must support. Omitted: ``voice``."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Turn what a person typed (a city, a nickname like NYC, a borough) into places where Hail has numbers in stock.
+
+        A place's ``city`` and ``region`` are the city and region inputs of
+        ``quote_numbers``.
+        Returns ``places``: up to 5, best match first, each with ``city``,
+        ``region`` (a US state or Canadian province code, or null) and
+        ``label`` (the place in words, to show the person). An empty list
+        means no matching place has stock now. Nothing is bought or held.
+        An upstream failure returns an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await find_number_places(
+                    client=client,
+                    country_code=country_code,
+                    query=query,
+                    number_type=number_type,
+                    capabilities=capabilities,
+                )
         except RuntimeError as exc:
             return {"error": str(exc)}
 

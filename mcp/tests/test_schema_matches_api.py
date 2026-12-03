@@ -33,6 +33,7 @@ _QUERY_PARAMS = {
     ("get_email_stats", "bucket"): ("/v1/emails/stats", "bucket"),
     ("get_events", "limit"): ("/v1/events", "limit"),
     ("list_numbers", "limit"): ("/v1/numbers", "limit"),
+    ("find_number_places", "number_type"): ("/v1/numbers/places", "number_type"),
     ("list_email_domains", "limit"): ("/v1/email-domains", "limit"),
     ("list_contacts", "limit"): ("/v1/contacts", "limit"),
 }

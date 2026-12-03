@@ -45,6 +45,7 @@ from hailhq.api.routes.verifications import (
 )
 from hailhq.core import (
     inbound_routing,
+    number_places,
     sms_setup,
     telephony_catalog,
     verification_hold,
@@ -83,7 +84,9 @@ from hailhq.core.regions import REGIONS_RESPONSE, NumberRegionsResponse
 from hailhq.core.schemas import (
     Capability,
     NumberAcquireRequest,
+    NumberPlacesResponse,
     NumberQuoteRequest,
+    NumberType,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
@@ -607,6 +610,79 @@ async def list_number_regions(
     ``POST /numbers/quotes``. In the US and Canada a city search needs one:
     city names repeat across states."""
     return REGIONS_RESPONSE
+
+
+# The place search's default: a number that takes calls. FastAPI copies a
+# query default per request, so the shared list is never changed.
+_PLACE_CAPABILITIES: list[Capability] = ["voice"]
+
+
+# Declared before "/{number_id}": that route would read "places" as an id.
+@router.get("/places", response_model=NumberPlacesResponse)
+async def find_number_places(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    country_code: Annotated[
+        str,
+        Query(
+            min_length=2,
+            max_length=2,
+            pattern="^[A-Za-z]{2}$",
+            description="ISO alpha-2 country code, such as US. Case-insensitive.",
+        ),
+    ],
+    query: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=64,
+            description=(
+                "What the person typed: a city, a nickname such as NYC, or a "
+                "part of a city such as Brooklyn."
+            ),
+        ),
+    ],
+    number_type: Annotated[
+        NumberType,
+        Query(description="The kind of number to find stock for."),
+    ] = "local",
+    capabilities: Annotated[
+        list[Capability],
+        Query(
+            min_length=1,
+            max_length=2,
+            description="Channels the number must support. Repeat to ask for both.",
+        ),
+    ] = _PLACE_CAPABILITIES,
+) -> NumberPlacesResponse:
+    """Places that match what a person typed and have numbers in stock.
+
+    Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+    5 places, best match first, each with a `number_type` number that has
+    `capabilities` in stock now. Send a place's `city` and `region` to
+    POST /numbers/quotes. The text as typed is also checked as an exact city
+    name. No match is an empty `places` list, not an error. Answers are
+    checked live and kept for 10 minutes."""
+    country = country_code.upper()
+    text = query.strip()
+    if not text:
+        raise unprocessable("query must not be blank", loc=["query", "query"])
+    if telephony_catalog.capabilities(country, number_type, "auto") is None:
+        raise unprocessable(
+            f"we don't offer a {number_type} number in {country} yet",
+            loc=["query", "number_type"],
+        )
+    # Google and the carriers take seconds. End the transaction the auth
+    # lookup opened so this request does not hold a pooled connection.
+    await db.commit()
+    places = await number_places.find_number_places(
+        principal.organization_id,
+        country,
+        text,
+        number_type,
+        list(dict.fromkeys(capabilities)),
+    )
+    return NumberPlacesResponse(places=places)
 
 
 # Declared before "/{number_id}": that route would read "options" as an id.

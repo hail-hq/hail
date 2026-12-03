@@ -259,6 +259,61 @@ async def test_numbers_regions(base_url: str, api_key: str) -> None:
 
 
 @respx.mock
+async def test_numbers_places(base_url: str, api_key: str) -> None:
+    place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
+    route = respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place]})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        result = await c.numbers.places(
+            "us", "nyc", number_type="local", capabilities=["voice", "sms"]
+        )
+    assert result.places[0].city == "New York"
+    assert result.places[0].region == "NY"
+    params = route.calls.last.request.url.params
+    assert params["country_code"] == "US"
+    assert params["query"] == "nyc"
+    assert params["number_type"] == "local"
+    assert params.get_list("capabilities") == ["voice", "sms"]
+
+
+@respx.mock
+async def test_numbers_places_defaults_and_no_region(
+    base_url: str, api_key: str
+) -> None:
+    place = {"city": "Manchester", "region": None, "label": "Manchester, UK"}
+    route = respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place]})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        result = await c.numbers.places("GB", "manchester")
+    assert result.places[0].region is None
+    params = route.calls.last.request.url.params
+    assert params["number_type"] == "local"
+    # The API's default (voice) applies.
+    assert "capabilities" not in params
+
+
+@respx.mock
+async def test_numbers_places_unsold_country_raises(
+    base_url: str, api_key: str
+) -> None:
+    detail = [
+        {
+            "loc": ["query", "number_type"],
+            "msg": "we don't offer a local number in ZZ yet",
+            "type": "value_error",
+        }
+    ]
+    respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailValidationError):
+            await c.numbers.places("ZZ", "nyc")
+
+
+@respx.mock
 async def test_numbers_list_with_pagination(base_url: str, api_key: str) -> None:
     payload = {
         "items": [make_phone_number_response(), make_phone_number_response()],
