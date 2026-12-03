@@ -134,6 +134,14 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared
   with the document reader). Opus 5.5 cannot turn it off, so it runs with
   thinking on and answers slower.
+- First word: on a call, Sonnet 5.5 gets no thinking value, only effort `low`
+  (`voice_thinking` in
+  [`pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py)). Measured on
+  2026-12-03, Bedrock eu-central-1, 48 call turns with tools per setting:
+  first word after 0.7 to 0.8 s (median) with no thinking value, 1.0 s with
+  `between_tools`, and the same share of right answers. It then thinks on
+  some turns, for about 50 tokens. A tool call whose thinking block is left
+  out of the history is accepted (6 of 6).
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
 - A model missing from `THINKING_OFF` runs with thinking `disabled` and logs

@@ -76,7 +76,7 @@ from hailhq.core.languages import (
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.openai_api import is_openai_api
-from hailhq.core.providers.llm.thinking import thinking_off
+from hailhq.core.providers.llm.thinking import base_model_id, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
     AgentSession,
@@ -226,10 +226,23 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
     return llm_cfg
 
 
+# Models whose first word comes sooner with no thinking value at all (low
+# effort only) than with their thinking-off value. Measured, see "First word"
+# in docs/operations/voice-llm.md.
+_NO_THINKING_VALUE = frozenset({"claude-sonnet-5-5"})
+
+
+def voice_thinking(model: str) -> dict[str, str] | None:
+    """The thinking value a call sends this model. None: send none."""
+    if base_model_id(model) in _NO_THINKING_VALUE:
+        return None
+    return thinking_off(model)
+
+
 class _FastAnthropicLLM(anthropic_plugin.LLM):
-    """Thinking off where the model allows it, and low effort on every
-    request: a voice turn needs the first word fast, and the call's turns
-    are short. Sonnet 5.5 still thinks between tool calls; the plugin drops
+    """Low effort on every request, and the thinking value that gives the
+    fastest first word: a voice turn needs the first word fast, and the
+    call's turns are short. Sonnet 5.5 may think briefly; the plugin drops
     those thinking blocks from the history, which Anthropic accepts
     (docs/operations/voice-llm.md)."""
 
@@ -242,7 +255,7 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
 
     def chat(self, *, extra_kwargs: Any = NOT_GIVEN, **kwargs: Any) -> Any:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
-        thinking = thinking_off(self.model)
+        thinking = voice_thinking(self.model)
         if thinking is not None:
             extra.setdefault("thinking", thinking)
         extra.setdefault("output_config", {"effort": "low"})
