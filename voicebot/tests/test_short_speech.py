@@ -42,6 +42,53 @@ def test_talking_on_or_repeating_a_word_is_insisting():
     assert repeating.verdict(end) == "insist"
 
 
+def test_a_second_short_phrase_in_a_row_is_insisting():
+    # Each text arrives before the VAD reports the end of its sound, so the
+    # lengths alone never add up to INSIST_SECONDS.
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0, agent_speaking=True)
+    assert speech.verdict(0.5, phrase=True) == "drop"
+    speech.on_state("listening", 0.2 + VAD_SILENCE_SECONDS)
+    speech.on_state("speaking", 1.0, agent_speaking=True)
+    assert speech.verdict(1.3) == "drop"  # text that is still changing
+    assert speech.verdict(1.6, phrase=True) == "insist"
+    assert speech.verdict(1.7) == "insist"  # the rest of what they say
+
+
+def test_two_short_phrases_far_apart_are_both_dropped():
+    speech = SpeechLength()
+    first = spoke(speech, 0.0, 0.3)
+    assert speech.verdict(first, phrase=True) == "drop"
+    second = spoke(speech, first + RECENT_SECONDS + 1.0, 0.3)
+    assert speech.verdict(second, phrase=True) == "drop"
+
+
+def test_a_short_phrase_does_not_count_against_the_next_reply():
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0, agent_speaking=True)
+    assert speech.verdict(0.5, phrase=True) == "drop"
+    assert speech.verdict(0.9, phrase=True) == "insist"
+    speech.on_state("listening", 1.0)
+    # The agent stopped and answers; one short sound over that is short again.
+    speech.on_state("speaking", 2.0, agent_speaking=True)
+    assert speech.verdict(2.4, phrase=True) == "drop"
+
+
+async def test_the_filter_tells_the_verdict_which_text_is_a_finished_phrase():
+    seen = []
+
+    async def source():
+        yield event(SpeechEventType.INTERIM_TRANSCRIPT, "I got")
+        yield event(SpeechEventType.FINAL_TRANSCRIPT, "I got it.")
+
+    def verdict(phrase):
+        seen.append(phrase)
+        return "pass"
+
+    assert len([e async for e in drop_short_speech(source(), verdict)]) == 2
+    assert seen == [False, True]
+
+
 def test_a_short_word_is_dropped_whenever_its_text_arrives():
     # The text can arrive before the VAD reports the end of the sound.
     speech = SpeechLength()
@@ -90,7 +137,9 @@ async def run(events, verdicts, times=None):
             yield e
 
     clock = iter(times or [0.0] * 20)
-    out = drop_short_speech(source(), lambda: next(verdicts), lambda: next(clock))
+    out = drop_short_speech(
+        source(), lambda phrase: next(verdicts), lambda: next(clock)
+    )
     return [e async for e in out]
 
 

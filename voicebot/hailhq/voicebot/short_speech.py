@@ -3,10 +3,11 @@
 Speech that starts while the agent is speaking reaches the session only once
 it adds up to ``INSIST_SECONDS`` within a few seconds. An "okay", a cough or
 one word from a television is shorter and is dropped, so the agent keeps
-talking and does not answer it. Someone who keeps talking, or repeats a word,
-takes over after about a second, and their first words are kept. The rule
-uses the length of speech, never its words, so it works the same in every
-language. Speech that starts while the agent is silent is never dropped.
+talking and does not answer it. Someone who keeps talking takes over after
+about a second, and so does someone who says a second short phrase within a
+few seconds of the first. Their first words are kept. The rule uses the length
+of speech and the number of phrases, never the words, so it works the same in
+every language. Speech that starts while the agent is silent is never dropped.
 
 Known limits:
 - A one-word answer said while the agent is still talking is dropped. Said
@@ -54,6 +55,8 @@ class SpeechLength:
         self._agent_stopped: float | None = None
         # (started, ended, length, started over the agent)
         self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
+        # When the last short phrase over the agent was dropped.
+        self._short_phrase: float | None = None
 
     def on_state(
         self, state: str | None, now: float, agent_speaking: bool = False
@@ -65,6 +68,7 @@ class SpeechLength:
                     # again against its next reply.
                     self._done.clear()
                     self._insisted = False
+                    self._short_phrase = None
                 self._started = now
                 self._over_agent = agent_speaking
         elif self._started is not None:
@@ -75,7 +79,9 @@ class SpeechLength:
     def on_agent_stopped(self, now: float) -> None:
         self._agent_stopped = now
 
-    def verdict(self, now: float) -> Verdict:
+    def verdict(self, now: float, phrase: bool = False) -> Verdict:
+        """``phrase``: the text being judged is a finished phrase (a final
+        transcript), not text that is still changing."""
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if self._started is not None:
             if not self._over_agent:
@@ -102,25 +108,37 @@ class SpeechLength:
         if answered or total >= INSIST_SECONDS:
             self._insisted = True
             return "insist"
+        if phrase:
+            # A phrase's text often arrives before the VAD reports its end,
+            # so short phrases measure shorter than they were and may never
+            # add up. The second one in a row is insisting, whatever its length.
+            earlier = self._short_phrase
+            if earlier is not None and now - earlier <= RECENT_SECONDS:
+                self._insisted = True
+                self._short_phrase = None
+                return "insist"
+            self._short_phrase = now
         return "drop"
 
 
 async def drop_short_speech(
     events: AsyncIterable[Any],
-    verdict: Callable[[], Verdict],
+    verdict: Callable[[bool], Verdict],
     clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
-    Dropped final transcripts are kept for a moment: when the other party
-    turns out to be insisting, their first words are passed on first.
+    ``verdict`` is told whether the text is a finished phrase (a final
+    transcript). Dropped final transcripts are kept for a moment: when the
+    other party turns out to be insisting, their first words are passed on
+    first.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
     async for event in events:
         if getattr(event, "type", None) not in _TEXT_EVENTS:
             yield event
             continue
-        decision = verdict()
+        decision = verdict(event.type == SpeechEventType.FINAL_TRANSCRIPT)
         if decision == "drop":
             if event.type == SpeechEventType.FINAL_TRANSCRIPT:
                 held.append((clock(), event))

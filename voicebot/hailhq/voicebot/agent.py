@@ -341,11 +341,11 @@ class SpeechSanitizingAgent(Agent):
         async for event in drop_short_speech(events, self._short_speech_verdict):
             yield event
 
-    def _short_speech_verdict(self) -> Verdict:
+    def _short_speech_verdict(self, phrase: bool = False) -> Verdict:
         # A phone menu is not a person: everything it says is kept.
         if self.phone_menu is not None and self.phone_menu.active:
             return "pass"
-        return self.speech_length.verdict(time.monotonic())
+        return self.speech_length.verdict(time.monotonic(), phrase)
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
