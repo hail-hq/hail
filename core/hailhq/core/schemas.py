@@ -807,8 +807,8 @@ class PhoneCheckResponse(BaseModel):
     status: PhoneCheckStatus = Field(
         description=(
             "'verified': Hail may forward or hand calls to the phone. "
-            "'pending': waiting for the code. 'stopped': never dialed until a "
-            "new code is confirmed."
+            "'pending': waiting for the code. 'stopped': call flows do not "
+            "ring the phone until a new code is confirmed."
         )
     )
     verified_at: datetime | None = Field(

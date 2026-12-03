@@ -387,7 +387,8 @@ async def stop_check(
     *,
     now: datetime | None = None,
 ) -> PhoneCheck:
-    """Stop the phone: it is never dialed until a new code is confirmed."""
+    """Stop the phone: call flows do not ring it until a new code is
+    confirmed."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     await org_lock(db, org_id)
     row = await _get_row(db, org_id, check_id)

@@ -4,8 +4,8 @@ forwards or hands calls to.
 POST /phone-checks - send a 6-digit code by text or by a short call.
 POST /phone-checks/{id}/confirm - check the code.
 GET /phone-checks - the workspace's checks.
-DELETE /phone-checks/{id} - stop a phone: it is never dialed until a new
-code is confirmed.
+DELETE /phone-checks/{id} - stop a phone: call flows do not ring it until
+a new code is confirmed.
 
 The code reaches only the phone: no Sms row, no Call metadata, no event,
 transcript or webhook holds it. The code text goes straight to the carrier;
@@ -527,9 +527,9 @@ async def stop_phone_check(
     db: Annotated[AsyncSession, Depends(get_session)],
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> PhoneCheckResponse:
-    """Stop a phone: Hail never forwards or hands calls to it until a new
-    code is confirmed. Any open code ends. A number whose call flow can no
-    longer answer without this phone stops taking calls."""
+    """Stop a phone: call flows do not ring it until a new code is
+    confirmed. Any open code ends. A number whose call flow can no longer
+    answer without this phone stops taking calls."""
     try:
         row = await stop_check(db, principal.organization_id, check_id)
     except CheckNotFound as exc:
