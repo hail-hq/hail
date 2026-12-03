@@ -359,10 +359,13 @@ async def release_org_number(
         await carrier(number.provider).release(number.provider_resource_id)
     except Exception as exc:
         # Keep the unregister: the row must not still say the number is
-        # registered. Committed here, not before the carrier call, so the org
+        # registered. The customer asked to give the number up, so its flow
+        # goes too: the number shows no agent, and no re-check can register
+        # it again. Committed here, not before the carrier call, so the org
         # lock is held until the release is done (a commit drops the lock and
         # lets enable_sms or PATCH /numbers/{id} run against a number that is
         # being deleted at the carrier).
+        await delete_flow(db, number)
         await db.commit()
         if not isinstance(exc, CarrierNotConfigured):
             raise
@@ -373,7 +376,6 @@ async def release_org_number(
             status_code=503, detail="the carrier is not configured"
         ) from exc
     # Released at the carrier: the number takes no calls, so its flow goes.
-    # Not before: a failed release keeps the number and its flow.
     await delete_flow(db, number)
     number.provisioning_state = "released"
     number.released_at = datetime.now(timezone.utc)

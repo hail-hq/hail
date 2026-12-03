@@ -9,7 +9,10 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from hailhq.api.connected_numbers import create_connection, remove_connected_number
+from hailhq.api.main import app
+from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.core import call_flows, carrier_routing
 from hailhq.core.config import settings
@@ -23,6 +26,7 @@ from hailhq.core.models import (
     Contact,
     PhoneNumber,
 )
+from hailhq.core.providers.voice import CarrierNotConfigured, CarrierRequestError
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import delete, func, select
@@ -377,6 +381,37 @@ async def test_release_deletes_the_flow(
     assert row.inbound_registered_at is None
 
 
+@pytest.mark.parametrize(
+    "error", [CarrierNotConfigured(), CarrierRequestError(422)], ids=type
+)
+async def test_failed_release_deletes_the_flow(
+    org,
+    async_session,
+    inbound_hooks,
+    livekit_mock,
+    voice_provider_mock,
+    error,
+) -> None:
+    """The customer asked to give the number up: a failed release leaves it
+    unrouted, with no flow a re-check could register again."""
+    org_id, _headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    await call_flows.replace_flow(async_session, number, call_flows.agent_flow(agent))
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    voice_provider_mock.release_number.side_effect = error
+
+    with pytest.raises((HTTPException, CarrierRequestError)):
+        await numbers_routes.release_org_number(async_session, number, livekit_mock)
+    assert await _flow_count(async_session, number_id) == 0
+    row = await _number_row(async_session, number_id)
+    assert row.provisioning_state == "active"
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+
+
 async def test_removing_a_connected_number_deletes_its_flow(
     async_session, org, monkeypatch
 ) -> None:
@@ -463,9 +498,6 @@ async def test_deleting_an_agent_of_a_registered_flow_needs_livekit(
 ) -> None:
     """A server with no LiveKit settings refuses with 503 and deletes
     nothing, when a number it would have to unregister is registered."""
-    from hailhq.api.main import app
-    from hailhq.api.routes import calls as calls_routes
-
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     agent = await _agent(async_session, org_id)
