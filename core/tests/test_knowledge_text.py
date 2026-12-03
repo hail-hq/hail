@@ -273,7 +273,7 @@ def test_one_very_long_column_name_is_trimmed() -> None:
     assert "SN1" in chunk.text
 
 
-def test_a_trimmed_long_name_keeps_the_more_note() -> None:
+def test_a_long_name_is_cut_and_short_names_stay() -> None:
     table = {
         "name": None,
         "header": ["名" * 800, "B", "C"],
@@ -282,4 +282,15 @@ def test_a_trimmed_long_name_keeps_the_more_note() -> None:
     (chunk,) = chunk_tables([table], estimate_tokens)
     columns = chunk.text.split("\n")[0]
     assert estimate_tokens(columns) <= MAX_PIECE_TOKENS // 2
+    # The long name is cut, so the short names still fit.
+    assert columns.endswith(" | B | C")
+
+
+def test_many_columns_end_with_a_more_note_not_a_cut_name() -> None:
+    names = [f"Warehouse_{i:02d}" for i in range(70)]
+    table = {"name": None, "header": names, "rows": [{"r": 2, "c": ["x"] * 70}]}
+    (chunk,) = chunk_tables([table], estimate_tokens)
+    columns = chunk.text.split("\n")[0]
+    assert len(columns) <= 800
     assert columns.endswith("more)")
+    assert "Warehouse_00 | Warehouse_01" in columns

@@ -383,6 +383,37 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+# Characters of one column name at most in a table piece's columns line.
+_MAX_COLUMN_NAME = 60
+
+
+def _columns_line(
+    lead: list[str],
+    names: list[str],
+    count_tokens: Callable[[str], int],
+    max_tokens: int,
+) -> str:
+    """The "Columns:" line: each name cut to ``_MAX_COLUMN_NAME`` characters,
+    then whole names in order while the line (with ``lead``) stays within
+    ``_MAX_COLUMNS_LINE`` characters and ``max_tokens``. Names left out are
+    counted at the end ("(+N more)"). The first name is always shown."""
+    cut = [_clip(n, _MAX_COLUMN_NAME) for n in names]
+
+    def line(shown: int) -> str:
+        more = f" | (+{len(cut) - shown} more)" if shown < len(cut) else ""
+        return "Columns: " + " | ".join(cut[:shown]) + more
+
+    def fits(text: str) -> bool:
+        return len(text) <= _MAX_COLUMNS_LINE and (
+            count_tokens("\n".join([*lead, text])) <= max_tokens
+        )
+
+    shown = 1
+    while shown < len(cut) and fits(line(shown + 1)):
+        shown += 1
+    return line(shown)
+
+
 def chunk_tables(
     tables: Iterable[dict],
     count_tokens: Callable[[str], int],
@@ -413,37 +444,9 @@ def chunk_tables(
         lead = []
         if table.get("name"):
             lead.append(f"Sheet: {table['name']}")
-        columns = _clip("Columns: " + " | ".join(names), _MAX_COLUMNS_LINE)
+        columns = _columns_line(lead, names, count_tokens, max_tokens // 2)
         prefix = "\n".join([*lead, columns])
         prefix_tokens = count_tokens(prefix)
-        # The prefix keeps at most half a piece's tokens, so rows have room.
-        # Column names are dropped whole from the end, and the line says how
-        # many were left out.
-        shown = len(names)
-        while prefix_tokens > max_tokens // 2 and shown > 1:
-            shown = max(1, shown * 3 // 4)
-            columns = _clip(
-                "Columns: "
-                + " | ".join(names[:shown])
-                + f" | (+{len(names) - shown} more)",
-                _MAX_COLUMNS_LINE,
-            )
-            prefix = "\n".join([*lead, columns])
-            prefix_tokens = count_tokens(prefix)
-        # A name can still be too long: trim the names shown, keeping the
-        # "(+N more)" note.
-        name_cap = 200
-        while prefix_tokens > max_tokens // 2 and name_cap > 10:
-            name_cap = name_cap * 3 // 4
-            more = f" | (+{len(names) - shown} more)" if shown < len(names) else ""
-            columns = _clip(
-                "Columns: "
-                + " | ".join(_clip(n, name_cap) for n in names[:shown])
-                + more,
-                _MAX_COLUMNS_LINE,
-            )
-            prefix = "\n".join([*lead, columns])
-            prefix_tokens = count_tokens(prefix)
         lines: list[str] = []
         first_row: int | None = None
         tokens = prefix_tokens
