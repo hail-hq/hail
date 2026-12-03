@@ -182,9 +182,9 @@ async def require_hail_voice(
 ) -> None:
     """Without the workspace's own key, a speech row saves only Hail's voices.
 
-    A row with no language is checked against every language's voices. A
-    provider that cannot speak the row's language is not checked: Hail's
-    other voices speak those calls, never this voice.
+    The voice must be one of Hail's voices in some language the provider
+    speaks, whatever the row's language: a later language change keeps the
+    saved voice without a new check, so the check does not depend on it.
     """
     voice = params.get("voice_id")
     if api_key is not None or stored_key is not None:
@@ -192,20 +192,16 @@ async def require_hail_voice(
     if voice in (None, "", saved_voice_id):
         return
     language = params.get("language")
-    codes = [language] if language else list(SUPPORTED_LANGUAGES)
-    codes = [
-        c
-        for c in codes
-        if c in SUPPORTED_LANGUAGES and provider in SUPPORTED_LANGUAGES[c].tts
-    ]
+    codes = [c for c in SUPPORTED_LANGUAGES if provider in SUPPORTED_LANGUAGES[c].tts]
+    # The row's own language first: it is the one most likely to list it.
+    codes.sort(key=lambda code: code != language)
     for code in codes:
         if await is_hail_voice(provider, voice, code) is not False:
             return
-    if codes:
-        raise ValueError(
-            "This voice is not one of Hail's voices. Choose one of Hail's "
-            "voices, or add your own key for its voice provider."
-        )
+    raise ValueError(
+        "This voice is not one of Hail's voices. Choose one of Hail's "
+        "voices, or add your own key for its voice provider."
+    )
 
 
 async def validate_tts_voice_selection(

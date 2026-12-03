@@ -958,3 +958,19 @@ async def test_a_row_without_a_language_is_checked_in_every_language(hail_picker
         await provider_validation.require_hail_voice(
             "cartesia", {"voice_id": "cloned-voice"}, None, None, saved_voice_id=None
         )
+
+
+@respx.mock
+async def test_a_row_language_the_provider_cannot_speak_is_still_checked(
+    hail_picker,
+):
+    # Saved now and moved to a language the provider speaks later, the voice
+    # would skip the check as already saved: so it is checked now.
+    with pytest.raises(ValueError, match="Hail's voices"):
+        await provider_validation.require_hail_voice(
+            "elevenlabs",
+            {"voice_id": "cloned-voice", "language": "th"},
+            None,
+            None,
+            saved_voice_id=None,
+        )
