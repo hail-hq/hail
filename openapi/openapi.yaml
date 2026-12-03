@@ -8403,8 +8403,8 @@ components:
             "Opening line spoken after the AI line. It is said as written,
             except that a hello the AI line already said is usually left out (not
             on your own model). On inbound calls with the default AI line, that line
-            goes after its first sentence. Omitted: the agent waits for the other
-            side to speak first."
+            goes after its first sentence. Omitted, empty or only spaces: the agent
+            waits for the other side to speak first."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8430,8 +8430,8 @@ components:
           title: Ai Disclosure Line
           description:
             "The AI line this agent speaks. '{org}' is replaced by the
-            organization's name. Omitted: the workspace line, else Hail's built-in
-            line for the call's direction."
+            organization's name. Omitted, empty or only spaces: the workspace line,
+            else Hail's built-in line for the call's direction."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description: TTS voice and spoken language, same shape as on POST /calls.
@@ -8728,9 +8728,9 @@ components:
             - type: "null"
           title: First Message
           description:
-            New opening line; null makes the agent wait for the other side.
-            A hello the AI line already said is usually left out (not on your own
-            model).
+            New opening line; null, empty or only spaces makes the agent
+            wait for the other side. A hello the AI line already said is usually left
+            out (not on your own model).
         recording_enabled:
           anyOf:
             - type: boolean
@@ -8752,8 +8752,8 @@ components:
             - type: "null"
           title: Ai Disclosure Line
           description:
-            New AI line template ('{org}' = organization name); null returns
-            to the workspace line.
+            New AI line template ('{org}' = organization name); null, empty
+            or only spaces returns to the workspace line.
         voice_config:
           anyOf:
             - $ref: "#/components/schemas/VoiceConfig"
@@ -8953,8 +8953,8 @@ components:
           description:
             "Opening line the agent speaks first, after the AI line. It
             is said as written, except that a hello the AI line already said is usually
-            left out (not on your own model). Omitted: the agent waits for the callee
-            to speak first."
+            left out (not on your own model). Omitted, empty or only spaces: the agent
+            waits for the callee to speak first."
         recording_enabled:
           anyOf:
             - type: boolean

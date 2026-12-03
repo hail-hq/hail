@@ -45,6 +45,10 @@ No database migration.
 - Voice: OpenAI reasoning models get tool requests that OpenAI accepts. The house chat model and pickup transcription read `OPENAI_API_BASE_URL` (blank: OpenAI's default).
 - A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
+### Fixed
+
+- A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+
 ## [0.47.0] (2026-12-02)
 
 Calls open with one greeting after the AI line. The CLI and MCP server

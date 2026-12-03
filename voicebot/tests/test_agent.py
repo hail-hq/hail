@@ -1205,6 +1205,19 @@ async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -
     assert not blends_greeting(metadata)
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n "])
+async def test_speak_greeting_blank_first_message_is_no_first_message(blank) -> None:
+    """A greeting of only spaces counts as none: the AI line, then the
+    generated opening, and no fit of an empty line."""
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {"first_message": blank})
+    assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
+    assert session.generate_reply_calls == [
+        opening_instructions(None, already_introduced=True)
+    ]
+    assert not blends_greeting({"direction": "outbound", "first_message": blank})
+
+
 def test_which_calls_get_a_fit() -> None:
     custom = {"ai_disclosure_line": "This call uses an AI assistant."}
     line = {"first_message": "Hi, thanks for calling."}

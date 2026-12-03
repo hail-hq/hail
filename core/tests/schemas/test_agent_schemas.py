@@ -65,3 +65,57 @@ def test_phone_number_response_routing_fields():
 
 def test_call_received_event_type():
     assert WebhookEventType("call.received").value == "call.received"
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
+def test_blank_greeting_and_ai_line_are_null_on_agent_create(blank):
+    a = AgentCreate(
+        name="Front desk",
+        system_prompt="x",
+        first_message=blank,
+        ai_disclosure_line=blank,
+    )
+    assert a.first_message is None
+    assert a.ai_disclosure_line is None
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
+def test_blank_greeting_and_ai_line_clear_on_agent_update(blank):
+    u = AgentUpdate(first_message=blank, ai_disclosure_line=blank)
+    # Still sent, so PATCH clears the saved value instead of keeping it.
+    assert u.model_dump(exclude_unset=True) == {
+        "first_message": None,
+        "ai_disclosure_line": None,
+    }
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t\n ", "\u00a0"])
+def test_blank_greeting_is_null_on_call_create(blank):
+    c = CallCreate(
+        to="+14155550100",
+        recipient_consent=True,
+        system_prompt="x",
+        first_message=blank,
+    )
+    assert c.first_message is None
+    # Sent, so it overrides a saved agent's greeting like an explicit null.
+    assert "first_message" in c.model_fields_set
+
+
+def test_greeting_and_ai_line_text_is_kept_as_written():
+    line = " This call uses an AI assistant for {org}. "
+    a = AgentCreate(
+        name="a", system_prompt="x", first_message=" Hi! ", ai_disclosure_line=line
+    )
+    assert a.first_message == " Hi! "
+    assert a.ai_disclosure_line == line
+    u = AgentUpdate(first_message="Hello.", ai_disclosure_line=line)
+    assert u.first_message == "Hello."
+    assert u.ai_disclosure_line == line
+    c = CallCreate(
+        to="+14155550100",
+        recipient_consent=True,
+        system_prompt="x",
+        first_message="Hi.",
+    )
+    assert c.first_message == "Hi."
