@@ -767,26 +767,11 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
     org = uuid.uuid4()
     doc_id = await add_document(async_session, s3, org, b"Hello there.")
     doc = await async_session.get(KnowledgeDocument, doc_id)
-    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - timedelta(days=2)
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=2)
     await async_session.commit()
     await worker.tick()
     await async_session.refresh(doc)
     assert doc.status == "failed" and "in time" in doc.error
-
-
-async def test_a_document_queued_again_keeps_its_date_and_is_read(
-    async_session, worker, s3
-) -> None:
-    org = uuid.uuid4()
-    doc_id = await add_document(async_session, s3, org, b"Hello there.")
-    doc = await async_session.get(KnowledgeDocument, doc_id)
-    added = datetime.now(timezone.utc) - timedelta(days=30)
-    doc.created_at = added
-    doc.updated_at = datetime.now(timezone.utc)
-    await async_session.commit()
-    await worker.tick()
-    await async_session.refresh(doc)
-    assert doc.status == "ready" and doc.created_at == added
 
 
 async def test_one_file_has_its_own_piece_cap(

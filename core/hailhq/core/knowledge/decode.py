@@ -23,9 +23,8 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
-  formulas run), one per visible sheet (hidden sheets are left out). The
-  header is the first row with a value, or the first wider row under up to
-  2 one-value title rows (kept as data rows). ``formulas_without_value``: about how
+  formulas run), one per visible sheet (hidden sheets are left out), its
+  first row with a value being the header. ``formulas_without_value``: about how
   many formula cells had no saved result (read as empty), when any; a
   rough count of the whole package, for the log only. Every part
   of the package, whatever its name, is unpacked with a size cap; an XML
@@ -293,61 +292,27 @@ class _Rows:
             raise DecodeError(f"the {self.kind} file has more than {MAX_CSV_ROWS} rows")
 
 
-# A title above the header: up to TITLE_LINES single-value lines before the
-# first line with 2 or more values. That line is the header, and the lines
-# above it are kept as data rows, so nothing is lost if the guess is wrong.
-TITLE_LINES = 2
-
-
 def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | None:
-    """A table from ``lines`` ((row number, raw cells) pairs, in order).
-    Empty lines are left out. The header is the first line with a value,
-    unless that line and up to ``TITLE_LINES - 1`` more hold one value each
-    and the next line holds more: then that next line is the header and the
-    title lines are kept as data rows. A table with no data row under its
-    header is None."""
+    """A table from ``lines`` ((row number, raw cells) pairs, in order): the
+    first line with a value is the header, empty lines are left out, and a
+    table with no data row under its header is None. A title line above the
+    real header becomes the header: guessing past it could turn a data row
+    into column names."""
     header: list[str] | None = None
-    early: list[tuple[int, list[str]]] = []
     rows = []
-
-    def data(number: int, cells: list[str]) -> None:
-        counter.add()
-        budget.take(" | ".join(cells))
-        rows.append({"r": number, "c": cells})
-
-    def settle(chosen: list[str], before) -> None:
-        nonlocal header
-        header = chosen
-        budget.take(" | ".join(header))
-        for n, c in before:
-            data(n, c)
-
     for number, raw in lines:
         cells = [_cell(v) for v in list(raw)[:MAX_CSV_COLUMNS]]
         while cells and not cells[-1]:
             cells.pop()
         if not cells:
             continue
-        if header is not None:
-            data(number, cells)
+        if header is None:
+            header = cells
+            budget.take(" | ".join(header))
             continue
-        wide = sum(1 for c in cells if c) >= 2
-        if wide and early:
-            settle(cells, early)
-            early = []
-        elif wide:
-            settle(cells, [])
-        else:
-            early.append((number, cells))
-            if len(early) > TITLE_LINES:
-                settle(early[0][1], [])
-                for n, c in early[1:]:
-                    data(n, c)
-                early = []
-    if header is None and early:
-        settle(early[0][1], [])
-        for n, c in early[1:]:
-            data(n, c)
+        counter.add()
+        budget.take(" | ".join(cells))
+        rows.append({"r": number, "c": cells})
     if header is None or not rows:
         return None
     return {"name": name, "header": header, "rows": rows}

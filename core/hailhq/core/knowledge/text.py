@@ -397,8 +397,9 @@ def chunk_tables(
     own. A piece also stays within ``max_tokens`` and
     ``MAX_TABLE_PIECE_CHARS``; a row too long for a piece with the prefix
     is a piece alone, clipped so the piece still fits both caps. ``csv_row``
-    is where the piece starts: its first row's number in the file or sheet. Stops after ``max_pieces + 1`` pieces (the caller then
-    refuses the file)."""
+    is where the piece starts: its first row's number in the file or sheet.
+    Stops after ``max_pieces + 1`` pieces (the caller then refuses the
+    file)."""
     rows_per_piece = rows_per_piece or ROWS_PER_PIECE
     chunks: list[Chunk] = []
     for table in tables:
@@ -427,6 +428,11 @@ def chunk_tables(
                 + f" | (+{len(names) - shown} more)",
                 _MAX_COLUMNS_LINE,
             )
+            prefix = "\n".join([*lead, columns])
+            prefix_tokens = count_tokens(prefix)
+        # One name alone can still be too long: trim the line itself.
+        while prefix_tokens > max_tokens // 2 and len(columns) > 40:
+            columns = _clip(columns, max(40, len(columns) * 3 // 4))
             prefix = "\n".join([*lead, columns])
             prefix_tokens = count_tokens(prefix)
         lines: list[str] = []

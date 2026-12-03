@@ -263,3 +263,11 @@ def test_a_wide_header_leaves_room_for_rows() -> None:
     for chunk in chunks:
         assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
     assert any("SN59" in c.text for c in chunks)
+
+
+def test_one_very_long_column_name_is_trimmed() -> None:
+    table = {"name": None, "header": ["名" * 800], "rows": [{"r": 2, "c": ["SN1"]}]}
+    (chunk,) = chunk_tables([table], estimate_tokens)
+    assert estimate_tokens(chunk.text.split("\n")[0]) <= MAX_PIECE_TOKENS // 2
+    assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+    assert "SN1" in chunk.text

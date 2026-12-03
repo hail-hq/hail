@@ -77,7 +77,7 @@ async def test_only_unread_excel_documents_are_queued(db, monkeypatch):
             for r in await connection.execute(
                 text(
                     "SELECT id, status, attempts, error, "
-                    "updated_at > now() - interval '1 hour' AS fresh "
+                    "created_at > now() - interval '1 hour' AS fresh "
                     "FROM knowledge_documents"
                 )
             )
