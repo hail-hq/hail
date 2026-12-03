@@ -129,9 +129,18 @@ class LLMConfig(BaseModel):
         )
     )
     api_key: str = Field(
-        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back."
+        min_length=1,
+        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back.",
     )
     model: str = Field(description="Model name to request from the BYO LLM endpoint.")
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str) -> str:
+        # Refuse a blank key before the call is placed, not after it rings.
+        if not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
     @field_validator("base_url")
     @classmethod

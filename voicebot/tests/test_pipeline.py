@@ -919,8 +919,21 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
 @pytest.mark.parametrize(
     "base_url", ["https://api.openai.com/v1", "https://compatible.example/v1"]
 )
-def test_openai_config_without_key_fails_at_setup(base_url) -> None:
-    """An empty key must stop the call when it is built, never fall back to
-    the voicebot's own OPENAI_API_KEY or fail on every turn."""
+@pytest.mark.parametrize("api_key", ["", "   "])
+@pytest.mark.parametrize("layer", ["call", "workspace"])
+def test_openai_config_without_key_fails_at_setup(base_url, api_key, layer) -> None:
+    """A blank key stops the call when it is built, on the per-call config
+    and on the workspace's saved one, instead of failing on every turn."""
     with pytest.raises(ProviderKeyError):
-        build_llm({"base_url": base_url, "model": "gpt-4.1", "api_key": ""})
+        if layer == "call":
+            build_llm({"base_url": base_url, "model": "gpt-4.1", "api_key": api_key})
+        else:
+            build_llm(
+                None,
+                ResolvedLayer(
+                    "openai-compatible",
+                    api_key,
+                    {"base_url": base_url, "model": "gpt-4.1"},
+                    True,
+                ),
+            )
