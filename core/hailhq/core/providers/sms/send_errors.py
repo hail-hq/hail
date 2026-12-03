@@ -15,16 +15,22 @@ from urllib3.exceptions import ConnectTimeoutError
 __all__ = ["send_never_left"]
 
 
+# Answers that mean the carrier read the request and created no message:
+# a bad request, bad credentials, no access, no such resource, a rejected
+# body, a rate limit. Any other status (a 408 timeout, a 409 conflict, a
+# 5xx) may come after it did.
+_REFUSED_STATUSES = frozenset({400, 401, 403, 404, 422, 429})
+
+
 def _status_refused(status: int | None) -> bool:
-    # A 4xx answer (bad credentials, rate limit) means the carrier read the
-    # request and did not create a message. A 5xx may come after it did.
-    return status is not None and 400 <= status < 500
+    return status in _REFUSED_STATUSES
 
 
 def send_never_left(exc: BaseException) -> bool:
     """True when ``exc`` from ``send_sms`` proves the carrier never created
     the message: the connection was never made (refused, DNS, connect
-    timeout, no free connection), or the carrier answered with a 4xx.
+    timeout, no free connection), or the carrier answered with a refusal
+    (400, 401, 403, 404, 422, 429).
 
     False for every error with an unknown outcome: a read timeout or a
     connection dropped after the request was written may come after the

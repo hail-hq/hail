@@ -17,7 +17,7 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.carrier_routing import voice_route
 from hailhq.core.db import session_scope
 from hailhq.core.internal_webhook import notify_usage_event_recorded
-from hailhq.core.livekit import LiveKitClient
+from hailhq.core.livekit import LiveKitClient, SipCallError, dial_never_started
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
 from hailhq.core.phone_checks import (
     PHONE_CHECK_LINE_SECONDS,
@@ -27,7 +27,6 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.pool import release_pool_reservation
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from livekit.api import ServerError, ServerErrorCode, SipCallError
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,16 +36,6 @@ logger = logging.getLogger(__name__)
 ROOM_POLL_SECONDS = 1.0
 # Code call stages that end before the phone can ring.
 _BEFORE_RING = frozenset({"carrier_route", "room_create", "agent_dispatch"})
-# LiveKit codes that refuse the dial request itself: no call went out.
-_DIAL_REFUSED = frozenset(
-    {
-        ServerErrorCode.NOT_FOUND,
-        ServerErrorCode.INVALID_ARGUMENT,
-        ServerErrorCode.PERMISSION_DENIED,
-        ServerErrorCode.UNAUTHENTICATED,
-        ServerErrorCode.FAILED_PRECONDITION,
-    }
-)
 
 
 async def finish_check_call(
@@ -129,11 +118,20 @@ async def _wait_for_hang_up(lk: LiveKitClient, room_name: str) -> bool:
     return False
 
 
+async def _rollback(db: AsyncSession, call_id: UUID) -> None:
+    """Roll back, logging a failure: the finalize needs a clean session."""
+    try:
+        await db.rollback()
+    except Exception:
+        logger.warning("rollback failed for phone check call %s", call_id)
+
+
 async def _undo_code(
     db: AsyncSession, organization_id: UUID, call_id: UUID, undo: CodeUndo
 ) -> None:
     """:func:`undo_code` in its own transaction. A failure is logged: the
-    call must still be closed and its line freed."""
+    call must still be closed and its line freed. A cancel rolls back too,
+    then goes on."""
     try:
         await undo_code(db, organization_id, undo)
         await db.commit()
@@ -143,10 +141,10 @@ async def _undo_code(
             call_id,
             type(exc).__name__,
         )
-        try:
-            await db.rollback()
-        except Exception:
-            logger.warning("rollback failed for phone check call %s", call_id)
+        await _rollback(db, call_id)
+    except BaseException:
+        await _rollback(db, call_id)
+        raise
 
 
 async def place_code_call(
@@ -232,19 +230,13 @@ async def place_code_call(
             # SIP answer) is closed as failed and not billed.
             if answered_at is None:
                 failure = CallEndReason(f"{stage}_failed").value
-            # A SIP answer is a SipCallError, handled above: a plain server
-            # error with one of these codes refused the request itself.
             never_rang = answered_at is None and (
-                stage in _BEFORE_RING
-                or (isinstance(exc, ServerError) and exc.code in _DIAL_REFUSED)
+                stage in _BEFORE_RING or dial_never_started(exc)
             )
         finally:
-            try:
-                # A failed statement leaves the transaction broken; the
-                # finalize needs a clean one. Only reads are open here.
-                await db.rollback()
-            except Exception:
-                logger.warning("rollback failed for phone check call %s", call_id)
+            # A failed statement leaves the transaction broken; the finalize
+            # needs a clean one. Only reads are open here.
+            await _rollback(db, call_id)
             if room_name is not None and not room_gone:
                 try:
                     await lk.delete_room(room_name)
@@ -259,7 +251,8 @@ async def place_code_call(
                     await _undo_code(db, organization_id, call_id, undo)
             finally:
                 # Even when the undo is cancelled: the call must be closed
-                # and its line freed.
+                # and its line freed, on a clean session.
+                await _rollback(db, call_id)
                 await finish_check_call(
                     db,
                     call_id,

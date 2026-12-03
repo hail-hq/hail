@@ -26,6 +26,9 @@ from hailhq.core.config import settings
 from hailhq.core.telemetry import telemetry_enabled
 from hailhq.core.telemetry_identity import get_identity
 from livekit import api
+
+# Also for callers: a SIP answer to a dial (busy, no answer, rejected).
+from livekit.api import SipCallError
 from livekit.protocol.models import ListUpdate
 from livekit.protocol.webhook import WebhookEvent
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -47,6 +50,29 @@ _PBX_TRANSPORTS = {
 def pbx_placeholder(connection_id: UUID) -> str:
     """The only number on a connection's inbound trunk: ``pbx-<connection id>``."""
     return f"{PBX_TRUNK_PREFIX}{connection_id}"
+
+
+# Server codes that refuse a dial request itself: no call went out.
+_DIAL_REFUSED = frozenset(
+    {
+        api.ServerErrorCode.NOT_FOUND,
+        api.ServerErrorCode.INVALID_ARGUMENT,
+        api.ServerErrorCode.PERMISSION_DENIED,
+        api.ServerErrorCode.UNAUTHENTICATED,
+        api.ServerErrorCode.FAILED_PRECONDITION,
+    }
+)
+
+
+def dial_never_started(exc: BaseException) -> bool:
+    """True when ``exc`` from :meth:`LiveKitClient.create_sip_participant`
+    proves no call went out: the server refused the request itself. A SIP
+    answer (:class:`SipCallError`) or a timeout is not such proof."""
+    return (
+        isinstance(exc, api.ServerError)
+        and not isinstance(exc, SipCallError)
+        and exc.code in _DIAL_REFUSED
+    )
 
 
 class WorkerGaveUp(Exception):

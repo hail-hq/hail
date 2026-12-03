@@ -93,7 +93,11 @@ _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
 _TEXT_REFUSED = "Hail could not text this phone. Check the number, or use a call."
-_SEND_FAILED = "Hail could not send the code. Try again."
+_SEND_FAILED = "Hail could not send the code. Any earlier code still works. Try again."
+_SEND_UNKNOWN = (
+    "Hail could not confirm the code was sent. It may still arrive. If it does "
+    "not, ask for a new code."
+)
 _NO_CALL_LINE = (
     "Hail could not place the call right now. Try again in a few minutes, or "
     "use a text."
@@ -199,7 +203,9 @@ def _usage_ref(check_id: UUID, phone: str, sent_ms: int) -> str:
         ),
         502: {
             "description": (
-                "Hail could not send the code text. The code may still arrive."
+                "Hail could not send the code text (any earlier code still "
+                "works), or could not confirm it was sent (it may still "
+                "arrive). The message says which."
             )
         },
         503: {
@@ -223,8 +229,8 @@ async def start_phone_check(
     `sms` texts the code. `call` places a short call that reads the code
     twice, in `language`, for phones that cannot get texts. It returns
     before the phone rings. If the call fails before the phone can ring,
-    and no one has tried the new code yet, the previous code keeps working
-    and this send does not count.
+    and no one has tried the new code yet, the new code is cancelled and
+    this send does not count. Any earlier code keeps working.
 
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are billed like any other text and call. Confirm the
@@ -387,7 +393,7 @@ async def _send_code_text(
     )
     if send_error:
         raise HTTPException(
-            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
+            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_UNKNOWN
         )
     return _response(row)
 

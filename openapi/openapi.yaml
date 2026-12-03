@@ -3347,9 +3347,9 @@ paths:
 
         before the phone rings. If the call fails before the phone can ring,
 
-        and no one has tried the new code yet, the previous code keeps working
+        and no one has tried the new code yet, the new code is cancelled and
 
-        and this send does not count.
+        this send does not count. Any earlier code keeps working.
 
 
         The code expires in 10 minutes. A new code replaces the old one. Code
@@ -3415,7 +3415,10 @@ paths:
             country Hail does not serve, could not be texted, or a text cannot carry
             a code there (use a call).
         "502":
-          description: Hail could not send the code text. The code may still arrive.
+          description:
+            Hail could not send the code text (any earlier code still works),
+            or could not confirm it was sent (it may still arrive). The message says
+            which.
         "503":
           description:
             Hail could not place the code call now, or phone checks are

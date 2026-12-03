@@ -199,12 +199,13 @@ async def test_undo_code_after_a_confirm_try_changes_nothing(
             await pc.confirm_code(async_session, org, row.id, old_code, now=t1)
 
 
-async def test_undo_code_deletes_a_row_made_for_the_send(async_session, org_and_key):
+async def test_undo_code_keeps_a_row_made_for_the_send(async_session, org_and_key):
+    """The row's id was handed out: it stays, with no code and no send."""
     org, _, _ = org_and_key
     row, _, undo = await pc.issue_code(async_session, org, phone(16), "call", now=NOW)
-    assert undo.created
     await pc.undo_code(async_session, org, undo, now=NOW)
-    found = await async_session.execute(
-        select(PhoneCheck).where(PhoneCheck.id == row.id)
-    )
-    assert found.first() is None
+    found = (
+        await async_session.execute(select(PhoneCheck).where(PhoneCheck.id == row.id))
+    ).scalar_one()
+    assert (found.code_hash, found.code_expires_at, found.send_log) == (None, None, [])
+    assert found.verified_at is None and found.stopped_at is None
