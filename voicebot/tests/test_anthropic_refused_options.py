@@ -27,8 +27,8 @@ EFFORT_REFUSED = "This model does not support the effort parameter."
 
 
 @pytest.fixture(autouse=True)
-def _fresh() -> None:
-    refused_options._learned.clear()
+def _fresh(monkeypatch) -> None:
+    monkeypatch.setattr(refused_options, "_learned", {})
 
 
 @pytest.mark.parametrize("region", ["", "eu-central-1"])

@@ -19,15 +19,20 @@ Handler = Callable[[dict[str, Any]], tuple[int, dict[str, Any] | str]]
 
 
 def mock_transport(
-    handle: Handler, seen: list[dict[str, Any]] | None = None
+    handle: Handler,
+    seen: list[dict[str, Any]] | None = None,
+    requests: list[httpx2.Request] | None = None,
 ) -> httpx2.MockTransport:
     """Answers each request with ``handle(body)``; appends each body to
-    ``seen`` when given."""
+    ``seen`` and each raw request (path, timeouts) to ``requests`` when
+    given."""
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         if seen is not None:
             seen.append(body)
+        if requests is not None:
+            requests.append(request)
         status, answer = handle(body)
         if isinstance(answer, str):
             return httpx2.Response(
