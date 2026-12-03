@@ -38,6 +38,7 @@ from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.api.routes import oauth_callback as oauth_callback_routes
+from hailhq.api.routes import phone_checks as phone_checks_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
 from hailhq.api.routes import sip_connections as sip_connections_routes
@@ -557,6 +558,7 @@ _CUSTOMER_ROUTERS = [
     forward_targets_routes.router,
     numbers_routes.router,
     call_flows_routes.router,
+    phone_checks_routes.router,
     webhooks_routes.router,
     unsubscribe_routes.router,
     # Before sms_routes: GET /sms/{sms_id} would capture /sms/trial.

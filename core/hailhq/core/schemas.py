@@ -230,6 +230,9 @@ RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
+# Call.metadata keys of a phone check code call (hailhq.core.phone_checks);
+# POST /calls rejects them too.
+PHONE_CHECK_METADATA_PREFIX = "phone_check_"
 # Call.metadata key Hail writes when it hides an inbound caller, read back as
 # ``CallResponse.caller_hidden_reason``; POST /calls rejects it.
 CALLER_HIDDEN_META = "caller_hidden_reason"
@@ -333,14 +336,20 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership check calls are found by theirs. A caller
-        # must not be able to plant them.
+        # and retention. Ownership and phone code check calls are found by
+        # theirs. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
             if isinstance(k, str)
             and (
-                k.startswith((RESERVED_CALL_METADATA_PREFIX, PBX_CHECK_METADATA_PREFIX))
+                k.startswith(
+                    (
+                        RESERVED_CALL_METADATA_PREFIX,
+                        PBX_CHECK_METADATA_PREFIX,
+                        PHONE_CHECK_METADATA_PREFIX,
+                    )
+                )
                 or k in ("failure_code", CALLER_HIDDEN_META)
             )
         )
@@ -750,6 +759,67 @@ class SmsTrialPhoneConfirm(BaseModel):
         # ``[0-9]``: ``\d`` also matches non-ASCII digits.
         pattern=r"^[0-9]{6}$",
         description="The 6-digit code Hail texted to the trial phone.",
+    )
+
+
+PhoneCheckStatus = Literal["pending", "verified", "stopped"]
+
+
+class PhoneCheckCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone_e164: str = Field(
+        description=(
+            "The phone to check, in E.164 (e.g. +12025550123). Hail sends a "
+            "6-digit code to it."
+        )
+    )
+    method: Literal["sms", "call"] = Field(
+        description=(
+            "How the code arrives: 'sms' texts it, 'call' places a short call "
+            "that reads it twice (for phones that cannot get texts)."
+        )
+    )
+    language: Language = Field(
+        default="en", description="The language the code call speaks."
+    )
+
+
+class PhoneCheckConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(
+        # ``[0-9]``: ``\d`` also matches non-ASCII digits.
+        pattern=r"^[0-9]{6}$",
+        description="The 6-digit code the phone received.",
+    )
+
+
+class PhoneCheckResponse(BaseModel):
+    id: UUID = Field(description="The phone check's id.")
+    phone_e164: str = Field(description="The checked phone in E.164.")
+    method: Literal["sms", "call", "existing"] = Field(
+        description=(
+            "How the last code was sent. 'existing': the phone was a handover "
+            "contact before phone checks, so it needed no code."
+        )
+    )
+    status: PhoneCheckStatus = Field(
+        description=(
+            "'verified': Hail may forward or hand calls to the phone. "
+            "'pending': waiting for the code. 'stopped': never dialed until a "
+            "new code is confirmed."
+        )
+    )
+    verified_at: datetime | None = Field(
+        description="When the phone was last verified. Null until then."
+    )
+    created_at: datetime = Field(description="When the first code was sent.")
+
+
+class PhoneCheckListResponse(BaseModel):
+    items: list[PhoneCheckResponse] = Field(
+        description="The workspace's phone checks, newest first."
     )
 
 

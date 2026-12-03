@@ -1029,7 +1029,7 @@ async def check_connected_number(
                     exc_info=True,
                 )
         # 8. Finalize, also when cancelled: the pool line must come back.
-        await _finish_check_call(
+        await finish_check_call(
             db, call_id, org_id, room_name, started_at, answered_at, failure
         )
 
@@ -1081,7 +1081,7 @@ async def _arrived_at(db: AsyncSession, call_id: UUID) -> datetime:
     return at or datetime.now(timezone.utc)
 
 
-async def _finish_check_call(
+async def finish_check_call(
     db: AsyncSession,
     call_id: UUID,
     organization_id: UUID,
@@ -1090,8 +1090,9 @@ async def _finish_check_call(
     answered_at: datetime | None,
     failure: str | None,
 ) -> None:
-    """Close the check call once (a call another writer closed stays as it
-    is and is not billed), free the pool line, bill the answered time."""
+    """Close a check call once (a call another writer closed stays as it
+    is and is not billed), free the pool line, bill the answered time. Also
+    closes the phone check code call (``hailhq.api.routes.phone_checks``)."""
     ended_at = datetime.now(timezone.utc)
     if failure is not None and answered_at is None:
         status, end_reason = "failed", failure
@@ -1134,9 +1135,7 @@ async def _finish_check_call(
         await release_pool_reservation(db, call_id=call_id)
         await db.commit()
     except BaseException:
-        logger.warning(
-            "could not finalize ownership check call %s", call_id, exc_info=True
-        )
+        logger.warning("could not finalize check call %s", call_id, exc_info=True)
         await db.rollback()
         raise
     if usage_event_id is not None:

@@ -16,6 +16,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import PhoneCheck, PhoneNumber
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +29,22 @@ MAX_SENDS_PER_PHONE_ALL = 10
 # Different phones one workspace sends codes to, per CODE_WINDOW.
 MAX_PHONES_PER_DAY = 20
 CODE_WINDOW = timedelta(hours=24)
+
+# The code call. calls.metadata key holding the check id; every key starts
+# with ``PHONE_CHECK_METADATA_PREFIX``, which POST /calls refuses.
+PHONE_CHECK_CALL_META = "phone_check_call"
+# How long the phone may ring.
+PHONE_CHECK_RING_SECONDS = 30
+# How long the line may take after the answer: the voicebot's limit for
+# saying it and the API's wait before it ends the call.
+PHONE_CHECK_LINE_SECONDS = 30
+# The Call row's bound for the stale call sweeper: setup, ring, line.
+PHONE_CHECK_MAX_DURATION_SECONDS = (
+    15 + PHONE_CHECK_RING_SECONDS + PHONE_CHECK_LINE_SECONDS
+)
+# calls.metadata keys of Hail's own check calls (phone system ownership,
+# phone code): no customer webhook, not a live call of the workspace.
+CHECK_CALL_KEYS = (CHECK_CALL_META, PHONE_CHECK_CALL_META)
 
 # Separates the phone check code key from every other use of the secret key.
 _CODE_KEY_LABEL = b"hail phone check code v1"

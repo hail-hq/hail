@@ -1,0 +1,613 @@
+"""Routes for phone checks: send a code by text or call, confirm, list, stop."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from hailhq.api.routes import phone_checks as phone_check_routes
+from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.config import settings
+from hailhq.core.models import (
+    AuditLog,
+    Call,
+    CallEvent,
+    ChannelSuspension,
+    PhoneCheck,
+    PhoneNumber,
+    Sms,
+    UsageEvent,
+    WebhookDelivery,
+    WebhookSubscription,
+)
+from hailhq.core.phone_checks import PHONE_CHECK_CALL_META
+from hailhq.core.pool import CALL_META_FROM_POOL, sweep_pool_reservations
+from hailhq.core.providers.sms import ProviderSmsResult
+from hailhq.core.reconcile import sweep_stale_calls
+from hailhq.core.schemas import CallCreate
+from hailhq.core.secret_cipher import generate_key
+from pydantic import ValidationError
+from sqlalchemy import select, update
+
+from .conftest import insert_org_and_key, seed_sms_trial
+
+# A French number in the range kept for fiction: texts there carry HAIL.
+FR_PHONE = "+33639981234"
+US_PHONE = "+12025550123"
+# A country with no sender name and no shared number.
+MX_PHONE = "+525555550123"
+POOL_E164 = "+12025550188"
+TRIAL_E164 = "+18005550199"
+
+
+@pytest.fixture(autouse=True)
+def secret_key(monkeypatch):
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+
+
+@pytest.fixture(autouse=True)
+def no_line_wait(monkeypatch):
+    """The code call waits for the line after the answer; tests do not."""
+    monkeypatch.setattr(phone_check_routes, "PHONE_CHECK_LINE_SECONDS", 0)
+
+
+def _auth(plain: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {plain}"}
+
+
+def _code(sms_mock) -> str:
+    return re.search(r"code is (\d{6})", sms_mock.send_sms.call_args.kwargs["body"])[1]
+
+
+def _msg(resp) -> str:
+    detail = resp.json()["detail"]
+    return detail if isinstance(detail, str) else detail[0]["msg"]
+
+
+async def _pool(session) -> PhoneNumber:
+    number = PhoneNumber(
+        organization_id=None,
+        e164=POOL_E164,
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="twilio",
+        provider_resource_id="PN_pool",
+        provisioning_state="active",
+        is_pool=True,
+    )
+    session.add(number)
+    await session.commit()
+    return number
+
+
+async def _rows(session_factory, model, *where):
+    async with session_factory() as s:
+        return list((await s.execute(select(model).where(*where))).scalars())
+
+
+async def _start(client, plain, phone, method="sms", **extra):
+    return await client.post(
+        "/v1/phone-checks",
+        json={"phone_e164": phone, "method": method, **extra},
+        headers=_auth(plain),
+    )
+
+
+# --- Code by text -------------------------------------------------------
+
+
+async def test_text_to_sender_name_country_uses_hail(
+    client, org_and_key, sms_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert (body["phone_e164"], body["method"], body["status"]) == (
+        FR_PHONE,
+        "sms",
+        "pending",
+    )
+    assert body["verified_at"] is None
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert (sent["from_e164"], sent["to_e164"]) == ("HAIL", FR_PHONE)
+    assert re.search(r"code is \d{6}", sent["body"])
+    # No Sms row: the code never reaches anything the workspace reads.
+    assert await _rows(session_factory, Sms, Sms.organization_id == org_id) == []
+    usage = await _rows(
+        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    )
+    assert [(u.channel, u.units, u.ref) for u in usage] == [
+        ("sms", 1, f"phone_check:{body['id']}:row:1")
+    ]
+
+
+async def test_text_normalizes_the_phone(client, org_and_key, sms_mock):
+    _, _, plain = org_and_key
+    resp = await _start(client, plain, "+33 6 39 98 12 34")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["phone_e164"] == FR_PHONE
+    assert sms_mock.send_sms.call_args.kwargs["to_e164"] == FR_PHONE
+
+
+async def test_bad_phone_is_422(client, org_and_key, sms_mock):
+    _, _, plain = org_and_key
+    resp = await _start(client, plain, "not a phone")
+    assert resp.status_code == 422
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_text_to_us_uses_the_shared_number(
+    client, org_and_key, sms_mock, async_session, session_factory
+):
+    org_id, _, plain = org_and_key
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    resp = await _start(client, plain, US_PHONE)
+    assert resp.status_code == 201, resp.text
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert (sent["from_e164"], sent["to_e164"]) == (TRIAL_E164, US_PHONE)
+    usage = await _rows(
+        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    )
+    assert [u.ref for u in usage] == [f"phone_check:{resp.json()['id']}:us:1"]
+
+
+@pytest.mark.parametrize("phone", [MX_PHONE, US_PHONE])
+async def test_text_with_no_sender_is_422(
+    client, org_and_key, sms_mock, session_factory, phone
+):
+    # US with no shared number set up, or a country with neither sender.
+    org_id, _, plain = org_and_key
+    resp = await _start(client, plain, phone)
+    assert resp.status_code == 422
+    assert (
+        _msg(resp) == "Texts to this country cannot carry a code. Use a call instead."
+    )
+    sms_mock.send_sms.assert_not_called()
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
+        == []
+    )
+
+
+async def test_text_refused_by_carrier_is_422_and_keeps_no_send(
+    client, org_and_key, sms_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+
+    async def _refused(**_kwargs):
+        return ProviderSmsResult(
+            provider_message_sid=None,
+            status="failed",
+            segment_count=1,
+            error_code="30006",
+        )
+
+    sms_mock.send_sms.side_effect = _refused
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 422
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
+        == []
+    )
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
+    )
+
+
+async def test_text_send_error_is_502_and_keeps_the_code(
+    client, org_and_key, sms_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+    sms_mock.send_sms.side_effect = TimeoutError("slow")
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 502
+    rows = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    assert len(rows) == 1 and len(rows[0].send_log) == 1
+    assert (
+        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
+        == []
+    )
+
+
+# --- Gates ----------------------------------------------------------------
+
+
+async def test_text_gate_denial_is_403(client, org_and_key, sms_mock, async_session):
+    org_id, _, plain = org_and_key
+    await add_suppression(
+        async_session,
+        organization_id=org_id,
+        recipient=FR_PHONE,
+        channel="sms",
+        reason="opt_out",
+        source="api",
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 403
+    assert "suppression" in _msg(resp)
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_call_gate_suspended_voice_is_403(
+    client, org_and_key, livekit_mock, async_session
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel="voice", reason="test")
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 403
+    assert _msg(resp) == "Calls are suspended for this workspace. Contact support."
+    livekit_mock.create_sip_participant.assert_not_called()
+
+
+async def test_call_gate_denial_is_403(
+    client, org_and_key, livekit_mock, async_session
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    await add_suppression(
+        async_session,
+        organization_id=org_id,
+        recipient=FR_PHONE,
+        channel="voice",
+        reason="opt_out",
+        source="api",
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 403
+    assert "suppression" in _msg(resp)
+    livekit_mock.create_sip_participant.assert_not_called()
+
+
+async def test_no_funds_is_402(client, async_session, sms_mock):
+    _, _, plain = await insert_org_and_key(
+        async_session, org_slug="broke", initial_credit_cents=0
+    )
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_country_not_sold_is_422(client, org_and_key, sms_mock, monkeypatch):
+    _, _, plain = org_and_key
+    monkeypatch.setattr(phone_check_routes, "sells_in", lambda country: False)
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 422
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_hail_number_is_422(
+    client, org_and_key, sms_mock, async_session, add_phone_number
+):
+    _, _, plain = org_and_key
+    other_org, _, _ = await insert_org_and_key(async_session, org_slug="other")
+    await add_phone_number(async_session, other_org, e164=FR_PHONE)
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 422
+    assert _msg(resp) == "Use a phone that is not a Hail number."
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_too_many_codes_is_429_with_retry_after(client, org_and_key, sms_mock):
+    _, _, plain = org_and_key
+    for _ in range(5):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429
+    assert int(resp.headers["Retry-After"]) > 0
+    assert sms_mock.send_sms.call_count == 5
+
+
+async def test_missing_secret_is_503(client, org_and_key, sms_mock, monkeypatch):
+    _, _, plain = org_and_key
+    monkeypatch.setattr(settings, "hail_provider_secret_key", None)
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 503
+    sms_mock.send_sms.assert_not_called()
+
+
+# --- Code by call -----------------------------------------------------------
+
+
+async def test_call_places_one_code_call(
+    client, org_and_key, livekit_mock, async_session, session_factory
+):
+    org_id, _, plain = org_and_key
+    pool = await _pool(async_session)
+    resp = await _start(client, plain, FR_PHONE, method="call", language="fr")
+    assert resp.status_code == 201, resp.text
+    check_id = resp.json()["id"]
+    assert resp.json()["method"] == "call"
+
+    livekit_mock.create_sip_participant.assert_called_once()
+    dial = livekit_mock.create_sip_participant.call_args.kwargs
+    assert (dial["to_e164"], dial["from_e164"]) == (FR_PHONE, POOL_E164)
+    assert dial["wait_until_answered"] is True
+    meta = livekit_mock.dispatch_agent.call_args.kwargs["metadata"]
+    assert re.fullmatch(r"\d{6}", meta["phone_check_code"])
+    assert meta["phone_check_language"] == "fr"
+
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert meta["call_id"] == str(call.id)
+    assert call.metadata_ == {
+        CALL_META_BILLED: True,
+        CALL_META_FROM_POOL: True,
+        PHONE_CHECK_CALL_META: check_id,
+    }
+    assert call.voice_config == {}
+    assert call.max_duration_seconds is not None
+    # Answered, then closed and billed by the API.
+    assert call.status == "completed"
+    usage = await _rows(
+        session_factory, UsageEvent, UsageEvent.organization_id == org_id
+    )
+    assert [(u.channel, u.ref) for u in usage] == [("voice", str(call.id))]
+    (line,) = await _rows(session_factory, PhoneNumber, PhoneNumber.id == pool.id)
+    assert line.reserved_call_id is None
+    livekit_mock.delete_room.assert_called()
+
+
+async def test_call_not_answered_is_not_billed(
+    client, org_and_key, livekit_mock, async_session, session_factory
+):
+    from livekit.api import SipCallError
+
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+
+    livekit_mock.create_sip_participant.side_effect = SipCallError(
+        "twirp error", "no answer", status=480
+    )
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "no_answer"
+    assert (
+        await _rows(
+            session_factory,
+            UsageEvent,
+            UsageEvent.organization_id == org_id,
+            UsageEvent.channel == "voice",
+        )
+        == []
+    )
+
+
+async def test_call_with_no_pool_line_is_503(
+    client, org_and_key, livekit_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 503
+    livekit_mock.create_sip_participant.assert_not_called()
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
+        == []
+    )
+
+
+async def test_code_reaches_nothing_the_workspace_reads(
+    client, org_and_key, livekit_mock, async_session, session_factory
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    async_session.add(
+        WebhookSubscription(
+            organization_id=org_id,
+            target_url="https://example.com/firehose",
+            secret_encrypted="hash",
+            event_types=[
+                "call.received",
+                "call.answered",
+                "call.completed",
+                "call.failed",
+                "call.busy",
+                "call.no_answer",
+            ],
+        )
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    code = livekit_mock.dispatch_agent.call_args.kwargs["metadata"]["phone_check_code"]
+
+    calls = await _rows(session_factory, Call, Call.organization_id == org_id)
+    events = await _rows(
+        session_factory, CallEvent, CallEvent.call_id.in_([c.id for c in calls])
+    )
+    deliveries = await _rows(session_factory, WebhookDelivery)
+    audit = await _rows(session_factory, AuditLog, AuditLog.organization_id == org_id)
+    checks = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    readable = json.dumps(
+        [
+            [(c.metadata_, c.voice_config, c.end_reason) for c in calls],
+            [e.payload for e in events],
+            [d.payload for d in deliveries],
+            [a.payload for a in audit],
+            [r.code_hash for r in checks],
+        ],
+        default=str,
+    )
+    assert code not in readable
+    assert [d for d in deliveries if d.event_type.startswith("call.")] == []
+    assert await _rows(session_factory, Sms, Sms.organization_id == org_id) == []
+
+
+def test_post_calls_refuses_phone_check_metadata():
+    with pytest.raises(ValidationError, match="reserved"):
+        CallCreate(
+            to="+12025550123",
+            recipient_consent=True,
+            metadata={PHONE_CHECK_CALL_META: str(uuid.uuid4())},
+        )
+
+
+# --- Confirm, list, stop -------------------------------------------------------
+
+
+async def test_confirm_verifies_and_writes_audit(
+    client, org_and_key, sms_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    resp = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": _code(sms_mock)},
+        headers=_auth(plain),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "verified"
+    assert resp.json()["verified_at"] is not None
+    audit = await _rows(
+        session_factory,
+        AuditLog,
+        AuditLog.organization_id == org_id,
+        AuditLog.action == "phone_check.verify",
+    )
+    assert [a.resource_id for a in audit] == [uuid.UUID(check_id)]
+
+
+async def test_wrong_codes_are_counted_and_end_the_code(
+    client, org_and_key, sms_mock, session_factory
+):
+    org_id, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    code = _code(sms_mock)
+    wrong = "000000" if code != "000000" else "111111"
+    for left in (4, 3, 2, 1, 0):
+        resp = await client.post(
+            f"/v1/phone-checks/{check_id}/confirm",
+            json={"code": wrong},
+            headers=_auth(plain),
+        )
+        assert resp.status_code == 422
+        msg = _msg(resp)
+        assert (str(left) in msg) if left else ("Ask for a new code" in msg)
+    # The count outlived each request.
+    (row,) = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    assert row.code_attempts == 5
+    resp = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": code},
+        headers=_auth(plain),
+    )
+    assert resp.status_code == 422
+    (row,) = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    assert row.verified_at is None
+
+
+async def test_expired_code_is_422(client, org_and_key, sms_mock, async_session):
+    _, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    await async_session.execute(
+        update(PhoneCheck)
+        .where(PhoneCheck.id == uuid.UUID(check_id))
+        .values(code_expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await async_session.commit()
+    resp = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": _code(sms_mock)},
+        headers=_auth(plain),
+    )
+    assert resp.status_code == 422
+    assert _msg(resp) == "That code expired. Ask for a new code."
+
+
+async def test_list_and_stop(client, org_and_key, sms_mock, session_factory):
+    org_id, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    listed = await client.get("/v1/phone-checks", headers=_auth(plain))
+    assert listed.status_code == 200
+    assert [c["id"] for c in listed.json()["items"]] == [check_id]
+
+    resp = await client.delete(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "stopped"
+    audit = await _rows(
+        session_factory,
+        AuditLog,
+        AuditLog.organization_id == org_id,
+        AuditLog.action == "phone_check.stop",
+    )
+    assert [a.resource_id for a in audit] == [uuid.UUID(check_id)]
+
+
+async def test_other_workspace_check_is_404(
+    client, org_and_key, sms_mock, async_session
+):
+    _, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    _, _, other = await insert_org_and_key(async_session, org_slug="other")
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": _code(sms_mock)},
+        headers=_auth(other),
+    )
+    assert confirm.status_code == 404
+    stop = await client.delete(f"/v1/phone-checks/{check_id}", headers=_auth(other))
+    assert stop.status_code == 404
+    listed = await client.get("/v1/phone-checks", headers=_auth(other))
+    assert listed.json()["items"] == []
+
+
+async def test_code_call_left_open_is_closed_by_the_sweepers(
+    client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
+):
+    """An API restart mid-call never finalizes it: the stale call sweeper
+    closes it with no customer webhook and the pool sweeper frees the line."""
+    org_id, _, plain = org_and_key
+    pool = await _pool(async_session)
+    async_session.add(
+        WebhookSubscription(
+            organization_id=org_id,
+            target_url="https://example.com/firehose",
+            secret_encrypted="hash",
+            event_types=["call.failed"],
+        )
+    )
+    await async_session.commit()
+
+    async def _crash(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "place_code_call", _crash)
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "ringing"
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call.id)
+        .values(requested_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    )
+    await async_session.commit()
+
+    async with session_factory() as s:
+        assert await sweep_stale_calls(s, grace_seconds=120) == [call.id]
+        await s.commit()
+        assert await sweep_pool_reservations(s, grace_seconds=120) == [pool.id]
+        await s.commit()
+    (call,) = await _rows(session_factory, Call, Call.id == call.id)
+    assert call.status == "failed"
+    assert await _rows(session_factory, WebhookDelivery) == []
