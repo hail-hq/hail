@@ -113,6 +113,7 @@ from hailhq.core.providers.tts import (
 )
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import default_voice_owner
+from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -796,6 +797,17 @@ def _org_tts(
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
 
 
+def _default_voice(provider: str) -> str | None:
+    """Hail's configured voice for ``provider``."""
+    if provider in TTS_PRESET_MODELS:
+        return tts_preset(provider)[0] or None
+    if provider == "cartesia":
+        return settings.cartesia_voice_id or None
+    if provider == "elevenlabs":
+        return settings.elevenlabs_voice_id or None
+    return None
+
+
 def build_tts(
     org: ResolvedLayer | None = None,
     voice_id_override: str | None = None,
@@ -832,6 +844,16 @@ def build_tts(
     # Saved with the voice; older saves name only a default voice.
     voice_provider = voice_provider or default_voice_owner(voice_id_override)
     override_provider = None
+    if org is not None and org.api_key is None:
+        # A row without the workspace's own key is a choice among Hail's
+        # voices, not BYO. The agent's or call's voice leads; the row's voice
+        # is the default; Hail's other voices back it up in every case.
+        if not voice_id_override:
+            voice_id_override = org.params.get("voice_id") or _default_voice(
+                org.provider
+            )
+            voice_provider = org.provider if voice_id_override else None
+        org = None
     if (
         org is not None
         and language is not None
@@ -876,76 +898,31 @@ def build_tts(
                 primary_voice = None
             byo = _org_tts(org, primary_voice, language)
         except (GoogleAuthError, ValueError, ProviderKeyError):
-            # A row without its own key runs on Hail's credentials, so it may
-            # use Hail's other voices when those are missing.
-            house_backed = org.api_key is None
-            if not (house_backed or (preset_provider and org.fallback_enabled)):
+            if not (preset_provider and org.fallback_enabled):
                 raise
             logger.warning(
                 "Could not configure %s speech. Using the house chain.", org.provider
             )
-            # Not BYO: keep the chosen voice, as a call with no row would.
-            house_voice = voice_id_override if house_backed else fallback_voice
             return build_tts(
                 None,
-                house_voice,
+                fallback_voice,
                 language,
-                voice_provider=voice_provider if house_voice else None,
+                voice_provider=voice_provider if fallback_voice else None,
             )
         if org.fallback_enabled:
-            # A row on Hail's key and default voice is that house voice already.
-            house_default = tts_preset(org.provider)[0] if preset_provider else ""
-            row_voice = primary_voice or org.params.get("voice_id") or house_default
-            same_house_preset = (
-                preset_provider
-                and org.api_key is None
-                and (
-                    row_voice == house_default
-                    # Gemini voice names match in any case.
-                    or (
-                        org.provider == "gemini"
-                        and row_voice.casefold() == house_default.casefold()
-                    )
-                )
-            )
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
-            # A row on Hail's key is not BYO: the chosen Hail voice leads and
-            # the row's own voice is its first backup.
-            if (
-                not preset_provider
-                and foreign_preset
-                and org.api_key is None
-                and voice_provider in tts_providers_for(language)
-                and tts_preset_configured(voice_provider)
-            ):
-                try:
-                    chosen = _org_tts(
-                        ResolvedLayer(voice_provider, None, {}, False),
-                        voice_id_override,
-                        language,
-                    )
-                except (GoogleAuthError, ValueError):
-                    logger.warning(
-                        "Could not configure Hail's %s speech.", voice_provider
-                    )
-                else:
-                    rest = _house_tts(
-                        None,
-                        language,
-                        skip_preset=voice_provider,
-                        gemini_last=bool(explicit_legacy_voice),
-                    )
-                    return agents_tts.FallbackAdapter([chosen, byo, *rest])
             house = _house_tts(
                 fallback_voice,
                 language,
-                skip_preset=org.provider if same_house_preset else None,
                 gemini_last=org.provider == "gemini" or bool(explicit_legacy_voice),
                 voice_provider=None if preset_provider else voice_provider,
             )
             if house:
                 return agents_tts.FallbackAdapter([byo, *house])
         return byo
+    if override_provider is None and voice_provider in ("cartesia", "elevenlabs"):
+        # A voice saved with its own provider is not sent to the other one.
+        override_provider = voice_provider
     instances = _house_tts(
         voice_id_override,
         language,
@@ -1226,7 +1203,7 @@ def build_session(
         provider = "deepgram"
     mode = turn_mode_for(language, provider)
     turn_detection: Any = inference.TurnDetector() if mode == "semantic" else mode
-    return AgentSession(
+    session = AgentSession(
         vad=vad,
         stt=build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
         tts=build_tts(
@@ -1239,6 +1216,36 @@ def build_session(
         llm=build_llm(llm_cfg, org_cfgs.get("llm"), retry_on_chunk_sent=True),
         turn_handling=turn_handling(turn_detection),
     )
+    announce_voice_switch(session, spoken_lines(language).voice_switch)
+    return session
+
+
+def announce_voice_switch(session: AgentSession, line: str) -> None:
+    """Say ``line`` once when the voice the caller heard stops answering.
+
+    The speech chain moves to its next voice when one fails. A failure before
+    the agent first speaks is not announced: the caller heard no other voice
+    (a voice that only another provider knows fails on the first sentence).
+    """
+    tts = session.tts
+    if not isinstance(tts, agents_tts.FallbackAdapter):
+        return
+    state = {"heard": False, "said": False}
+
+    @session.on("agent_state_changed")
+    def _heard(event: Any) -> None:
+        if event.new_state == "speaking":
+            state["heard"] = True
+
+    @tts.on("tts_availability_changed")
+    def _switched(event: Any) -> None:
+        if event.available or not state["heard"] or state["said"]:
+            return
+        state["said"] = True
+        try:
+            session.say(line, allow_interruptions=True)
+        except RuntimeError:
+            logger.warning("Could not say the voice switch line.")
 
 
 def turn_handling(turn_detection: Any) -> TurnHandlingOptions:

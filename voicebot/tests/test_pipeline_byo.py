@@ -6,10 +6,12 @@ import inspect
 import uuid
 from dataclasses import dataclass
 from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
 from hailhq.core.config import VoicePreference, settings
+from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.voice_catalog import default_voice_owner, preset_voice_owner
@@ -17,12 +19,15 @@ from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     ResolvedLayer,
+    announce_voice_switch,
     build_llm,
     build_stt,
     build_tts,
     decrypt_llm_metadata,
     resolve_org_configs,
 )
+from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from livekit.agents.tts.fallback_adapter import AvailabilityChangedEvent
 
 
 @pytest.fixture(autouse=True)
@@ -528,16 +533,12 @@ def test_workspace_gemini_does_not_receive_a_legacy_voice_id(
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     org = ResolvedLayer("gemini", None, {"voice_id": "Charon"}, fallback)
 
-    renderer = build_tts(org, voice_id_override="saved-legacy", language="en")
-    if fallback:
-        primary, legacy = renderer._tts_instances
-        assert legacy.label == "cartesia"
-        assert captured_plugins["cartesia"][0].kwargs["voice"] == "house-voice"
-    else:
-        primary = renderer
-        assert "cartesia" not in captured_plugins
-    assert primary.label == "gemini"
-    assert captured_plugins["gemini"][0].kwargs["voice_name"] == "Charon"
+    chain = build_tts(org, voice_id_override="saved-legacy", language="en")
+
+    # A row on Hail's key is one of Hail's voices: the call's voice leads.
+    assert chain._tts_instances[0].label == "cartesia"
+    assert captured_plugins["cartesia"][0].kwargs["voice"] == "saved-legacy"
+    assert {c.kwargs["voice_name"] for c in captured_plugins["gemini"]} == {"Charon"}
 
 
 def test_workspace_gemini_uses_an_explicit_per_call_voice(
@@ -546,8 +547,11 @@ def test_workspace_gemini_uses_an_explicit_per_call_voice(
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     org = ResolvedLayer("gemini", None, {"voice_id": "Charon"}, False)
 
-    renderer = build_tts(org, "Kore", "en", voice_id_explicit=True)
-    assert renderer.label == "gemini"
+    chain = build_tts(
+        org, "Kore", "en", voice_id_explicit=True, voice_provider="gemini"
+    )
+
+    assert chain._tts_instances[0].label == "gemini"
     assert captured_plugins["gemini"][0].kwargs["voice_name"] == "Kore"
 
 
@@ -833,31 +837,31 @@ def test_legacy_row_with_fallback_keeps_the_preset_voice_for_the_house_chain(
     assert captured_plugins["xai"][0].kwargs["voice"] == "rex"
 
 
-@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize(("explicit", "fallback"), [(False, True), (True, False)])
 def test_row_on_hails_key_leads_with_the_chosen_preset_voice(
-    xai_only, monkeypatch, captured_plugins, explicit
+    xai_only, monkeypatch, captured_plugins, explicit, fallback
 ):
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
-    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, True)
+    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, fallback)
 
     chain = build_tts(
         org, "rex", "en", voice_id_explicit=explicit, voice_provider="xai"
     )
 
-    labels = [item.label for item in chain._tts_instances]
-    assert labels[:2] == ["xai", "cartesia"]
-    assert labels.count("xai") == 1
+    # Whatever the backup setting, Hail's voices back the chosen voice up.
+    assert [item.label for item in chain._tts_instances][:2] == ["xai", "cartesia"]
     assert captured_plugins["xai"][0].kwargs["voice"] == "rex"
-    assert captured_plugins["cartesia"][0].kwargs["voice"] == "row-voice"
 
 
-def test_row_on_hails_key_without_that_preset_keeps_its_own_voice(captured_plugins):
-    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, True)
+def test_row_on_hails_key_uses_its_voice_when_the_call_has_none(captured_plugins):
+    org = ResolvedLayer("cartesia", None, {"voice_id": "row-voice"}, False)
 
-    chain = build_tts(org, "rex", "en", voice_id_explicit=True, voice_provider="xai")
+    chain = build_tts(org, language="en")
 
     assert chain._tts_instances[0].label == "cartesia"
-    assert captured_plugins["cartesia"][0].kwargs["voice"] == "row-voice"
+    voices = [c.kwargs["voice"] for c in captured_plugins["cartesia"]]
+    # Built in this order; the row's voice is placed first in the chain.
+    assert voices == ["house-voice", "row-voice"]
 
 
 def test_a_voice_id_that_is_not_text_does_not_break_the_lookup():
@@ -874,3 +878,53 @@ def test_calls_never_load_voice_lists(module):
     source = inspect.getsource(import_module(f"hailhq.voicebot.{module}"))
     for name in ("preset_voices", "preset_voice_owner", "is_preset_voice"):
         assert name not in source
+
+
+class _Session:
+    def __init__(self, tts):
+        self.tts = tts
+        self.handlers = {}
+        self.said = []
+
+    def on(self, event):
+        def register(fn):
+            self.handlers[event] = fn
+            return fn
+
+        return register
+
+    def say(self, text, **_):
+        self.said.append(text)
+
+
+def test_a_voice_switch_is_announced_once_after_the_caller_heard_the_agent(
+    captured_plugins,
+):
+    chain = build_tts(voice_id_override="unknown-voice", language="en")
+    session = _Session(chain)
+    announce_voice_switch(session, "switched")
+    first, second = chain._tts_instances
+
+    def fail(instance):
+        chain.emit(
+            "tts_availability_changed",
+            AvailabilityChangedEvent(tts=instance, available=False),
+        )
+
+    # A voice that fails before the agent first speaks changes nothing heard.
+    fail(first)
+    assert session.said == []
+    session.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking"))
+    chain.emit(
+        "tts_availability_changed",
+        AvailabilityChangedEvent(tts=first, available=True),
+    )
+    assert session.said == []
+    fail(first)
+    fail(second)
+    assert session.said == ["switched"]
+
+
+def test_the_voice_switch_line_exists_in_every_language():
+    assert set(SPOKEN_LINES) == set(SUPPORTED_LANGUAGES)
+    assert all(lines.voice_switch.strip() for lines in SPOKEN_LINES.values())

@@ -919,9 +919,9 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
         fallback_enabled=False,
     )
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
-    tts = build_tts(org=org, language="fr")
-    assert isinstance(tts, cartesia_plugin.TTS)
-    assert tts.model == "sonic-3.6"
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-3.6"
 
 
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
