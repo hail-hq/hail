@@ -21,8 +21,9 @@ left out; thinking moves to the next value of ``_THINKING_OFF``, then is
 left out. Only these probed refusal texts count: any other 400 passes
 through. Once a changed request succeeds, the change is kept for that model
 id for the rest of the process, so later requests are right the first time.
-A retry gets only the time left of the request's own timeout, and none when
-under ``_MIN_RETRY_S`` is left. Anthropic's Models API reports these
+A retry gets only the time left of the request's own timeout to connect
+and send (reads keep the caller's value), and none when under
+``_MIN_RETRY_S`` is left. Anthropic's Models API reports these
 capabilities too, but Bedrock does not serve it.
 """
 
@@ -31,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import anthropic
@@ -60,11 +62,15 @@ _THINKING_REFUSED = (
 
 # A retry needs at least this much of the request's timeout left.
 _MIN_RETRY_S = 1.0
+# The clock for that budget; tests replace it.
+_clock: Callable[[], float] = time.monotonic
 
 # The LiveKit Anthropic plugin's own HTTP settings (livekit-plugins-anthropic
-# 1.8.8, ``llm.py``): a short connect, 30 s between streamed chunks, and
-# connections kept for 120 s, so a pause in a call does not cost a new TLS
-# handshake on the next turn (the SDK keeps them 5 s).
+# 1.8.8, ``llm.py``). The timeout is the client default, used only by a
+# request that sets none: the voicebot and the document reader pass their
+# own per request, which httpx applies to each phase (connect, each read).
+# The pool keeps connections 120 s, so a pause in a call does not cost a new
+# TLS handshake on the next turn (the SDK keeps them 5 s).
 HTTP_TIMEOUT = httpx2.Timeout(5.0, read=30.0)
 _LIMITS = httpx2.Limits(
     max_connections=1000, max_keepalive_connections=100, keepalive_expiry=120
@@ -146,13 +152,13 @@ async def _error_message(response: Any) -> str:
     return message if isinstance(message, str) else ""
 
 
-def _time_left(request: anthropic.APIRequest, started: float) -> float | None:
-    """What is left of a request's own timeout in seconds, or None when it
-    has no single number (then the client's timeout applies, unchanged)."""
+def _budget(request: anthropic.APIRequest) -> float | None:
+    """The request's own timeout in seconds, or None when it has no single
+    number (then the client's timeout applies to retries, unchanged)."""
     timeout = request.timeout
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         return None
-    return timeout - (time.monotonic() - started)
+    return float(timeout)
 
 
 class RefusedOptionsMiddleware(anthropic.Middleware):
@@ -172,7 +178,8 @@ class RefusedOptionsMiddleware(anthropic.Middleware):
         ):
             return await call_next(request)
         model = body["model"]
-        started = time.monotonic()
+        budget = _budget(request)
+        started = _clock()
         sent = _apply(body, _learned.get(model, {}))
         if sent != body:
             request = request.copy(body=sent)
@@ -186,16 +193,24 @@ class RefusedOptionsMiddleware(anthropic.Middleware):
             fix = _fix(sent, await _error_message(response))
             if fix is None:
                 break
-            left = _time_left(request, started)
-            if left is not None and left < _MIN_RETRY_S:
-                # Too little of the caller's time left: the caller gets the
-                # 400, and its own fallback goes on.
-                break
             sent, key, value = fix
+            if budget is None:
+                request = request.copy(body=sent)
+            else:
+                left = budget - (_clock() - started)
+                if left < _MIN_RETRY_S:
+                    # Too little of the caller's time left: the caller gets
+                    # the 400, and its own fallback goes on.
+                    break
+                # A float timeout limits every phase, including each gap
+                # between streamed chunks. The retry gets only the time
+                # left to connect and send, and keeps the caller's own
+                # value for reads, so a small remainder does not cut a
+                # streamed answer short.
+                request = request.copy(
+                    body=sent, timeout=httpx2.Timeout(left, read=budget)
+                )
             fixes[key] = value
-            request = request.copy(
-                body=sent, timeout=request.timeout if left is None else left
-            )
         if fixes and response.http_response.is_success:
             _remember(model, fixes)
         return response
@@ -218,19 +233,27 @@ def _remember(model: str, fixes: dict[str, Any]) -> None:
 REFUSED_OPTIONS = RefusedOptionsMiddleware()
 
 
-def http_client() -> anthropic.DefaultAsyncHttpxClient:
-    """The SDK's HTTP client with the LiveKit plugin's limits."""
-    return anthropic.DefaultAsyncHttpxClient(timeout=HTTP_TIMEOUT, limits=_LIMITS)
+def http_client(
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> anthropic.DefaultAsyncHttpxClient:
+    """The SDK's HTTP client with the LiveKit plugin's limits. ``transport``
+    is for tests (``hailhq.core.testing.anthropic``)."""
+    extra = {} if transport is None else {"transport": transport}
+    return anthropic.DefaultAsyncHttpxClient(
+        timeout=HTTP_TIMEOUT, limits=_LIMITS, **extra
+    )
 
 
-def api_client(api_key: str) -> anthropic.AsyncAnthropic:
+def api_client(
+    api_key: str, *, transport: httpx2.AsyncBaseTransport | None = None
+) -> anthropic.AsyncAnthropic:
     """A client for Anthropic's API with ``REFUSED_OPTIONS`` and the plugin's
     HTTP settings. No retries: the callers fall back to another model
-    instead."""
+    instead. ``transport`` is for tests."""
     return anthropic.AsyncAnthropic(
         api_key=api_key,
         max_retries=0,
         timeout=HTTP_TIMEOUT,
-        http_client=http_client(),
+        http_client=http_client(transport),
         middleware=[REFUSED_OPTIONS],
     )

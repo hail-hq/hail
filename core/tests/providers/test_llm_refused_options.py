@@ -263,13 +263,16 @@ async def test_a_400_that_only_mentions_an_option_is_not_learned(text: str) -> N
 
 
 def _timed(
-    seen: list[dict[str, Any]], timeouts: list[float]
+    refuse: Handler, seen: list[dict[str, Any]], timeouts: list[dict[str, float]]
 ) -> anthropic.AsyncAnthropic:
+    """An API client that records each request's timeouts (connect, read,
+    write, pool)."""
+
     def handle(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         seen.append(body)
-        timeouts.append(request.extensions["timeout"]["read"])
-        text = _no_effort(body)
+        timeouts.append(dict(request.extensions["timeout"]))
+        text = refuse(body)
         if text is None:
             return httpx2.Response(200, json=MESSAGE)
         return httpx2.Response(400, json=_api_body(text))
@@ -282,23 +285,43 @@ def _timed(
     )
 
 
-async def test_a_retry_gets_only_the_time_left() -> None:
+@pytest.fixture
+def clock(monkeypatch) -> None:
+    """Each read of the middleware's clock moves it 0.5 s."""
+    now = iter(x * 0.5 for x in range(100))
+    monkeypatch.setattr(refused_options, "_clock", lambda: next(now))
+
+
+async def test_a_retry_gets_only_the_time_left(clock) -> None:
     seen: list[dict[str, Any]] = []
-    timeouts: list[float] = []
-    client = _timed(seen, timeouts)
+    timeouts: list[dict[str, float]] = []
+    client = _timed(_no_effort, seen, timeouts)
     await _send(client, "claude-haiku-4-5", timeout=10.0, **FAST)
     assert len(seen) == 2
-    assert timeouts[0] == 10.0
-    assert 9.0 < timeouts[1] < 10.0
+    assert timeouts[0]["connect"] == timeouts[0]["read"] == 10.0
+    # 0.5 s passed: connect and send get the rest; reads keep 10 s, so a
+    # small remainder never limits the gap between streamed chunks.
+    assert timeouts[1] == {"connect": 9.5, "read": 10.0, "write": 9.5, "pool": 9.5}
 
 
-async def test_no_retry_when_too_little_time_is_left() -> None:
+async def test_each_retry_counts_from_the_first_send(clock) -> None:
+    """Two retries (Opus 5.5 refuses both thinking-off values): the second
+    gets the budget minus all time since the first send, counted once."""
+    seen: list[dict[str, Any]] = []
+    timeouts: list[dict[str, float]] = []
+    client = _timed(_opus, seen, timeouts)
+    await _send(client, "claude-opus-5-5", timeout=10.0, **FAST)
+    assert [t["connect"] for t in timeouts] == [10.0, 9.5, 9.0]
+    assert [t["read"] for t in timeouts] == [10.0, 10.0, 10.0]
+
+
+async def test_no_retry_when_too_little_time_is_left(clock) -> None:
     """The caller gets the 400 and its own fallback goes on; nothing kept."""
     seen: list[dict[str, Any]] = []
-    timeouts: list[float] = []
-    client = _timed(seen, timeouts)
+    timeouts: list[dict[str, float]] = []
+    client = _timed(_no_effort, seen, timeouts)
     with pytest.raises(anthropic.BadRequestError):
-        await _send(client, "claude-haiku-4-5", timeout=1.0, **FAST)
+        await _send(client, "claude-haiku-4-5", timeout=1.2, **FAST)
     assert len(seen) == 1
     assert refused_options._learned == {}
 
@@ -328,17 +351,22 @@ async def test_a_request_without_fixes_writes_nothing() -> None:
     assert refused_options._learned == {}
 
 
-def test_clients_keep_the_plugin_http_settings() -> None:
+def test_clients_keep_the_plugin_http_settings(monkeypatch) -> None:
     """Connections stay open 120 s between turns (the SDK default is 5 s)."""
-    for client in (
-        refused_options.api_client("test"),
-        bedrock_client("eu-central-1"),
-    ):
+    built: list[dict[str, Any]] = []
+
+    def http_client(**kwargs: Any) -> httpx2.AsyncClient:
+        built.append(kwargs)
+        return httpx2.AsyncClient()
+
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient", http_client)
+    clients = [refused_options.api_client("test"), bedrock_client("eu-central-1")]
+    plugin_limits = httpx2.Limits(
+        max_connections=1000, max_keepalive_connections=100, keepalive_expiry=120
+    )
+    assert [kwargs["limits"] for kwargs in built] == [plugin_limits, plugin_limits]
+    for client in clients:
         assert client.timeout == httpx2.Timeout(5.0, read=30.0)
-        pool = client._client._transport._pool
-        assert pool._keepalive_expiry == 120
-        assert pool._max_keepalive_connections == 100
-        assert pool._max_connections == 1000
         assert REFUSED_OPTIONS in client.middleware
 
 
