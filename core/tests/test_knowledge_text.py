@@ -294,3 +294,34 @@ def test_many_columns_end_with_a_more_note_not_a_cut_name() -> None:
     assert len(columns) <= 800
     assert columns.endswith("more)")
     assert "Warehouse_00 | Warehouse_01" in columns
+
+
+def test_a_long_first_name_before_many_columns_fits_with_a_note() -> None:
+    table = {
+        "name": "Serials",
+        "header": ["名" * 800] + [f"C{i}" for i in range(300)],
+        "rows": [{"r": 2, "c": ["SN1"]}],
+    }
+    columns = chunk_tables([table], estimate_tokens)[0].text.split("\n")[1]
+    assert columns.endswith("more)")
+    assert "…" in columns.split(" | ")[0]
+    assert estimate_tokens("Sheet: Serials\n" + columns) <= MAX_PIECE_TOKENS // 2
+
+
+def test_the_first_name_is_cut_to_fit_a_small_budget() -> None:
+    table = {
+        "name": "Serials",
+        "header": ["名" * 800, "B"],
+        "rows": [{"r": 2, "c": ["x"]}],
+    }
+    for chunk in chunk_tables([table], estimate_tokens, max_tokens=100):
+        assert estimate_tokens(chunk.text) <= 100
+
+
+def test_long_dense_names_get_a_shorter_cut_to_show_more() -> None:
+    header = [
+        "商品の詳細な説明と仕様に関する備考欄その" * 3 + str(i) for i in range(20)
+    ]
+    table = {"name": None, "header": header, "rows": [{"r": 2, "c": ["x"]}]}
+    columns = chunk_tables([table], estimate_tokens)[0].text.split("\n")[0]
+    assert columns.count(" | ") >= 6

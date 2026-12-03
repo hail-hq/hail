@@ -276,7 +276,9 @@ def _cell(value) -> str:
         text = value.isoformat()
     else:
         text = str(value)
-    return " ".join(text.split())[:MAX_CELL_CHARS]
+    # "|" separates cells in a table piece: one inside a value would read
+    # as an extra column.
+    return " ".join(text.replace("|", "/").split())[:MAX_CELL_CHARS]
 
 
 class _Rows:

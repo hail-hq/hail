@@ -383,8 +383,11 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# Characters of one column name at most in a table piece's columns line.
+# Characters of one column name at most in a table piece's columns line,
+# and the shorter cut tried when long names (dense scripts) leave room for
+# only a few.
 _MAX_COLUMN_NAME = 60
+_SHORT_COLUMN_NAME = 24
 
 
 def _columns_line(
@@ -393,25 +396,39 @@ def _columns_line(
     count_tokens: Callable[[str], int],
     max_tokens: int,
 ) -> str:
-    """The "Columns:" line: each name cut to ``_MAX_COLUMN_NAME`` characters,
-    then whole names in order while the line (with ``lead``) stays within
-    ``_MAX_COLUMNS_LINE`` characters and ``max_tokens``. Names left out are
-    counted at the end ("(+N more)"). The first name is always shown."""
-    cut = [_clip(n, _MAX_COLUMN_NAME) for n in names]
+    """The "Columns:" line: each name cut to ``_MAX_COLUMN_NAME`` characters
+    (or a shorter cut when that shows more names), then whole names in order
+    while the line (with ``lead``) stays within ``_MAX_COLUMNS_LINE``
+    characters and ``max_tokens``. Names left out are counted at the end
+    ("(+N more)"). The first name is always shown, cut further if it alone
+    does not fit."""
 
-    def line(shown: int) -> str:
-        more = f" | (+{len(cut) - shown} more)" if shown < len(cut) else ""
-        return "Columns: " + " | ".join(cut[:shown]) + more
+    def build(cap: int) -> str:
+        cut = [_clip(n, cap) for n in names]
 
-    def fits(text: str) -> bool:
-        return len(text) <= _MAX_COLUMNS_LINE and (
-            count_tokens("\n".join([*lead, text])) <= max_tokens
-        )
+        def line(shown: int) -> str:
+            more = f" | (+{len(cut) - shown} more)" if shown < len(cut) else ""
+            return "Columns: " + " | ".join(cut[:shown]) + more
 
-    shown = 1
-    while shown < len(cut) and fits(line(shown + 1)):
-        shown += 1
-    return line(shown)
+        def fits(text: str) -> bool:
+            return len(text) <= _MAX_COLUMNS_LINE and (
+                count_tokens("\n".join([*lead, text])) <= max_tokens
+            )
+
+        shown = 1
+        while shown < len(cut) and fits(line(shown + 1)):
+            shown += 1
+        text = line(shown)
+        first = cut[0]
+        while not fits(text) and len(first) > 4:
+            first = _clip(first, max(4, len(first) * 3 // 4))
+            cut[0] = first
+            text = line(shown)
+        return text
+
+    full = build(_MAX_COLUMN_NAME)
+    short = build(_SHORT_COLUMN_NAME)
+    return short if short.count(" | ") > full.count(" | ") else full
 
 
 def chunk_tables(

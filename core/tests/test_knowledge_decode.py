@@ -423,3 +423,9 @@ def test_docx_reads_through_content_controls_and_nested_tables() -> None:
         "NS-WB-02 | Bracket",
         "Codes | E-204 | Grid voltage",
     ]
+
+
+def test_a_pipe_inside_a_cell_is_not_a_column_break() -> None:
+    table = decode("text/csv", b'"Size | Weight",SKU\n"10 | 2",A1\n')["tables"][0]
+    assert table["header"] == ["Size / Weight", "SKU"]
+    assert table["rows"][0]["c"] == ["10 / 2", "A1"]
