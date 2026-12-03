@@ -717,6 +717,9 @@ class _NumbersResource:
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,
+        contains: str | None = None,
+        ends_with: str | None = None,
+        e164: str | None = None,
         subject_type: Literal["person", "business"] | None = None,
         verification_id: str | UUID | None = None,
     ) -> PhoneNumberResponse:
@@ -728,9 +731,9 @@ class _NumbersResource:
         is a 422). Without one, this calls :meth:`quotes` for ``number_type``
         (default ``"local"``) and ``capabilities`` (default voice and SMS),
         then buys the cheapest ready offer (monthly plus setup). It raises
-        ``HailError`` if no offer is ready to buy. ``area_code`` and ``city``
-        restrict the quote as in
-        :meth:`quotes`. ``expected_total_cents`` is the monthly plus setup price you
+        ``HailError`` if no offer is ready to buy. ``area_code``, ``city``,
+        ``contains``, ``ends_with`` and ``e164`` restrict the quote as in
+        :meth:`quotes`; they cannot be passed with ``quote_id``. ``expected_total_cents`` is the monthly plus setup price you
         expect to pay now; the order is refused with 409 if the quote differs.
         ``idempotency_key`` defaults to a fresh UUIDv4 and covers the
         purchase only. ``verification_id`` picks which approved
@@ -740,6 +743,13 @@ class _NumbersResource:
         (422 without it). ``subject_type`` (``"person"`` or ``"business"``)
         keeps only that kind.
         """
+        if quote_id is not None and any(
+            v is not None for v in (contains, ends_with, e164)
+        ):
+            raise HailError(
+                "quote_id buys that one offer: leave out contains, ends_with "
+                "and e164"
+            )
         if quote_id is None:
             offers = await self.quotes(
                 country=country,
@@ -748,6 +758,9 @@ class _NumbersResource:
                 area_code=area_code,
                 city=city,
                 region=region,
+                contains=contains,
+                ends_with=ends_with,
+                e164=e164,
             )
             # A by_request offer is never bought here: support orders it.
             ready = [
@@ -768,6 +781,22 @@ class _NumbersResource:
                     f"numbers in {country.upper()} ({number_type or 'local'}) are "
                     "set up by our team, not bought through the API; ask support "
                     "for one"
+                )
+            if not offers.offers and e164 is not None:
+                raise HailError(
+                    f"no {number_type or 'local'} offer for {e164}: it is no "
+                    "longer available, or number_type and capabilities differ "
+                    "from its first quote"
+                )
+            if not offers.offers and (contains is not None or ends_with is not None):
+                raise HailError(
+                    f"no free number in {country.upper()} has those digits now; "
+                    "try other digits"
+                )
+            if not ready and e164 is not None:
+                raise HailError(
+                    f"{e164} needs an approved verification before you can buy "
+                    "it; see its offer with quotes(e164=...)"
                 )
             if not ready:
                 raise HailError(
@@ -804,6 +833,9 @@ class _NumbersResource:
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,
+        contains: str | None = None,
+        ends_with: str | None = None,
+        e164: str | None = None,
     ) -> NumberQuotesResponse:
         """Compare live inventory, rental/setup costs and regulatory readiness.
 
@@ -812,6 +844,17 @@ class _NumbersResource:
         ``city`` (such as ``"London"``) limits offers to that city; each
         offer's ``locality`` and ``region`` tell same-named cities apart.
         ``region`` (US/CA state code, with ``city``) is optional.
+
+        ``contains`` (such as ``"777"``) or ``ends_with`` (such as
+        ``"2026"``) finds numbers by their digits: 2 to 10 digits after the
+        country code, one of the two. They work alone, with ``city``, and in
+        the US and Canada with a 3-digit ``area_code``. A search returns a
+        longer list; no offers means no free number has those digits now.
+
+        ``e164`` (such as ``"+14155550123"``) quotes one exact number again,
+        for example after its quote expired. Pass it alone, with the same
+        ``capabilities`` and ``number_type`` as the first quote. No offers
+        means the number is no longer available.
 
         Hail compares every carrier and does not say which one backs an
         offer. Pass the selected quote_id to acquire (or call acquire without one to buy the cheapest ready offer). A quote is organization-scoped
@@ -828,6 +871,12 @@ class _NumbersResource:
             body["city"] = city
         if region is not None:
             body["region"] = region
+        if contains is not None:
+            body["contains"] = contains
+        if ends_with is not None:
+            body["ends_with"] = ends_with
+        if e164 is not None:
+            body["e164"] = e164
         data = await self._http.request("POST", "/numbers/quotes", json=body)
         return NumberQuotesResponse.model_validate(data)
 

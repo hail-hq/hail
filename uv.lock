@@ -1319,6 +1319,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "httpx2" },
     { name = "mypy" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pytest" },
@@ -1332,6 +1333,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "grpcio", specifier = ">=1.83" },
     { name = "hailhq-core", extras = ["knowledge"], editable = "core" },
+    { name = "httpx2", marker = "extra == 'dev'" },
     { name = "livekit", specifier = "==1.1.20" },
     { name = "livekit-agents", specifier = "~=1.8.8" },
     { name = "livekit-plugins-anthropic", specifier = "~=1.8.8" },

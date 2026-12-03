@@ -8961,10 +8961,10 @@ components:
             - type: "null"
           title: Recording Enabled
           description:
-            Best-effort audio recording for this call. true records and
-            false does not, whatever the workspace setting. Null inherits the agent,
-            then the workspace. Recording failure never prevents the call. The recording-enabled
-            call rate applies regardless of capture outcome.
+            Best-effort audio recording for this call. True enables recording
+            and false disables it, overriding the agent and workspace. Null inherits
+            the agent, then the workspace. Recording failure never prevents the call.
+            Recording is included in the call price.
         ai_disclosure:
           type: boolean
           title: Ai Disclosure
@@ -9140,8 +9140,8 @@ components:
           type: boolean
           title: Recording Enabled
           description:
-            Whether the recording-enabled call rate applies, regardless
-            of capture outcome.
+            Whether recording was enabled for this call. See recording_status
+            for the capture outcome.
           default: false
         recording_status:
           type: string
@@ -12350,6 +12350,7 @@ components:
             \ rejected."
         api_key:
           type: string
+          minLength: 1
           title: Api Key
           description:
             "API key sent to the BYO LLM endpoint. Write-only \u2014 never\
@@ -13077,6 +13078,7 @@ components:
         api_key:
           anyOf:
             - type: string
+              minLength: 1
             - type: "null"
           title: Api Key
           description:

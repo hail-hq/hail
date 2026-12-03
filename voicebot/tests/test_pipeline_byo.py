@@ -78,6 +78,7 @@ def captured_plugins(monkeypatch):
     monkeypatch.setattr(pipeline.elevenlabs_plugin, "TTS", make("elevenlabs"))
     monkeypatch.setattr(pipeline.deepgram_plugin, "STT", make("deepgram"))
     monkeypatch.setattr(pipeline.openai_plugin, "LLM", make("openai"))
+    monkeypatch.setattr(pipeline.openai_plugin.responses, "LLM", make("openai"))
     monkeypatch.setattr(pipeline.google_plugin, "LLM", make("google"))
     monkeypatch.setattr(pipeline.anthropic_plugin, "LLM", make("anthropic"))
     return calls

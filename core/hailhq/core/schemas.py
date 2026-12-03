@@ -129,9 +129,18 @@ class LLMConfig(BaseModel):
         )
     )
     api_key: str = Field(
-        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back."
+        min_length=1,
+        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back.",
     )
     model: str = Field(description="Model name to request from the BYO LLM endpoint.")
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str) -> str:
+        # Refuse a blank key before the call is placed, not after it rings.
+        if not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
     @field_validator("base_url")
     @classmethod
@@ -295,7 +304,13 @@ class CallCreate(ConsentAttestationMixin):
     )
     recording_enabled: bool | None = Field(
         default=None,
-        description="Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.",
+        description=(
+            "Best-effort audio recording for this call. True enables recording "
+            "and false disables it, overriding the agent and workspace. "
+            "Null inherits the agent, then the workspace. "
+            "Recording failure never prevents the call. Recording is included "
+            "in the call price."
+        ),
     )
     ai_disclosure: bool = Field(
         default=True,
@@ -484,7 +499,10 @@ class CallResponse(BaseModel):
     )
     recording_enabled: bool = Field(
         default=False,
-        description="Whether the recording-enabled call rate applies, regardless of capture outcome.",
+        description=(
+            "Whether recording was enabled for this call. "
+            "See recording_status for the capture outcome."
+        ),
     )
     recording_status: str = Field(
         default="disabled",
@@ -4177,6 +4195,7 @@ class ProviderConfigUpsert(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
+        min_length=1,
         description="API key for this provider. Omit to edit params without resending the key. Write-only — never echoed back.",
     )
     params: dict[str, Any] = Field(
@@ -4191,6 +4210,14 @@ class ProviderConfigUpsert(BaseModel):
         default=None,
         description="Whether to fall back to Hail's default provider on failure. Omit to leave unchanged; defaults to false on a new row.",
     )
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str | None) -> str | None:
+        # A blank key would be saved and then fail on every call.
+        if v is not None and not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
 
 class ProviderActivateRequest(BaseModel):
