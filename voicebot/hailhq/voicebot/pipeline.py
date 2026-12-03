@@ -76,7 +76,7 @@ from hailhq.core.languages import (
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.openai_api import is_openai_api
-from hailhq.core.providers.llm.thinking import base_model_id, thinking_off
+from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
     AgentSession,
@@ -226,25 +226,23 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
     return llm_cfg
 
 
-# Models whose first word comes sooner with no thinking value at all (low
-# effort only) than with their thinking-off value. Measured, see "First word"
-# in docs/operations/voice-llm.md.
-_NO_THINKING_VALUE = frozenset({"claude-sonnet-5-5"})
-
-
-def voice_thinking(model: str) -> dict[str, str] | None:
-    """The thinking value a call sends this model. None: send none."""
-    if base_model_id(model) in _NO_THINKING_VALUE:
-        return None
-    return thinking_off(model)
+# A model that may think needs room for it: thinking tokens count against
+# the output limit (the plugin's default is 1024).
+CALL_MAX_TOKENS = 2048
 
 
 class _FastAnthropicLLM(anthropic_plugin.LLM):
-    """Low effort on every request, and the thinking value that gives the
-    fastest first word: a voice turn needs the first word fast, and the
-    call's turns are short. Sonnet 5.5 may think briefly; the plugin drops
-    those thinking blocks from the history, which Anthropic accepts
-    (docs/operations/voice-llm.md)."""
+    """Thinking off where the model allows it, and low effort on every
+    request: a voice turn needs the first word fast, and the call's turns
+    are short. On a live call (``call=True``) on Bedrock, a model sends its
+    ``CALL_THINKING`` value: Sonnet 5.5 then sends none and may think
+    briefly. The plugin drops thinking blocks from the history, which
+    Anthropic accepts (docs/operations/voice-llm.md)."""
+
+    def __init__(self, *, call: bool = False, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        # Measured on Bedrock only, so only there.
+        self._call_values = call and is_bedrock_client(self._client)
 
     async def _prewarm_impl(self) -> None:
         # The plugin prewarms with models.list, which the Bedrock client
@@ -255,7 +253,9 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
 
     def chat(self, *, extra_kwargs: Any = NOT_GIVEN, **kwargs: Any) -> Any:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
-        thinking = voice_thinking(self.model)
+        thinking = (
+            call_thinking(self.model) if self._call_values else thinking_off(self.model)
+        )
         if thinking is not None:
             extra.setdefault("thinking", thinking)
         extra.setdefault("output_config", {"effort": "low"})
@@ -267,12 +267,13 @@ def house_anthropic_ready() -> bool:
     return bool(settings.anthropic_bedrock_region or settings.anthropic_api_key)
 
 
-def house_anthropic(model: str) -> agents_llm.LLM:
+def house_anthropic(model: str, *, call: bool = False) -> agents_llm.LLM:
     # caching="ephemeral" caches the system prompt, tools and history, so turns
     # after the first in a call read them from the cache. Probed on Bedrock
     # with the Sonnet model: second request read all prompt tokens.
     if not settings.anthropic_bedrock_region:
         return _FastAnthropicLLM(model=model, caching="ephemeral")
+    limits = {"max_tokens": CALL_MAX_TOKENS} if call else {}
     # The plugin insists on a key even when handed a client; Bedrock signs
     # with the AWS credential chain instead.
     return _FastAnthropicLLM(
@@ -280,6 +281,8 @@ def house_anthropic(model: str) -> agents_llm.LLM:
         client=bedrock_client(settings.anthropic_bedrock_region),
         api_key="bedrock",
         caching="ephemeral",
+        call=call,
+        **limits,
     )
 
 
@@ -305,15 +308,19 @@ def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.L
     return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
 
 
-def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None:
+def house_llm(
+    provider: str, model: str, *, call: bool = False, **kwargs: Any
+) -> agents_llm.LLM | None:
     """One house LLM client on Hail's key, or None when its model id or key
     is missing, so a self-host with only some keys still gets a chain.
     ``provider`` is ``anthropic``, ``openai`` or ``google``; ``kwargs`` go to
-    the Google client."""
+    the Google client. ``call``: the client answers on a live call."""
     if not model:
         return None
     if provider == "anthropic":
-        return house_anthropic(model) if house_anthropic_ready() else None
+        if not house_anthropic_ready():
+            return None
+        return house_anthropic(model, call=call)
     if provider == "openai":
         if not settings.openai_api_key:
             return None
@@ -327,13 +334,13 @@ def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None
     return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)
 
 
-def _house_llms() -> list[agents_llm.LLM]:
+def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
     """Sonnet 5.5, then Haiku 5.5, then OpenAI: the order that passed the
     replayed hard turns in docs/operations/voice-llm.md. Gemini is the last
-    backup."""
+    backup. ``call``: the chain answers on a live call."""
     llms = [
-        house_llm("anthropic", settings.anthropic_model),
-        house_llm("anthropic", settings.anthropic_backup_model),
+        house_llm("anthropic", settings.anthropic_model, call=call),
+        house_llm("anthropic", settings.anthropic_backup_model, call=call),
         house_llm("openai", settings.openai_model),
         house_llm(
             "google",
@@ -518,7 +525,8 @@ def _fallback_chain(
 
 
 def _house_llm(*, retry_on_chunk_sent: bool) -> agents_llm.LLM:
-    llms = _house_llms()
+    # Only calls hand a failed reply over mid-way, so the flag marks a call.
+    llms = _house_llms(call=retry_on_chunk_sent)
     if not llms:
         raise ProviderKeyError("no house LLM has a model and a key")
     return _fallback_chain(llms, retry_on_chunk_sent=retry_on_chunk_sent)
@@ -578,7 +586,8 @@ def build_llm(
         byo = org_llm(org)
         if org.fallback_enabled:
             return _fallback_chain(
-                [byo, *_house_llms()], retry_on_chunk_sent=retry_on_chunk_sent
+                [byo, *_house_llms(call=retry_on_chunk_sent)],
+                retry_on_chunk_sent=retry_on_chunk_sent,
             )
         return byo
     return _house_llm(retry_on_chunk_sent=retry_on_chunk_sent)

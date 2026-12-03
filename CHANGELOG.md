@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Calls: the agent starts its reply about 0.3 s sooner.
+- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 
 ## [0.49.0] (2026-12-03)
 

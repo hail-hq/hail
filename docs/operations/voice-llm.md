@@ -131,23 +131,29 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   per-call model URLs are in [Bring your own LLM](../public/byo-llm.md).
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
   (`THINKING_OFF` in
-  [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared
-  with the document reader). Opus 5.5 cannot turn it off, so it runs with
-  thinking on and answers slower.
-- First word: on a call, Sonnet 5.5 gets no thinking value, only effort `low`
-  (`voice_thinking` in
-  [`pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py)). Measured on
-  2026-12-03, Bedrock eu-central-1, 48 call turns with tools per setting:
-  first word after 0.7 to 0.8 s (median) with no thinking value, 1.0 s with
-  `between_tools`, and the same share of right answers. It then thinks on
-  some turns, for about 50 tokens. A tool call whose thinking block is left
-  out of the history is accepted (6 of 6).
+  [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py)). Texts,
+  emails, call summaries and the document reader send these values. Opus 5.5
+  cannot turn it off, so it runs with thinking on and answers slower.
+- First word: on a live call on Bedrock, Sonnet 5.5 gets no thinking value,
+  only effort `low` (`CALL_THINKING` in the same file). Measured on
+  2026-12-03, Bedrock eu-central-1, six hard call turns with tools, two runs
+  of 24 per setting. First word, median / 90th percentile / slowest:
+  - no thinking value: 0.80 / 1.55 / 2.44 s and 0.68 / 2.50 / 5.34 s
+  - `between_tools`: 1.06 / 2.16 / 4.81 s and 0.99 / 1.43 / 2.25 s
+
+  The share of right answers was the same. Sonnet 5.5 then thinks before
+  some replies, for about 50 tokens, so a call's client allows 2048 output
+  tokens (`CALL_MAX_TOKENS`). A tool call whose thinking block is left out
+  of the history was accepted 6 of 6 times. Not measured on Anthropic's own
+  API, so a call there keeps `between_tools`.
+
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
 - A model missing from `THINKING_OFF` runs with thinking `disabled` and logs
   one warning. Add the first-party id there; the region prefix, `anthropic.`
   and `-v1:0` are stripped before the lookup.
-- Sonnet 5.5 can still think between tool calls. The LiveKit plugin drops
+- Sonnet 5.5 can still think: between tool calls, and on a live call before
+  a reply. The LiveKit plugin drops
   those thinking blocks when it sends the history back. Anthropic accepts
   this: a tool result after an assistant turn without its thinking block
   returned 200 on Bedrock (2026-10-22).
