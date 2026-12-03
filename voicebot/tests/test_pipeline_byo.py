@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
-from hailhq.core.config import VoicePreference, settings
+from hailhq.core import approved_voices
+from hailhq.core.approved_voices import ApprovedVoice
+from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
@@ -598,15 +600,9 @@ def test_fallback_honors_a_voice_with_a_known_provider(
     monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
     monkeypatch.setattr(settings, "elevenlabs_voice_id", "eleven-house-voice")
     monkeypatch.setattr(
-        settings,
-        "voice_shortlist_preferences",
-        {
-            "uk": [
-                VoicePreference(
-                    provider=provider, voice_id=voice, reason="Ukrainian calls"
-                )
-            ]
-        },
+        approved_voices,
+        "APPROVED_VOICES",
+        {"uk": (ApprovedVoice(provider=provider, voice_id=voice, reason="Ukrainian"),)},
     )
 
     chain = build_tts(org, voice, "uk", voice_id_explicit=True)

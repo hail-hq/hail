@@ -22,6 +22,7 @@ import google.auth
 import httpx
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
+from hailhq.core.approved_voices import approved_voice_ids, approved_voices
 from hailhq.core.config import settings
 from hailhq.core.languages import (
     CARTESIA_MODEL_LANGUAGES,
@@ -169,10 +170,14 @@ def elevenlabs_choices(
         return []
     choices = []
     for row in rows:
-        # Default/premade voices avoid exposing house-account private clones
-        # or assuming a shared library voice is accessible on a customer's key.
+        # Default voices and Hail's approved voices only: never a private
+        # clone on the account, or a library voice nobody approved.
         if (
-            (not allow_private and row.get("category") != "premade")
+            (
+                not allow_private
+                and row.get("category") != "premade"
+                and row.get("voice_id") not in approved_voice_ids("elevenlabs")
+            )
             or not row.get("voice_id")
             or not row.get("name")
         ):
@@ -208,17 +213,25 @@ def elevenlabs_choices(
 
 
 def shortlist(choices: list[dict], language: str) -> list[dict]:
-    """Up to three compatible choices; curation, current default, then variety."""
+    """Up to three compatible choices; Hail's approved voices, else variety."""
 
     def identity(voice):
         return voice["provider"], voice["id"]
 
     available = {identity(v): v for v in choices if v["language"] == language}
-    selected: list[dict] = []
-    preferred = [
-        (p.provider, p.voice_id)
-        for p in settings.voice_shortlist_preferences.get(language, [])
+    approved = [
+        available[(p.provider, p.voice_id)]
+        for p in approved_voices(language)
+        if (p.provider, p.voice_id) in available
     ]
+    if approved:
+        # A language with approved voices offers only those.
+        return [
+            {k: v for k, v in row.items() if k != "original_language"}
+            for row in approved[:3]
+        ]
+    selected: list[dict] = []
+    preferred: list[tuple[str, str]] = []
     # Preserve a compatible configured default without pinning any voice ID.
     preferred.extend(
         [
@@ -265,11 +278,9 @@ async def _pages(client: httpx.AsyncClient, provider: str) -> list[dict]:
             "voices",
             "next_page_token",
         )
-        params = {
-            "page_size": 100,
-            "voice_type": "default",
-            "include_total_count": "false",
-        }
+        # Every voice saved on the account: the default voices, and the
+        # approved library voices Hail saved there.
+        params = {"page_size": 100, "include_total_count": "false"}
     rows, seen = [], set()
     for _ in range(100):
         response = await client.get(url, params=params)
@@ -590,9 +601,13 @@ async def is_hail_voice(
         if provider not in _preset_lists:
             return None
         return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
-    if configured_house_voice_provider(voice_id, language) or voice_id in (
-        settings.cartesia_voice_id,
-        settings.elevenlabs_voice_id,
+    if (
+        configured_house_voice_provider(voice_id, language)
+        or voice_id in (settings.cartesia_voice_id, settings.elevenlabs_voice_id)
+        or any(
+            voice_id in approved_voice_ids(p)
+            for p in ((provider,) if provider else ("cartesia", "elevenlabs"))
+        )
     ):
         return True
     if not (settings.cartesia_api_key or settings.eleven_api_key):

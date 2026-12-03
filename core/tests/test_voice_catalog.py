@@ -6,9 +6,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import respx
-from hailhq.core import provider_validation
+from hailhq.core import approved_voices, provider_validation
 from hailhq.core import voice_catalog as catalog
-from hailhq.core.config import VoicePreference, settings
+from hailhq.core.approved_voices import ApprovedVoice
+from hailhq.core.config import settings
 from hailhq.core.provider_validation import validate_tts_voice_selection
 from hailhq.core.schemas import VoiceConfig
 
@@ -164,7 +165,7 @@ def catalogue_settings(monkeypatch):
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(settings, "elevenlabs_model", "test-model")
     monkeypatch.setattr(settings, "elevenlabs_voice_id", "")
-    monkeypatch.setattr(settings, "voice_shortlist_preferences", {})
+    monkeypatch.setattr(approved_voices, "APPROVED_VOICES", {})
     monkeypatch.setattr(settings, "cartesia_model_languages", {})
 
 
@@ -201,19 +202,19 @@ def test_shortlist_preserves_configured_default_and_metadata_variety():
 
 def test_preferences_cannot_bypass_language_eligibility(monkeypatch):
     monkeypatch.setattr(
-        settings,
-        "voice_shortlist_preferences",
+        approved_voices,
+        "APPROVED_VOICES",
         {
-            "fr": [
-                VoicePreference(
+            "fr": (
+                ApprovedVoice(
                     provider="cartesia", voice_id="current", reason="British default"
                 ),
-                VoicePreference(
+                ApprovedVoice(
                     provider="cartesia",
                     voice_id="french",
                     reason="French listening review",
                 ),
-            ]
+            )
         },
     )
     voices = catalog.shortlist(
@@ -974,3 +975,56 @@ async def test_a_row_language_the_provider_cannot_speak_is_still_checked(
             None,
             saved_voice_id=None,
         )
+
+
+def test_approved_voices_are_two_or_three_per_supported_language():
+    from hailhq.core.languages import SUPPORTED_LANGUAGES
+
+    ids = [v.voice_id for vs in approved_voices.APPROVED_VOICES.values() for v in vs]
+    assert len(ids) == len(set(ids))
+    for language, voices in approved_voices.APPROVED_VOICES.items():
+        assert language in SUPPORTED_LANGUAGES
+        assert 2 <= len(voices) <= 3
+        assert all(v.provider in SUPPORTED_LANGUAGES[language].tts for v in voices)
+
+
+def test_a_language_with_approved_voices_offers_only_those(monkeypatch):
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {"en": (ApprovedVoice(provider="cartesia", voice_id="woman", reason="r"),)},
+    )
+    rows = [cart_row(), cart_row("woman", gender="feminine"), cart_row("other")]
+
+    assert [v["id"] for v in catalog.shortlist(cart_choices(rows), "en")] == ["woman"]
+
+
+def test_elevenlabs_offers_approved_library_voices_but_no_other_saved_voice(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {"fr": (ApprovedVoice(provider="elevenlabs", voice_id="kept", reason="r"),)},
+    )
+    models = [
+        {
+            "model_id": "model-a",
+            "can_do_text_to_speech": True,
+            "languages": [{"language_id": "fr"}],
+        }
+    ]
+    verified = [{"language": "fr", "model_id": "model-a", "locale": "fr-FR"}]
+    rows = [
+        {
+            "voice_id": v,
+            "name": v,
+            "category": "professional",
+            "verified_languages": verified,
+        }
+        for v in ("kept", "clone")
+    ]
+
+    choices = catalog.elevenlabs_choices(rows, models, "fr", "model-a")
+
+    assert [c["id"] for c in choices] == ["kept"]

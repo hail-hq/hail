@@ -14,6 +14,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from hailhq.core.approved_voices import approved_voices
 from hailhq.core.config import settings
 from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.models import OrgProviderConfig
@@ -73,8 +74,8 @@ def configured_house_voice_provider(
         return None
     providers: set[TTSProvider] = {
         choice.provider
-        for choice in settings.voice_shortlist_preferences.get(language, [])
-        if choice.voice_id == voice_id and choice.provider in ("cartesia", "elevenlabs")
+        for choice in approved_voices(language)
+        if choice.voice_id == voice_id
     }
     if voice_id == settings.cartesia_voice_id:
         providers.add("cartesia")
