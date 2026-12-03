@@ -331,5 +331,5 @@ async def test_quote_reads_the_plan_fee_share(
         )
     )
     _install(monkeypatch, session)
-    quote = await quote_call_price("org-1", [_LEG], True)
+    quote = await quote_call_price("org-1", [_LEG])
     assert quote is not None and quote.plan_minutes_per_call == minutes

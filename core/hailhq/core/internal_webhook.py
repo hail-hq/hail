@@ -178,7 +178,7 @@ class CallQuote(NamedTuple):
     """A call's price from hail-website's private rater.
 
     ``plan_minutes_per_minute``: plan minutes one call minute uses (its
-    legs' group weights, plus plan minutes for Other legs and recording;
+    legs' group weights, plus plan minutes for Other legs;
     0 when a plan pays none of it).
     ``plan_cents_per_minute``: the part of ``cents_per_minute`` those plan
     minutes pay (the whole price when the plan pays every part); any rest
