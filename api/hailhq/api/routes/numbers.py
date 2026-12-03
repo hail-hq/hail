@@ -111,6 +111,14 @@ router = APIRouter(
 _DEFAULT_LIST_LIMIT = 50
 _MAX_LIST_LIMIT = 200
 
+FLOW_NOT_PLAIN = "This number has a call flow. Change it with the call flow settings."
+NOT_CONFIGURED = (
+    "Incoming calls are not set up on this server. Contact the server's operator."
+)
+REGISTRATION_FAILED = (
+    "Could not update incoming calls for this number. Try again in a few minutes."
+)
+
 
 async def _get_org_number_or_404(
     db: AsyncSession, number_id: UUID, organization_id: UUID
@@ -306,10 +314,7 @@ async def release_org_number(
         )
     if number.provider == "pbx":
         if lk is None:
-            raise HTTPException(
-                status_code=503,
-                detail="inbound calls are not configured on this server",
-            )
+            raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
         try:
             return await remove_connected_number(db, lk, number)
         except ConnectedNumberError as exc:
@@ -348,8 +353,6 @@ async def release_org_number(
             )
         # The row is a tombstone after this call: never leave it "registered".
         number.inbound_registered_at = None
-    # A released number takes no calls: its flow goes with it.
-    await delete_flow(db, number)
     number.sms_agent_id = None
     await _unlink_from_sms_registration(db, number)
     try:
@@ -369,6 +372,9 @@ async def release_org_number(
         raise HTTPException(
             status_code=503, detail="the carrier is not configured"
         ) from exc
+    # Released at the carrier: the number takes no calls, so its flow goes.
+    # Not before: a failed release keeps the number and its flow.
+    await delete_flow(db, number)
     number.provisioning_state = "released"
     number.released_at = datetime.now(timezone.utc)
     try:
@@ -443,12 +449,6 @@ async def release_number(
         )
 
 
-FLOW_NOT_PLAIN = "This number has a call flow. Change it with the call flow settings."
-NOT_CONFIGURED = "inbound calls are not configured on this server"
-REGISTRATION_FAILED = (
-    "Could not set up incoming calls for this number. Try again in a few minutes."
-)
-
 _ROUTING_RESPONSES: dict = {
     404: {
         "description": "The number or the agent does not exist for this organization."
@@ -461,7 +461,7 @@ _ROUTING_RESPONSES: dict = {
     },
     422: {"description": "The number lacks the capability the agent would answer on."},
     502: {
-        "description": "The carrier or LiveKit refused to register the number for inbound."
+        "description": "The number could not be set up or taken off for incoming calls. Try again in a few minutes."
     },
     503: {
         "description": "This server is not configured for inbound calls, or not on the number's carrier."

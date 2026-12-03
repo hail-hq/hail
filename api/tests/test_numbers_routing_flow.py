@@ -3,6 +3,7 @@ in step: ``voice_agent_id`` is read and written through the flow."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from hailhq.api.connected_numbers import create_connection, remove_connected_num
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.core import call_flows, carrier_routing
 from hailhq.core.config import settings
+from hailhq.core.db import org_lock
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     Agent,
@@ -23,7 +25,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.secret_cipher import generate_key
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -507,11 +509,11 @@ async def test_deleting_an_agent_unregisters_a_drawn_flow_that_used_it(
     inbound_hooks["detach"].assert_awaited_once()
 
 
-async def test_failed_unregister_keeps_the_delete_and_patch_null_retries(
+async def test_agent_delete_unregister_failure_is_502_and_deletes_nothing(
     client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
-    """The agent is deleted even when its number cannot be unregistered.
-    A later PATCH with a null voice_agent_id deletes the flow and retries."""
+    """As PUT /call-flow: a failed unregister keeps the agent, the flow and
+    the registration, and a retry finishes the delete."""
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     number_id = number.id
@@ -525,16 +527,85 @@ async def test_failed_unregister_keeps_the_delete_and_patch_null_retries(
 
     inbound_hooks["detach"].side_effect = RuntimeError("carrier down")
     r = await client.delete(f"/v1/agents/{agent}", headers=headers)
-    assert r.status_code == 204, r.text
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert "+14155550100" in detail and "Try again" in detail
+    assert "carrier down" not in detail
     async_session.expire_all()
-    assert await async_session.get(Agent, agent) is None
+    assert await async_session.get(Agent, agent) is not None
     row = await _number_row(async_session, number_id)
     assert row.inbound_registered_at is not None
+    assert row.voice_agent_id == agent
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert flow is not None and call_flows.start_agent(flow) == agent
 
     inbound_hooks["detach"].side_effect = None
+    r = await client.delete(f"/v1/agents/{agent}", headers=headers)
+    assert r.status_code == 204, r.text
+    row = await _number_row(async_session, number_id)
+    assert row.inbound_registered_at is None
+
+
+async def test_patch_null_unregister_failure_keeps_the_flow(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    r = await client.patch(
+        f"/v1/numbers/{number_id}",
+        json={"voice_agent_id": str(agent)},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    inbound_hooks["detach"].side_effect = RuntimeError("carrier down")
     r = await client.patch(
         f"/v1/numbers/{number_id}", json={"voice_agent_id": None}, headers=headers
     )
-    assert r.status_code == 200, r.text
-    assert r.json()["inbound_registered"] is False
-    assert await _flow_count(async_session, number_id) == 0
+    assert r.status_code == 502, r.text
+    assert r.json()["detail"] == numbers_routes.REGISTRATION_FAILED
+    assert await _flow_count(async_session, number_id) == 1
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == agent
+    assert row.inbound_registered_at is not None
+
+
+async def test_refresh_waits_for_a_routing_change_and_keeps_its_registration(
+    org, async_session, session_factory, inbound_hooks, livekit_mock
+) -> None:
+    """The re-check after an agent delete runs under the workspace lock: a
+    PATCH or flow save that points the number at another agent meanwhile is
+    seen, and the number stays registered."""
+    org_id, _headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    first = await _agent(async_session, org_id)
+    second = await _agent(async_session, org_id)
+    await call_flows.replace_flow(async_session, number, call_flows.agent_flow(first))
+    await call_flows.refresh_registration(async_session, livekit_mock, number)
+    await async_session.commit()
+    # The agent delete: its flow step loses the agent, the number is still
+    # registered until the re-check.
+    await async_session.execute(delete(Agent).where(Agent.id == first))
+    await async_session.commit()
+    inbound_hooks["attach"].reset_mock()
+
+    async with session_factory() as writer, session_factory() as checker:
+        # A routing change holds the lock and has written agent B.
+        await org_lock(writer, org_id)
+        row = await writer.get(PhoneNumber, number_id)
+        await call_flows.replace_flow(writer, row, call_flows.agent_flow(second))
+        check = asyncio.create_task(
+            call_flows.refresh_number_ids(checker, livekit_mock, [number_id])
+        )
+        await asyncio.sleep(0.5)
+        assert not check.done()
+        await writer.commit()
+        assert await check == []
+
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == second
+    assert row.inbound_registered_at is not None
+    inbound_hooks["detach"].assert_not_awaited()

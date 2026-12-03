@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from hailhq.core import inbound_routing
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
+from hailhq.core.db import org_lock
 from hailhq.core.handover import pbx_extension, resolve_people
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -671,32 +672,41 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
     )
 
 
+async def flow_can_answer(
+    db: AsyncSession, number: PhoneNumber, *, without_agent: UUID | None = None
+) -> bool:
+    """The number's flow, as stored now, can answer a call. An agent step
+    can answer while its agent row exists. ``without_agent`` counts that
+    agent as gone: an agent delete asks this before it deletes."""
+    flow = await load_flow(db, number.id)
+    if flow is None:
+        return False
+    agent_ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
+    agent_ids.discard(without_agent)
+    live: set[UUID] = set()
+    if agent_ids:
+        live = set(
+            (
+                await db.execute(
+                    select(Agent.id).where(
+                        Agent.id.in_(agent_ids),
+                        Agent.organization_id == number.organization_id,
+                    )
+                )
+            ).scalars()
+        )
+    rings = {n.key for n in flow.nodes if n.kind == "ring" and not n.needs_targets}
+    return can_answer(flow, live, rings)
+
+
 async def refresh_registration(
     db: AsyncSession, lk: LiveKitClient | None, number: PhoneNumber
 ) -> None:
     """Register the number for inbound calls while its flow can answer,
-    else unregister it. An agent step can answer while its agent row
-    exists. ``lk`` may be None only when nothing changes: else this raises
-    :class:`InboundNotConfigured`. :class:`inbound_routing.InboundRoutingError`
-    passes through."""
-    flow = await load_flow(db, number.id)
-    want = False
-    if flow is not None:
-        agent_ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
-        live: set[UUID] = set()
-        if agent_ids:
-            live = set(
-                (
-                    await db.execute(
-                        select(Agent.id).where(
-                            Agent.id.in_(agent_ids),
-                            Agent.organization_id == number.organization_id,
-                        )
-                    )
-                ).scalars()
-            )
-        rings = {n.key for n in flow.nodes if n.kind == "ring" and not n.needs_targets}
-        want = can_answer(flow, live, rings)
+    else unregister it. ``lk`` may be None only when nothing changes: else
+    this raises :class:`InboundNotConfigured`.
+    :class:`inbound_routing.InboundRoutingError` passes through."""
+    want = await flow_can_answer(db, number)
     if want == (number.inbound_registered_at is not None):
         return
     if lk is None:
@@ -783,9 +793,11 @@ async def refresh_number_ids(
     Commits per number: the carrier and LiveKit work is done once it
     returns, so a later failure must not roll it back. It first commits the
     caller's pending work (and so ends the caller's transaction and its
-    locks). A failed number is rolled back, logged and skipped; the others
-    go on. :class:`InboundNotConfigured` is raised at once (it hits every
-    number the same way); numbers before it stay committed."""
+    locks). Each number is checked under its workspace lock, held until
+    that number's commit, so a flow save or routing change in between is
+    seen, never undone. A failed number is rolled back, logged and skipped;
+    the others go on. :class:`InboundNotConfigured` is raised at once (it
+    hits every number the same way); numbers before it stay committed."""
     ids = sorted(set(number_ids))
     failed: list[UUID] = []
     if not ids:
@@ -795,6 +807,10 @@ async def refresh_number_ids(
         number = await db.get(PhoneNumber, number_id, populate_existing=True)
         if number is None:
             continue
+        if number.organization_id is not None:
+            await org_lock(db, number.organization_id)
+            # Read again under the lock: a save may have committed meanwhile.
+            await db.refresh(number)
         try:
             await refresh_registration(db, lk, number)
         except inbound_routing.InboundRoutingError as exc:

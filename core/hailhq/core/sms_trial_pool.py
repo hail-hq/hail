@@ -225,7 +225,7 @@ async def move(db: AsyncSession, e164: str, *, apply: bool) -> list[str]:
             "toll-free verification at the carrier."
         )
     if apply:
-        # A pool number has no workspace, so it can keep no flow.
+        # Guard only: the check above already refused a number with a flow.
         await delete_flow(db, number)
         number.organization_id = None
         number.is_pool = True

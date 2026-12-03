@@ -1164,9 +1164,8 @@ class PhoneNumberResponse(BaseModel):
     inbound_registered: bool = Field(
         default=False,
         description=(
-            "True while the number is attached for inbound calls at the carrier "
-            "and on Hail's LiveKit inbound trunk. Set while the number's call "
-            "flow can answer a call."
+            "True while the number is set up to take incoming calls: while its "
+            "call flow can answer a call."
         ),
     )
     subject_type: Literal["person", "business"] | None = Field(

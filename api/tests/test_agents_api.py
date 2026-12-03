@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from hailhq.api.routes.numbers import NOT_CONFIGURED
 from hailhq.core import carrier_routing
 from hailhq.core.config import settings
 from hailhq.core.models import AuditLog, EmailDomain, PhoneNumber
@@ -463,7 +464,7 @@ async def test_call_routing_without_livekit_settings_is_503(
         f"/numbers/{number.id}", json={"voice_agent_id": agent["id"]}, headers=headers
     )
     assert r.status_code == 503, r.text
-    assert r.json()["detail"] == "inbound calls are not configured on this server"
+    assert r.json()["detail"] == NOT_CONFIGURED
 
 
 async def test_routing_503_does_not_name_the_carrier_or_an_env_var(
