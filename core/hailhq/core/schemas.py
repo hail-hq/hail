@@ -183,8 +183,10 @@ class VoiceConfig(BaseModel):
         default=None,
         description=(
             "Per-call TTS voice override, applied to whichever TTS "
-            "provider serves the call. Omitted: the organization's or "
-            "environment's default voice."
+            "provider serves the call. Use one of Hail's voices, or a voice "
+            "from the provider of the workspace's own speech key; any other "
+            "voice returns 422. Omitted: the organization's or environment's "
+            "default voice."
         ),
     )
     language: Language | None = Field(
