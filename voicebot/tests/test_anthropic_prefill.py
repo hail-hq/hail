@@ -156,6 +156,7 @@ async def test_first_party_house_request_never_ends_with_unsupported_prefill(
 ) -> None:
     requests: list[dict] = []
     monkeypatch.setattr(pipeline.settings, "anthropic_bedrock_region", "")
+    monkeypatch.setattr(pipeline.settings, "anthropic_api_key", "test-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     llm = pipeline.house_anthropic(model)
     _record_requests(llm, requests)
