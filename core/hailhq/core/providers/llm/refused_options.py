@@ -1,0 +1,173 @@
+"""Learns which request options an Anthropic model refuses, from the API's
+own answer, so Hail keeps no list of what each model takes.
+
+Hail asks for a fast answer: ``output_config.effort`` "low" and thinking
+off. Not every model takes both. A model that refuses one answers HTTP 400
+and names it. Probed on 2026-12-03, with the same text on Anthropic's API
+and on Amazon Bedrock (eu-central-1):
+
+- Haiku 4.5: "This model does not support the effort parameter."
+- Sonnet 5.5: "To turn thinking off on this model, send "thinking":
+  {"type": "between_tools"} instead of {"type": "disabled"}. ..."
+- Opus 5.5: '"thinking.type.disabled" is not supported for this model.
+  Use "thinking.type.adaptive" and "output_config.effort" ...' and
+  '"thinking.type.between_tools" is not supported for this model.'
+
+``RefusedOptionsMiddleware`` is an Anthropic SDK client middleware (the
+hook the SDK's own refusal fallback uses). It sees the request before the
+Bedrock client rewrites it, so one rule serves both platforms. On such a
+400 it sends the same request again with that option changed: effort is
+left out; thinking moves to the next value of ``_THINKING_OFF``, then is
+left out. Once a changed request succeeds, the change is kept for that
+model id for the rest of the process, so later requests are right the
+first time. Anthropic's Models API reports these capabilities too, but
+Bedrock does not serve it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+import anthropic
+
+__all__ = ["REFUSED_OPTIONS", "RefusedOptionsMiddleware", "api_client"]
+
+logger = logging.getLogger(__name__)
+
+# Thinking-off values, tried in this order. After the last one, thinking is
+# left out (the model's own default).
+_THINKING_OFF = ("disabled", "between_tools")
+
+# The model id -> its changes: ``effort`` False (leave effort out) and/or
+# ``thinking`` (the thinking-off value it takes, or None to leave it out).
+_learned: dict[str, dict[str, Any]] = {}
+
+
+def _thinking_off_type(body: dict[str, Any]) -> str | None:
+    thinking = body.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") in _THINKING_OFF:
+        return thinking["type"]
+    return None
+
+
+def _without_effort(body: dict[str, Any]) -> dict[str, Any]:
+    body = dict(body)
+    output_config = {
+        k: v for k, v in body.get("output_config", {}).items() if k != "effort"
+    }
+    if output_config:
+        body["output_config"] = output_config
+    else:
+        body.pop("output_config", None)
+    return body
+
+
+def _with_thinking(body: dict[str, Any], value: str | None) -> dict[str, Any]:
+    body = dict(body)
+    if value is None:
+        body.pop("thinking", None)
+    else:
+        body["thinking"] = {"type": value}
+    return body
+
+
+def _has_effort(body: dict[str, Any]) -> bool:
+    output_config = body.get("output_config")
+    return isinstance(output_config, dict) and "effort" in output_config
+
+
+def _apply(body: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """The body with the model's known changes. Only a thinking-off value is
+    replaced: a request that asks for thinking keeps it."""
+    if changes.get("effort") is False and _has_effort(body):
+        body = _without_effort(body)
+    if "thinking" in changes and _thinking_off_type(body) is not None:
+        body = _with_thinking(body, changes["thinking"])
+    return body
+
+
+def _fix(body: dict[str, Any], message: str) -> tuple[dict[str, Any], str, Any] | None:
+    """The body without the option the 400 names, with the change to keep,
+    or None when the 400 is about something else. Thinking first: Opus 5.5
+    refusing a thinking value also names ``output_config.effort``."""
+    text = message.lower()
+    sent = _thinking_off_type(body)
+    if sent is not None and "thinking" in text and sent in text:
+        index = _THINKING_OFF.index(sent) + 1
+        value = _THINKING_OFF[index] if index < len(_THINKING_OFF) else None
+        return _with_thinking(body, value), "thinking", value
+    if _has_effort(body) and "effort" in text:
+        return _without_effort(body), "effort", False
+    return None
+
+
+async def _error_message(response: Any) -> str:
+    """The error text of a 400: ``error.message`` on Anthropic's API,
+    ``message`` on Bedrock."""
+    try:
+        data = json.loads(await response.http_response.aread())
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    error = data.get("error")
+    message = error.get("message") if isinstance(error, dict) else data.get("message")
+    return message if isinstance(message, str) else ""
+
+
+class RefusedOptionsMiddleware(anthropic.Middleware):
+    """Sends a Messages request again without the option a model refused,
+    and remembers that for the model. Any other request or error passes
+    through unchanged."""
+
+    async def handle_async(
+        self, request: anthropic.APIRequest, call_next: anthropic.AsyncCallNext
+    ) -> Any:
+        body = request.json
+        if (
+            request.method.lower() != "post"
+            or request.url.split("?", 1)[0] != "/v1/messages"
+            or not isinstance(body, dict)
+            or not isinstance(body.get("model"), str)
+        ):
+            return await call_next(request)
+        model = body["model"]
+        changes = dict(_learned.get(model, {}))
+        sent = _apply(body, changes)
+        if sent != body:
+            request = request.copy(body=sent)
+        # Each fix removes an option or moves thinking one step, so this
+        # ends: at most effort plus every thinking-off value.
+        for _ in range(len(_THINKING_OFF) + 1):
+            response = await call_next(request)
+            if response.http_response.status_code != 400:
+                break
+            fix = _fix(sent, await _error_message(response))
+            if fix is None:
+                break
+            sent, key, value = fix
+            changes[key] = value
+            request = request.copy(body=sent)
+        else:
+            response = await call_next(request)
+        if response.http_response.is_success and changes != _learned.get(model, {}):
+            _learned[model] = changes
+            logger.info(
+                "anthropic model %s refused an option; sending %s from now on",
+                model,
+                changes,
+            )
+        return response
+
+
+REFUSED_OPTIONS = RefusedOptionsMiddleware()
+
+
+def api_client(api_key: str) -> anthropic.AsyncAnthropic:
+    """A client for Anthropic's API with ``REFUSED_OPTIONS``. No retries: the
+    callers fall back to another model instead."""
+    return anthropic.AsyncAnthropic(
+        api_key=api_key, max_retries=0, middleware=[REFUSED_OPTIONS]
+    )

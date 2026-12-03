@@ -16,8 +16,10 @@ thinking off). Probed on 2026-11-16 on Bedrock eu-central-1:
 ``eu.anthropic.claude-sonnet-5-5`` refuses "disabled" and reads both with
 "between_tools".
 
-Every model also needs image and PDF input and structured output (effort
-"low", a JSON schema). The next model is tried only when another model can
+Every model also needs image and PDF input and structured output (a JSON
+schema). Each request asks for effort "low"; a model that refuses effort or
+its thinking-off value gets the same request again without it (the client's
+``REFUSED_OPTIONS`` middleware, ``refused_options.py``). The next model is tried only when another model can
 help (``_next_model_may_help``): a 403 or 404 (a missing model or one
 without access), a 429 (rate limits are set per model), a 5xx, a connection
 error, or a 400 or 424 whose text holds one of the probed phrases in
@@ -52,6 +54,7 @@ import anthropic
 from hailhq.core.config import settings
 from hailhq.core.isolated_process import run_isolated
 from hailhq.core.providers.llm.bedrock import bedrock_client
+from hailhq.core.providers.llm.refused_options import api_client
 from hailhq.core.providers.llm.thinking import thinking_off
 
 __all__ = ["READABLE_TYPES", "document_reader_configured", "read_document"]
@@ -153,9 +156,7 @@ def _get_client() -> anthropic.AsyncAnthropic | anthropic.AsyncAnthropicBedrock:
         if settings.anthropic_bedrock_region:
             _client = bedrock_client(settings.anthropic_bedrock_region)
         else:
-            _client = anthropic.AsyncAnthropic(
-                api_key=settings.anthropic_api_key, max_retries=0
-            )
+            _client = api_client(settings.anthropic_api_key)
     return _client
 
 

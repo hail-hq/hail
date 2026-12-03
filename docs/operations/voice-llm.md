@@ -5,7 +5,7 @@ The house chain (`voicebot/hailhq/voicebot/pipeline.py`, `_house_llms`) is
 `GOOGLE_MODEL` (Gemini) as the last backup. A model without its model id or
 key is skipped (Anthropic needs `ANTHROPIC_BEDROCK_REGION` or
 `ANTHROPIC_API_KEY`). Every Anthropic request runs with thinking off and
-effort `low`, so the first word comes fast. Calls and texts use the same
+effort `low` where the model takes them, so the first word comes fast. Calls and texts use the same
 chain.
 
 Each model in the chain gets one try per run, with no retry (`max_retry_per_llm=0`
@@ -52,7 +52,7 @@ tool.
 forced tool (Haiku 5.5 does, Sonnet 5.5 does not, see Forced tools). With
 Sonnet 5.5 there and no other classifier, every check fails with HTTP 400.
 
-`ANTHROPIC_BACKUP_MODEL` also reads verification documents before submit, unless `DOCUMENT_READER_MODEL` names another model (see [carrier-verification.md](carrier-verification.md#document-check-ai-read)). When another model may help (`_next_model_may_help` in [`document_reader.py`](../../core/hailhq/core/providers/llm/document_reader.py)), the reader tries the next model of the same request: `DOCUMENT_READER_MODEL` (or `ANTHROPIC_BACKUP_MODEL`), then `ANTHROPIC_BACKUP_MODEL`, then `ANTHROPIC_MODEL`, each id once. Every model must read images and PDFs with structured output (effort `low`). Each model gets its own thinking-off value from `THINKING_OFF` (Sonnet 5.5 refuses `disabled` with HTTP 400; Opus 5.5 gets none). Probed on 2026-11-16, Bedrock eu-central-1: `eu.anthropic.claude-haiku-5-5` read a PNG and a PDF with `disabled`; `eu.anthropic.claude-sonnet-5-5` read both with `between_tools`. A model that refuses the request costs nothing: that try fails and the read fails open.
+`ANTHROPIC_BACKUP_MODEL` also reads verification documents before submit, unless `DOCUMENT_READER_MODEL` names another model (see [carrier-verification.md](carrier-verification.md#document-check-ai-read)). When another model may help (`_next_model_may_help` in [`document_reader.py`](../../core/hailhq/core/providers/llm/document_reader.py)), the reader tries the next model of the same request: `DOCUMENT_READER_MODEL` (or `ANTHROPIC_BACKUP_MODEL`), then `ANTHROPIC_BACKUP_MODEL`, then `ANTHROPIC_MODEL`, each id once. Every model must read images and PDFs with structured output (effort `low`). Each model gets its own thinking-off value from `THINKING_OFF` (Sonnet 5.5 refuses `disabled` with HTTP 400; Opus 5.5 gets none); a model that refuses effort or its thinking-off value gets the request again without it (`refused_options.py`). Probed on 2026-11-16, Bedrock eu-central-1: `eu.anthropic.claude-haiku-5-5` read a PNG and a PDF with `disabled`; `eu.anthropic.claude-sonnet-5-5` read both with `between_tools`. A model that refuses the request costs nothing: that try fails and the read fails open.
 
 Each classifier gets one try of at most 3 s
 (`CLASSIFIER_ATTEMPT_TIMEOUT_SECONDS` in `amd.py`), then the next one runs.
@@ -115,11 +115,19 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared
   with the document reader). Opus 5.5 cannot turn it off, so it runs with
   thinking on and answers slower.
+- A model that refuses an option (effort, or a thinking-off value) answers
+  400 and names it. The Anthropic clients carry a middleware
+  ([`refused_options.py`](../../core/hailhq/core/providers/llm/refused_options.py))
+  that sends the request again without it, or with the next thinking-off
+  value, and keeps that for the model id for the rest of the process. One
+  voicebot process serves one call, so such a model pays one refused request
+  (under 1 s) on the first turn of each call. Example: Haiku 4.5 has no
+  effort parameter.
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
-- A model missing from `THINKING_OFF` runs with thinking `disabled` and logs
-  one warning. Add the first-party id there; the region prefix, `anthropic.`
-  and `-v1:0` are stripped before the lookup.
+- A model missing from `THINKING_OFF` starts with thinking `disabled`; the
+  middleware moves it on if the model refuses that. Add its first-party id
+  only to skip that first refused request.
 - Sonnet 5.5 can still think between tool calls. The LiveKit plugin drops
   those thinking blocks when it sends the history back. Anthropic accepts
   this: a tool result after an assistant turn without its thinking block

@@ -74,6 +74,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
+from hailhq.core.providers.llm.refused_options import api_client
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
@@ -255,9 +256,16 @@ def house_anthropic_ready() -> bool:
 def house_anthropic(model: str) -> agents_llm.LLM:
     # caching="ephemeral" caches the system prompt, tools and history, so turns
     # after the first in a call read them from the cache. Probed on Bedrock
-    # with the Sonnet model: second request read all prompt tokens.
+    # with the Sonnet model: second request read all prompt tokens. Both
+    # clients carry REFUSED_OPTIONS: a model that refuses effort or a
+    # thinking-off value gets the request again without it.
     if not settings.anthropic_bedrock_region:
-        return _FastAnthropicLLM(model=model, caching="ephemeral")
+        return _FastAnthropicLLM(
+            model=model,
+            client=api_client(settings.anthropic_api_key),
+            api_key=settings.anthropic_api_key,
+            caching="ephemeral",
+        )
     # The plugin insists on a key even when handed a client; Bedrock signs
     # with the AWS credential chain instead.
     return _FastAnthropicLLM(
