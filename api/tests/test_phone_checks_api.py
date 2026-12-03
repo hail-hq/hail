@@ -29,6 +29,7 @@ from hailhq.core.phone_checks import (
     PHONE_CHECK_CALL_META,
     PHONE_CHECK_MAX_DURATION_SECONDS,
     open_code_calls,
+    send_ms,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, sweep_pool_reservations
 from hailhq.core.providers.sms import ProviderSmsResult
@@ -129,8 +130,9 @@ async def test_text_to_sender_name_country_uses_hail(
     usage = await _rows(
         session_factory, UsageEvent, UsageEvent.organization_id == org_id
     )
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == body["id"])
     assert [(u.channel, u.units, u.ref) for u in usage] == [
-        ("sms", 1, f"phone_check:{body['id']}:row:1")
+        ("sms", 1, f"phone_check:{body['id']}:row:{send_ms(row.send_log[-1])}")
     ]
 
 
@@ -161,7 +163,12 @@ async def test_text_to_us_uses_the_shared_number(
     usage = await _rows(
         session_factory, UsageEvent, UsageEvent.organization_id == org_id
     )
-    assert [u.ref for u in usage] == [f"phone_check:{resp.json()['id']}:us:1"]
+    (row,) = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.id == resp.json()["id"]
+    )
+    assert [u.ref for u in usage] == [
+        f"phone_check:{resp.json()['id']}:us:{send_ms(row.send_log[-1])}"
+    ]
 
 
 @pytest.mark.parametrize("phone", [NO_SENDER_PHONE, US_PHONE])
@@ -212,9 +219,11 @@ async def test_text_refused_by_carrier_is_422_and_keeps_no_send(
     )
 
 
-async def test_text_send_error_is_502_and_keeps_the_code(
+async def test_text_send_error_is_502_keeps_the_code_and_bills_it(
     client, org_and_key, sms_mock, session_factory
 ):
+    """A timeout may come after the carrier sent the code: the send counts
+    toward the limits and is billed as one text."""
     org_id, _, plain = org_and_key
     sms_mock.send_sms.side_effect = TimeoutError("slow")
     resp = await _start(client, plain, FR_PHONE)
@@ -223,10 +232,12 @@ async def test_text_send_error_is_502_and_keeps_the_code(
         session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
     )
     assert len(rows) == 1 and len(rows[0].send_log) == 1
-    assert (
-        await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
-        == []
+    usage = await _rows(
+        session_factory, UsageEvent, UsageEvent.organization_id == org_id
     )
+    assert [(u.channel, u.units, u.ref) for u in usage] == [
+        ("sms", 1, f"phone_check:{rows[0].id}:row:{send_ms(rows[0].send_log[-1])}")
+    ]
 
 
 # --- Gates ----------------------------------------------------------------
@@ -394,6 +405,71 @@ async def test_call_not_answered_is_not_billed(
         )
         == []
     )
+
+
+async def test_code_call_failing_before_it_rings_keeps_the_previous_code(
+    client, org_and_key, sms_mock, livekit_mock, async_session, session_factory
+):
+    """The route answers before the dial. A dial that fails before the
+    phone can ring puts the earlier code back and drops the send."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    text_code = _code(sms_mock)
+
+    livekit_mock.create_room.side_effect = RuntimeError("room service down")
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    livekit_mock.create_sip_participant.assert_not_called()
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert call.status == "failed"
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
+    assert len(row.send_log) == 1
+    assert row.method == "sms"
+
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": text_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json()["status"] == "verified"
+
+
+async def test_code_call_not_answered_keeps_the_new_code(
+    client, org_and_key, sms_mock, livekit_mock, async_session, session_factory
+):
+    """A call that reached the carrier may have rung: its code and its
+    send stay."""
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    text_code = _code(sms_mock)
+
+    livekit_mock.create_sip_participant.side_effect = SipCallError(
+        "twirp error", "no answer", status=480
+    )
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201
+    call_code = livekit_mock.dispatch_agent.call_args.kwargs["metadata"][
+        "phone_check_code"
+    ]
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
+    assert len(row.send_log) == 2
+    assert row.method == "call"
+    if text_code != call_code:
+        old = await client.post(
+            f"/v1/phone-checks/{check_id}/confirm",
+            json={"code": text_code},
+            headers=_auth(plain),
+        )
+        assert old.status_code == 422
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": call_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
 
 
 async def test_call_with_no_pool_line_is_503(

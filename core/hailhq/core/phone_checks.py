@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -84,6 +85,23 @@ class CodeExpired(Exception):
 class CheckNotFound(Exception):
     def __init__(self) -> None:
         super().__init__("Phone check not found.")
+
+
+@dataclass(frozen=True)
+class CodeUndo:
+    """The row's code state before a send replaced it, to put back with
+    :func:`undo_code` when the send never went out."""
+
+    check_id: UUID
+    phone_e164: str
+    issued_hash: str
+    sent_at: str  # the send's ``send_log`` entry ``at``
+    method: str
+    code_hash: str | None
+    code_expires_at: datetime | None
+    code_attempts: int
+    verified_at: datetime | None
+    stopped_at: datetime | None
 
 
 def _code_key() -> bytes:
@@ -180,9 +198,10 @@ async def issue_code(
     method: Literal["sms", "call"],
     *,
     now: datetime | None = None,
-) -> tuple[PhoneCheck, str]:
+) -> tuple[PhoneCheck, str, CodeUndo]:
     """Create or reuse the workspace's row for the phone and issue a code.
-    The caller sends the returned plain code, then commits.
+    The caller sends the returned plain code, then commits. The
+    :class:`CodeUndo` puts the old code back if the send never goes out.
 
     A stopped row restarts unverified. A verified row stays verified until
     a new code is confirmed (the phone stays usable)."""
@@ -244,6 +263,14 @@ async def issue_code(
         )
         db.add(row)
         await db.flush()
+    before = (
+        row.method,
+        row.code_hash,
+        row.code_expires_at,
+        row.code_attempts,
+        row.verified_at,
+        row.stopped_at,
+    )
     if row.stopped_at is not None:
         row.stopped_at = None
         row.verified_at = None
@@ -252,10 +279,56 @@ async def issue_code(
     row.code_hash = hash_code(row.id, code)
     row.code_expires_at = now + CODE_TTL
     row.code_attempts = 0
-    row.send_log = [*row.send_log, {"at": now.isoformat()}]
+    # Sends older than the window count toward nothing: drop them, so the
+    # log stays small.
+    kept = [e for e in row.send_log if datetime.fromisoformat(e["at"]) > cutoff]
+    row.send_log = [*kept, {"at": now.isoformat()}]
     row.updated_at = now
     await db.flush()
-    return row, code
+    undo = CodeUndo(row.id, phone_e164, row.code_hash, now.isoformat(), *before)
+    return row, code, undo
+
+
+async def undo_code(
+    db: AsyncSession,
+    org_id: UUID,
+    undo: CodeUndo,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """For a send that never went out: drop it from the send log and put
+    the row's old code back. A newer code, a confirm or a stop since then
+    wins: only the send is dropped. The caller commits."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    # The same locks, in the same order, as issue_code.
+    await org_lock(db, org_id)
+    await key_lock(db, f"phone_check:{undo.phone_e164}")
+    row = (
+        await db.execute(
+            select(PhoneCheck)
+            .where(PhoneCheck.id == undo.check_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return
+    row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
+    if row.code_hash == undo.issued_hash:
+        row.method = undo.method
+        row.code_hash = undo.code_hash
+        row.code_expires_at = undo.code_expires_at
+        row.code_attempts = undo.code_attempts
+        row.verified_at = undo.verified_at
+        row.stopped_at = undo.stopped_at
+    row.updated_at = now
+    await db.flush()
+
+
+def send_ms(entry: dict) -> int:
+    """A ``send_log`` entry's send time in epoch milliseconds. It keeps each
+    code text's usage ref unique: a count of the log would repeat once old
+    sends are pruned."""
+    return int(datetime.fromisoformat(entry["at"]).timestamp() * 1000)
 
 
 async def _get_row(db: AsyncSession, org_id: UUID, check_id: UUID) -> PhoneCheck:

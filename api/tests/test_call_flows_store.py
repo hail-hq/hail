@@ -687,7 +687,7 @@ async def test_confirming_a_new_code_registers_the_number_again(
     assert not await _is_registered(async_session, number_id)
     inbound_hooks["attach"].reset_mock()
 
-    _row, code = await issue_code(async_session, org_id, CONTACT_PHONE, "sms")
+    _row, code, _ = await issue_code(async_session, org_id, CONTACT_PHONE, "sms")
     await async_session.commit()
     r = await client.post(
         f"/phone-checks/{check_id}/confirm", json={"code": code}, headers=headers

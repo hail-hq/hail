@@ -22,6 +22,8 @@ from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
 from hailhq.core.phone_checks import (
     PHONE_CHECK_LINE_SECONDS,
     PHONE_CHECK_RING_SECONDS,
+    CodeUndo,
+    undo_code,
 )
 from hailhq.core.pool import release_pool_reservation
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
@@ -33,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 # How often the code call looks whether the voicebot hung up.
 ROOM_POLL_SECONDS = 1.0
+# Code call stages that end before the phone can ring.
+_BEFORE_RING = frozenset({"carrier_route", "room_create", "agent_dispatch"})
 
 
 async def finish_check_call(
@@ -115,6 +119,26 @@ async def _wait_for_hang_up(lk: LiveKitClient, room_name: str) -> bool:
     return False
 
 
+async def _undo_code(
+    db: AsyncSession, organization_id: UUID, call_id: UUID, undo: CodeUndo
+) -> None:
+    """:func:`undo_code` in its own transaction. A failure is logged: the
+    call must still be closed and its line freed."""
+    try:
+        await undo_code(db, organization_id, undo)
+        await db.commit()
+    except Exception as exc:
+        logger.warning(
+            "could not put back the code for phone check call %s (%s)",
+            call_id,
+            type(exc).__name__,
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            logger.warning("rollback failed for phone check call %s", call_id)
+
+
 async def place_code_call(
     lk: LiveKitClient,
     call_id: UUID,
@@ -123,6 +147,7 @@ async def place_code_call(
     phone: str,
     code: str,
     language: str,
+    undo: CodeUndo,
 ) -> None:
     """Dial the phone from the pool line; the voicebot says the code once
     the phone answers, then hangs up. When the room is gone (at most
@@ -130,6 +155,9 @@ async def place_code_call(
     the answered time and free the line. Runs after the response, in its
     own session. Never logs the code: errors by type only, since the
     dispatch request holds it.
+
+    A failure before the phone can ring puts the previous code back and
+    drops this send (``undo``): the new code never reached the phone.
 
     A restart in the middle leaves the call open: the stale call sweeper
     closes it (no customer webhook) and the pool sweeper frees the line."""
@@ -208,6 +236,8 @@ async def place_code_call(
                         room_name,
                         type(exc).__name__,
                     )
+            if failure is not None and stage in _BEFORE_RING:
+                await _undo_code(db, organization_id, call_id, undo)
             await finish_check_call(
                 db,
                 call_id,

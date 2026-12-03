@@ -59,6 +59,7 @@ from hailhq.core.phone_checks import (
     confirm_code,
     issue_code,
     open_code_calls,
+    send_ms,
     stop_check,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
@@ -147,10 +148,11 @@ def _code_text(code: str, *, opt_out: bool) -> str:
     return f"{text} Reply STOP to opt out, HELP for help." if opt_out else text
 
 
-def _usage_ref(check_id: UUID, phone: str, sends: int) -> str:
+def _usage_ref(check_id: UUID, phone: str, sent_ms: int) -> str:
     """The rater reads the price tier from the third field, as for
-    ``sms:{id}:{tier}``. The send number keeps each code text's ref unique."""
-    return f"phone_check:{check_id}:{classify_pricing_tier(phone)}:{sends}"
+    ``sms:{id}:{tier}``. The send time (epoch ms) keeps each code text's ref
+    unique."""
+    return f"phone_check:{check_id}:{classify_pricing_tier(phone)}:{sent_ms}"
 
 
 @router.post(
@@ -214,9 +216,10 @@ async def start_phone_check(
     calls to.
 
     `sms` texts the code. `call` places a short call that reads the code
-    twice, in `language`, for phones that cannot get texts; it returns as
-    soon as the call starts ringing. The code expires in 10 minutes and a
-    new code replaces the old one. Code texts and calls are billed like any
+    twice, in `language`, for phones that cannot get texts; it returns
+    before the phone rings. If the call cannot be placed, the previous code
+    still works and the send does not count. The code expires in 10
+    minutes and a new code replaces the old one. Code texts and calls are billed like any
     other text and call. Confirm the code with
     `POST /v1/phone-checks/{id}/confirm`.
     """
@@ -298,8 +301,8 @@ async def _send_code_text(
         raise _gate_denied(gate)
     await require_funds(db, principal, None, "text", to=phone)
 
-    row, code = await _issue(db, org_id, phone, "sms")
-    check_id, sends = row.id, len(row.send_log)
+    row, code, _ = await _issue(db, org_id, phone, "sms")
+    check_id, sent_ms = row.id, send_ms(row.send_log[-1])
     provider = sms_route(provider_name)
     try:
         messaging_service_sid = None
@@ -356,16 +359,18 @@ async def _send_code_text(
             raise unprocessable(_TEXT_REFUSED, loc=["body", "phone_e164"])
 
     await db.commit()
+    # The send counts toward the limits and may have been delivered, so it
+    # is billed too: one segment, the length of a code text.
+    await write_usage_event(
+        organization_id=org_id,
+        channel="sms",
+        units=1 if send_error else result.segment_count,
+        ref=_usage_ref(check_id, phone, sent_ms),
+    )
     if send_error:
         raise HTTPException(
             status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
         )
-    await write_usage_event(
-        organization_id=org_id,
-        channel="sms",
-        units=result.segment_count,
-        ref=_usage_ref(check_id, phone, sends),
-    )
     return _response(row)
 
 
@@ -391,7 +396,7 @@ async def _send_code_call(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NOT_SET_UP
         )
 
-    row, code = await _issue(db, org_id, phone, "call")
+    row, code, undo = await _issue(db, org_id, phone, "call")
     # Under the workspace lock issue_code took. Each code call holds a
     # shared pool line and an unanswered one costs nothing, so a workspace
     # rings one phone at a time. Code calls stay out of the plan's
@@ -436,7 +441,7 @@ async def _send_code_call(
     # Ends the workspace and phone locks before the dial.
     await db.commit()
     background.add_task(
-        place_code_call, lk, call.id, org_id, pool.id, phone, code, language
+        place_code_call, lk, call.id, org_id, pool.id, phone, code, language, undo
     )
     return response
 

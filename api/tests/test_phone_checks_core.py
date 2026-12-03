@@ -31,9 +31,11 @@ async def test_per_phone_budget(async_session, org_and_key):
         await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
     assert exc.value.retry_after > 0
     # Window passed: allowed again.
-    await pc.issue_code(
-        async_session, org, phone(1), "sms", now=NOW + pc.CODE_WINDOW + timedelta(1)
-    )
+    later = NOW + pc.CODE_WINDOW + timedelta(1)
+    row, _, _ = await pc.issue_code(async_session, org, phone(1), "sms", now=later)
+    # Sends older than the window are pruned from the log.
+    assert row.send_log == [{"at": later.isoformat()}]
+    assert pc.send_ms(row.send_log[-1]) == int(later.timestamp() * 1000)
 
 
 async def test_budget_across_workspaces(async_session):
@@ -61,7 +63,7 @@ async def test_phones_per_day(async_session, org_and_key):
 
 async def test_confirm_flow(async_session, org_and_key):
     org, _, _ = org_and_key
-    row, code = await pc.issue_code(async_session, org, phone(3), "sms", now=NOW)
+    row, code, _ = await pc.issue_code(async_session, org, phone(3), "sms", now=NOW)
     assert len(code) == 6 and row.code_hash and code not in row.code_hash
     done = await pc.confirm_code(async_session, org, row.id, code, now=NOW)
     assert done.verified_at is not None and done.code_hash is None
@@ -69,18 +71,18 @@ async def test_confirm_flow(async_session, org_and_key):
         phone(3)
     }
     # A new code keeps the phone verified.
-    row, _ = await pc.issue_code(async_session, org, phone(3), "call", now=NOW)
+    row, _, _ = await pc.issue_code(async_session, org, phone(3), "call", now=NOW)
     assert row.verified_at is not None and row.method == "call"
     # Stop then restart.
     await pc.stop_check(async_session, org, row.id, now=NOW)
     assert await pc.verified_phones(async_session, org, [phone(3)]) == set()
-    row, _ = await pc.issue_code(async_session, org, phone(3), "sms", now=NOW)
+    row, _, _ = await pc.issue_code(async_session, org, phone(3), "sms", now=NOW)
     assert row.stopped_at is None and row.verified_at is None
 
 
 async def test_expired(async_session, org_and_key):
     org, _, _ = org_and_key
-    row, code = await pc.issue_code(async_session, org, phone(5), "sms", now=NOW)
+    row, code, _ = await pc.issue_code(async_session, org, phone(5), "sms", now=NOW)
     with pytest.raises(pc.CodeExpired):
         await pc.confirm_code(
             async_session, org, row.id, code, now=NOW + pc.CODE_TTL + timedelta(1)
@@ -89,7 +91,7 @@ async def test_expired(async_session, org_and_key):
 
 async def test_five_wrong_end_code_and_resend_resets_tries(async_session, org_and_key):
     org, _, _ = org_and_key
-    row, code = await pc.issue_code(async_session, org, phone(6), "sms", now=NOW)
+    row, code, _ = await pc.issue_code(async_session, org, phone(6), "sms", now=NOW)
     wrong = "000000" if code != "000000" else "111111"
     for left in (4, 3, 2, 1, 0):
         with pytest.raises(pc.CodeWrong) as exc:
@@ -97,7 +99,7 @@ async def test_five_wrong_end_code_and_resend_resets_tries(async_session, org_an
         assert exc.value.tries_left == left
     with pytest.raises(pc.CodeExpired):
         await pc.confirm_code(async_session, org, row.id, code, now=NOW)
-    row, code = await pc.issue_code(async_session, org, phone(6), "sms", now=NOW)
+    row, code, _ = await pc.issue_code(async_session, org, phone(6), "sms", now=NOW)
     assert row.code_attempts == 0
     assert len(row.send_log) == 2
     await pc.confirm_code(async_session, org, row.id, code, now=NOW)
@@ -105,8 +107,8 @@ async def test_five_wrong_end_code_and_resend_resets_tries(async_session, org_an
 
 async def test_code_of_another_row_never_matches(async_session, org_and_key):
     org, _, _ = org_and_key
-    a, code_a = await pc.issue_code(async_session, org, phone(7), "sms", now=NOW)
-    b, _ = await pc.issue_code(async_session, org, phone(8), "sms", now=NOW)
+    a, code_a, _ = await pc.issue_code(async_session, org, phone(7), "sms", now=NOW)
+    b, _, _ = await pc.issue_code(async_session, org, phone(8), "sms", now=NOW)
     assert pc.hash_code(a.id, code_a) != pc.hash_code(b.id, code_a)
     other = "000000" if code_a != "000000" else "111111"
     b.code_hash = pc.hash_code(b.id, other)
@@ -116,7 +118,7 @@ async def test_code_of_another_row_never_matches(async_session, org_and_key):
 
 async def test_wrong_org_not_found(async_session, org_and_key):
     org, _, _ = org_and_key
-    row, code = await pc.issue_code(async_session, org, phone(9), "sms", now=NOW)
+    row, code, _ = await pc.issue_code(async_session, org, phone(9), "sms", now=NOW)
     other, _, _ = await insert_org_and_key(async_session, org_name="B", org_slug="b")
     with pytest.raises(pc.CheckNotFound):
         await pc.confirm_code(async_session, other, row.id, code, now=NOW)
@@ -139,3 +141,29 @@ async def test_secret_missing(async_session, org_and_key, monkeypatch):
     org, _, _ = org_and_key
     with pytest.raises(SecretKeyMissing):
         await pc.issue_code(async_session, org, phone(12), "sms", now=NOW)
+
+
+async def test_undo_code_puts_back_the_old_code(async_session, org_and_key):
+    org, _, _ = org_and_key
+    row, old_code, _ = await pc.issue_code(
+        async_session, org, phone(13), "sms", now=NOW
+    )
+    later = NOW + timedelta(minutes=1)
+    row, _, undo = await pc.issue_code(async_session, org, phone(13), "call", now=later)
+    await pc.undo_code(async_session, org, undo, now=later)
+    assert row.send_log == [{"at": NOW.isoformat()}]
+    assert row.method == "sms"
+    done = await pc.confirm_code(async_session, org, row.id, old_code, now=later)
+    assert done.verified_at is not None
+
+
+async def test_undo_code_keeps_a_newer_code(async_session, org_and_key):
+    """A code issued after the failed one wins: only the failed send goes."""
+    org, _, _ = org_and_key
+    await pc.issue_code(async_session, org, phone(14), "sms", now=NOW)
+    t1, t2 = NOW + timedelta(minutes=1), NOW + timedelta(minutes=2)
+    _, _, undo = await pc.issue_code(async_session, org, phone(14), "call", now=t1)
+    row, newer, _ = await pc.issue_code(async_session, org, phone(14), "sms", now=t2)
+    await pc.undo_code(async_session, org, undo, now=t2)
+    assert [e["at"] for e in row.send_log] == [NOW.isoformat(), t2.isoformat()]
+    await pc.confirm_code(async_session, org, row.id, newer, now=t2)

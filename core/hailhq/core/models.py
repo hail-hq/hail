@@ -265,8 +265,8 @@ class UsageEvent(Base):
                (rows written before the tiered rates shipped are bare
                ``sms:{uuid}``; the rater must treat those as ``us``);
                a phone check code text is
-               ``phone_check:{check uuid}:{tier}:{send number}``, the tier
-               in the same third field
+               ``phone_check:{check uuid}:{tier}:{send time in epoch ms}``,
+               the tier in the same third field
       * email: ``email:{uuid}``; forwards use ``email-forward:{id}``
     """
 
