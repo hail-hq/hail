@@ -8,6 +8,7 @@ monkeypatched, so they assert the wiring (hang up vs. speak, what lands in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -28,9 +29,11 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.classify import classify_speech
 from livekit import rtc
+from livekit.agents import StopResponse
 from livekit.agents.llm import (
     ChatChunk,
     ChatContext,
+    ChatMessage,
     ChoiceDelta,
     FunctionToolCall,
     LLMStream,
@@ -601,14 +604,18 @@ class _FakeAmdSession:
         return _register
 
     def emit_user_turn(self, text: str = "Hello.") -> None:
-        item = SimpleNamespace(role="user", text_content=text)
+        item = ChatMessage(role="user", content=[text])
         for fn in self.handlers.get("conversation_item_added", []):
             fn(SimpleNamespace(item=item))
         agent = self.start_options.get("agent")
         if agent is not None and agent.phone_menu is not None:
-            task = asyncio.create_task(
-                agent.on_user_turn_completed(ChatContext(), item)
-            )
+
+            async def turn() -> None:
+                # LiveKit drops a turn the hook stops.
+                with contextlib.suppress(StopResponse):
+                    await agent.on_user_turn_completed(ChatContext(), item)
+
+            task = asyncio.create_task(turn())
             self.turn_tasks.add(task)
             task.add_done_callback(self.turn_tasks.discard)
 
@@ -633,6 +640,15 @@ class _FakeAmdSession:
     async def start(self, **_kwargs: object) -> None:
         self.started = True
         self.start_options = _kwargs
+        agent = _kwargs.get("agent")
+        if agent is not None:
+            # What the agent's running activity gives its hooks.
+            agent._activity = SimpleNamespace(session=self)
+            agent.update_chat_ctx = AsyncMock()
+
+    def emit(self, event: str, ev: Any) -> None:
+        for fn in self.handlers.get(event, []):
+            fn(ev)
 
     def clear_user_turn(self) -> None:
         pass

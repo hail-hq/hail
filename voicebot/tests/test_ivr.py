@@ -1,9 +1,10 @@
 """Phone menus must not unlock speech merely because another prompt starts."""
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
@@ -14,7 +15,7 @@ from hailhq.voicebot.ivr import (
     classify_remote_speech,
     try_classify_remote_speech,
 )
-from livekit.agents import Agent, AgentSession
+from livekit.agents import Agent, AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage, function_tool
 from livekit.agents.voice.amd import AMDCategory
 
@@ -380,6 +381,10 @@ async def test_database_marker_cannot_delay_the_human_greeting(monkeypatch):
 
     session = _FakeAmdSession()
     agent = SpeechSanitizingAgent(instructions="test")
+    agent.update_chat_ctx = AsyncMock()
+    monkeypatch.setattr(
+        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
+    )
     finish = asyncio.Event()
 
     async def slow_write(*args):
@@ -407,7 +412,8 @@ async def test_database_marker_cannot_delay_the_human_greeting(monkeypatch):
         assert session.say_calls
     finally:
         finish.set()
-        await turn
+        with pytest.raises(StopResponse):
+            await turn
         await asyncio.gather(*list(tasks))
 
 
@@ -698,23 +704,109 @@ async def _greet_with(monkeypatch, agent, speak):
         on_machine=AsyncMock(),
         classifier=_FakeAmdSession().llm,
     )
-    turn_ctx = ChatContext()
-    await agent.on_user_turn_completed(
-        turn_ctx, ChatMessage(role="user", content=["Hello, reception."])
+    agent.update_chat_ctx = AsyncMock()
+    monkeypatch.setattr(
+        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
     )
-    return turn_ctx, greeted
+    # The opening answers the person, so the turn loop's reply is stopped.
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello, reception."])
+        )
+    return greeted
 
 
-async def test_reply_to_the_person_knows_the_greeting_was_spoken(monkeypatch):
+async def test_person_on_a_menu_is_answered_by_the_opening(monkeypatch):
+    """The turn loop's own reply would follow the greeting just said, so it
+    is stopped. The opening answers the person's words instead."""
     agent = SpeechSanitizingAgent(instructions="test")
+    spoken = []
 
     async def speak(session, metadata, **kwargs):
-        agent._chat_ctx.add_message(role="assistant", content=["Hi, I'm an AI."])
+        spoken.append(kwargs)
         kwargs["on_opened"]()
 
-    turn_ctx, greeted = await _greet_with(monkeypatch, agent, speak)
-    assert [m.text_content for m in turn_ctx.messages()] == ["Hi, I'm an AI."]
-    assert greeted == [True]
+    assert await _greet_with(monkeypatch, agent, speak) == [True]
+    assert spoken[0]["pickup_transcript"] == "Hello, reception."
+    # Words the person starts saying now are kept.
+    assert spoken[0]["clear_pickup_turn"] is False
+    # StopResponse drops the turn, so the hook keeps it in the history.
+    kept = agent.update_chat_ctx.await_args.args[0]
+    assert [m.text_content for m in kept.messages()] == ["Hello, reception."]
+
+
+async def _person_after_menu(monkeypatch, metadata):
+    """Drive a real session: a person answers after a phone menu."""
+    from uuid import UUID
+
+    requests = []
+
+    class Recording(FakeLLM):
+        def chat(self, **kwargs):
+            requests.append(kwargs["chat_ctx"].copy())
+            return super().chat(**kwargs)
+
+    async def write(*args):
+        pass
+
+    monkeypatch.setattr(agent_mod, "write_call_event", write)
+    agent = SpeechSanitizingAgent(instructions="test")
+    reply = "We have a table at eight."
+    async with AgentSession(llm=Recording(reply=reply)) as session:
+        await session.start(agent=agent)
+        agent_mod.arm_deferred_greeting(
+            session,
+            metadata,
+            UUID(int=1),
+            set(),
+            agent=agent,
+            on_machine=AsyncMock(),
+            classifier=Classifier('{"label":"human"}'),
+        )
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(
+                ChatContext(), ChatMessage(role="user", content=["Hello, reception."])
+            )
+
+        async def answered():
+            while reply not in [m.text_content for m in agent.chat_ctx.messages()]:
+                await asyncio.sleep(0.01)
+
+        # Long enough for a queued reply to run; none is expected with a
+        # first message.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(answered(), 1)
+        history = [
+            (m.role, m.text_content)
+            for m in agent.chat_ctx.messages()
+            if m.role != "system"
+        ]
+    return requests, history
+
+
+async def test_opening_after_a_menu_ends_on_a_user_turn(monkeypatch):
+    """Claude 4.6 and later reject a request that ends on an assistant turn.
+    The one request after the greeting ends on the opening's instructions,
+    with no trailing turn added by any provider plugin."""
+    requests, history = await _person_after_menu(monkeypatch, {"org_name": "Acme"})
+    assert len(requests) == 1
+    messages, _ = requests[0].to_provider_format("anthropic")
+    assert messages[-1]["role"] == "user"
+    assert "Hello, reception." in messages[-1]["content"][-1]["text"]
+    # The person spoke before the greeting, and the history says so.
+    assert [role for role, _ in history] == ["user", "assistant", "assistant"]
+    assert history[0][1] == "Hello, reception."
+
+
+async def test_first_message_after_a_menu_is_the_only_reply(monkeypatch):
+    """A first message is the opening, as on any other call: the agent then
+    waits for the person instead of speaking a second time."""
+    requests, history = await _person_after_menu(
+        monkeypatch, {"org_name": "Acme", "first_message": "Hi, about your table."}
+    )
+    assert requests == []
+    assert [role for role, _ in history] == ["user", "assistant"]
+    assert history[0][1] == "Hello, reception."
 
 
 async def test_failed_deferred_greeting_does_not_escape_the_turn_hook(monkeypatch):
@@ -724,7 +816,7 @@ async def test_failed_deferred_greeting_does_not_escape_the_turn_hook(monkeypatc
         kwargs["on_opened"]()
         raise RuntimeError("session closed")
 
-    _, greeted = await _greet_with(monkeypatch, agent, speak)
+    greeted = await _greet_with(monkeypatch, agent, speak)
     assert greeted == []
     assert not agent._opening_pending
 
