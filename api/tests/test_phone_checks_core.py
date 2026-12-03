@@ -158,12 +158,42 @@ async def test_undo_code_puts_back_the_old_code(async_session, org_and_key):
 
 
 async def test_undo_code_keeps_a_newer_code(async_session, org_and_key):
-    """A code issued after the failed one wins: only the failed send goes."""
+    """A code issued after the failed one wins: nothing changes and the
+    failed send stays counted."""
     org, _, _ = org_and_key
     await pc.issue_code(async_session, org, phone(14), "sms", now=NOW)
     t1, t2 = NOW + timedelta(minutes=1), NOW + timedelta(minutes=2)
     _, _, undo = await pc.issue_code(async_session, org, phone(14), "call", now=t1)
     row, newer, _ = await pc.issue_code(async_session, org, phone(14), "sms", now=t2)
     await pc.undo_code(async_session, org, undo, now=t2)
-    assert [e["at"] for e in row.send_log] == [NOW.isoformat(), t2.isoformat()]
+    assert [e["at"] for e in row.send_log] == [
+        NOW.isoformat(),
+        t1.isoformat(),
+        t2.isoformat(),
+    ]
     await pc.confirm_code(async_session, org, row.id, newer, now=t2)
+
+
+async def test_undo_code_after_a_confirm_try_changes_nothing(
+    async_session, org_and_key
+):
+    """A confirm try on the call code, then the dial fails: the send stays
+    counted and the old code is not put back."""
+    org, _, _ = org_and_key
+    _, old_code, _ = await pc.issue_code(async_session, org, phone(15), "sms", now=NOW)
+    t1 = NOW + timedelta(minutes=1)
+    row, call_code, undo = await pc.issue_code(
+        async_session, org, phone(15), "call", now=t1
+    )
+    wrong = next(
+        c for c in ("000000", "111111", "222222") if c not in (old_code, call_code)
+    )
+    with pytest.raises(pc.CodeWrong):
+        await pc.confirm_code(async_session, org, row.id, wrong, now=t1)
+    await pc.undo_code(async_session, org, undo, now=t1)
+    assert len(row.send_log) == 2
+    assert row.method == "call" and row.code_attempts == 1
+    assert row.code_hash == undo.issued_hash
+    if old_code != call_code:
+        with pytest.raises(pc.CodeWrong):
+            await pc.confirm_code(async_session, org, row.id, old_code, now=t1)

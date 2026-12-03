@@ -297,8 +297,10 @@ async def undo_code(
     now: datetime | None = None,
 ) -> None:
     """For a send that never went out: drop it from the send log and put
-    the row's old code back. A newer code, a confirm or a stop since then
-    wins: only the send is dropped. The caller commits."""
+    the row's old code back. Only while the row still holds that send's
+    code with no confirm try on it: after a try, a newer code, a confirm or
+    a stop, nothing changes and the send stays counted. The caller
+    commits."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -310,16 +312,17 @@ async def undo_code(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if row is None:
+    # A try on the code means someone may be guessing it: the send must
+    # keep counting toward the limits.
+    if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
         return
     row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
-    if row.code_hash == undo.issued_hash:
-        row.method = undo.method
-        row.code_hash = undo.code_hash
-        row.code_expires_at = undo.code_expires_at
-        row.code_attempts = undo.code_attempts
-        row.verified_at = undo.verified_at
-        row.stopped_at = undo.stopped_at
+    row.method = undo.method
+    row.code_hash = undo.code_hash
+    row.code_expires_at = undo.code_expires_at
+    row.code_attempts = undo.code_attempts
+    row.verified_at = undo.verified_at
+    row.stopped_at = undo.stopped_at
     row.updated_at = now
     await db.flush()
 
