@@ -44,6 +44,7 @@ from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fees_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -274,7 +275,6 @@ async def _cap_to_balance(
     db: AsyncSession,
     principal: Principal,
     idem: IdempotencyContext | None,
-    call_metadata: dict,
     max_duration_seconds: int,
     *,
     legs: list[dict[str, str]],
@@ -288,9 +288,7 @@ async def _cap_to_balance(
     402 when the balance is 0 or below: plan minutes cannot be set aside
     without a price."""
     org = principal.organization_id
-    quote = await quote_call_price(
-        str(org), legs, bool(call_metadata.get("recording_enabled"))
-    )
+    quote = await quote_call_price(str(org), legs)
     if quote is None:
         if await get_balance_cents(db, org) <= 0:
             await _refuse_unfunded(db, principal, idem, legs)
@@ -307,17 +305,23 @@ async def _cap_to_balance(
     now = datetime.now(timezone.utc)
     on_plan_left = (
         await plan_minutes_left(db, org, now=now)
-        if quote.plan_minutes_per_minute > 0
+        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
         else Decimal(0)
     )
+    # The per-call fee first: from the plan when its minutes cover it.
+    fee_paid, on_plan_left, fee_plan = fees_from_plan(
+        on_plan_left, [(per_call, quote.plan_minutes_per_call)]
+    )
+    fee = per_call - fee_paid
     minutes, on_plan = plan_split(
-        await available_cents(db, org, now=now), on_plan_left, quote, per_call
+        await available_cents(db, org, now=now), on_plan_left, quote, fee
     )
     if minutes < 1:
         await _refuse_unfunded(db, principal, idem, legs)
     seconds = shorter_limit(max_duration_seconds, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
-    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    until = hold_until(now, seconds)
+    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
 
 
 async def _cleanup_partial_livekit(
@@ -666,7 +670,6 @@ async def create_call(
             db,
             principal,
             idem,
-            call_metadata,
             max_duration_seconds,
             legs=[
                 {

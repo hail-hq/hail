@@ -403,10 +403,8 @@ first passing an `agent` node with no agent.
   (a new translated spoken line, in the flow's `language`), then starts
   the recording. Each person who picks up hears the notice too before
   the 2 lines are joined: inside the `press_1` prompt, or after a
-  `detect` verdict of a person. Each recorded minute pays the
-  recording price, as today. The owner plans a later PR that folds the
-  recording price into the call price, so the switch becomes a privacy
-  choice only.
+  `detect` verdict of a person. Recording is included in the call
+  price (since 2026-12-02), so the switch is a privacy choice only.
 - **Destination country**: every forward and handover leg sets the
   LiveKit `destination` country of the target. The leg then starts in the
   region nearest the target, not where the voicebot runs.

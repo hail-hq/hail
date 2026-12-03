@@ -527,6 +527,20 @@ async def test_put_wrong_provider_for_layer_is_422(
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize("key", ["", "   "])
+async def test_put_blank_key_is_422(client, auth, provider_key_set, key) -> None:
+    resp = await client.put(
+        "/providers/llm",
+        json={
+            "provider": "openai-compatible",
+            "api_key": key,
+            "params": {"model": "m", "base_url": "https://api.openai.com/v1"},
+        },
+        headers=auth,
+    )
+    assert resp.status_code == 422
+
+
 async def test_put_bad_params_is_422(client, auth, provider_key_set) -> None:
     # openai-compatible requires base_url.
     resp = await client.put(
