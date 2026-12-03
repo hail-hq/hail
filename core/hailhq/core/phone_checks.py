@@ -102,6 +102,8 @@ class CodeUndo:
     code_attempts: int
     verified_at: datetime | None
     stopped_at: datetime | None
+    # issue_code made the row for this send: the undo deletes it.
+    created: bool
 
 
 def _code_key() -> bytes:
@@ -253,6 +255,7 @@ async def issue_code(
     if len(newest) >= MAX_PHONES_PER_DAY:
         raise TooManyCodes(_retry_after(min(newest) + CODE_WINDOW, now))
 
+    created = row is None
     if row is None:
         row = PhoneCheck(
             organization_id=org_id,
@@ -285,7 +288,9 @@ async def issue_code(
     row.send_log = [*kept, {"at": now.isoformat()}]
     row.updated_at = now
     await db.flush()
-    undo = CodeUndo(row.id, phone_e164, row.code_hash, now.isoformat(), *before)
+    undo = CodeUndo(
+        row.id, phone_e164, row.code_hash, now.isoformat(), *before, created
+    )
     return row, code, undo
 
 
@@ -299,8 +304,8 @@ async def undo_code(
     """For a send that never went out: drop it from the send log and put
     the row's old code back. Only while the row still holds that send's
     code with no confirm try on it: after a try, a newer code, a confirm or
-    a stop, nothing changes and the send stays counted. The caller
-    commits."""
+    a stop, nothing changes and the send stays counted. A row
+    ``issue_code`` made for this send is deleted. The caller commits."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -315,6 +320,11 @@ async def undo_code(
     # A try on the code means someone may be guessing it: the send must
     # keep counting toward the limits.
     if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
+        return
+    if undo.created:
+        # The row exists only for this send: as if it was never sent.
+        await db.delete(row)
+        await db.flush()
         return
     row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
     row.method = undo.method

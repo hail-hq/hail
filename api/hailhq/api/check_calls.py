@@ -27,7 +27,7 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.pool import release_pool_reservation
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from livekit.api import SipCallError
+from livekit.api import ServerError, ServerErrorCode, SipCallError
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,16 @@ logger = logging.getLogger(__name__)
 ROOM_POLL_SECONDS = 1.0
 # Code call stages that end before the phone can ring.
 _BEFORE_RING = frozenset({"carrier_route", "room_create", "agent_dispatch"})
+# LiveKit codes that refuse the dial request itself: no call went out.
+_DIAL_REFUSED = frozenset(
+    {
+        ServerErrorCode.NOT_FOUND,
+        ServerErrorCode.INVALID_ARGUMENT,
+        ServerErrorCode.PERMISSION_DENIED,
+        ServerErrorCode.UNAUTHENTICATED,
+        ServerErrorCode.FAILED_PRECONDITION,
+    }
+)
 
 
 async def finish_check_call(
@@ -156,8 +166,9 @@ async def place_code_call(
     own session. Never logs the code: errors by type only, since the
     dispatch request holds it.
 
-    A failure before the phone can ring puts the previous code back and
-    drops this send (``undo``): the new code never reached the phone.
+    A failure before the phone can ring (an earlier stage, or LiveKit
+    refusing the dial request) puts the previous code back and drops this
+    send (``undo``): the new code never reached the phone.
 
     A restart in the middle leaves the call open: the stale call sweeper
     closes it (no customer webhook) and the pool sweeper frees the line."""
@@ -167,6 +178,7 @@ async def place_code_call(
         started_at: datetime | None = None
         answered_at: datetime | None = None
         failure: str | None = None
+        never_rang = False
         stage = "carrier_route"
         try:
             pool = await db.get(PhoneNumber, pool_id)
@@ -220,6 +232,12 @@ async def place_code_call(
             # SIP answer) is closed as failed and not billed.
             if answered_at is None:
                 failure = CallEndReason(f"{stage}_failed").value
+            # A SIP answer is a SipCallError, handled above: a plain server
+            # error with one of these codes refused the request itself.
+            never_rang = answered_at is None and (
+                stage in _BEFORE_RING
+                or (isinstance(exc, ServerError) and exc.code in _DIAL_REFUSED)
+            )
         finally:
             try:
                 # A failed statement leaves the transaction broken; the
@@ -236,14 +254,18 @@ async def place_code_call(
                         room_name,
                         type(exc).__name__,
                     )
-            if failure is not None and stage in _BEFORE_RING:
-                await _undo_code(db, organization_id, call_id, undo)
-            await finish_check_call(
-                db,
-                call_id,
-                organization_id,
-                room_name,
-                started_at,
-                answered_at,
-                failure,
-            )
+            try:
+                if never_rang:
+                    await _undo_code(db, organization_id, call_id, undo)
+            finally:
+                # Even when the undo is cancelled: the call must be closed
+                # and its line freed.
+                await finish_check_call(
+                    db,
+                    call_id,
+                    organization_id,
+                    room_name,
+                    started_at,
+                    answered_at,
+                    failure,
+                )

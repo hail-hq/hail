@@ -197,3 +197,14 @@ async def test_undo_code_after_a_confirm_try_changes_nothing(
     if old_code != call_code:
         with pytest.raises(pc.CodeWrong):
             await pc.confirm_code(async_session, org, row.id, old_code, now=t1)
+
+
+async def test_undo_code_deletes_a_row_made_for_the_send(async_session, org_and_key):
+    org, _, _ = org_and_key
+    row, _, undo = await pc.issue_code(async_session, org, phone(16), "call", now=NOW)
+    assert undo.created
+    await pc.undo_code(async_session, org, undo, now=NOW)
+    found = await async_session.execute(
+        select(PhoneCheck).where(PhoneCheck.id == row.id)
+    )
+    assert found.first() is None
