@@ -32,6 +32,7 @@ from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
+from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
     PRIVACY_REMINDER,
@@ -40,7 +41,6 @@ from hailhq.core.prompts import (
     fit_to_tools,
     other_party_section,
 )
-from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
