@@ -1163,7 +1163,7 @@ async def test_a_fit_is_used_after_a_phone_menu_and_with_a_custom_ai_line() -> N
             "first_message": "Hi, thanks for calling.",
             "ai_disclosure_line": "Hello, this is an AI assistant.",
         },
-        generate_opening=False,
+        clear_pickup_turn=False,
         fitted=lambda: "Thanks for calling.",
     )
     assert session.say_calls == [
@@ -1450,16 +1450,20 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
-async def test_speak_greeting_deferred_path_skips_generated_opening() -> None:
-    """``generate_opening=False`` (the deferred IVR path) fires no opening
-    turn: the greeting runs because a person just spoke, and the session's
-    normal turn loop answers them. Disclosure still plays."""
+async def test_speak_greeting_deferred_path_answers_what_the_person_said() -> None:
+    """The deferred IVR path greets because a person just spoke. The
+    opening answers their words through its instructions, so the request
+    ends on those instructions, never on the greeting."""
     session = FakeAnnouncingSession()
 
-    await speak_greeting(session, {}, generate_opening=False)
+    await speak_greeting(
+        session, {}, pickup_transcript="Hello, reception.", clear_pickup_turn=False
+    )
 
     assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
-    assert session.generate_reply_calls == []
+    assert session.generate_reply_calls == [
+        opening_instructions("Hello, reception.", already_introduced=True)
+    ]
 
 
 async def test_speak_greeting_first_message_cannot_precede_disclosure() -> None:

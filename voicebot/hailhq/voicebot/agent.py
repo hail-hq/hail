@@ -133,7 +133,7 @@ from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_t
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError
-from livekit.agents.voice import AgentSession, ConversationItemAddedEvent
+from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
@@ -255,6 +255,8 @@ class SpeechSanitizingAgent(Agent):
         self.knowledge = knowledge
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
+        # The turn the phone menu is classifying (see on_user_turn_completed).
+        self.menu_turn: Any = None
         self.speech_length = SpeechLength()
 
     def release_opening(self) -> str | None:
@@ -284,35 +286,45 @@ class SpeechSanitizingAgent(Agent):
             # The explicit introduction owns the first turn, including when a
             # recipient says hello while classification is still pending.
             if new_message is not None:
-                # StopResponse drops the turn, so keep the words here. The
-                # opening and later replies answer them, and the transcript
-                # records them.
                 if text := (new_message.text_content or "").strip():
                     self._held_words.append(text)
-                chat_ctx = self.chat_ctx.copy()
-                chat_ctx.items.append(new_message)
-                await self.update_chat_ctx(chat_ctx)
-                self.session.emit(
-                    "conversation_item_added",
-                    ConversationItemAddedEvent(item=new_message),
-                )
+                self.keep_turn(new_message)
             raise StopResponse()
         if self.phone_menu is not None and self.phone_menu.active:
             self.release_opening()
-            category = await self.phone_menu.observe(
-                (new_message.text_content or "") if new_message is not None else ""
-            )
+            # The greeting keeps this turn if the words are a person's.
+            self.menu_turn = new_message
+            try:
+                category = await self.phone_menu.observe(
+                    (new_message.text_content or "") if new_message is not None else ""
+                )
+            finally:
+                self.menu_turn = None
             # Discard a preemptive reply made before classification completed.
             self.release_opening()
             if category in (AMDCategory.MACHINE_VM, AMDCategory.MACHINE_UNAVAILABLE):
                 raise StopResponse()
             if category == AMDCategory.HUMAN:
-                # The SDK copied turn_ctx before this hook, so it lacks the
-                # greeting just spoken. Add it, or the reply introduces us again.
-                known = {item.id for item in turn_ctx.items}
-                turn_ctx.items.extend(
-                    item for item in self.chat_ctx.copy().items if item.id not in known
-                )
+                # The greeting kept these words and was just said after them,
+                # and the opening (when the call has no first message)
+                # answers them. A reply here would come after the agent's own
+                # greeting with nothing new to answer: Claude 4.6 and later
+                # reject that request, and other models add a second turn the
+                # person did not ask for.
+                raise StopResponse()
+
+    def keep_turn(self, message: Any) -> None:
+        """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
+        does not answer (``skip_reply`` in agent_activity.py): in the
+        agent's history, placed by time, and in the session's history and
+        transcript. Later replies answer it. Private in livekit-agents
+        1.8.8; test_ivr.py fails if it moves."""
+        if message is None or self._chat_ctx.get_by_id(message.id) is not None:
+            return
+        self._chat_ctx.insert(message)
+        # No activity once the session closed (a hang-up): nothing to report.
+        if self._activity is not None:
+            self._activity.session._conversation_item_added(message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
@@ -1274,7 +1286,7 @@ async def speak_greeting(
     metadata: dict[str, Any],
     pickup_transcript: str | None = None,
     *,
-    generate_opening: bool = True,
+    clear_pickup_turn: bool = True,
     on_opened: Callable[[], str | None] | None = None,
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
@@ -1309,25 +1321,24 @@ async def speak_greeting(
     model produces it, so it can't be joined into the literal disclosure
     string. Call this right after ``session.start()``.
 
-    ``generate_opening=False`` skips that generated turn. It exists for
-    the deferred IVR path (:func:`arm_deferred_greeting`), where the
-    greeting fires *because* a person just spoke: there the session's
-    normal turn loop already answers that utterance, so an injected
-    opening would race it and its "they have not said anything yet"
-    premise would be false. A greeting after the bounded wait has no such
-    turn, so it keeps the generated opening.
+    ``clear_pickup_turn=False`` keeps the turn the person may be starting.
+    It is for the deferred IVR path (:func:`arm_deferred_greeting`), where
+    the greeting fires *because* a person just finished speaking: their
+    words come in ``pickup_transcript``, and the agent's completed-turn hook
+    stops the turn loop's own reply, so the greeting and the opening are
+    the only answer.
     """
     disclosure, built_in_line = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
-    if generate_opening and not inbound:
+    if clear_pickup_turn and not inbound:
         # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
         # generated opening only through pickup_transcript (AMD's transcript,
         # or after a one-word pickup the words the session heard so far). A first_message opening does not answer them. Not
-        # when a person just spoke on the menu path (generate_opening=False):
-        # there the turn loop answers them.
+        # when a person just spoke on the menu path (clear_pickup_turn=False):
+        # their finished turn is already in pickup_transcript.
         try:
             session.clear_user_turn()
         except RuntimeError:
@@ -1379,7 +1390,7 @@ async def speak_greeting(
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
     # calling") and would tell the caller the agent called them.
-    if generate_opening and not inbound:
+    if not inbound:
         session.generate_reply(
             instructions=opening_instructions(
                 " ".join(filter(None, (pickup_transcript, heard))),
@@ -1419,19 +1430,25 @@ def arm_deferred_greeting(
     """
 
     async def greet(text: str) -> None:
+        if text:
+            # The person spoke first: their words go before the greeting, so
+            # the opening's request has them (the knowledge base looks up
+            # the last thing the person said).
+            agent.keep_turn(agent.menu_turn)
         agent._opening_pending = True
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
         try:
-            # Empty text means the wait ran out. The turn loop answered no
-            # speech then, so the opening answers it and anything said over
-            # the greeting.
+            # Text is what the person just said; empty text means the wait
+            # ran out. Either way the opening answers it and anything said
+            # over the greeting, like the opening of any other call. The
+            # completed-turn hook stops the turn loop's own reply.
             await speak_greeting(
                 session,
                 metadata,
-                pickup_transcript=None if text else agent.phone_menu.unconfirmed,
-                generate_opening=not text,
+                pickup_transcript=text or agent.phone_menu.unconfirmed,
+                clear_pickup_turn=not text,
                 on_opened=agent.release_opening,
                 language=language,
                 fitted=fitted,
