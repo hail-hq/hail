@@ -122,8 +122,9 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   value, and keeps that for the model id for the rest of the process. It
   logs a warning when it learns a change (`anthropic model ... refused a
   request option`). Only the refusal texts probed on both platforms count.
-  A retry gets only what is left of the request's timeout (none under 1 s
-  left). A streamed retry keeps the request's own read timeout
+  A retry's limit for each httpx phase (connect, each read) is what is left
+  of the request's timeout (no retry under 1 s left). A streamed retry
+  keeps the request's own read timeout
   (`attempt_timeout`), so a small remainder never limits the gap between
   streamed chunks. One voicebot process serves one call, so such a model
   pays one refused request (under 1 s) on the first turn of each call.

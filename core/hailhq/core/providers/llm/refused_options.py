@@ -21,9 +21,10 @@ left out; thinking moves to the next value of ``_THINKING_OFF``, then is
 left out. Only these probed refusal texts count: any other 400 passes
 through. Once a changed request succeeds, the change is kept for that model
 id for the rest of the process, so later requests are right the first time.
-A retry gets only the time left of the request's own timeout (a streamed
-request keeps the caller's value for the gap between chunks), and none
-when under ``_MIN_RETRY_S`` is left. Anthropic's Models API reports these
+A retry's limit for each phase (connect, write, each read) is the time left
+of the request's own timeout (a streamed request keeps the caller's value
+for the gap between chunks), and there is no retry when under
+``_MIN_RETRY_S`` is left. Anthropic's Models API reports these
 capabilities too, but Bedrock does not serve it.
 """
 
@@ -202,11 +203,12 @@ class RefusedOptionsMiddleware(anthropic.Middleware):
                     # Too little of the caller's time left: the caller gets
                     # the 400, and its own fallback goes on.
                     break
-                # A float timeout limits every phase. A plain answer comes
-                # in one read, so the retry gets only the time left for
-                # all of it. A stream's read limit is the gap between
-                # chunks: it keeps the caller's value, so a small
-                # remainder does not cut a streamed answer short.
+                # httpx limits each phase (connect, write, each read), not
+                # the whole request. The retry's phases get only the time
+                # left, so it gives up sooner than a first try would. A
+                # stream's read limit is the gap between chunks: it keeps
+                # the caller's value, so a small remainder does not cut a
+                # streamed answer short.
                 read = budget if body.get("stream") else left
                 request = request.copy(
                     body=sent, timeout=httpx2.Timeout(left, read=read)
