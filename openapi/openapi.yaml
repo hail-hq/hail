@@ -12354,6 +12354,7 @@ components:
             \ rejected."
         api_key:
           type: string
+          minLength: 1
           title: Api Key
           description:
             "API key sent to the BYO LLM endpoint. Write-only \u2014 never\
@@ -13081,6 +13082,7 @@ components:
         api_key:
           anyOf:
             - type: string
+              minLength: 1
             - type: "null"
           title: Api Key
           description:

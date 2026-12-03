@@ -12,7 +12,8 @@ clean up). Three LLM modes are supported:
 * **Mode B, caller-provided endpoint** (dispatch metadata's ``llm`` is a
   dict with ``base_url``/``api_key``/``model``, possibly decrypted from
   ``api_key_enc``): a single :class:`livekit.plugins.openai.LLM` pointed at
-  the OpenAI-compatible endpoint the caller supplied. No fallback, the
+  the OpenAI-compatible endpoint the caller supplied (the Responses client
+  on OpenAI's own API, see ``_openai_chat_llm``). No fallback, the
   caller chose this brain explicitly. Takes precedence over mode C.
 * **Mode C, per-org BYO provider config** (``resolve_org_configs`` finds a
   row for the org): the org's own key/provider is used for the layer, with
@@ -74,6 +75,7 @@ from hailhq.core.languages import (
 )
 from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
+from hailhq.core.providers.llm.openai_api import is_openai_api
 from hailhq.core.providers.llm.thinking import thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from livekit.agents import (
@@ -268,6 +270,28 @@ def house_anthropic(model: str) -> agents_llm.LLM:
     )
 
 
+def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.LLM:
+    """OpenAI's own API gets the Responses API: it takes function tools on
+    every OpenAI model, and some reasoning models refuse them in Chat
+    Completions. HTTP, not the plugin's WebSocket, which needs a LiveKit job
+    context that texts and emails do not have. ``store=False`` keeps OpenAI
+    from saving the conversation, as Chat Completions does by default. Every
+    other OpenAI-compatible endpoint stays on Chat Completions."""
+    if not (api_key or "").strip():
+        # A blank key would fail on every turn (or the SDK could pick up
+        # another key from the environment), so stop the call here.
+        raise ProviderKeyError("OpenAI llm config is missing api_key")
+    if is_openai_api(base_url):
+        return openai_plugin.responses.LLM(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            use_websocket=False,
+            store=False,
+        )
+    return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
+
+
 def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None:
     """One house LLM client on Hail's key, or None when its model id or key
     is missing, so a self-host with only some keys still gets a chain.
@@ -280,7 +304,11 @@ def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None
     if provider == "openai":
         if not settings.openai_api_key:
             return None
-        return openai_plugin.LLM(model=model, api_key=settings.openai_api_key)
+        return _openai_chat_llm(
+            model=model,
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_api_base_url,
+        )
     if not settings.google_api_key:
         return None
     return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)
@@ -498,7 +526,7 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
         base_url = org.params.get("base_url")
         if not base_url:
             raise ProviderKeyError("org llm config is missing base_url")
-        return openai_plugin.LLM(base_url=base_url, api_key=org.api_key, model=model)
+        return _openai_chat_llm(base_url=base_url, api_key=org.api_key, model=model)
     if org.provider == "anthropic":
         kwargs: dict[str, Any] = {"model": model}
         if org.api_key is not None:
@@ -528,7 +556,7 @@ def build_llm(
     hands over to the next one. Texts keep it False, so a failed reply is
     retried whole instead of carrying the failed model's first words."""
     if llm_cfg is not None:
-        return openai_plugin.LLM(
+        return _openai_chat_llm(
             base_url=llm_cfg["base_url"],
             api_key=llm_cfg["api_key"],
             model=llm_cfg["model"],
