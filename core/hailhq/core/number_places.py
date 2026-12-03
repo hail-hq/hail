@@ -8,17 +8,25 @@ a local number in stock. ``GET /numbers/places`` serves it, and a client
 sends a place's ``city`` and ``region`` to ``POST /numbers/quotes``.
 
 Only local numbers belong to a city, so the search is for local numbers.
+It asks for voice and SMS unless told otherwise, the same default as the
+quote tools, so a place shown here quotes the same numbers there.
+
 When none of Google's places has stock (or Google gives none: no key,
 Places API (New) off, a failure, no match), the text as typed is checked
 as an exact city name too, as ``POST /numbers/quotes`` does: a carrier can
-list a city under another spelling ("Saint Louis" for "St. Louis").
+list a city under another spelling ("Saint Louis" for "St. Louis"). In the
+US and Canada a place found that way gets its state or province from the
+offers, one place per state ("Austin, TX" and "Austin, MN").
 
 The answer is ``incomplete`` when Google failed or a place could not be
 checked in time: the list may be short. No key is not a failure.
 
 Load stays bounded while people type: Google answers and stock answers are
-kept for 10 minutes, at most 16 stock checks ask the carriers at once per
-process, and one search gives all its checks 8 seconds in total.
+kept for 10 minutes, and at most 16 stock checks ask the carriers at once
+per process. A search waits at most 8 seconds for its checks after Google
+answers. A check still asking a carrier then keeps its slot until it ends
+(its answer is cached for the next search); one still waiting for a slot
+is dropped.
 """
 
 from __future__ import annotations
@@ -34,11 +42,12 @@ from hailhq.core import telephony_catalog
 from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER
 from hailhq.core.number_offers import PROVIDERS, discover_offers
 from hailhq.core.providers.places.google import google_guesses
+from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberPlace
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["MAX_PLACES", "PlaceSearch", "find_number_places"]
+__all__ = ["DEFAULT_CAPABILITIES", "MAX_PLACES", "PlaceSearch", "find_number_places"]
 
 MAX_PLACES = 5
 # Only local numbers belong to a city.
@@ -53,10 +62,13 @@ _CACHE_MAX = 4096
 # makes (MAX_PLACES Google places plus the text as typed), so one search
 # never waits on itself.
 _CARRIER_CHECKS = 16
-# All of one search's stock checks share this many seconds, waiting for a
-# slot included. A place not checked by then is left out, and the answer is
-# incomplete, so requests do not queue under load.
+# A search waits this many seconds for all its stock checks, counted from
+# Google's answer, waiting for a slot included. A place not checked by then
+# is left out, and the answer is incomplete, so requests do not queue.
 _CHECK_DEADLINE_SECONDS = 8.0
+# What a number must support when the caller does not say: voice and SMS,
+# as quote_numbers and the CLI's quotes ask by default.
+DEFAULT_CAPABILITIES = ("voice", "sms")
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -97,15 +109,20 @@ class _TtlCache(Generic[K, V]):
         return list(self._items)
 
 
-# (country, capabilities, city as sent to the carriers, region) -> in stock
-_stock_cache: _TtlCache[tuple[str, tuple[str, ...], str, str | None], bool] = _TtlCache(
-    _CACHE_MAX, CACHE_TTL_SECONDS
-)
+# (country, capabilities, city as sent to the carriers, region) -> the
+# regions of the offers found (None for an offer with no region); empty when
+# nothing is in stock.
+_stock_cache: _TtlCache[
+    tuple[str, tuple[str, ...], str, str | None], frozenset[str | None]
+] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
 # (country, typed text in lower case with single spaces) -> Google's places
 _google_cache: _TtlCache[tuple[str, str], list[NumberPlace]] = _TtlCache(
     _CACHE_MAX, CACHE_TTL_SECONDS
 )
 _slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+# Checks a search stopped waiting for while they still asked a carrier: kept
+# here so they run to the end and give their slot back.
+_unwaited: set[asyncio.Task[_Stock]] = set()
 
 
 class PlaceSearch(NamedTuple):
@@ -117,8 +134,16 @@ class PlaceSearch(NamedTuple):
 
 
 class _Stock(NamedTuple):
-    found: bool
+    # Regions of the offers found (None for an offer with no region).
+    regions: frozenset[str | None]
     incomplete: bool
+
+    @property
+    def found(self) -> bool:
+        return bool(self.regions)
+
+
+_UNCHECKED = _Stock(frozenset(), True)
 
 
 def _now() -> float:
@@ -172,17 +197,23 @@ async def _in_stock(
     capabilities: list[str],
     providers: list[str],
     place: NumberPlace,
+    asking: asyncio.Event,
 ) -> _Stock:
-    """Whether some carrier has a local number in this place. A carrier that
-    fails makes "no stock" incomplete; such an answer is not remembered, so
-    the next search asks again."""
+    """Whether some carrier has a local number in this place, and in which
+    regions. ``asking`` is set once a slot is held and the carriers are
+    asked. A carrier that fails makes "no stock" incomplete; such an answer
+    is not remembered, so the next search asks again."""
     key = (country, tuple(sorted(capabilities)), place.city, place.region)
     hit = _stock_cache.get(key, _now())
     if hit is not None:
         return _Stock(hit[0], False)
     slots = _carrier_slots()
     await slots.acquire()
+    # The slot is held until the carriers answer, even when the search
+    # stopped waiting: a carrier call can run in a thread that cannot be
+    # stopped, so the cap counts real work.
     try:
+        asking.set()
         offers, unavailable = await discover_offers(
             org,
             country,
@@ -202,13 +233,36 @@ async def _in_stock(
             country,
             exc_info=True,
         )
-        return _Stock(False, True)
+        return _UNCHECKED
     finally:
         slots.release()
-    found = bool(offers)
-    if found or not unavailable:
-        _stock_cache.put(key, found, _now())
-    return _Stock(found, not found and bool(unavailable))
+    regions = frozenset(o.region for o in offers)
+    if regions or not unavailable:
+        _stock_cache.put(key, regions, _now())
+    return _Stock(regions, not regions and bool(unavailable))
+
+
+def _forget(task: asyncio.Task[_Stock]) -> None:
+    _unwaited.discard(task)
+    if not task.cancelled():
+        # Read so asyncio does not log "exception was never retrieved".
+        task.exception()
+
+
+def _with_regions(place: NumberPlace, stock: _Stock, country: str) -> list[NumberPlace]:
+    """A place found with no region, in a country whose numbers have one
+    (US, Canada), becomes one place per region its offers are in: "Austin"
+    is "Austin, TX" and "Austin, MN". Other places stay as they are."""
+    known = REGIONS.get(country)
+    if place.region is not None or not known:
+        return [place]
+    regions = sorted(r for r in stock.regions if r in known)
+    if not regions:
+        return [place]
+    return [
+        NumberPlace(city=place.city, region=r, label=f"{place.city}, {r}")
+        for r in regions
+    ]
 
 
 async def find_number_places(
@@ -218,11 +272,11 @@ async def find_number_places(
     capabilities: list[str] | None = None,
 ) -> PlaceSearch:
     """Up to ``MAX_PLACES`` places in ``country`` that match ``query`` and
-    have a local number with ``capabilities`` in stock, in Google's order.
-    When none of Google's places has stock, the text as typed is checked as
-    an exact city name. ``country`` is an upper-case code the caller
-    checked."""
-    capabilities = list(dict.fromkeys(capabilities or ["voice"]))
+    have a local number with ``capabilities`` (default voice and SMS) in
+    stock, in Google's order. When none of Google's places has stock, the
+    text as typed is checked as an exact city name. ``country`` is an
+    upper-case code the caller checked."""
+    capabilities = list(dict.fromkeys(capabilities or DEFAULT_CAPABILITIES))
     # The same carriers POST /numbers/quotes asks: those whose own catalog
     # lists local numbers here, so a place shown here has offers there too.
     providers = [
@@ -233,51 +287,73 @@ async def find_number_places(
     if not providers:
         return PlaceSearch([], False)
 
+    guesses, google_failed = await _guesses(query, country)
+    # The checks' time starts once Google has answered.
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CHECK_DEADLINE_SECONDS
 
     async def check(places: list[NumberPlace]) -> list[_Stock]:
-        """Checks ``places`` at once. One not done by the search's deadline
-        is cancelled and counts as unchecked."""
+        """Checks ``places`` at once. A check not done by the deadline counts
+        as unchecked: one still waiting for a slot is cancelled; one already
+        asking a carrier runs on and gives its slot back when it ends."""
+        asking = [asyncio.Event() for _ in places]
         tasks = [
             asyncio.ensure_future(
-                _in_stock(org, country, capabilities, providers, place)
+                _in_stock(org, country, capabilities, providers, place, flag)
             )
-            for place in places
+            for place, flag in zip(places, asking)
         ]
         if not tasks:
             return []
         try:
-            done, _ = await asyncio.wait(tasks, timeout=max(deadline - loop.time(), 0))
+            await asyncio.wait(tasks, timeout=max(deadline - loop.time(), 0))
         finally:
-            late = [t for t in tasks if not t.done()]
-            for task in late:
-                task.cancel()
-            if late:
-                await asyncio.gather(*late, return_exceptions=True)
-        if len(done) < len(tasks):
+            # Also when this search is cancelled: nobody waits any more.
+            for task, flag in zip(tasks, asking):
+                if task.done():
+                    continue
+                if flag.is_set():
+                    _unwaited.add(task)
+                    task.add_done_callback(_forget)
+                else:
+                    task.cancel()
+        late = sum(not t.done() or t.cancelled() for t in tasks)
+        if late:
             logger.warning(
-                "number place search: %d stock checks ran out of time: country=%s",
-                len(tasks) - len(done),
+                "number place search: %d stock checks not done: country=%s",
+                late,
                 country,
             )
-        # A check that raised (cancellation) raises here.
-        return [t.result() if t in done else _Stock(False, True) for t in tasks]
+        # A check that ended cancelled (a carrier call cancelled under it)
+        # or did not end in time is unchecked; this search goes on.
+        return [
+            t.result() if t.done() and not t.cancelled() else _UNCHECKED for t in tasks
+        ]
 
-    guesses, google_failed = await _guesses(query, country)
     candidates = _unique(guesses)
     checks = await check(candidates)
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It goes to the carriers
-    # as typed.
+    # as typed; a place found that way is named as Google writes it when
+    # Google knows that name.
     typed_city = _normal(query)
     if not any(c.found for c in checks) and not any(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):
-        typed = NumberPlace(city=query, region=None, label=query)
-        candidates.append(typed)
-        checks += await check([typed])
+        name = next(
+            (c.city for c in candidates if _normal(c.city) == typed_city), query
+        )
+        typed = NumberPlace(city=query, region=None, label=name)
+        stock = (await check([typed]))[0]
+        candidates.append(NumberPlace(city=name, region=None, label=name))
+        checks.append(stock)
+    places = [
+        found
+        for place, stock in zip(candidates, checks)
+        if stock.found
+        for found in _with_regions(place, stock, country)
+    ]
     return PlaceSearch(
-        places=[p for p, c in zip(candidates, checks) if c.found][:MAX_PLACES],
+        places=_unique(places)[:MAX_PLACES],
         incomplete=google_failed or any(c.incomplete for c in checks),
     )

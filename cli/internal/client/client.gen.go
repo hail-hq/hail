@@ -5544,7 +5544,7 @@ type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	// Query What the person typed, 2 to 64 characters: a city, a nickname such as NYC, or a part of a city such as Brooklyn.
 	Query string `form:"query" json:"query"`
 
-	// Capabilities Channels the number must support. Repeat to ask for both.
+	// Capabilities Channels the number must support: voice, sms, or both (repeat the parameter). Default both. Send the same capabilities to POST /numbers/quotes.
 	Capabilities  *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
 	Authorization *string                                                 `json:"authorization,omitempty"`
 }

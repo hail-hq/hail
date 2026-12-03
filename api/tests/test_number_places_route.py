@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,8 +43,9 @@ async def test_places_returns_places_with_stock(client, org_and_key, find):
         "places": [{"city": "New York", "region": "NY", "label": "New York, NY, USA"}],
         "incomplete": False,
     }
-    # Upper-case country, trimmed text, a voice number by default.
-    assert find.await_args.args == (org, "US", "nyc", ["voice"])
+    # Upper-case country, trimmed text, voice and SMS by default (as
+    # quote_numbers asks).
+    assert find.await_args.args == (org, "US", "nyc", ["voice", "sms"])
 
 
 async def test_places_say_when_a_carrier_did_not_answer(client, org_and_key, find):
@@ -145,7 +147,7 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     monkeypatch.setattr(google, "_warned_no_key", True)
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
-    discover = AsyncMock(return_value=([object()], []))
+    discover = AsyncMock(return_value=([SimpleNamespace(region=None)], []))
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
     resp = await client.get(
@@ -216,3 +218,28 @@ def test_places_docs_name_no_limit():
     assert limited.startswith("Too many place searches. Wait a moment, then try again.")
     assert str(numbers_routes._PLACES_PER_MINUTE) not in op["description"] + limited
     assert "Retry-After" in op["responses"]["429"]["headers"]
+
+
+async def test_places_limit_counts_only_searches_that_run(
+    client, org_and_key, find, monkeypatch
+):
+    monkeypatch.setattr(numbers_routes, "_PLACES_PER_MINUTE", 1)
+    _, _, key = org_and_key
+    for refused in (
+        {"country_code": "US", "query": " n "},
+        {"country_code": "ZZ", "query": "nyc"},
+    ):
+        resp = await client.get("/numbers/places", params=refused, headers=_auth(key))
+        assert resp.status_code == 422, resp.text
+    ok = await client.get(
+        "/numbers/places",
+        params={"country_code": "US", "query": "nyc"},
+        headers=_auth(key),
+    )
+    assert ok.status_code == 200, ok.text
+    limited = await client.get(
+        "/numbers/places",
+        params={"country_code": "US", "query": "nyc"},
+        headers=_auth(key),
+    )
+    assert limited.status_code == 429

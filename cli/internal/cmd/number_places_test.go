@@ -69,7 +69,7 @@ func TestNumberPlaces_DefaultsAndNoRegion(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	q := srv.lastReq.URL.Query()
-	// No --capability: the API's default (voice) applies.
+	// No --capability: the API's default (voice and SMS) applies.
 	if len(q["capabilities"]) != 0 {
 		t.Fatalf("query = %v", q)
 	}

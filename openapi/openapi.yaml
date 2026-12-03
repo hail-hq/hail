@@ -2824,15 +2824,19 @@ paths:
 
         5 places, best match first, each with a local number that has
 
-        `capabilities` in stock now. Only local numbers belong to a city. Send a
+        `capabilities` (default voice and SMS) in stock now. Only local numbers
 
-        place''s `city` and `region` to POST /numbers/quotes with
+        belong to a city. Send a place''s `city` and `region` to POST
 
-        `number_type: local`. A part of a city comes back with the city that
+        /numbers/quotes with `number_type: local` and the same `capabilities`.
 
-        carriers list its numbers under (`city` "New York" for Brooklyn), and
+        When the place lookup names the city a part of a city belongs to, the
 
-        `label` still names it. When none of the matching places has stock, the
+        place comes back with that city (`city` "New York" for Brooklyn), and
+
+        `label` still names the part. In the US and Canada every place has a
+
+        `region`. When none of the matching places has stock, the
 
         text as typed is checked as an exact city name too, since a carrier can
 
@@ -2884,11 +2888,16 @@ paths:
               type: string
             minItems: 1
             maxItems: 2
-            description: Channels the number must support. Repeat to ask for both.
+            description:
+              "Channels the number must support: voice, sms, or both (repeat
+              the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
             default:
               - voice
+              - sms
             title: Capabilities
-          description: Channels the number must support. Repeat to ask for both.
+          description:
+            "Channels the number must support: voice, sms, or both (repeat
+            the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
         - name: authorization
           in: header
           required: false

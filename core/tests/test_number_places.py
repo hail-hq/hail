@@ -1,6 +1,7 @@
 """Place search for local numbers: candidates, stock, caches, limits."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -28,12 +29,18 @@ def _google(monkeypatch, places: list[NumberPlace] | None) -> AsyncMock:
     return mock
 
 
+def _offer(region: str | None = None) -> SimpleNamespace:
+    """An offer as the stock check reads it: only its region counts."""
+    return SimpleNamespace(region=region)
+
+
 def _stock(in_stock: dict[tuple[str, str | None], bool], unavailable=()):
-    """A discover_offers stand-in: one offer where ``in_stock`` says so."""
+    """A discover_offers stand-in: one offer, in the region asked for, where
+    ``in_stock`` says so."""
 
     async def discover(org, country, kind, capabilities, **kw):
         found = in_stock.get((kw["city"], kw["region"]), False)
-        return ([object()] if found else []), list(unavailable)
+        return ([_offer(kw["region"])] if found else []), list(unavailable)
 
     return AsyncMock(side_effect=discover)
 
@@ -58,7 +65,8 @@ async def test_keeps_only_places_with_stock_in_google_order(monkeypatch):
     # A Google place has stock: "nyc" as typed is not checked.
     assert _cities(discover) == ["Brooklyn", "New York"]
     for call in discover.await_args_list:
-        assert call.args[1:4] == ("US", "local", ["voice"])
+        # Voice and SMS by default, as quote_numbers asks.
+        assert call.args[1:4] == ("US", "local", ["voice", "sms"])
         # As many as a quote search: a carrier can drop numbers after fetching.
         assert call.kwargs["count"] == SEARCH_OFFERS_PER_CARRIER
         assert call.kwargs["providers"]
@@ -155,7 +163,7 @@ async def test_at_most_five_places(monkeypatch):
     ]
     _google(monkeypatch, towns)
     monkeypatch.setattr(
-        number_places, "discover_offers", AsyncMock(return_value=([object()], []))
+        number_places, "discover_offers", AsyncMock(return_value=([_offer()], []))
     )
 
     found = await number_places.find_number_places(uuid4(), "GB", "town")
@@ -201,7 +209,7 @@ async def test_carrier_error_makes_the_answer_incomplete(monkeypatch):
     async def discover(org, country, kind, capabilities, **kw):
         if kw["city"] == "Brooklyn":
             raise RuntimeError("carrier down")
-        return [object()], []
+        return [_offer()], []
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
@@ -209,7 +217,7 @@ async def test_carrier_error_makes_the_answer_incomplete(monkeypatch):
 
     assert found == PlaceSearch([NEW_YORK], True)
     assert number_places._stock_cache.stored_keys() == [
-        ("US", ("voice",), "New York", "NY")
+        ("US", ("sms", "voice"), "New York", "NY")
     ]
 
 
@@ -239,17 +247,53 @@ async def test_stock_found_despite_one_carrier_failing_is_complete(monkeypatch):
     assert found == PlaceSearch([NEW_YORK], False)
 
 
-async def test_cancellation_is_not_swallowed(monkeypatch):
-    _google(monkeypatch, [NEW_YORK])
-    monkeypatch.setattr(
-        number_places,
-        "discover_offers",
-        AsyncMock(side_effect=asyncio.CancelledError()),
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await number_places.find_number_places(uuid4(), "US", "nyc")
+async def test_a_check_cancelled_under_it_is_unchecked(monkeypatch):
+    """discover_offers re-raises a carrier call's CancelledError: that place
+    is unchecked, and the search still answers."""
+    _google(monkeypatch, [BROOKLYN, NEW_YORK])
+
+    async def discover(org, country, kind, capabilities, **kw):
+        if kw["city"] == "Brooklyn":
+            raise asyncio.CancelledError()
+        return [_offer("NY")], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([NEW_YORK], True)
     # The slot was given back.
     assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS
+
+
+async def test_a_cancelled_search_is_cancelled(monkeypatch):
+    _google(monkeypatch, [NEW_YORK])
+    asking = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def discover(org, country, kind, capabilities, **kw):
+        asking.set()
+        await finish.wait()
+        return [_offer("NY")], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    search = asyncio.ensure_future(
+        number_places.find_number_places(uuid4(), "US", "nyc")
+    )
+    await asking.wait()
+    search.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await search
+    # The carrier call runs on and keeps its slot until it ends.
+    assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS - 1
+    finish.set()
+    while number_places._unwaited:
+        await asyncio.sleep(0)
+    assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS
+    assert number_places._stock_cache.stored_keys() == [
+        ("US", ("sms", "voice"), "New York", "NY")
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -272,7 +316,7 @@ async def test_carrier_checks_at_once_are_capped_per_process(monkeypatch):
         most = max(most, running)
         await asyncio.sleep(0.01)
         running -= 1
-        return [object()], []
+        return [_offer()], []
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
@@ -304,7 +348,7 @@ async def test_one_search_never_waits_on_itself(monkeypatch):
         most = max(most, running)
         await asyncio.sleep(0.2)
         running -= 1
-        return [object()], []
+        return [_offer()], []
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
@@ -317,29 +361,148 @@ async def test_one_search_never_waits_on_itself(monkeypatch):
 async def test_checks_not_done_by_the_deadline_are_incomplete(monkeypatch):
     monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.05)
     _google(monkeypatch, [BROOKLYN, NEW_YORK])
-    cancelled = []
+    finish = asyncio.Event()
 
     async def discover(org, country, kind, capabilities, **kw):
-        if kw["city"] == "New York":
-            return [object()], []
-        try:
-            await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            cancelled.append(kw["city"])
-            raise
-        return [object()], []
+        if kw["city"] == "Brooklyn":
+            await finish.wait()
+        return [_offer("NY")], []
 
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    # New York answered; Brooklyn ran out of time, was stopped, and is not kept.
+    # New York answered; the search stopped waiting for Brooklyn.
     assert found == PlaceSearch([NEW_YORK], True)
-    assert cancelled == ["Brooklyn"]
-    assert number_places._stock_cache.stored_keys() == [
-        ("US", ("voice",), "New York", "NY")
-    ]
+    # Brooklyn's carrier call is not stopped: it keeps its slot to the end,
+    # then its answer is kept for the next search.
+    assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS - 1
+    finish.set()
+    while number_places._unwaited:
+        await asyncio.sleep(0)
     assert number_places._carrier_slots()._value == number_places._CARRIER_CHECKS
+    assert ("US", ("sms", "voice"), "Brooklyn", "NY") in (
+        number_places._stock_cache.stored_keys()
+    )
+
+
+async def test_the_slot_cap_holds_when_searches_stop_waiting(monkeypatch):
+    """A search that stops waiting does not free slots its carrier calls
+    still use: the next search waits for them instead of going past the
+    cap."""
+    monkeypatch.setattr(number_places, "_CARRIER_CHECKS", 2)
+    monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.02)
+    towns = [
+        NumberPlace(city=f"Town {i}", region=None, label=f"Town {i}") for i in range(5)
+    ]
+    _google(monkeypatch, towns)
+    running = 0
+    most = 0
+
+    async def discover(org, country, kind, capabilities, **kw):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.1)
+        running -= 1
+        return [_offer()], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    first = await number_places.find_number_places(uuid4(), "GB", "town")
+    # Both slots are still in use by the first search's carrier calls.
+    assert running == 2
+    second = await number_places.find_number_places(uuid4(), "GB", "town", ["sms"])
+    while number_places._unwaited:
+        await asyncio.sleep(0.01)
+
+    assert most == 2
+    assert first.incomplete and second.incomplete
+    assert number_places._carrier_slots()._value == 2
+
+
+async def test_a_slow_google_does_not_use_the_checks_time(monkeypatch):
+    monkeypatch.setattr(number_places, "_CHECK_DEADLINE_SECONDS", 0.1)
+
+    async def slow_google(query, country):
+        await asyncio.sleep(0.15)
+        return [NEW_YORK]
+
+    monkeypatch.setattr(number_places, "google_guesses", slow_google)
+
+    async def discover(org, country, kind, capabilities, **kw):
+        await asyncio.sleep(0.05)
+        return [_offer("NY")], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([NEW_YORK], False)
+
+
+# --------------------------------------------------------------------------- #
+# Regions for places found by the text as typed
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("google", "city"),
+    [
+        ([], "austin"),
+        # Google knows the name: its casing is used.
+        (
+            [NumberPlace(city="Austin", region="TX", label="Austin, TX, USA")],
+            "Austin",
+        ),
+    ],
+    ids=["typed-casing", "google-casing"],
+)
+async def test_typed_text_in_the_us_gets_one_place_per_state(monkeypatch, google, city):
+    _google(monkeypatch, google)
+
+    async def discover(org, country, kind, capabilities, **kw):
+        if kw["region"] is not None:
+            return [], []
+        # Offers with no region and from two states: one place per state.
+        return [_offer("TX"), _offer("MN"), _offer("TX"), _offer(None)], []
+
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "austin")
+
+    assert found == PlaceSearch(
+        [
+            NumberPlace(city=city, region="MN", label=f"{city}, MN"),
+            NumberPlace(city=city, region="TX", label=f"{city}, TX"),
+        ],
+        False,
+    )
+
+
+async def test_typed_text_with_no_offer_region_keeps_none(monkeypatch):
+    _google(monkeypatch, [])
+    monkeypatch.setattr(
+        number_places, "discover_offers", AsyncMock(return_value=([_offer()], []))
+    )
+
+    found = await number_places.find_number_places(uuid4(), "GB", "Leeds")
+
+    assert found.places == [NumberPlace(city="Leeds", region=None, label="Leeds")]
+
+
+async def test_one_place_per_state_stops_at_five(monkeypatch):
+    _google(monkeypatch, [])
+    states = ["AL", "AZ", "CA", "FL", "GA", "OR", "TX"]
+    monkeypatch.setattr(
+        number_places,
+        "discover_offers",
+        AsyncMock(return_value=([_offer(s) for s in states], [])),
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "Springfield")
+
+    assert [p.region for p in found.places] == states[:5]
 
 
 # --------------------------------------------------------------------------- #

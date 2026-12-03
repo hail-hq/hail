@@ -12,7 +12,11 @@ A city part (a ``sublocality``, such as Brooklyn) gets its parent city
 (the first part of ``secondaryText``, "New York") as ``city``, and keeps
 its own name in ``label``. Carriers list such numbers under the parent
 city: a live quote for local numbers in "Brooklyn, NY" finds none, while
-"New York, NY" finds numbers, 718 numbers among them.
+"New York, NY" finds numbers, 718 numbers among them. Google does not
+always name the parent: for the Bronx ``secondaryText`` is just "NY, USA",
+and an autocomplete answer has no other field that names it. Such a city
+part keeps its own name as ``city``; the stock check then leaves it out
+when carriers list nothing under that name.
 
 Names come in English (``languageCode: "en"``): carriers list cities by
 their English names (a live quote finds Munich and Milan numbers at every
@@ -24,6 +28,7 @@ billed per request anyway, so a token would save nothing here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -39,8 +44,11 @@ AUTOCOMPLETE_URL = "https://places.googleapis.com/v1/places:autocomplete"
 # Towns, cities and city parts (boroughs, London's postal towns). Google
 # takes at most five types.
 _PLACE_TYPES = ["locality", "sublocality", "postal_town", "administrative_area_level_3"]
-# Google answers while the person types: a slow answer is worth less than none.
+# Google answers while the person types: a slow answer is worth less than
+# none. httpx's timeout is per step (connect, send, each read), so the whole
+# call also has one deadline.
 _TIMEOUT = httpx.Timeout(3.0)
+_TOTAL_SECONDS = 3.0
 _warned_no_key = False
 
 
@@ -127,13 +135,14 @@ async def google_guesses(
     }
     headers = {"X-Goog-Api-Key": key}
     try:
-        if client is None:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
-                resp = await own.post(AUTOCOMPLETE_URL, json=body, headers=headers)
-        else:
-            resp = await client.post(
-                AUTOCOMPLETE_URL, json=body, headers=headers, timeout=_TIMEOUT
-            )
+        async with asyncio.timeout(_TOTAL_SECONDS):
+            if client is None:
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
+                    resp = await own.post(AUTOCOMPLETE_URL, json=body, headers=headers)
+            else:
+                resp = await client.post(
+                    AUTOCOMPLETE_URL, json=body, headers=headers, timeout=_TIMEOUT
+                )
         resp.raise_for_status()
         return _parse_suggestions(resp.json(), country)
     except Exception as exc:

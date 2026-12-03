@@ -627,9 +627,10 @@ _PLACES_RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
     }
 }
 
-# The place search's default: a number that takes calls. FastAPI copies a
-# query default per request, so the shared list is never changed.
-_PLACE_CAPABILITIES: list[Capability] = ["voice"]
+# The place search's default: voice and SMS, as quote_numbers and the CLI's
+# quotes ask by default. FastAPI copies a query default per request, so the
+# shared list is never changed.
+_PLACE_CAPABILITIES: list[Capability] = list(number_places.DEFAULT_CAPABILITIES)
 
 
 def _unique(value: Any) -> Any:
@@ -673,7 +674,11 @@ async def find_number_places(
         Query(
             min_length=1,
             max_length=2,
-            description="Channels the number must support. Repeat to ask for both.",
+            description=(
+                "Channels the number must support: voice, sms, or both "
+                "(repeat the parameter). Default both. Send the same "
+                "capabilities to POST /numbers/quotes."
+            ),
         ),
     ] = _PLACE_CAPABILITIES,
 ) -> NumberPlacesResponse:
@@ -681,24 +686,19 @@ async def find_number_places(
 
     Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
     5 places, best match first, each with a local number that has
-    `capabilities` in stock now. Only local numbers belong to a city. Send a
-    place's `city` and `region` to POST /numbers/quotes with
-    `number_type: local`. A part of a city comes back with the city that
-    carriers list its numbers under (`city` "New York" for Brooklyn), and
-    `label` still names it. When none of the matching places has stock, the
+    `capabilities` (default voice and SMS) in stock now. Only local numbers
+    belong to a city. Send a place's `city` and `region` to POST
+    /numbers/quotes with `number_type: local` and the same `capabilities`.
+    When the place lookup names the city a part of a city belongs to, the
+    place comes back with that city (`city` "New York" for Brooklyn), and
+    `label` still names the part. In the US and Canada every place has a
+    `region`. When none of the matching places has stock, the
     text as typed is checked as an exact city name too, since a carrier can
     list a city under another spelling. No match is an empty `places` list,
     not an error. `incomplete: true` means the place lookup or a carrier did
     not answer in time, so the list may be short: try again in a moment.
     Answers are kept for 10 minutes. Too many searches in a short time
     return 429: wait a moment, then try again."""
-    enforce_route_limit(
-        request,
-        "number-places",
-        _PLACES_PER_MINUTE,
-        key=f"org:{principal.organization_id}",
-        detail=_PLACES_LIMITED,
-    )
     country = country_code.upper()
     text = query.strip()
     if len(text) < 2:
@@ -710,6 +710,14 @@ async def find_number_places(
             f"we don't offer local numbers in {country} yet",
             loc=["query", "country_code"],
         )
+    # Counted only for searches that run: a refused request costs nothing.
+    enforce_route_limit(
+        request,
+        "number-places",
+        _PLACES_PER_MINUTE,
+        key=f"org:{principal.organization_id}",
+        detail=_PLACES_LIMITED,
+    )
     # Google and the carriers take seconds. End the transaction the auth
     # lookup opened so this request does not hold a pooled connection.
     await db.commit()

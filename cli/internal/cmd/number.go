@@ -502,7 +502,9 @@ each with a local number that has every --capability in stock now. Each
 line shows the city, the region (a US state or Canadian province; empty
 elsewhere) and the place in words. Pass the city and region to
 "hail numbers quotes --type local --city <city> --region <region>". When
-the region is empty, leave out --region.
+the region is empty, leave out --region. Ask quotes for the same channels:
+both by default, --voice-only for --capability voice, --sms-only for
+--capability sms.
 
 Examples:
   hail numbers places nyc --country US
@@ -515,7 +517,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&f.country, "country", "", "ISO 3166-1 alpha-2 country code (e.g. US)")
-	cmd.Flags().StringArrayVar(&f.capabilities, "capability", nil, "Channel the number must support: voice or sms. Repeat for both (default: voice)")
+	cmd.Flags().StringArrayVar(&f.capabilities, "capability", nil, "Channel the number must support: voice or sms. Repeat for both (default: both)")
 	cmd.MarkFlagRequired("country")
 	return cmd
 }

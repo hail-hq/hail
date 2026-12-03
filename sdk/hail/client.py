@@ -910,8 +910,9 @@ class _NumbersResource:
         ``query`` (2 to 64 characters) is a city, a nickname (``"nyc"``) or
         a part of a city (``"Brooklyn"``). Returns up to 5 places, best
         match first, each with a local number that has ``capabilities``
-        (default ``["voice"]``) in stock now. Pass a place's ``city`` and
-        ``region`` to :meth:`quotes` with ``number_type="local"``. No match
+        (default ``["voice", "sms"]``) in stock now. Pass a place's ``city``
+        and ``region`` to :meth:`quotes` with ``number_type="local"`` and the
+        same ``capabilities``. No match
         is an empty ``places`` list. ``incomplete`` is True when the place
         lookup or a carrier did not answer in time, so the list may be short:
         try again in a moment.

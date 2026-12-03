@@ -1,5 +1,6 @@
 """Google Places Autocomplete (New): parsing and failing open."""
 
+import asyncio
 import json
 
 import httpx
@@ -179,7 +180,9 @@ async def test_city_part_is_searched_as_its_parent_city():
                         "Brooklyn, New York, NY, USA",
                         sublocality,
                     ),
-                    # No parent city in secondaryText: the name stays.
+                    # Google names no parent city here ("NY, USA") and the
+                    # answer has no other field for it: the name stays, and
+                    # the stock check leaves it out if carriers list nothing.
                     _suggestion("Bronx", "NY, USA", "Bronx, NY, USA", sublocality),
                     _suggestion(
                         "Camden Town",
@@ -210,3 +213,19 @@ async def test_city_part_is_searched_as_its_parent_city():
     assert gb[2] == NumberPlace(
         city="London", region=None, label="Camden Town, London, UK"
     )
+
+
+async def test_whole_call_has_one_deadline(monkeypatch, caplog):
+    """httpx times each step on its own; the whole call still ends on time."""
+    monkeypatch.setattr(google, "_TOTAL_SECONDS", 0.05)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return httpx.Response(200, json={})
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    async with _google(handler) as client:
+        assert await google.google_guesses("nyc", "US", client=client) is None
+    assert loop.time() - started < 0.5
+    assert "Google autocomplete failed (TimeoutError)" in caplog.text

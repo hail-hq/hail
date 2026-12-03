@@ -3757,21 +3757,22 @@ def register_tools(
             Field(min_length=1, max_length=2),
             _d(
                 "Channels the local number must support. Repeats count once. "
-                "Omitted: ``voice``."
+                "Omitted: ``voice`` and ``sms``, as in ``quote_numbers``. "
+                "Send ``quote_numbers`` the same capabilities."
             ),
         ] = None,
     ) -> dict[str, Any]:
         """Turn what a person typed (a city, a nickname like NYC, a borough) into places where Hail has numbers in stock.
 
         A place's ``city`` and ``region`` are the city and region inputs of
-        ``quote_numbers``.
+        ``quote_numbers``; send it the same ``capabilities`` too.
         Searches local numbers only: they are the numbers that belong to a
         city. Returns ``places``: up to 5, best match first, each with
-        ``city``, ``region`` (a US state or Canadian province code, or null)
-        and ``label`` (the place in words, to show the person), and
-        ``incomplete``. A borough comes back with the city carriers list its
-        numbers under (``city`` New York for Brooklyn); ``label`` still names
-        it. ``incomplete=true`` means the place lookup or a carrier did not
+        ``city``, ``region`` (a US state or Canadian province code; null
+        elsewhere) and ``label`` (the place in words, to show the person),
+        and ``incomplete``. When the place lookup names the city a borough
+        belongs to, the place has that city (``city`` New York for Brooklyn)
+        and ``label`` still names the borough. ``incomplete=true`` means the place lookup or a carrier did not
         answer in time, so the list may be short: the same search a moment
         later can find more. An empty list with ``incomplete=false`` means no
         matching place has local numbers in stock now. Nothing is bought or
