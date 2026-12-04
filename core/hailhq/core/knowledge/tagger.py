@@ -84,6 +84,7 @@ __all__ = [
     "find_and_write_tags",
     "release_tag_calls",
     "reserve_tag_calls",
+    "tag_calls_left",
     "tag_calls_today",
     "tag_document",
     "tag_parts",
@@ -118,8 +119,13 @@ MAX_EXISTING_SERIAL_IDS = 500
 # deploy.
 DAILY_TAG_CALLS = 1000
 TAG_CHANNEL = "knowledge_tag"
-# One model call's time.
-CALL_SECONDS = 20.0
+# One model call's time, and its answer's room: a part full of codes can
+# list many (about 10 tokens each).
+CALL_SECONDS = 30.0
+ANSWER_TOKENS = 8192
+# A failed call is tried this many times more (a throttle on one of many
+# parts must not drop a whole-file search).
+CALL_RETRIES = 1
 # Model calls at once in a whole-file search.
 PARALLEL_CALLS = 3
 # Rows per INSERT, far under Postgres' query parameter limit.
@@ -254,7 +260,7 @@ def _table(table: dict, *, full: bool) -> tuple[str, list[tuple[str, str, list]]
         if i in hidden:
             lines.append(
                 f"- {name}: different on almost every row ({distinct} values "
-                "in {filled} rows); not tags".format(filled=filled)
+                f"in {filled} rows); not tags"
             )
             continue
         common = counts[i].most_common()
@@ -349,6 +355,11 @@ async def tag_calls_today(db: AsyncSession, org: UUID) -> int:
     ).scalar_one()
 
 
+async def tag_calls_left(db: AsyncSession, org: UUID) -> int:
+    """Model calls the workspace has left today."""
+    return DAILY_TAG_CALLS - await tag_calls_today(db, org)
+
+
 async def reserve_tag_calls(
     db: AsyncSession, org: UUID, document_id: UUID, calls: int
 ) -> list[UUID] | None:
@@ -413,15 +424,22 @@ async def _find(
     slots = asyncio.Semaphore(PARALLEL_CALLS)
 
     async def one(text: str) -> dict | None:
+        prompt = _PROMPT.format(
+            brands=", ".join(existing["brand"]) or "none",
+            serial_ids=", ".join(existing["serial_id"]) or "none",
+            text=text,
+        )
         async with slots:
-            prompt = _PROMPT.format(
-                brands=", ".join(existing["brand"]) or "none",
-                serial_ids=", ".join(existing["serial_id"]) or "none",
-                text=text,
-            )
-            return await read_text(
-                prompt=prompt, schema=_SCHEMA, timeout_s=CALL_SECONDS
-            )
+            for _ in range(1 + CALL_RETRIES):
+                answer = await read_text(
+                    prompt=prompt,
+                    schema=_SCHEMA,
+                    timeout_s=CALL_SECONDS,
+                    max_tokens=ANSWER_TOKENS,
+                )
+                if answer is not None:
+                    return answer
+        return None
 
     answers = await asyncio.gather(*(one(part) for part in parts))
     if any(answer is None for answer in answers):
@@ -526,14 +544,25 @@ async def write_auto_tags(
 
 
 async def find_and_write_tags(
-    session_factory: SessionFactory, org: UUID, document_id: UUID, parts: list[str]
+    session_factory: SessionFactory,
+    org: UUID,
+    document_id: UUID,
+    parts: list[str],
+    reserved: list[UUID] | None = None,
 ) -> dict[str, int] | None:
-    """Send ``parts`` (already counted) to the model and write what they
-    give. None when a call failed or the document is gone. Holds no
-    transaction during a model call."""
-    async with session_factory() as db:
-        existing = await existing_values(db, org)
-        await db.rollback()
+    """Send ``parts`` (already counted, as the ``reserved`` rows) to the
+    model and write what they give. None when a call failed or the document
+    is gone. A failure before any call is sent gives the reserved calls
+    back. Holds no transaction during a model call."""
+    try:
+        async with session_factory() as db:
+            existing = await existing_values(db, org)
+            await db.rollback()
+    except BaseException:
+        if reserved:
+            async with session_factory() as db:
+                await release_tag_calls(db, reserved)
+        raise
     found = await _find(parts, existing)
     if found is None:
         logger.warning(
@@ -579,4 +608,4 @@ async def tag_document(
             document_id,
         )
         return None
-    return await find_and_write_tags(session_factory, org, document_id, parts)
+    return await find_and_write_tags(session_factory, org, document_id, parts, reserved)
