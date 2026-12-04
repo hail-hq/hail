@@ -275,3 +275,45 @@ func TestCheckTagValue_MatchesTheAPIRules(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeTag_JSONPartialSaveAndClearedLines(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"--json", "knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--brand", "Northgate Solar", "--serial-id", "NX-3600",
+	)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var out map[string]any
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("stdout is not one JSON object: %q", stdout)
+	}
+	if out["saved"].([]any)[0] != "brand" || out["not_saved"].([]any)[0] != "serial_id" || out["document"] == nil {
+		t.Errorf("out: %v", out)
+	}
+
+	calls = 0
+	stdout, _, err = runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666", "--clear-brands",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(stdout, "Brands:     none (set by your team)") {
+		t.Errorf("stdout: %q", stdout)
+	}
+}

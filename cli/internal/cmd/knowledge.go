@@ -406,7 +406,8 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 		return err
 	}
 	var doc *client.KnowledgeDocumentResponse
-	for i, c := range changes {
+	var saved []string
+	for _, c := range changes {
 		values := c.values
 		resp, err := apiClient.UpdateKnowledgeDocumentTagWithResponse(cmd.Context(), openapi_types.UUID(id),
 			&client.UpdateKnowledgeDocumentTagParams{}, client.KnowledgeDocumentTagUpdate{Type: c.kind, Values: &values})
@@ -416,19 +417,36 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 			err = fmt.Errorf("knowledge API: %w", err)
 		}
 		if err != nil {
-			if i > 0 {
-				// The first type is saved already: say so, so nobody thinks
-				// nothing changed (and show the document as it is now).
-				if opts.JSON && doc != nil {
-					_ = printJSON(opts.Stdout, doc)
+			if len(saved) > 0 {
+				// A type is saved already: say so, so nobody thinks nothing
+				// changed. With --json, one object a script can read.
+				if opts.JSON {
+					_ = printJSON(opts.Stdout, map[string]any{
+						"saved":     saved,
+						"not_saved": []string{string(c.kind)},
+						"document":  doc,
+					})
 				}
 				return fmt.Errorf("%s saved; %s not saved: %w", tagTypeLabel(changes[0].kind), tagTypeLabel(c.kind), err)
 			}
 			return err
 		}
 		doc = resp.JSON200
+		saved = append(saved, string(c.kind))
 	}
-	return printKnowledgeDocument(opts, doc, "tagged")
+	if err := printKnowledgeDocument(opts, doc, "tagged"); err != nil {
+		return err
+	}
+	// A cleared type has no rows to show: say it stays empty.
+	if !opts.JSON {
+		if f.clearBrands {
+			fmt.Fprintln(opts.Stdout, "  Brands:     none (set by your team)")
+		}
+		if f.clearSerialIDs {
+			fmt.Fprintln(opts.Stdout, "  Serial IDs: none (set by your team)")
+		}
+	}
+	return nil
 }
 
 func newKnowledgeFindTagsCmd(opts *Options) *cobra.Command {
@@ -474,7 +492,9 @@ Example:
 
 // checkTagValue mirrors the API's value check (core/hailhq/core/knowledge/tags.py):
 // printable and not blank, up to 255 characters; a serial ID up to 64,
-// with at least one letter or digit.
+// with at least one letter, mark or number. The server's check is final
+// (it also applies NFKC to serial IDs); this one only stops a bad value
+// before a request.
 func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) error {
 	if n := utf8.RuneCountInString(value); n > 255 {
 		return fmt.Errorf("a tag value has %d characters; a value has up to 255", n)
@@ -496,8 +516,6 @@ func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) err
 		if !strings.ContainsFunc(v, func(r rune) bool { return unicode.In(r, unicode.L, unicode.M, unicode.N) }) {
 			return fmt.Errorf("serial ID %q needs at least one letter or digit", value)
 		}
-	} else if n > 255 {
-		return fmt.Errorf("brand %q has %d characters; a brand has up to 255", value, n)
 	}
 	return nil
 }

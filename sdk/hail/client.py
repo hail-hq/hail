@@ -1108,7 +1108,10 @@ class _KnowledgeResource:
         ``serial_id``); an empty list clears it. Its other types stay. From
         then on Hail never changes that type on this document by itself.
         Needs a workspace owner or admin. Raises ``ValueError`` for an id
-        that is not a UUID."""
+        that is not a UUID, and ``TypeError`` when ``values`` is one string
+        (it would become one tag per character)."""
+        if isinstance(values, (str, bytes)):
+            raise TypeError("values must be a list of strings, not one string")
         doc_id = UUID(str(document_id))
         data = await self._http.request(
             "PATCH",

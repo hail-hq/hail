@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
+import hail
 import httpx
 import respx
 from hail import Client
@@ -171,3 +172,18 @@ async def test_tag_methods_refuse_an_id_that_is_not_a_uuid(
             except ValueError:
                 continue
             raise AssertionError("expected ValueError")
+
+
+async def test_set_document_tags_refuses_one_string(
+    base_url: str, api_key: str
+) -> None:
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        try:
+            await client.knowledge.set_document_tags(_DOC["id"], "brand", "Acme")
+        except TypeError:
+            return
+    raise AssertionError("expected TypeError")
+
+
+def test_tag_models_are_exported() -> None:
+    assert hail.KnowledgeTagFindResponse and hail.KnowledgeTagType
