@@ -23,7 +23,7 @@ from uuid import UUID
 
 import phonenumbers
 from hailhq.core.carrier_routing import sms_route
-from hailhq.core.compliance_gate import is_suppressed
+from hailhq.core.compliance_gate import is_shared_sms_stopped, is_suppressed
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import CarrierVerification, PhoneNumber, Sms, SmsTrialPhone
 from hailhq.core.phone_checks import is_hail_number
@@ -345,8 +345,11 @@ async def start_phone_proof(
     await org_lock(db, organization_id)
     if not is_us(phone):
         raise PhoneNotUs()
-    if await is_suppressed(db, organization_id, phone, "sms"):
-        # STOP to a trial number opted it out for this workspace.
+    if await is_suppressed(
+        db, organization_id, phone, "sms"
+    ) or await is_shared_sms_stopped(db, phone):
+        # STOP to a trial number opted it out for this workspace, or to
+        # Hail's shared number (the code comes from it) for every workspace.
         raise PhoneStopped()
     if await is_hail_number(db, phone):
         raise PhoneIsHailNumber()

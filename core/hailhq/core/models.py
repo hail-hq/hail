@@ -322,6 +322,11 @@ class Suppression(Base):
     bounce or spam complaint on an outbound email
     (``hailhq.core.email_delivery_events``, ``source='bounce'``).
     ``'manual'`` (ops action) is reserved; nothing writes it yet.
+
+    Channel ``'shared_sms'``: a STOP to Hail's shared texting number
+    (``source='shared_stop_keyword'``), always platform-wide. Only texts
+    from that number check it (phone check and trial phone codes); a
+    workspace's own texts never match it.
     """
 
     __tablename__ = "suppressions"
@@ -342,7 +347,7 @@ class Suppression(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "channel IN ('voice','email','sms','all')",
+            "channel IN ('voice','email','sms','all','shared_sms')",
             name="suppressions_channel_check",
         ),
         Index("suppressions_recipient_channel_idx", "recipient", "channel"),
@@ -882,10 +887,6 @@ class PhoneCheck(Base):
     # The last code text sent from Hail's shared US number. That text says
     # "Reply STOP".
     shared_sender_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
-    # The phone replied STOP to the shared number: no more code texts from
-    # it, in any workspace, until START. The workspace's own numbers may
-    # still text the phone.
-    shared_stop_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )

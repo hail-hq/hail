@@ -42,6 +42,7 @@ from hailhq.core.compliance_gate import (
     check_call_allowed,
     check_channel_suspended,
     check_sms_allowed,
+    is_shared_sms_stopped,
 )
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
@@ -254,21 +255,6 @@ async def start_phone_check(
     return await _send_code_call(db, principal, lk, background, phone, body.language)
 
 
-async def _shared_stopped(db: AsyncSession, phone: str) -> bool:
-    """The phone replied STOP to the shared number's code texts, in any
-    workspace (``sms_ingest``): the shared number texts it no more codes."""
-    return (
-        await db.scalar(
-            select(PhoneCheck.id)
-            .where(
-                PhoneCheck.phone_e164 == phone,
-                PhoneCheck.shared_stop_at.is_not(None),
-            )
-            .limit(1)
-        )
-    ) is not None
-
-
 def _denied(detail: str) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
 
@@ -330,7 +316,7 @@ async def _send_code_text(
         from_e164, provider_name, opt_out = shared.e164, shared.provider, True
     else:
         raise unprocessable(_NO_TEXT_SENDER, loc=["body", "method"])
-    if opt_out and await _shared_stopped(db, phone):
+    if opt_out and await is_shared_sms_stopped(db, phone):
         raise _denied(_CODE_TEXTS_STOPPED)
 
     gate = await check_sms_allowed(db, org_id, phone)

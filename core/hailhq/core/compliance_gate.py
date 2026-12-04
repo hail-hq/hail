@@ -68,6 +68,26 @@ def normalize_recipient(recipient: str) -> str:
     return recipient.strip().lower() if "@" in recipient else recipient.strip()
 
 
+# Suppression channel for a STOP to Hail's shared texting number: always a
+# platform-wide row, read only by texts from that number.
+SHARED_SMS_CHANNEL = "shared_sms"
+
+
+async def is_shared_sms_stopped(db: AsyncSession, recipient: str) -> bool:
+    """True when ``recipient`` replied STOP to Hail's shared texting number
+    (and has not sent START since). Texts from that number must not go."""
+    hit = await db.scalar(
+        select(Suppression.id)
+        .where(
+            Suppression.recipient == normalize_recipient(recipient),
+            Suppression.channel.in_([SHARED_SMS_CHANNEL, "all"]),
+            Suppression.organization_id.is_(None),
+        )
+        .limit(1)
+    )
+    return hit is not None
+
+
 async def _suppression_hit(
     db: AsyncSession,
     organization_id: UUID,

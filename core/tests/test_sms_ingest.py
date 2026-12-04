@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from hailhq.core.compliance_gate import (
     add_suppression,
     check_sms_allowed,
+    is_shared_sms_stopped,
     is_suppressed,
 )
 from hailhq.core.models import (
@@ -639,7 +640,11 @@ async def test_stop_to_a_trial_number_suppresses_the_trial_phone(async_session):
     assert result.sms_id is None and result.dropped_reason == "trial_number_keyword"
     assert await is_suppressed(async_session, org, "+14155550142", "sms")
     assert not await is_suppressed(async_session, other, "+14155550142", "sms")
-    row = (await async_session.execute(select(Suppression))).scalar_one()
+    row = (
+        await async_session.execute(
+            select(Suppression).where(Suppression.channel == "sms")
+        )
+    ).scalar_one()
     assert row.source == "trial_stop_keyword"
     gate = await check_sms_allowed(async_session, org, "+14155550142")
     assert not gate.allowed
@@ -648,15 +653,6 @@ async def test_stop_to_a_trial_number_suppresses_the_trial_phone(async_session):
     await async_session.commit()
     assert not await is_suppressed(async_session, org, "+14155550142", "sms")
     assert (await async_session.execute(select(Sms))).first() is None
-
-
-async def test_stop_to_a_trial_number_from_an_unknown_phone_is_dropped(
-    async_session,
-):
-    await _trial_number(async_session)
-    result = await _reply(async_session, "STOP", sender="+14155550144")
-    assert result.dropped_reason == "unknown_number"
-    assert (await async_session.execute(select(Suppression))).first() is None
 
 
 async def test_stop_to_a_trial_number_suppresses_every_workspace_with_the_phone(
@@ -707,7 +703,11 @@ async def test_start_to_a_trial_number_keeps_a_workspaces_own_stop(async_session
     await async_session.commit()
     rows = {
         r.organization_id: r.source
-        for r in (await async_session.execute(select(Suppression))).scalars()
+        for r in (
+            await async_session.execute(
+                select(Suppression).where(Suppression.channel == "sms")
+            )
+        ).scalars()
     }
     assert rows == {own: "stop_keyword", trial_only: "trial_stop_keyword"}
 
@@ -740,48 +740,44 @@ async def test_stop_to_the_shared_number_stops_its_code_texts(
     async_session,
 ):
     """The shared number also sends phone check codes, which say "Reply
-    STOP to opt out". STOP marks the phone's code-texted checks, so the
-    shared number sends it no more codes, but suppresses nothing: each
-    workspace's own numbers may still text it. Its trial workspaces are
-    suppressed as before. START undoes both. A workspace that only called
-    the phone is left alone."""
+    STOP to opt out". STOP adds one platform-wide shared_sms opt-out, so
+    the shared number sends the phone no more codes for any workspace, but
+    suppresses nothing for the workspaces' own numbers. Its trial
+    workspaces are suppressed as before. START undoes both."""
     phone = "+14155550142"
     await _trial_number(async_session)
     texted = await _phone_check(async_session, phone)
-    also_texted = await _phone_check(async_session, phone)
     call_only = await _phone_check(async_session, phone, shared=False)
     trial = await _verified_trial_phone(async_session, phone)
-    unrelated = await _phone_check(async_session, "+14155550143")
-
-    async def _stopped() -> dict:
-        rows = (await async_session.execute(select(PhoneCheck))).scalars()
-        return {r.organization_id: r.shared_stop_at is not None for r in rows}
 
     result = await _reply(async_session, "STOP", sender=phone)
     await async_session.commit()
     assert result.sms_id is None and result.dropped_reason == "trial_number_keyword"
-    assert await _stopped() == {
-        texted: True,
-        also_texted: True,
-        call_only: False,
-        unrelated: False,
-    }
-    for org in (texted, also_texted, call_only, unrelated):
+    assert await is_shared_sms_stopped(async_session, phone)
+    for org in (texted, call_only):
         assert not await is_suppressed(async_session, org, phone, "sms")
     assert await is_suppressed(async_session, trial, phone, "sms")
+    rows = (await async_session.execute(select(Suppression))).scalars().all()
+    assert {(r.organization_id, r.channel, r.source) for r in rows} == {
+        (None, "shared_sms", "shared_stop_keyword"),
+        (trial, "sms", "trial_stop_keyword"),
+    }
 
     await _reply(async_session, "START", sender=phone)
     await async_session.commit()
-    assert not any((await _stopped()).values())
+    assert not await is_shared_sms_stopped(async_session, phone)
     assert not await is_suppressed(async_session, trial, phone, "sms")
 
 
-async def test_stop_from_a_call_only_phone_check_is_dropped(async_session):
+async def test_stop_from_any_phone_to_the_shared_number_is_kept(async_session):
+    """No workspace needs to know the phone: the opt-out is kept anyway, so
+    a workspace created later cannot text it a code from the shared
+    number either."""
     await _trial_number(async_session)
-    await _phone_check(async_session, shared=False)
-    result = await _reply(async_session, "STOP")
-    assert result.dropped_reason == "unknown_number"
-    assert (await async_session.execute(select(Suppression))).first() is None
+    result = await _reply(async_session, "STOP", sender="+14155550199")
+    await async_session.commit()
+    assert result.dropped_reason == "trial_number_keyword"
+    assert await is_shared_sms_stopped(async_session, "+14155550199")
 
 
 async def test_help_to_the_shared_number_from_a_phone_check_phone(async_session):

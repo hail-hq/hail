@@ -168,7 +168,6 @@ def upgrade() -> None:
           verified_at     TIMESTAMPTZ,
           stopped_at      TIMESTAMPTZ,
           shared_sender_at TIMESTAMPTZ,
-          shared_stop_at  TIMESTAMPTZ,
           created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           CONSTRAINT phone_checks_org_phone_uq UNIQUE (organization_id, phone_e164),
@@ -178,6 +177,14 @@ def upgrade() -> None:
         )
         """)
     op.execute("CREATE INDEX phone_checks_phone_idx ON phone_checks (phone_e164)")
+    # 'shared_sms': a STOP to Hail's shared texting number. A platform-wide
+    # row (no workspace) that only texts from that number check, so it
+    # outlives any workspace and never blocks a workspace's own numbers.
+    op.execute("ALTER TABLE suppressions DROP CONSTRAINT suppressions_channel_check")
+    op.execute(
+        "ALTER TABLE suppressions ADD CONSTRAINT suppressions_channel_check"
+        " CHECK (channel IN ('voice','email','sms','all','shared_sms'))"
+    )
 
     op.execute("ALTER TABLE call_legs DROP CONSTRAINT call_legs_role_check")
     op.execute(
@@ -238,6 +245,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("DELETE FROM suppressions WHERE channel = 'shared_sms'")
+    op.execute("ALTER TABLE suppressions DROP CONSTRAINT suppressions_channel_check")
+    op.execute(
+        "ALTER TABLE suppressions ADD CONSTRAINT suppressions_channel_check"
+        " CHECK (channel IN ('voice','email','sms','all'))"
+    )
     op.execute("ALTER TABLE call_legs DROP CONSTRAINT call_legs_role_check")
     op.execute(
         "ALTER TABLE call_legs ADD CONSTRAINT call_legs_role_check"
