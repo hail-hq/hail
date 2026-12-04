@@ -1,11 +1,8 @@
 import re
-from typing import Literal
 from uuid import UUID
 
 from hailhq.core.languages import Language
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     computed_field,
     field_validator,
@@ -24,15 +21,6 @@ SELF_HOSTED_ORG_ID = UUID(int=0)
 SIP_SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
-
-
-class VoicePreference(BaseModel):
-    """Optional editorial preference, still checked against live capabilities."""
-
-    model_config = ConfigDict(extra="forbid")
-    provider: Literal["cartesia", "elevenlabs"]
-    voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-    reason: str = Field(min_length=1, max_length=500)
 
 
 class Settings(BaseSettings):
@@ -60,7 +48,6 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     google_api_key: str = ""
     google_application_credentials: str = ""
-    google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
     google_genai_use_vertexai: bool = True
     anthropic_api_key: str = ""
@@ -96,20 +83,23 @@ class Settings(BaseSettings):
     cartesia_api_key: str = ""
     eleven_api_key: str = ""
     speechmatics_api_key: str = ""
+    # Vertex AI location for Gemini speech: global, us, or eu.
+    google_cloud_location: str = "global"
+    xai_api_key: str = ""
+    assemblyai_api_key: str = ""
 
     # STT/TTS, model names set via .env / .env.local.
     deepgram_model: str = ""
     speechmatics_model: str = ""
+    # Gemini voice for calls that inherit Hail's English voice.
+    gemini_voice_id: str = Field(
+        default="Charon", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
     cartesia_voice_id: str = ""
     cartesia_model: str = ""
     elevenlabs_voice_id: str = ""
     elevenlabs_model: str = ""
 
-    # JSON environment values. Empty preferences use metadata-based selection.
-    # A preference can never override language/model/access eligibility.
-    voice_shortlist_preferences: dict[Language, list[VoicePreference]] = Field(
-        default_factory=dict
-    )
     # For Cartesia models absent from the documented capability snapshot.
     # ElevenLabs model capabilities are discovered from GET /v1/models.
     cartesia_model_languages: dict[str, list[Language]] = Field(default_factory=dict)

@@ -80,7 +80,11 @@ from hailhq.core.pool import (
     claim_pool_number,
     release_pool_reservation,
 )
-from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
+from hailhq.core.provider_config import (
+    load_org_provider_configs,
+    own_tts_key_provider,
+    provider_cipher,
+)
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     TERMINAL_CALL_STATUSES,
@@ -94,6 +98,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -419,6 +424,9 @@ async def create_call(
     # Saved agent: fills every field the request left out (explicit fields
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
+    voice_id_explicit = bool(body.voice_config.voice_id)
+    # Read before the agent fills it in: that marks voice_config as sent.
+    voice_config_sent = "voice_config" in body.model_fields_set
     if body.agent_id is not None:
         agent = (
             await db.execute(
@@ -581,6 +589,44 @@ async def create_call(
             ),
         )
 
+    # The voice's provider is saved with the call, so the call never looks it
+    # up. Found before the pool number is locked: a voice list can be slow.
+    # The agent's own voice is not new, so its saved provider is kept. A call
+    # that sends that same voice again is not choosing a new one either,
+    # unless it names another provider for it: that one is checked.
+    agent_voice = (agent.voice_config or {}) if agent else {}
+    sent_voice = body.voice_config
+    same_voice = voice_config_sent and sent_voice.voice_id == agent_voice.get(
+        "voice_id"
+    )
+    if same_voice and agent_voice.get("voice_provider") is None:
+        # An older agent saved no provider. The call keeps the voice as the
+        # agent saved it: a provider named here is not trusted unchecked.
+        sent_voice = sent_voice.model_copy(update={"voice_provider": None})
+    saved_voice = (
+        agent_voice
+        if not voice_config_sent
+        or (
+            same_voice
+            and sent_voice.voice_provider in (None, agent_voice.get("voice_provider"))
+        )
+        else None
+    )
+    try:
+        voice_config = (
+            await with_voice_provider(
+                sent_voice,
+                saved_voice,
+                own_key_provider=await own_tts_key_provider(
+                    db, principal.organization_id
+                ),
+            )
+        ).model_dump()
+    except VoiceNeedsOwnKey as exc:
+        raise await cache_failure(
+            idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+        ) from exc
+
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
@@ -632,8 +678,6 @@ async def create_call(
                 detail="shared call line pool exhausted; try again shortly",
             )
         from_number = pool_number
-
-    voice_config = body.voice_config.model_dump()
 
     # 2. Insert the Call row. Pool path needs flush-then-bind: see
     #    claim_pool_number docstring for the FK dance.
@@ -812,6 +856,7 @@ async def create_call(
                 "max_duration_seconds": call.max_duration_seconds,
                 "organization_id": str(call.organization_id),
                 "voice_config": voice_config,
+                "voice_id_explicit": voice_id_explicit,
                 "system_prompt": body.system_prompt,
                 "llm": llm_meta,
                 "first_message": body.first_message,

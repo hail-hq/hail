@@ -52,3 +52,8 @@ def test_unique_tag_values_keeps_the_first_spelling_in_order() -> None:
         ("nx5000", "NX-5000"),
         ("nx3600", "NX-3600"),
     ]
+
+
+def test_any_kind_of_space_counts_as_a_plain_space() -> None:
+    assert check_tag_value("serial_id", "NX 3600") == "NX 3600"
+    assert check_tag_value("brand", "Northgate Solar\t") == "Northgate Solar"

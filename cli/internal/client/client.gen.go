@@ -1611,6 +1611,33 @@ func (e VoiceConfigLanguage) Valid() bool {
 	}
 }
 
+// Defines values for VoiceConfigVoiceProvider.
+const (
+	Assemblyai VoiceConfigVoiceProvider = "assemblyai"
+	Cartesia   VoiceConfigVoiceProvider = "cartesia"
+	Elevenlabs VoiceConfigVoiceProvider = "elevenlabs"
+	Gemini     VoiceConfigVoiceProvider = "gemini"
+	Xai        VoiceConfigVoiceProvider = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceConfigVoiceProvider enum.
+func (e VoiceConfigVoiceProvider) Valid() bool {
+	switch e {
+	case Assemblyai:
+		return true
+	case Cartesia:
+		return true
+	case Elevenlabs:
+		return true
+	case Gemini:
+		return true
+	case Xai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookDeliveryResponseStatus.
 const (
 	WebhookDeliveryResponseStatusDead      WebhookDeliveryResponseStatus = "dead"
@@ -3654,7 +3681,7 @@ type KnowledgeDocumentTagUpdate struct {
 	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
 	Value *string `json:"value,omitempty"`
 
-	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list to clear them. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
 	Values *[]string `json:"values,omitempty"`
 }
 
@@ -5003,12 +5030,18 @@ type VoiceConfig struct {
 	// Vad Voice-activity-detection engine. Currently only 'silero'.
 	Vad *string `json:"vad,omitempty"`
 
-	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the organization's or environment's default voice.
+	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Use one of Hail's voices, or a voice from the provider of the workspace's own speech key; any other voice returns 422. Omitted: the organization's or environment's default voice.
 	VoiceId *string `json:"voice_id,omitempty"`
+
+	// VoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
 // VoiceConfigLanguage Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
 type VoiceConfigLanguage string
+
+// VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+type VoiceConfigVoiceProvider string
 
 // WebhookDeliveryListResponse defines model for WebhookDeliveryListResponse.
 type WebhookDeliveryListResponse struct {
