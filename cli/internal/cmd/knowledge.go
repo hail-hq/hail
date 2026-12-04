@@ -392,6 +392,9 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 	// Checked before any request, so a bad value never leaves one type
 	// saved and the other not.
 	for _, c := range changes {
+		if len(c.values) > maxTagValues {
+			return fmt.Errorf("%d %s in one command; send up to %d", len(c.values), tagTypeLabel(c.kind), maxTagValues)
+		}
 		for _, v := range c.values {
 			if err := checkTagValue(c.kind, v); err != nil {
 				return err
@@ -415,7 +418,10 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 		if err != nil {
 			if i > 0 {
 				// The first type is saved already: say so, so nobody thinks
-				// nothing changed.
+				// nothing changed (and show the document as it is now).
+				if opts.JSON && doc != nil {
+					_ = printJSON(opts.Stdout, doc)
+				}
 				return fmt.Errorf("%s saved; %s not saved: %w", tagTypeLabel(changes[0].kind), tagTypeLabel(c.kind), err)
 			}
 			return err
@@ -470,6 +476,9 @@ Example:
 // printable and not blank, up to 255 characters; a serial ID up to 64,
 // with at least one letter or digit.
 func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) error {
+	if n := utf8.RuneCountInString(value); n > 255 {
+		return fmt.Errorf("a tag value has %d characters; a value has up to 255", n)
+	}
 	v := strings.Join(strings.Fields(value), " ")
 	if v == "" {
 		return fmt.Errorf("a tag value cannot be blank")
@@ -484,7 +493,7 @@ func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) err
 		if n > 64 {
 			return fmt.Errorf("serial ID %q has %d characters; a serial ID has up to 64", value, n)
 		}
-		if !strings.ContainsFunc(v, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		if !strings.ContainsFunc(v, func(r rune) bool { return unicode.In(r, unicode.L, unicode.M, unicode.N) }) {
 			return fmt.Errorf("serial ID %q needs at least one letter or digit", value)
 		}
 	} else if n > 255 {
@@ -492,6 +501,10 @@ func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) err
 	}
 	return nil
 }
+
+// maxTagValues is the API's request size guard for one type's list
+// (MAX_TAG_VALUES_PER_REQUEST in core/hailhq/core/knowledge/tags.py).
+const maxTagValues = 20000
 
 func tagTypeLabel(kind client.KnowledgeDocumentTagUpdateType) string {
 	if kind == client.KnowledgeDocumentTagUpdateTypeBrand {

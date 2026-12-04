@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hail-hq/hail/cli/internal/client"
 )
 
 func TestKnowledgeAdd_UploadsThenAdds(t *testing.T) {
@@ -246,5 +248,30 @@ func TestKnowledgeTag_SaysWhatWasSavedWhenTheSecondTypeFails(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "brands saved; serial IDs not saved") {
 		t.Fatalf("err: %v", err)
+	}
+}
+
+func TestCheckTagValue_MatchesTheAPIRules(t *testing.T) {
+	cases := []struct {
+		kind  string
+		value string
+		ok    bool
+	}{
+		{"serial_id", "NX-3600", true},
+		{"serial_id", "〇〇", true},
+		{"serial_id", "--/--", false},
+		{"serial_id", strings.Repeat("N", 65), false},
+		{"serial_id", "NX" + strings.Repeat(" ", 300) + "3600", false},
+		{"brand", strings.Repeat("a", 255), true},
+		{"brand", "  ", false},
+	}
+	for _, c := range cases {
+		kind := client.KnowledgeDocumentTagUpdateTypeBrand
+		if c.kind == "serial_id" {
+			kind = client.KnowledgeDocumentTagUpdateTypeSerialId
+		}
+		if err := checkTagValue(kind, c.value); (err == nil) != c.ok {
+			t.Errorf("%s %q: err %v", c.kind, c.value, err)
+		}
 	}
 }

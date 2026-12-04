@@ -1043,11 +1043,12 @@ class KnowledgeDocumentTagResponse(BaseModel):
     """One tag of a document. ``type`` is ``brand`` or ``serial_id`` (a
     model or product code). ``source``: ``auto`` when Hail found it,
     ``manual`` when the type was set in the console or through the API
-    (Hail never changes it then); None from an older Hail."""
+    (Hail never changes it then); None from an older Hail. Kept as text so
+    a new value never breaks an older SDK."""
 
     type: str
     value: str
-    source: Literal["auto", "manual"] | None = None
+    source: str | None = None
 
 
 class KnowledgeDocumentResponse(BaseModel):

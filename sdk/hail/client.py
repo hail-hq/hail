@@ -1084,7 +1084,8 @@ class _KnowledgeResource:
     ) -> KnowledgeDocumentListResponse:
         """The workspace's documents, newest first, one page. With
         ``tag_type`` and ``tag_value`` (send both): only the documents with
-        that tag, in any spelling ("nx 3600" finds "NX-3600")."""
+        that tag: a brand in any case, a serial ID in any spelling ("nx 3600"
+        finds "NX-3600")."""
         data = await self._http.request(
             "GET",
             "/knowledge/documents",
