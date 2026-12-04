@@ -548,9 +548,9 @@ def _same_voice(provider: str, a: str, b: str) -> bool:
 
 def house_key(provider: str) -> str:
     """Hail's own key for a Cartesia or ElevenLabs voice ("" when unset)."""
-    return (
-        settings.cartesia_api_key if provider == "cartesia" else settings.eleven_api_key
-    )
+    if provider == "cartesia":
+        return settings.cartesia_api_key
+    return settings.eleven_api_key if provider == "elevenlabs" else ""
 
 
 def house_default_voice(provider: str) -> str | None:
@@ -575,6 +575,8 @@ def playback_voices(
     voice_id: str | None,
     voice_provider: str | None,
     language: str,
+    *,
+    row_fallback_enabled: bool = False,
 ) -> list[tuple[str, str]]:
     """The voices a call would try first, in order, as (provider, voice).
 
@@ -583,11 +585,15 @@ def playback_voices(
     language's first approved voice; Hail's default voices follow. A
     workspace voice on its own key is not played (it would spend that key).
     """
-    if row_provider is not None and row_has_own_key:
-        raise PlaybackUnavailable(
-            "Playback is not available for a voice on your own provider key."
-        )
     allowed = tts_providers_for(language)
+    if row_provider is not None and row_has_own_key:
+        if not (row_fallback_enabled and row_provider not in allowed):
+            raise PlaybackUnavailable(
+                "Playback is not available for a voice on your own provider key."
+            )
+        # Its provider cannot speak the language and fallback is on: the call
+        # speaks Hail's voices, and so does playback.
+        row_provider, row_params = None, None
     voice_provider = voice_provider or default_voice_owner(voice_id)
     if row_provider is not None and not voice_id:
         voice_id = (row_params or {}).get("voice_id") or house_default_voice(
@@ -608,30 +614,38 @@ def playback_voices(
         if voice and speaks(provider) and (provider, voice) not in voices:
             voices.append((provider, voice))
 
+    legacy = ("cartesia", "elevenlabs")
+    backups: tuple[str, ...] = (*legacy, *TTS_PRESET_MODELS)
     if voice_id:
+        # A chosen voice leads and Hail's default voices back it up, as in
+        # build_tts: Charon and the approved voice do not jump ahead of them.
         if voice_provider:
             add(voice_provider, voice_id)
         else:
             # A voice with no known provider goes to Cartesia, then ElevenLabs.
             add("cartesia", voice_id)
             add("elevenlabs", voice_id)
-    first = next(
-        (
-            v
-            for v in approved_voices(language)
-            if v.provider in allowed and house_key(v.provider)
-        ),
-        None,
-    )
-    add("gemini", house_default_voice("gemini"))
-    if first is not None:
-        add(first.provider, first.voice_id)
-    for provider in ("cartesia", "elevenlabs", *TTS_PRESET_MODELS):
+            backups = (*TTS_PRESET_MODELS, *legacy)
+    else:
+        # Charon leads where Gemini speaks the language, with the language's
+        # first approved voice as its first backup; without Gemini, the
+        # approved voice leads.
+        first = next(
+            (
+                v
+                for v in approved_voices(language)
+                if v.provider in allowed and house_key(v.provider)
+            ),
+            None,
+        )
+        add("gemini", house_default_voice("gemini"))
+        if first is not None:
+            add(first.provider, first.voice_id)
+    for provider in backups:
+        if voice_id and provider == voice_provider and provider in TTS_PRESET_MODELS:
+            # The call's preset instance already speaks the chosen voice.
+            continue
         add(provider, house_default_voice(provider))
-    if not voice_id and first is not None and not speaks("gemini"):
-        # Without Gemini, the approved voice leads, as in build_tts.
-        voices.remove((first.provider, first.voice_id))
-        voices.insert(0, (first.provider, first.voice_id))
     if not voices:
         raise PlaybackUnavailable("No voice is available for this language.")
     return voices

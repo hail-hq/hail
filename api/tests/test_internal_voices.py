@@ -9,6 +9,7 @@ import respx
 from fastapi import FastAPI
 from hailhq.api.routes.internal import voices
 from hailhq.core.config import settings
+from hailhq.core.db import get_session
 
 from .test_internal_dsar import _signed, internal_secret_set  # noqa: F401
 
@@ -392,8 +393,6 @@ async def test_line_provider_failure_returns_retryable_error(voice_app):
 
 def _workspace_app(monkeypatch, row, agent=None):
     """The workspace-line route with a stubbed saved speech row and agent."""
-    from hailhq.core.db import get_session
-
     voices._lines.clear()
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
@@ -419,9 +418,12 @@ def _workspace_app(monkeypatch, row, agent=None):
     return app, session
 
 
-def _row(provider="cartesia", params=None, key=None):
+def _row(provider="cartesia", params=None, key=None, fallback=False):
     return SimpleNamespace(
-        provider=provider, params=params or {}, encrypted_api_key=key
+        provider=provider,
+        params=params or {},
+        encrypted_api_key=key,
+        fallback_enabled=fallback,
     )
 
 
@@ -510,3 +512,18 @@ async def test_workspace_line_with_no_voice_for_the_language(monkeypatch):
     response = await _post(app, _workspace_line())
     assert response.status_code == 409
     assert response.json()["detail"] == "No voice is available for this language."
+
+
+async def test_workspace_line_plays_hails_voices_when_the_own_key_cannot_speak(
+    monkeypatch,
+):
+    # Own ElevenLabs key, fallback on, a language ElevenLabs does not speak:
+    # calls speak Hail's voices, so playback does too.
+    row = _row("elevenlabs", {"language": "th"}, key=b"stored", fallback=True)
+    app, _ = _workspace_app(monkeypatch, row)
+    with respx.mock:
+        respx.post("https://api.cartesia.ai/tts/bytes").mock(
+            return_value=httpx.Response(200, content=b"RIFF-th")
+        )
+        response = await _post(app, _workspace_line())
+    assert response.status_code == 200

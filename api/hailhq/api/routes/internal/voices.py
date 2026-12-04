@@ -9,6 +9,11 @@ characters, in a catalogue voice. The website calls it after it checks the
 session, org membership, and a per-user rate limit. Lines are cached in
 memory for one hour, at most 256 at a time. No provider key reaches the
 browser.
+
+The workspace-line route plays a saved first line in the voice a call would
+use: it reads the workspace's speech row and, given an agent, that agent's
+saved voice from the database, then tries the voices a call tries, in order
+(``playback_voices``), on Hail's keys only.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import time
 import unicodedata
 import wave
@@ -54,6 +60,8 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     prefix="/internal/voices",
     include_in_schema=False,
@@ -65,6 +73,8 @@ _Cache = OrderedDict[_Key, tuple[float, bytes]]
 _samples: _Cache = OrderedDict()
 _lines: _Cache = OrderedDict()
 _LINE_CAP = 256
+# Total time for one saved-line playback, across every voice it tries.
+_WORKSPACE_LINE_SECONDS = 25.0
 # One lock per sample: concurrent first listens synthesize once, and a slow
 # provider never blocks other samples or cache hits. A lock lives only while
 # a request holds or waits on it, so the map holds in-flight samples only.
@@ -249,17 +259,28 @@ async def speak_workspace_line(
             saved.get("voice_id") or None,
             saved.get("voice_provider") or None,
             language,
+            row_fallback_enabled=bool(row is not None and row.fallback_enabled),
         )
     except PlaybackUnavailable as exc:
         raise HTTPException(409, str(exc)) from exc
+    # One deadline for every voice tried, well inside a web request.
+    deadline = time.monotonic() + _WORKSPACE_LINE_SECONDS
     for provider, voice_id in voices:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         sample = PreviewIn(language=language, provider=provider, voice_id=voice_id)
         try:
             # A call moves to its next voice when one fails: so does playback.
             audio = await asyncio.wait_for(
-                _audio(sample, _model(provider), body.text, _lines, _LINE_CAP), 25
+                _audio(sample, _model(provider), body.text, _lines, _LINE_CAP), left
             )
-        except (httpx.HTTPError, ValueError, TimeoutError):
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            logger.warning(
+                "Saved line playback: %s could not speak (%s).",
+                provider,
+                type(exc).__name__,
+            )
             continue
         return _wav(audio)
     raise HTTPException(503, "This line could not play. Try again.")
