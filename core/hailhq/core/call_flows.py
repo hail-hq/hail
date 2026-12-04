@@ -432,8 +432,8 @@ def agent_flow(agent_id: UUID) -> FlowIn:
 
 def with_agent(flow: FlowIn, agent_id: UUID) -> FlowIn:
     """A plain agent flow (:func:`is_plain_agent_flow`) with another agent.
-    The step names and the layout stay, so the console's drawing still
-    matches the steps."""
+    The step names, the layout and the flow's settings stay, so the
+    console's drawing and settings still match."""
     return FlowIn(
         nodes=[
             FlowNodeIn(
@@ -448,6 +448,9 @@ def with_agent(flow: FlowIn, agent_id: UUID) -> FlowIn:
             for e in flow.edges
         ],
         layout=flow.layout,
+        show_caller_number=flow.show_caller_number,
+        recording_enabled=flow.recording_enabled,
+        language=flow.language,
     )
 
 

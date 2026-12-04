@@ -729,7 +729,6 @@ async def _phone_check(
             phone_e164=phone,
             method="sms" if shared else "call",
             send_log=[],
-            shared_sender_at=datetime.now(timezone.utc) if shared else None,
         )
     )
     await session.commit()

@@ -884,9 +884,6 @@ class PhoneCheck(Base):
     )
     verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
-    # The last code text sent from Hail's shared US number. That text says
-    # "Reply STOP".
-    shared_sender_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )

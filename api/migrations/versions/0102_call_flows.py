@@ -167,7 +167,6 @@ def upgrade() -> None:
           send_log        JSONB NOT NULL DEFAULT '[]'::jsonb,
           verified_at     TIMESTAMPTZ,
           stopped_at      TIMESTAMPTZ,
-          shared_sender_at TIMESTAMPTZ,
           created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           CONSTRAINT phone_checks_org_phone_uq UNIQUE (organization_id, phone_e164),

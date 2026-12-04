@@ -170,11 +170,7 @@ async def test_text_to_us_uses_the_shared_number(
     assert resp.status_code == 201, resp.text
     sent = sms_mock.send_sms.call_args.kwargs
     assert (sent["from_e164"], sent["to_e164"]) == (TRIAL_E164, US_PHONE)
-    (check,) = await _rows(
-        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
-    )
-    # This text says "Reply STOP": a STOP to the shared number now counts.
-    assert check.shared_sender_at is not None
+    assert "Reply STOP" in sent["body"]
     assert (
         await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
         == []

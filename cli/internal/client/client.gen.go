@@ -4747,7 +4747,7 @@ type PhoneNumberRoutingUpdate struct {
 	// SmsAgentId Agent that answers texts to this number. The number needs the sms capability. Null: texts only reach your webhooks.
 	SmsAgentId *openapi_types.UUID `json:"sms_agent_id,omitempty"`
 
-	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the agent the flow already starts with. The number needs the voice capability.
+	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the value the number already shows. The number needs the voice capability.
 	VoiceAgentId *openapi_types.UUID `json:"voice_agent_id,omitempty"`
 }
 

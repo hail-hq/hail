@@ -321,8 +321,11 @@ async def test_patch_sms_agent_only_leaves_the_flow_alone(
     inbound_hooks["detach"].assert_not_awaited()
 
 
-@pytest.mark.parametrize("drawn", ["end", "handover"])
-@pytest.mark.parametrize("voice", ["agent", "null"])
+# A null on the "end" flow is the value it already shows: allowed (see
+# test_patch_echoing_null_on_a_flow_with_no_agent_is_allowed).
+@pytest.mark.parametrize(
+    "drawn, voice", [("end", "agent"), ("handover", "agent"), ("handover", "null")]
+)
 async def test_patch_voice_on_a_drawn_flow_is_409(
     client, org, async_session, inbound_hooks, livekit_mock, sms_mock, drawn, voice
 ) -> None:
@@ -398,6 +401,52 @@ async def test_patch_echoing_the_start_agent_on_a_drawn_flow_is_allowed(
     flow = await call_flows.load_flow(async_session, number_id)
     assert flow is not None and flow.version == 1
     assert len(flow.nodes) == 3
+
+
+async def test_patch_echoing_null_on_a_flow_with_no_agent_is_allowed(
+    client, org, async_session, inbound_hooks, livekit_mock, sms_mock
+) -> None:
+    """A flow with no start agent shows voice_agent_id null. Sending that
+    null back changes nothing: the flow stays and the text change is kept."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    other = await _agent(async_session, org_id)
+    await call_flows.replace_flow(async_session, number, _end_flow())
+    await async_session.commit()
+
+    r = await client.patch(
+        f"/v1/numbers/{number_id}",
+        json={"voice_agent_id": None, "sms_agent_id": str(other)},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_agent_id"] is None
+    assert r.json()["sms_agent_id"] == str(other)
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert flow is not None and flow.version == 1
+    inbound_hooks["detach"].assert_not_awaited()
+
+
+async def test_patch_new_agent_keeps_the_flow_language(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    other = await _agent(async_session, org_id)
+    flow_in = call_flows.agent_flow(agent).model_copy(update={"language": "de"})
+    await call_flows.replace_flow(async_session, number, flow_in)
+    await async_session.commit()
+
+    r = await client.patch(
+        f"/v1/numbers/{number_id}", json={"voice_agent_id": str(other)}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert flow is not None
+    assert (call_flows.start_agent(flow), flow.language) == (other, "de")
 
 
 async def test_patch_registration_failure_is_plain_and_keeps_nothing(

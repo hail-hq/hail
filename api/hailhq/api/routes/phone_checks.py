@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -327,10 +326,6 @@ async def _send_code_text(
     await require_funds(db, principal, None, "text", to=phone)
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
-    if opt_out:
-        # This text says "Reply STOP": a STOP to the shared number then opts
-        # the phone out of this workspace (``sms_ingest``).
-        row.shared_sender_at = datetime.fromisoformat(row.send_log[-1]["at"])
     try:
         provider = sms_route(provider_name)
         messaging_service_sid = None

@@ -524,7 +524,7 @@ async def route_number(
     registers the number for inbound calls; ``null`` deletes the call flow
     and unregisters the number. A number whose call flow is anything other
     than one agent answering gets 409 (unless ``voice_agent_id`` is the
-    agent the flow already starts with, which changes nothing): change it
+    value the number already shows, which changes nothing): change it
     with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
     capability and sets the number up for SMS at the carrier if that has not
     happened yet. A field left out keeps its value.
@@ -557,13 +557,13 @@ async def route_number(
         if (
             current_flow is not None
             and not is_plain_agent_flow(current_flow)
-            # The agent it already starts with changes nothing: a client
-            # that sends back the returned value keeps its other fields.
-            and not (
-                body.voice_agent_id is not None
-                and start_agent(current_flow) == body.voice_agent_id
-            )
+            and start_agent(current_flow) == body.voice_agent_id
         ):
+            # The value the number already shows (its start agent, or null
+            # for a flow with none) changes nothing: a client that sends
+            # back what it read keeps its other fields and the flow.
+            fields = fields - {"voice_agent_id"}
+        elif current_flow is not None and not is_plain_agent_flow(current_flow):
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_NOT_PLAIN
             )
