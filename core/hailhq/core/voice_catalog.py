@@ -602,10 +602,16 @@ async def is_hail_voice(
             return None
         return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
     if (
-        configured_house_voice_provider(voice_id, language)
+        configured_house_voice_provider(voice_id)
         or voice_id in (settings.cartesia_voice_id, settings.elevenlabs_voice_id)
         or any(
+            # Hail offers an approved voice only where it holds that key.
             voice_id in approved_voice_ids(p)
+            and (
+                settings.cartesia_api_key
+                if p == "cartesia"
+                else settings.eleven_api_key
+            )
             for p in ((provider,) if provider else ("cartesia", "elevenlabs"))
         )
     ):
@@ -660,7 +666,7 @@ async def with_voice_provider(
     if sent is None or carried:
         provider = await preset_voice_owner(
             voice_id
-        ) or configured_house_voice_provider(voice_id, voice_config.language or "en")
+        ) or configured_house_voice_provider(voice_id)
         # No list names this provider's voices, or its list has not loaded.
         unlisted = sent not in _LISTED_PROVIDERS or (
             _list_key(sent) and sent not in _preset_lists

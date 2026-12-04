@@ -14,7 +14,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from hailhq.core.approved_voices import approved_voices
+from hailhq.core.approved_voices import approved_voice_ids
 from hailhq.core.config import settings
 from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.models import OrgProviderConfig
@@ -66,16 +66,18 @@ def tts_preset_configured(provider: str) -> bool:
     )
 
 
-def configured_house_voice_provider(
-    voice_id: str | None, language: str
-) -> TTSProvider | None:
-    """Identify a fallback voice from the operator's legacy voice settings."""
+def configured_house_voice_provider(voice_id: str | None) -> TTSProvider | None:
+    """The provider of one of Hail's approved or default voices.
+
+    Approved voices are found in every language: an agent or call often has
+    no language of its own, or speaks another language than its voice's list.
+    """
     if not voice_id:
         return None
     providers: set[TTSProvider] = {
-        choice.provider
-        for choice in approved_voices(language)
-        if choice.voice_id == voice_id
+        provider
+        for provider in ("cartesia", "elevenlabs")
+        if voice_id in approved_voice_ids(provider)
     }
     if voice_id == settings.cartesia_voice_id:
         providers.add("cartesia")

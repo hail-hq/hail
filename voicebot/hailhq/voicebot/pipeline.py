@@ -887,7 +887,7 @@ def build_tts(
         )
         # Keep the chosen voice. A known one goes to its own provider; a
         # preset voice is filtered out in _house_tts.
-        override_provider = configured_house_voice_provider(voice_id_override, language)
+        override_provider = configured_house_voice_provider(voice_id_override)
         org = None
     if org is not None:
         preset_provider = org.provider in TTS_PRESET_MODELS

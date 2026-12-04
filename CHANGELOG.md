@@ -18,7 +18,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Agents that use Hail's English voice now speak with Charon; saved voices stay.
 - A voice that is not one of Hail's voices needs your own key for its voice provider.
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
-- The voice picker offers 2 to 3 phone voices per language, chosen to stay available for years.
+- In English, Spanish, French, German, Portuguese, Italian, Dutch, Hindi, Japanese, Chinese and Arabic, the voice picker offers 2 to 3 phone voices, chosen to stay available for years.
 
 ## [0.49.0] (2026-12-03)
 
