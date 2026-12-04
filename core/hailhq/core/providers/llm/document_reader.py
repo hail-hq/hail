@@ -34,7 +34,7 @@ is read. Every model is Anthropic's: the documents never go to another
 provider.
 
 ``read_text`` sends text only (the knowledge base's automatic tags,
-``hailhq.core.knowledge.tags``) to ``ANTHROPIC_BACKUP_MODEL`` alone, with
+``hailhq.core.knowledge.tagger``) to ``ANTHROPIC_BACKUP_MODEL`` alone, with
 the same client, thinking off, effort "low" and a JSON schema. Probed on
 2026-12-04 on Bedrock eu-central-1 with ``eu.anthropic.claude-haiku-5-5``:
 an invented guide of 415 input tokens gave its brand and serial IDs in

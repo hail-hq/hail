@@ -291,7 +291,10 @@ def test_a_column_name_with_braces_is_summarized() -> None:
 async def test_a_failed_call_is_tried_once_more(monkeypatch) -> None:
     answer = AsyncMock(side_effect=[None, {"brands": ["Coast"], "serial_ids": []}])
     monkeypatch.setattr(tagger, "read_text", answer)
-    found = await tagger._find(["File name: a\nx"], {"brand": [], "serial_id": []})
+    found, retries = await tagger._find(
+        ["File name: a\nx"], {"brand": [], "serial_id": []}
+    )
+    assert retries == 1
     assert found == {"brand": ["Coast"], "serial_id": []}
     assert answer.call_count == 2
     assert answer.call_args.kwargs["max_tokens"] == tagger.ANSWER_TOKENS

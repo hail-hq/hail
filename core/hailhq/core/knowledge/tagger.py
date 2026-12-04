@@ -18,7 +18,7 @@ What the model gets (``tag_parts``): the file name, then
 
 * prose (PDF, Word, text, Markdown): the decoded blocks in order, with page
   numbers and headings. The worker sends the first ``PART_CHARS``; the
-  whole-file search sends every part of that size.
+  whole-file search sends every part, ``FULL_PART_CHARS`` each.
 * tables (CSV, Excel): never the raw rows. Per sheet: its name, column
   names, the first ``SAMPLE_ROWS`` rows, and per column how many rows
   have a value, how many values differ, and the most common values. A
@@ -26,7 +26,8 @@ What the model gets (``tag_parts``): the file name, then
   serial numbers, a price list's codes) is marked and its values are left
   out, so a serial list never gives thousands of tags; its values stay
   searchable as pieces. The whole-file search also sends every value of
-  the other columns, in parts.
+  the other columns, ``VALUES_PER_PART`` at a time; the rule above holds
+  there too.
 * the workspace's existing values (most used first, up to
   ``MAX_EXISTING_BRANDS`` and ``MAX_EXISTING_SERIAL_IDS``), so the model
   reuses their spelling.
@@ -87,6 +88,7 @@ __all__ = [
     "tag_calls_left",
     "tag_calls_today",
     "tag_document",
+    "tag_document_parts",
     "tag_parts",
     "tagging_configured",
     "write_auto_tags",
@@ -98,6 +100,11 @@ SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 # Characters of file text per model call: about the first 6 to 10 pages.
 PART_CHARS = 24_000
+# The whole-file search reads smaller parts, and at most this many column
+# values per part, so even a part full of codes gets its whole answer
+# (``ANSWER_TOKENS``).
+FULL_PART_CHARS = 8_000
+VALUES_PER_PART = 300
 # Rows of each table sent as they are.
 SAMPLE_ROWS = 20
 # A column with at most this many different values sends them all.
@@ -122,7 +129,7 @@ TAG_CHANNEL = "knowledge_tag"
 # One model call's time, and its answer's room: a part full of codes can
 # list many (about 10 tokens each).
 CALL_SECONDS = 30.0
-ANSWER_TOKENS = 8192
+ANSWER_TOKENS = 16_384
 # A failed call is tried this many times more (a throttle on one of many
 # parts must not drop a whole-file search).
 CALL_RETRIES = 1
@@ -278,7 +285,7 @@ def tag_parts(name: str, decoded: dict, *, full: bool = False) -> list[str]:
     part for the worker, every part for the whole-file search. Empty when
     the file has no text."""
     lead = f"File name: {_cell(name)}"
-    room = PART_CHARS - len(lead) - 1
+    room = (FULL_PART_CHARS if full else PART_CHARS) - len(lead) - 1
     if "tables" in decoded:
         summaries: list[str] = []
         rest: list[tuple[str, str, list]] = []
@@ -291,10 +298,13 @@ def tag_parts(name: str, decoded: dict, *, full: bool = False) -> list[str]:
             texts = texts[:1]
         for sheet, column, values in rest:
             head = f"Sheet: {sheet}\nMore values of column {column}:"
-            body = "\n".join(f"{v} ({n})" for v, n in values)
-            texts.extend(
-                f"{head}\n{part}" for part in _split(body, room - len(head) - 1)
-            )
+            for start in range(0, len(values), VALUES_PER_PART):
+                body = "\n".join(
+                    f"{v} ({n})" for v, n in values[start : start + VALUES_PER_PART]
+                )
+                texts.extend(
+                    f"{head}\n{part}" for part in _split(body, room - len(head) - 1)
+                )
     else:
         texts = _split(_prose(decoded.get("blocks") or []), room)
         if not full:
@@ -418,10 +428,12 @@ def _answer_values(answer: dict, key: str, tag_type: str) -> list[str]:
 
 async def _find(
     parts: list[str], existing: dict[str, list[str]]
-) -> dict[str, list[str]] | None:
-    """Brands and serial IDs from every part, merged in order. None when any
-    part failed: a partial answer must not replace the file's tags."""
+) -> tuple[dict[str, list[str]] | None, int]:
+    """Brands and serial IDs from every part, merged in order, and how many
+    calls were tries again. None when any part failed: a partial answer
+    must not replace the file's tags."""
     slots = asyncio.Semaphore(PARALLEL_CALLS)
+    retries = 0
 
     async def one(text: str) -> dict | None:
         prompt = _PROMPT.format(
@@ -429,8 +441,10 @@ async def _find(
             serial_ids=", ".join(existing["serial_id"]) or "none",
             text=text,
         )
+        nonlocal retries
         async with slots:
-            for _ in range(1 + CALL_RETRIES):
+            for attempt in range(1 + CALL_RETRIES):
+                retries += attempt > 0
                 answer = await read_text(
                     prompt=prompt,
                     schema=_SCHEMA,
@@ -443,14 +457,15 @@ async def _find(
 
     answers = await asyncio.gather(*(one(part) for part in parts))
     if any(answer is None for answer in answers):
-        return None
+        return None, retries
     found: dict[str, list[str]] = {"brand": [], "serial_id": []}
     for answer in answers:
         found["brand"] += _answer_values(answer, "brands", "brand")
         found["serial_id"] += _answer_values(answer, "serial_ids", "serial_id")
-    return {
+    merged = {
         t: [v for _, v in unique_tag_values(t, values)] for t, values in found.items()
     }
+    return merged, retries
 
 
 async def write_auto_tags(
@@ -563,7 +578,17 @@ async def find_and_write_tags(
             async with session_factory() as db:
                 await release_tag_calls(db, reserved)
         raise
-    found = await _find(parts, existing)
+    found, retries = await _find(parts, existing)
+    if retries:
+        # Tries again are model calls too: counted after the fact.
+        async with session_factory() as db:
+            db.add_all(
+                AgentSendLog(
+                    organization_id=org, channel=TAG_CHANNEL, recipient=str(document_id)
+                )
+                for _ in range(retries)
+            )
+            await db.commit()
     if found is None:
         logger.warning(
             "knowledge: no automatic tags for document %s (%d part(s); a model call failed)",
@@ -597,7 +622,15 @@ async def tag_document(
     if not tagging_configured():
         return None
     parts = await asyncio.to_thread(tag_parts, name, decoded)
-    if not parts:
+    return await tag_document_parts(session_factory, org, document_id, parts)
+
+
+async def tag_document_parts(
+    session_factory: SessionFactory, org: UUID, document_id: UUID, parts: list[str]
+) -> dict[str, int] | None:
+    """``tag_document`` from parts already made (``tag_parts``): counts
+    them, then sends and writes."""
+    if not parts or not tagging_configured():
         return None
     async with session_factory() as db:
         reserved = await reserve_tag_calls(db, org, document_id, len(parts))

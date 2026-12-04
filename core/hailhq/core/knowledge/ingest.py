@@ -20,9 +20,10 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
    with this file's pieces counted by ``access.piece_bytes``), writes the
    pieces (no vectors yet), records their bytes in ``stored_bytes`` and
    marks it ``ready``. Keyword search finds them from here on.
-6. finds the file's brands and serial IDs (``tagger.tag_document``) from the
-   decoded text it still holds, and writes them in a short transaction of
-   their own. Best effort: any failure leaves the file ready with no
+6. finds the file's brands and serial IDs (``tagger``) from the decoded
+   text it still holds, in a task of its own beside the next files (the
+   tick waits for these tasks at its end), and writes them in a short
+   transaction. Best effort: any failure leaves the file ready with no
    automatic tags.
 
 Then the embedding pass (``_embed_pieces``) sends every piece of a
@@ -92,6 +93,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.isolated_process import run_isolated
+from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
@@ -114,7 +116,6 @@ from hailhq.core.knowledge.embed import (
     get_embedder,
 )
 from hailhq.core.knowledge.search import vector_literal
-from hailhq.core.knowledge.tagger import tag_document
 from hailhq.core.knowledge.text import (
     Block,
     Chunk,
@@ -184,6 +185,8 @@ REFUSED_RETRY = timedelta(days=1)
 _PROBE_TEXT = "Opening hours"
 # Pieces written per INSERT.
 _INSERT_BATCH = 100
+# Automatic tag tasks running at once (each one model call at a time).
+TAG_TASKS = 2
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -244,6 +247,9 @@ class KnowledgeIngestWorker:
         self._embed_batch = BATCH
         # The probe text passed in the current pass: not sent again.
         self._probe_ok = False
+        # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
+        self._tag_tasks: set[asyncio.Task] = set()
+        self._tag_slots = asyncio.Semaphore(TAG_TASKS)
 
     def _get_s3(self) -> S3MailClient:
         if self._s3 is None:
@@ -279,6 +285,7 @@ class KnowledgeIngestWorker:
             await self._ingest(*claimed)
             done += 1
         await self._embed_pieces()
+        await self._finish_tags()
         return done
 
     async def _embed_pieces(self) -> int:
@@ -750,20 +757,53 @@ class KnowledgeIngestWorker:
     async def _tag(
         self, document_id: UUID, org_id: UUID, name: str, decoded: dict
     ) -> None:
-        """Automatic tags for a file just made ready. Never raises: a
-        failure leaves the file ready with no automatic tags."""
+        """Automatic tags for a file just made ready, in a task of their
+        own (``TAG_TASKS`` at once), so the next file does not wait for a
+        model call. Only the parts (a few KB) are kept, not the decoded
+        file. Never raises: a failure leaves the file ready with no
+        automatic tags."""
         try:
-            await tag_document(
-                self._session_factory, org_id, document_id, name, decoded
-            )
-        except asyncio.CancelledError:
-            raise
+            if not tagger.tagging_configured():
+                return
+            parts = await asyncio.to_thread(tagger.tag_parts, name, decoded)
         except Exception as exc:
             logger.warning(
                 "knowledge: tags for document %s failed (%s)",
                 document_id,
                 type(exc).__name__,
             )
+            return
+        if not parts:
+            return
+        task = asyncio.create_task(
+            self._tag_parts(document_id, org_id, parts),
+            name=f"knowledge-tags-{document_id}",
+        )
+        self._tag_tasks.add(task)
+        task.add_done_callback(self._tag_tasks.discard)
+
+    async def _tag_parts(
+        self, document_id: UUID, org_id: UUID, parts: list[str]
+    ) -> None:
+        async with self._tag_slots:
+            try:
+                await tagger.tag_document_parts(
+                    self._session_factory, org_id, document_id, parts
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "knowledge: tags for document %s failed (%s)",
+                    document_id,
+                    type(exc).__name__,
+                )
+
+    async def _finish_tags(self) -> None:
+        """Wait for this tick's tag tasks (they run beside ingest and the
+        embedding pass)."""
+        if self._tag_tasks:
+            await asyncio.gather(*list(self._tag_tasks), return_exceptions=True)
 
     async def _store(
         self,

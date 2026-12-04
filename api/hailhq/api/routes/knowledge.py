@@ -28,6 +28,7 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
 from fastapi.concurrency import run_in_threadpool
@@ -46,6 +47,7 @@ from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     KNOWLEDGE_MAX_FILE_BYTES,
     delete_upload_objects,
+    matches_declared_type,
 )
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
@@ -127,10 +129,17 @@ _find_tasks: set[asyncio.Task] = set()
 _decode_slots: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, asyncio.Semaphore
 ] = weakref.WeakKeyDictionary()
-_TAGS_TODAY = HTTPException(
-    status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-    detail="Hail has searched as many files as it can today; try again tomorrow",
-)
+
+
+def _tags_today() -> HTTPException:
+    """A new error each time: a shared one would keep every request's frame
+    in its traceback."""
+    return HTTPException(
+        status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Hail has searched as many files as it can today; try again tomorrow",
+    )
+
+
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 100
 # Rows per INSERT: far under Postgres' 32,767 query parameters at a few
@@ -639,6 +648,13 @@ async def _find_in_background(
 ) -> None:
     try:
         await find_and_write_tags(session_scope, org, document_id, parts, reserved)
+    except asyncio.CancelledError:
+        # A restart while it reads: its calls stay counted, no tags change.
+        logger.warning(
+            "knowledge: whole-file tags for document %s stopped by a restart",
+            document_id,
+        )
+        raise
     except Exception as exc:
         logger.warning(
             "knowledge: whole-file tags for document %s failed (%s)",
@@ -655,16 +671,21 @@ async def _find_in_background(
     status_code=http_status.HTTP_202_ACCEPTED,
     operation_id="find_knowledge_document_tags",
     responses={
-        **_TAG_EDITORS,
-        **_OFF,
+        403: {
+            "description": (
+                "User credentials need workspace owner or admin access, or the "
+                "knowledge base is not turned on for this workspace."
+            )
+        },
         404: {"description": "No such document in this workspace."},
         409: {
             "description": (
-                "The file is not ready yet, has no text, or Hail is already "
+                "The file is not ready yet, has no text, its stored file is "
+                "gone, both tag types were set by hand, or Hail is already "
                 "reading it."
             )
         },
-        429: {"description": "Try again later."},
+        429: {"description": "Hail has searched as many files as it can today."},
         503: {"description": "Finding tags is not available right now; try again."},
     },
 )
@@ -677,8 +698,10 @@ async def find_knowledge_document_tags(
     """Find tags in the whole file: Hail reads every part of the document,
     not only its start, and replaces its automatic tags with what it finds.
     For very large files, such as spreadsheets with codes all the way to
-    the end. Types a person set on the document stay as they are. Hail
-    reads in the background: poll `GET /v1/knowledge/documents/{id}`."""
+    the end. Types a person set on the document stay as they are. A column
+    with a different value on almost every row (such as unit serial
+    numbers) still gives no tags. Hail reads in the background: poll
+    `GET /v1/knowledge/documents/{id}`."""
     org = principal.organization_id
     await _require_tag_editor(db, principal)
     await knowledge_on(db, org)
@@ -738,7 +761,7 @@ async def find_knowledge_document_tags(
             ),
         )
     if room <= 0:
-        raise _TAGS_TODAY
+        raise _tags_today()
     if document_id in _finding:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
@@ -755,13 +778,27 @@ async def find_knowledge_document_tags(
             loop = asyncio.get_running_loop()
             slot = _decode_slots.setdefault(loop, asyncio.Semaphore(1))
             async with slot:
-                data = await s3.fetch_raw(stored.s3_key, max_bytes=stored.size_bytes)
+                try:
+                    data = await s3.fetch_raw(
+                        stored.s3_key, max_bytes=stored.size_bytes
+                    )
+                except ClientError as exc:
+                    code = str(exc.response.get("Error", {}).get("Code", ""))
+                    if code in {"NoSuchKey", "404", "NotFound"}:
+                        raise FileRefused("gone") from exc
+                    raise
+                except ValueError as exc:
+                    raise FileRefused("size") from exc
+                if len(data) != stored.size_bytes or not matches_declared_type(
+                    data, stored.content_type
+                ):
+                    raise FileRefused("not the file")
                 decoded = await decode_file(stored.content_type, data)
                 del data
         except FileRefused as exc:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
-                detail="the file could not be read again; delete it and upload it again",
+                detail="the stored file could not be read; delete it and upload it again",
             ) from exc
         except Exception as exc:
             logger.warning(
@@ -780,7 +817,7 @@ async def find_knowledge_document_tags(
         async with session_scope() as counter:
             reserved = await reserve_tag_calls(counter, org, document_id, len(parts))
         if reserved is None:
-            raise _TAGS_TODAY
+            raise _tags_today()
         task = asyncio.create_task(
             _find_in_background(org, document_id, parts, reserved),
             name=f"knowledge-tags-{document_id}",
