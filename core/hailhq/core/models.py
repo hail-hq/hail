@@ -3092,7 +3092,8 @@ class KnowledgeTagValue(Base):
 
 class KnowledgeDocumentTag(Base):
     """One tag value on a document. A document can hold several values of
-    one type, each once (``knowledge_document_tags_value_uq``).
+    one type, each once (``knowledge_document_tags_value_uq``, which also
+    serves the lookups of one document's tags).
 
     Two kinds of rows: a value (``value_key`` set), and a "cleared" row
     (``value_key`` null, at most one per type: ``..._cleared_uq``) that
@@ -3153,7 +3154,6 @@ class KnowledgeDocumentTag(Base):
             "type",
             "value_key",
             unique=True,
-            postgresql_where=text("value_key IS NOT NULL"),
         ),
         Index(
             "knowledge_document_tags_cleared_uq",

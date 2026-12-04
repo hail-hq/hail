@@ -4747,7 +4747,8 @@ class KnowledgeDocumentTagUpdate(BaseModel):
         description=(
             "Every value of this type the document should have. "
             "It replaces the document's values of this type. Send an empty "
-            "list to clear them. Existing values reuse the workspace's "
+            "list to clear them: the type then stays empty, and Hail does "
+            "not add values of it to this document by itself. Existing values reuse the workspace's "
             "display spelling: a brand regardless of case, a serial ID "
             "regardless of case, spaces and separators (`NX 3600` is "
             "`NX-3600`). Send `values` or `value`, not both."

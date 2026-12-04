@@ -58,11 +58,13 @@ def tag_key(tag_type: str, value: str) -> str:
 
 
 def check_tag_value(tag_type: str, value: str) -> str:
-    """``value`` stripped, or ValueError with a reason for the customer: it
+    """``value`` stripped, every kind of space made a plain one, or ValueError with a reason for the customer: it
     must be printable and not blank, at most ``MAX_TAG_CHARS`` characters,
     and a serial ID at most ``MAX_SERIAL_ID_CHARS`` with a letter or a
     digit in it."""
-    value = value.strip()
+    # A space of any kind (a non-breaking space pasted from a PDF, a tab)
+    # counts as a plain space.
+    value = "".join(" " if ch.isspace() else ch for ch in value).strip()
     if not value or not value.isprintable():
         raise ValueError("tag value must be printable and not blank")
     if tag_type == "serial_id":

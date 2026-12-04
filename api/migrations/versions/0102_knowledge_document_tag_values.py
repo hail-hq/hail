@@ -11,8 +11,10 @@ type): one value per type. Now:
 * ``id`` (a new uuid) is the primary key. A key cannot be on
   ``value_key``, which is null on a "cleared" row.
 * ``knowledge_document_tags_value_uq``: a value once per document and type.
-* ``knowledge_document_tags_cleared_uq``: at most one cleared row per
-  document and type.
+  Not partial: null keys never clash in it, and it also serves every
+  lookup of one document's tags (and the delete cascade).
+* ``knowledge_document_tags_cleared_uq`` (partial, ``value_key IS NULL``):
+  at most one cleared row per document and type.
 
 Existing rows keep their values and ``is_manual``; each gets an id. The
 foreign keys, the manual-clear CHECK and ``knowledge_document_tags_value_idx``
@@ -58,7 +60,6 @@ def upgrade() -> None:
         "knowledge_document_tags",
         ["organization_id", "document_id", "type", "value_key"],
         unique=True,
-        postgresql_where=sa.text("value_key IS NOT NULL"),
     )
     op.create_index(
         "knowledge_document_tags_cleared_uq",
