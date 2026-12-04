@@ -105,6 +105,9 @@ _OFF = {
 _NOT_FOUND = "knowledge document not found"
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 100
+# Rows per INSERT: far under Postgres' 32,767 query parameters at a few
+# columns per row.
+_INSERT_ROWS = 1000
 
 
 async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
@@ -535,7 +538,7 @@ async def update_knowledge_document_tag(
     values = body.tag_values()
     await knowledge_lock(db, org)
     doc = await _owned(db, document_id, org, lock=True)
-    if values:
+    for start in range(0, len(values), _INSERT_ROWS):
         await db.execute(
             insert(KnowledgeTagValue)
             .values(
@@ -546,7 +549,7 @@ async def update_knowledge_document_tag(
                         "value_key": key,
                         "value": value,
                     }
-                    for key, value in values
+                    for key, value in values[start : start + _INSERT_ROWS]
                 ]
             )
             .on_conflict_do_nothing(
@@ -566,20 +569,20 @@ async def update_knowledge_document_tag(
         )
     )
     # No values: one cleared row, so the type stays empty.
-    await db.execute(
-        insert(KnowledgeDocumentTag).values(
-            [
-                {
-                    "organization_id": org,
-                    "document_id": doc.id,
-                    "type": body.type,
-                    "value_key": key,
-                    "is_manual": True,
-                }
-                for key in ([key for key, _ in values] or [None])
-            ]
+    rows = [
+        {
+            "organization_id": org,
+            "document_id": doc.id,
+            "type": body.type,
+            "value_key": key,
+            "is_manual": True,
+        }
+        for key in ([key for key, _ in values] or [None])
+    ]
+    for start in range(0, len(rows), _INSERT_ROWS):
+        await db.execute(
+            insert(KnowledgeDocumentTag).values(rows[start : start + _INSERT_ROWS])
         )
-    )
     await prune_unused_tag_values(db, org)
     (response,) = await _document_responses(db, org, [doc])
     await db.commit()

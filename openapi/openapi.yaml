@@ -12119,11 +12119,11 @@ components:
           description:
             "`auto`: Hail found it in the file. `manual`: a person set
             this type on this document. Hail never changes a type a person set."
+          default: manual
       type: object
       required:
         - type
         - value
-        - source
       title: KnowledgeDocumentTagResponse
     KnowledgeDocumentTagUpdate:
       properties:
@@ -12140,16 +12140,18 @@ components:
           anyOf:
             - items:
                 type: string
+                maxLength: 255
+                minLength: 1
               type: array
               maxItems: 5000
             - type: "null"
           title: Values
           description:
-            "Every value of this type the document should have, in order.
-            It replaces the document's values of this type. Send an empty list to
-            clear them. Existing values reuse the workspace's display spelling: a
-            brand regardless of case, a serial ID regardless of case, spaces and separators
-            (`NX 3600` is `NX-3600`). Send `values` or `value`, not both."
+            "Every value of this type the document should have. It replaces
+            the document's values of this type. Send an empty list to clear them.
+            Existing values reuse the workspace's display spelling: a brand regardless
+            of case, a serial ID regardless of case, spaces and separators (`NX 3600`
+            is `NX-3600`). Send `values` or `value`, not both."
         value:
           anyOf:
             - type: string

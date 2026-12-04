@@ -3634,7 +3634,7 @@ type KnowledgeDocumentResponseStatus string
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
 	// Source `auto`: Hail found it in the file. `manual`: a person set this type on this document. Hail never changes a type a person set.
-	Source KnowledgeDocumentTagResponseSource `json:"source"`
+	Source *KnowledgeDocumentTagResponseSource `json:"source,omitempty"`
 
 	// Type Type of tag: `brand` or `serial_id`.
 	Type string `json:"type"`
@@ -3654,7 +3654,7 @@ type KnowledgeDocumentTagUpdate struct {
 	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
 	Value *string `json:"value,omitempty"`
 
-	// Values Every value of this type the document should have, in order. It replaces the document's values of this type. Send an empty list to clear them. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list to clear them. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
 	Values *[]string `json:"values,omitempty"`
 }
 

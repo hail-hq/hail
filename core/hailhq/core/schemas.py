@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -36,6 +36,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    StringConstraints,
     ValidationInfo,
     computed_field,
     field_validator,
@@ -4737,11 +4738,14 @@ class KnowledgeDocumentTagUpdate(BaseModel):
             "or product code, like `NX-3600`)."
         )
     )
-    values: list[str] | None = Field(
+    values: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]]
+        | None
+    ) = Field(
         default=None,
         max_length=MAX_TAG_VALUES_PER_REQUEST,
         description=(
-            "Every value of this type the document should have, in order. "
+            "Every value of this type the document should have. "
             "It replaces the document's values of this type. Send an empty "
             "list to clear them. Existing values reuse the workspace's "
             "display spelling: a brand regardless of case, a serial ID "
@@ -4787,10 +4791,11 @@ class KnowledgeDocumentTagResponse(BaseModel):
     type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
     source: Literal["auto", "manual"] = Field(
+        default="manual",
         description=(
             "`auto`: Hail found it in the file. `manual`: a person set this "
             "type on this document. Hail never changes a type a person set."
-        )
+        ),
     )
 
 

@@ -521,6 +521,20 @@ async def test_a_document_holds_several_values_of_each_type(
     assert rows.scalars().all() == ["nx3600"]
 
 
+async def test_a_long_list_is_written_in_parts(client, async_session, org_and_key):
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    values = [f"NX-{n}" for n in range(2500)]
+    response = await client.patch(
+        f"/v1/knowledge/documents/{doc['id']}/tags",
+        json={"type": "serial_id", "values": values},
+        headers=_auth(plain),
+    )
+    assert response.status_code == 200, response.text
+    assert len(response.json()["tags"]) == 2500
+
+
 async def test_old_value_body_sets_the_list_to_one_value(
     client, async_session, org_and_key
 ) -> None:
