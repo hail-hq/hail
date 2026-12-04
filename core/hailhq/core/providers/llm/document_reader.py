@@ -339,12 +339,21 @@ async def read_text(
     schema: dict[str, Any],
     timeout_s: float,
     max_tokens: int = _MAX_TOKENS,
+    failures: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
     JSON that matches ``schema``. One try. None when it is not configured,
     or the call fails, times out, stops early or gives no JSON: the caller
-    goes on without it. Logs only the exception type, never the prompt or
-    the answer."""
+    goes on without it. On a failure, ``failures`` (when given) gets why:
+    ``error`` (the call failed or timed out: a try again may help),
+    ``stopped`` (the answer stopped early, such as at ``max_tokens``) or
+    ``json``. Logs only the exception type, never the prompt or the
+    answer."""
+
+    def failed(why: str) -> None:
+        if failures is not None:
+            failures.append(why)
+
     if not text_reader_configured():
         return None
     model = settings.anthropic_backup_model
@@ -363,17 +372,24 @@ async def read_text(
         )
     except anthropic.APIStatusError as exc:
         logger.warning("text read failed (%s %d)", type(exc).__name__, exc.status_code)
+        failed("error")
         return None
     except Exception as exc:
         logger.warning("text read failed (%s)", type(exc).__name__)
+        failed("error")
         return None
     if response.stop_reason != "end_turn":
         logger.warning("text read stopped early (%s)", response.stop_reason)
+        failed("stopped")
         return None
     text = next((b.text for b in response.content if b.type == "text"), "")
     try:
         answer = json.loads(text)
     except ValueError:
         logger.warning("text read returned no JSON")
+        failed("json")
         return None
-    return answer if isinstance(answer, dict) else None
+    if not isinstance(answer, dict):
+        failed("json")
+        return None
+    return answer

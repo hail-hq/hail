@@ -60,7 +60,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
 from uuid import UUID
@@ -431,14 +431,17 @@ def _answer_values(answer: dict, key: str, tag_type: str) -> list[str]:
 
 
 async def _find(
-    parts: list[str], existing: dict[str, list[str]]
-) -> tuple[dict[str, list[str]] | None, int]:
-    """Brands and serial IDs from every part, merged in order, and how many
-    calls were tries again. None when every part failed. When only some
-    failed, the result also has a ``partial`` key: the write then adds to
-    the automatic tags instead of replacing them."""
+    parts: list[str],
+    existing: dict[str, list[str]],
+    reserve_retry: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, list[str]] | None:
+    """Brands and serial IDs from every part, merged in order. None when
+    every part failed. When only some failed, the result also has a
+    ``partial`` key: the write then adds to the automatic tags instead of
+    replacing them. A call that failed (an error or a timeout, not an
+    answer that stopped early) is tried again only when ``reserve_retry``
+    counts that call within today's count."""
     slots = asyncio.Semaphore(PARALLEL_CALLS)
-    retries = 0
 
     async def one(text: str) -> dict | None:
         prompt = _PROMPT.format(
@@ -446,15 +449,22 @@ async def _find(
             serial_ids=", ".join(existing["serial_id"]) or "none",
             text=text,
         )
-        nonlocal retries
+        failures: list[str] = []
         async with slots:
             for attempt in range(1 + CALL_RETRIES):
-                retries += attempt > 0
+                if attempt and (
+                    failures[-1:] != ["error"]
+                    or reserve_retry is None
+                    or not await reserve_retry()
+                ):
+                    break
+                failures.clear()
                 answer = await read_text(
                     prompt=prompt,
                     schema=_SCHEMA,
                     timeout_s=CALL_SECONDS,
                     max_tokens=ANSWER_TOKENS,
+                    failures=failures,
                 )
                 if answer is not None:
                     return answer
@@ -462,7 +472,7 @@ async def _find(
 
     answers = await asyncio.gather(*(one(part) for part in parts))
     if all(answer is None for answer in answers):
-        return None, retries
+        return None
     found: dict[str, list[str]] = {"brand": [], "serial_id": []}
     if any(answer is None for answer in answers):
         # Some parts failed: a partial answer must not take tags away.
@@ -479,7 +489,7 @@ async def _find(
     }
     if "partial" in found:
         merged["partial"] = []
-    return merged, retries
+    return merged
 
 
 async def write_auto_tags(
@@ -587,6 +597,8 @@ async def find_and_write_tags(
     document_id: UUID,
     parts: list[str],
     reserved: list[UUID] | None = None,
+    *,
+    keep: int = 0,
 ) -> dict[str, int] | None:
     """Send ``parts`` (already counted, as the ``reserved`` rows) to the
     model and write what they give. None when a call failed or the document
@@ -601,17 +613,15 @@ async def find_and_write_tags(
             async with session_factory() as db:
                 await release_tag_calls(db, reserved)
         raise
-    found, retries = await _find(parts, existing)
-    if retries:
-        # Tries again are model calls too: counted after the fact.
+
+    async def reserve_retry() -> bool:
+        # A try again is a model call too: counted first, within the day.
         async with session_factory() as db:
-            db.add_all(
-                AgentSendLog(
-                    organization_id=org, channel=TAG_CHANNEL, recipient=str(document_id)
-                )
-                for _ in range(retries)
-            )
-            await db.commit()
+            return (
+                await reserve_tag_calls(db, org, document_id, 1, keep=keep)
+            ) is not None
+
+    found = await _find(parts, existing, reserve_retry)
     if found is None:
         logger.warning(
             "knowledge: no automatic tags for document %s (%d part(s); a model call failed)",
@@ -646,6 +656,8 @@ async def tag_document(
     document_id: UUID,
     name: str,
     decoded: dict,
+    *,
+    keep: int = 0,
 ) -> dict[str, int] | None:
     """Automatic tags from the start of a file just read (one model call).
     None when nothing was written: no model, no text, today's count is
@@ -653,18 +665,23 @@ async def tag_document(
     if not tagging_configured():
         return None
     parts = await asyncio.to_thread(tag_parts, name, decoded)
-    return await tag_document_parts(session_factory, org, document_id, parts)
+    return await tag_document_parts(session_factory, org, document_id, parts, keep=keep)
 
 
 async def tag_document_parts(
-    session_factory: SessionFactory, org: UUID, document_id: UUID, parts: list[str]
+    session_factory: SessionFactory,
+    org: UUID,
+    document_id: UUID,
+    parts: list[str],
+    *,
+    keep: int = 0,
 ) -> dict[str, int] | None:
     """``tag_document`` from parts already made (``tag_parts``): counts
-    them, then sends and writes."""
+    them (leaving ``keep`` calls of the day), then sends and writes."""
     if not parts or not tagging_configured():
         return None
     async with session_factory() as db:
-        reserved = await reserve_tag_calls(db, org, document_id, len(parts))
+        reserved = await reserve_tag_calls(db, org, document_id, len(parts), keep=keep)
     if reserved is None:
         logger.info(
             "knowledge: no automatic tags for document %s: the workspace's "
@@ -672,4 +689,6 @@ async def tag_document_parts(
             document_id,
         )
         return None
-    return await find_and_write_tags(session_factory, org, document_id, parts, reserved)
+    return await find_and_write_tags(
+        session_factory, org, document_id, parts, reserved, keep=keep
+    )

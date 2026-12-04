@@ -3,12 +3,14 @@ count, and the ingest hook failing open."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core.knowledge import backfill_tags, tagger
+from hailhq.core.knowledge import ingest as ingest_module
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.models import AgentSendLog, KnowledgeDocument
 from hailhq.core.testing.knowledge import NORTHGATE_MANUAL, FakeEmbedder
@@ -206,6 +208,7 @@ async def test_a_ready_file_gets_automatic_tags(
     org = uuid.uuid4()
     doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
     assert await ingest.tick() == 1
+    await ingest.wait_for_tags()
     assert await _tags(async_session, doc_id) == [
         ("brand", "Northgate Solar", False),
         ("serial_id", "NS-5000", False),
@@ -233,6 +236,7 @@ async def test_tagging_never_fails_a_file(
     org = uuid.uuid4()
     doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
     assert await ingest.tick() == 1
+    await ingest.wait_for_tags()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
     assert doc.status == "ready" and doc.error is None and doc.piece_count >= 1
@@ -293,16 +297,46 @@ def test_a_column_name_with_braces_is_summarized() -> None:
     )
 
 
-async def test_a_failed_call_is_tried_once_more(monkeypatch) -> None:
-    answer = AsyncMock(side_effect=[None, {"brands": ["Coast"], "serial_ids": []}])
+def _answers(*outcomes):
+    """A fake ``read_text``: each outcome is an answer, or why it failed."""
+    queue = list(outcomes)
+
+    async def read_text(**kwargs):
+        outcome = queue.pop(0)
+        if isinstance(outcome, str):
+            kwargs["failures"].append(outcome)
+            return None
+        return outcome
+
+    return AsyncMock(side_effect=read_text)
+
+
+async def test_a_failed_call_is_tried_once_more_when_counted(monkeypatch) -> None:
+    answer = _answers("error", {"brands": ["Coast"], "serial_ids": []})
     monkeypatch.setattr(tagger, "read_text", answer)
-    found, retries = await tagger._find(
-        ["File name: a\nx"], {"brand": [], "serial_id": []}
+    counted = AsyncMock(return_value=True)
+    found = await tagger._find(
+        ["File name: a\nx"], {"brand": [], "serial_id": []}, counted
     )
-    assert retries == 1
     assert found == {"brand": ["Coast"], "serial_id": []}
-    assert answer.call_count == 2
+    assert answer.call_count == 2 and counted.await_count == 1
     assert answer.call_args.kwargs["max_tokens"] == tagger.ANSWER_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("why", "counted"), [("stopped", True), ("json", True), ("error", False)]
+)
+async def test_no_try_again_after_an_early_stop_or_past_the_count(
+    monkeypatch, why, counted
+) -> None:
+    answer = _answers(why, {"brands": ["Coast"], "serial_ids": []})
+    monkeypatch.setattr(tagger, "read_text", answer)
+    found = await tagger._find(
+        ["File name: a\nx"],
+        {"brand": [], "serial_id": []},
+        AsyncMock(return_value=counted),
+    )
+    assert found is None and answer.call_count == 1
 
 
 async def test_calls_come_back_when_nothing_was_sent(
@@ -329,7 +363,7 @@ async def test_a_partial_answer_adds_to_automatic_tags(
     doc_id = await add_document(async_session, store, org, b"# a\n\nb\n")
     async with session_factory() as db:
         await tagger.write_auto_tags(db, org, doc_id, {"serial_id": ["NX-1"]})
-    answer = AsyncMock(side_effect=[None, None, {"brands": [], "serial_ids": ["NX-2"]}])
+    answer = _answers("stopped", {"brands": [], "serial_ids": ["NX-2"]})
     monkeypatch.setattr(tagger, "read_text", answer)
     monkeypatch.setattr(tagger, "PARALLEL_CALLS", 1)
     written = await tagger.find_and_write_tags(session_factory, org, doc_id, ["a", "b"])
@@ -338,3 +372,58 @@ async def test_a_partial_answer_adds_to_automatic_tags(
         ("serial_id", "NX-1", False),
         ("serial_id", "NX-2", False),
     ]
+
+
+async def test_ingest_never_waits_for_tags_past_the_cap(
+    async_session, ingest, store, model, monkeypatch
+) -> None:
+    monkeypatch.setattr(ingest_module, "MAX_PENDING_TAGS", 0)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
+    assert await ingest.tick() == 1
+    await ingest.wait_for_tags()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready"
+    assert await _tags(async_session, doc_id) == []
+    model.assert_not_called()
+
+
+async def test_stop_cancels_tag_tasks(async_session, ingest, store, model) -> None:
+    started = asyncio.Event()
+
+    async def slow(**_kwargs):
+        started.set()
+        await asyncio.sleep(3600)
+
+    model.side_effect = slow
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
+    assert await ingest.tick() == 1
+    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.wait_for(ingest.stop(), 5)
+    assert not ingest._tag_tasks
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready"
+    assert await _tags(async_session, doc_id) == []
+
+
+async def test_backfill_leaves_the_last_calls_for_new_uploads(
+    async_session, session_factory, store, model, monkeypatch
+) -> None:
+    @asynccontextmanager
+    async def scope():
+        async with session_factory() as session:
+            yield session
+
+    monkeypatch.setattr(backfill_tags, "session_scope", scope)
+    monkeypatch.setattr(tagger, "DAILY_TAG_CALLS", tagger.WORKER_RESERVE)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status = "ready"
+    await async_session.commit()
+    outcome = await backfill_tags.backfill(store)
+    assert outcome == {"skipped": 1}
+    model.assert_not_called()

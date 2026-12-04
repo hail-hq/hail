@@ -21,8 +21,9 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
    pieces (no vectors yet), records their bytes in ``stored_bytes`` and
    marks it ``ready``. Keyword search finds them from here on.
 6. finds the file's brands and serial IDs (``tagger``) from the decoded
-   text it still holds, in a task of its own beside the next files (the
-   tick waits for these tasks at its end), and writes them in a short
+   text it still holds, in a task of its own beside the next files (at
+   most ``MAX_PENDING_TAGS`` waiting; past it the file is left for the
+   backfill; ``stop`` cancels them), and writes them in a short
    transaction. Best effort: any failure leaves the file ready with no
    automatic tags.
 
@@ -185,8 +186,10 @@ REFUSED_RETRY = timedelta(days=1)
 _PROBE_TEXT = "Opening hours"
 # Pieces written per INSERT.
 _INSERT_BATCH = 100
-# Automatic tag tasks running at once (each one model call at a time).
+# Automatic tag tasks running at once (each one model call at a time),
+# and most waiting: past it, a file is left for the backfill.
 TAG_TASKS = 2
+MAX_PENDING_TAGS = 50
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -269,6 +272,24 @@ class KnowledgeIngestWorker:
 
     async def stop(self) -> None:
         self._stop.set()
+        await self.stop_tags()
+
+    async def stop_tags(self) -> None:
+        """Cancel the tag tasks still running and wait for them. A task
+        stopped before its model call gives its reserved calls back
+        (``tagger.find_and_write_tags``); its file has no automatic tags
+        and the backfill picks it up later."""
+        tasks = list(self._tag_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def wait_for_tags(self) -> None:
+        """Wait for the tag tasks still running (tests, and a caller that
+        wants the tags before it goes on)."""
+        if self._tag_tasks:
+            await asyncio.gather(*list(self._tag_tasks), return_exceptions=True)
 
     async def tick(self) -> int:
         """Delete closed accounts' knowledge, ingest documents until none is
@@ -285,7 +306,6 @@ class KnowledgeIngestWorker:
             await self._ingest(*claimed)
             done += 1
         await self._embed_pieces()
-        await self._finish_tags()
         return done
 
     async def _embed_pieces(self) -> int:
@@ -775,6 +795,15 @@ class KnowledgeIngestWorker:
             return
         if not parts:
             return
+        if len(self._tag_tasks) >= MAX_PENDING_TAGS:
+            # A large upload: no tags for this file now; the backfill tags
+            # it later. Ingest never waits for tags.
+            logger.info(
+                "knowledge: document %s not tagged now (%d tag tasks waiting)",
+                document_id,
+                len(self._tag_tasks),
+            )
+            return
         task = asyncio.create_task(
             self._tag_parts(document_id, org_id, parts),
             name=f"knowledge-tags-{document_id}",
@@ -798,12 +827,6 @@ class KnowledgeIngestWorker:
                     document_id,
                     type(exc).__name__,
                 )
-
-    async def _finish_tags(self) -> None:
-        """Wait for this tick's tag tasks (they run beside ingest and the
-        embedding pass)."""
-        if self._tag_tasks:
-            await asyncio.gather(*list(self._tag_tasks), return_exceptions=True)
 
     async def _store(
         self,
