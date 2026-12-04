@@ -212,6 +212,10 @@ hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .do
 hail knowledge list
 hail knowledge get <id>                                  # pending, processing, ready or failed
 hail knowledge search "error E-204" --limit 3
+hail knowledge tag <id> --brand "Northgate Solar" --serial-id NX-3600   # replaces the brands and the serial IDs; each type is saved separately
+hail knowledge tag <id> --clear-serial-ids
+hail knowledge list --serial-id "nx 3600"                # documents with one tag, any spelling
+hail knowledge find-tags <id>                            # read the whole file for tags
 hail knowledge delete <id>
 hail agents update <agent_id> --knowledge                # --knowledge=false turns it off
 ```

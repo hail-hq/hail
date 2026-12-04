@@ -60,8 +60,10 @@ from hailhq.core.schemas import (
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
+    KnowledgeDocumentTagUpdate,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
+    KnowledgeTagFindResponse,
     NumberAcquireRequest,
     NumberQuoteRequest,
     PhoneNumberListResponse,
@@ -399,10 +401,22 @@ class HailClient:
         )
 
     async def list_knowledge_documents(
-        self, *, cursor: str | None = None, limit: int | None = None
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        tag_type: str | None = None,
+        tag_value: str | None = None,
     ) -> dict[str, Any]:
         params = {
-            k: v for k, v in (("cursor", cursor), ("limit", limit)) if v is not None
+            k: v
+            for k, v in (
+                ("cursor", cursor),
+                ("limit", limit),
+                ("tag_type", tag_type),
+                ("tag_value", tag_value),
+            )
+            if v is not None
         }
         resp = await self._client.get("/knowledge/documents", params=params)
         return KnowledgeDocumentListResponse.model_validate(_decode(resp)).model_dump(
@@ -413,6 +427,31 @@ class HailClient:
         doc_id = _path_id(document_id, name="document_id")
         resp = await self._client.get(f"/knowledge/documents/{doc_id}")
         return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def set_knowledge_document_tags(
+        self, document_id: str, *, type: str, values: list[str]
+    ) -> dict[str, Any]:
+        """PATCH /knowledge/documents/{id}/tags — validated by the shared
+        model first."""
+        doc_id = _path_id(document_id, name="document_id")
+        body = KnowledgeDocumentTagUpdate.model_validate(
+            {"type": type, "values": values}
+        ).model_dump(mode="json", include={"type", "values"})
+        resp = await self._client.patch(
+            f"/knowledge/documents/{doc_id}/tags", json=body
+        )
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def find_knowledge_document_tags(self, document_id: str) -> dict[str, Any]:
+        """POST /knowledge/documents/{id}/tags/find — 202, Hail reads in the
+        background."""
+        doc_id = _path_id(document_id, name="document_id")
+        resp = await self._client.post(f"/knowledge/documents/{doc_id}/tags/find")
+        return KnowledgeTagFindResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
 
