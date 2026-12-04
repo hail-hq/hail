@@ -21,25 +21,30 @@ import unicodedata
 import wave
 from collections import OrderedDict
 from typing import Annotated, Literal
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.config import settings
+from hailhq.core.db import get_session
 from hailhq.core.languages import (
     SUPPORTED_LANGUAGES,
     Language,
     TTSProvider,
     elevenlabs_language,
 )
-from hailhq.core.provider_config import TTS_PRESET_MODELS
+from hailhq.core.provider_config import TTS_PRESET_MODELS, load_org_provider_configs
 from hailhq.core.voice_catalog import (
     HEADERS_VERSION,
     SAMPLE_RATE,
+    PlaybackUnavailable,
+    playback_voices,
     synthesize_preset,
     voice_catalogue,
 )
 from pydantic import BaseModel, Field, StringConstraints, field_validator
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
     prefix="/internal/voices",
@@ -115,6 +120,12 @@ class PreviewIn(BaseModel):
     voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+def _one_line(text: str) -> str:
+    if any(unicodedata.category(char) == "Cc" for char in text):
+        raise ValueError("Use one line of text without control characters.")
+    return text
+
+
 class LineIn(PreviewIn):
     provider: Literal["cartesia", "elevenlabs"]
     text: Annotated[
@@ -124,9 +135,7 @@ class LineIn(PreviewIn):
     @field_validator("text")
     @classmethod
     def _no_control_characters(cls, text: str) -> str:
-        if any(unicodedata.category(char) == "Cc" for char in text):
-            raise ValueError("Use one line of text without control characters.")
-        return text
+        return _one_line(text)
 
 
 async def _catalogue_model(body: PreviewIn) -> str:
@@ -172,6 +181,67 @@ async def speak_line(body: LineIn) -> Response:
         return _wav(await _audio(body, model, body.text, _lines, _LINE_CAP))
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(503, "This line could not play. Try again.") from exc
+
+
+class WorkspaceLineIn(BaseModel):
+    """A saved first line, played in the voice the workspace's calls use."""
+
+    organization_id: UUID
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)
+    ]
+    language: Language | None = None
+    voice_id: str | None = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    voice_provider: TTSProvider | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _no_control_characters(cls, text: str) -> str:
+        return _one_line(text)
+
+
+def _model(provider: str) -> str:
+    if provider in TTS_PRESET_MODELS:
+        return TTS_PRESET_MODELS[provider]
+    return (
+        settings.cartesia_model if provider == "cartesia" else settings.elevenlabs_model
+    )
+
+
+@router.post("/workspace-line")
+async def speak_workspace_line(
+    body: WorkspaceLineIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    """Play a saved first line as a call would: the saved voice, then the
+    backups a call would use (``playback_voices``), on Hail's keys only."""
+    row = (await load_org_provider_configs(db, body.organization_id)).get("tts")
+    params = dict(row.params or {}) if row is not None else {}
+    language = body.language or params.get("language") or "en"
+    try:
+        voices = playback_voices(
+            row.provider if row is not None else None,
+            params,
+            bool(row is not None and row.encrypted_api_key),
+            body.voice_id,
+            body.voice_provider,
+            language,
+        )
+    except PlaybackUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    for provider, voice_id in voices:
+        sample = PreviewIn(language=language, provider=provider, voice_id=voice_id)
+        try:
+            # A call moves to its next voice when one fails: so does playback.
+            audio = await asyncio.wait_for(
+                _audio(sample, _model(provider), body.text, _lines, _LINE_CAP), 25
+            )
+        except (httpx.HTTPError, ValueError, TimeoutError):
+            continue
+        return _wav(audio)
+    raise HTTPException(503, "This line could not play. Try again.")
 
 
 async def _audio(
