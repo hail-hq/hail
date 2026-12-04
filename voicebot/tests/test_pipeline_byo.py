@@ -1004,6 +1004,10 @@ def _spoken(instance) -> tuple[str, str]:
         (("cartesia", {"voice_id": "row-voice"}), None, None, "en", True),
         (("cartesia", {"voice_id": "row-voice"}), "rex", "xai", "en", True),
         (("gemini", {"voice_id": "Charon"}), None, None, "it", True),
+        (None, "picked-voice", "elevenlabs", "gu", True),
+        (("elevenlabs", {"voice_id": "row-voice"}), None, None, "gu", True),
+        (None, "picked-voice", "cartesia", "en", False),
+        (None, "rex", "xai", "uk", True),
     ],
 )
 def test_playback_starts_with_the_voice_a_call_starts_with(

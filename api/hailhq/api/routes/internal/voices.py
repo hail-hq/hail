@@ -34,6 +34,7 @@ from hailhq.core.languages import (
     TTSProvider,
     elevenlabs_language,
 )
+from hailhq.core.models import Agent
 from hailhq.core.provider_config import TTS_PRESET_MODELS, load_org_provider_configs
 from hailhq.core.voice_catalog import (
     HEADERS_VERSION,
@@ -43,7 +44,14 @@ from hailhq.core.voice_catalog import (
     synthesize_preset,
     voice_catalogue,
 )
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -186,15 +194,14 @@ async def speak_line(body: LineIn) -> Response:
 class WorkspaceLineIn(BaseModel):
     """A saved first line, played in the voice the workspace's calls use."""
 
+    model_config = ConfigDict(extra="forbid")
     organization_id: UUID
     text: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)
     ]
-    language: Language | None = None
-    voice_id: str | None = Field(
-        default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
-    )
-    voice_provider: TTSProvider | None = None
+    # The agent whose saved voice speaks; the API loads it, scoped to the
+    # organization. Omitted: the workspace's saved voice.
+    agent_id: UUID | None = None
 
     @field_validator("text")
     @classmethod
@@ -219,14 +226,28 @@ async def speak_workspace_line(
     backups a call would use (``playback_voices``), on Hail's keys only."""
     row = (await load_org_provider_configs(db, body.organization_id)).get("tts")
     params = dict(row.params or {}) if row is not None else {}
-    language = body.language or params.get("language") or "en"
+    # Only saved voices play: the caller names an agent, never a voice.
+    saved: dict = {}
+    if body.agent_id is not None:
+        agent = await db.scalar(
+            select(Agent).where(
+                Agent.id == body.agent_id,
+                Agent.organization_id == body.organization_id,
+            )
+        )
+        if agent is None:
+            raise HTTPException(404, "Agent not found.")
+        saved = dict(agent.voice_config or {})
+    language = saved.get("language") or params.get("language") or "en"
+    if language not in SUPPORTED_LANGUAGES:
+        language = "en"
     try:
         voices = playback_voices(
             row.provider if row is not None else None,
             params,
             bool(row is not None and row.encrypted_api_key),
-            body.voice_id,
-            body.voice_provider,
+            saved.get("voice_id") or None,
+            saved.get("voice_provider") or None,
             language,
         )
     except PlaybackUnavailable as exc:
