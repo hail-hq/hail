@@ -924,3 +924,34 @@ def test_a_voice_switch_is_announced_once_after_the_caller_heard_the_agent(
 def test_the_voice_switch_line_exists_in_every_language():
     assert set(SPOKEN_LINES) == set(SUPPORTED_LANGUAGES)
     assert all(lines.voice_switch.strip() for lines in SPOKEN_LINES.values())
+
+
+def test_a_call_with_no_voice_speaks_the_first_approved_voice(
+    monkeypatch, captured_plugins
+):
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
+    )
+
+    chain = build_tts(language="es")
+
+    assert chain._tts_instances[0].label == "elevenlabs"
+    assert [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]][
+        -1
+    ] == "regina"
+    # A language with no approved voice keeps Hail's default voice.
+    assert build_tts(language="fr")._tts_instances[0].label == "cartesia"
+
+
+def test_english_with_gemini_keeps_charon_over_the_approved_voices(
+    monkeypatch, captured_plugins
+):
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+
+    chain = build_tts(language="en")
+
+    assert chain._tts_instances[0].label == "gemini"

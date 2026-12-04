@@ -172,6 +172,23 @@ async def validate_tts_options(
         raise ValueError(f"No Hail credentials are available for {provider} speech.")
 
 
+def require_hail_model(
+    provider: str, params: dict, api_key: str | None, stored_key: str | None
+) -> None:
+    """On Hail's key, a Cartesia or ElevenLabs row speaks Hail's model."""
+    if api_key is not None or stored_key is not None:
+        return
+    house = {
+        "cartesia": settings.cartesia_model,
+        "elevenlabs": settings.elevenlabs_model,
+    }.get(provider)
+    if params.get("model") not in (None, "", house):
+        raise ValueError(
+            "Calls on Hail's key use Hail's model. Add your own key to choose "
+            "another model."
+        )
+
+
 async def require_hail_voice(
     provider: str,
     params: dict,

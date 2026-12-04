@@ -389,6 +389,13 @@ async def voice_catalogue(language: str, *, include_direct: bool = False) -> dic
             voices = [*presets, *voices]
         else:
             voices = [*voices, *presets]
+    approved = {(v.provider, v.voice_id) for v in approved_voices(language)}
+    first_approved = next(
+        (v for v in voices if (v["provider"], v["id"]) in approved), None
+    )
+    if first_approved and not (default and default["provider"] == "gemini"):
+        # Calls with no saved voice speak the first approved voice.
+        default = first_approved
     return {
         "voices": voices,
         "languages": language_options(),

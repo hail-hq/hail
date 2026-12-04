@@ -31,6 +31,7 @@ from hailhq.core.provider_config import (
     provider_cipher,
 )
 from hailhq.core.provider_validation import (
+    require_hail_model,
     require_hail_voice,
     validate_provider_key,
     validate_tts_options,
@@ -298,6 +299,12 @@ async def upsert_provider_config(
             # Every writer (console picker, Advanced, CLI, SDK), whether or
             # not it asks for the language check below.
             try:
+                require_hail_model(
+                    body.provider,
+                    params,
+                    body.api_key,
+                    row.encrypted_api_key if row is not None else None,
+                )
                 await require_hail_voice(
                     body.provider,
                     params,

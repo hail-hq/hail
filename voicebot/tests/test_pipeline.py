@@ -15,6 +15,7 @@ import json
 
 import httpx2 as httpx
 import pytest
+from hailhq.core import approved_voices
 from hailhq.core.config import settings
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
@@ -29,6 +30,12 @@ from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
+
+
+@pytest.fixture(autouse=True)
+def no_approved_voices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests wire providers: a call with no voice keeps Hail's default."""
+    monkeypatch.setattr(approved_voices, "APPROVED_VOICES", {})
 
 
 @pytest.fixture(autouse=True)
@@ -925,10 +932,10 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
 
 
 @pytest.mark.parametrize("voice", ["picked-voice", "house-default"])
-def test_house_key_voice_row_keeps_the_model_set_in_advanced(
+def test_house_key_voice_row_speaks_hails_model(
     monkeypatch: pytest.MonkeyPatch, voice: str
 ) -> None:
-    """A row on Hail's key that names a model still speaks with that model."""
+    """Hail's key speaks Hail's model, whatever model the row names."""
     from hailhq.core.config import settings
     from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
     from livekit.plugins import cartesia as cartesia_plugin
@@ -943,7 +950,7 @@ def test_house_key_voice_row_keeps_the_model_set_in_advanced(
     )
     first = build_tts(org=org, language="fr")._tts_instances[0]
     assert isinstance(first, cartesia_plugin.TTS)
-    assert first.model == "sonic-2"
+    assert first.model == "sonic-3.6"
 
 
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:

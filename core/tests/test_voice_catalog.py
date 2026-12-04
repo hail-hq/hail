@@ -1046,3 +1046,16 @@ async def test_an_approved_voice_keeps_its_provider_in_any_language(
     )
 
     assert out.voice_provider == "elevenlabs"
+
+
+def test_a_row_on_hails_key_must_use_hails_model(monkeypatch):
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
+    check = provider_validation.require_hail_model
+
+    check("cartesia", {"model": "sonic-3.6"}, None, None)
+    check("cartesia", {}, None, None)
+    with pytest.raises(ValueError, match="Hail's model"):
+        check("cartesia", {"model": "sonic-2"}, None, None)
+    # The workspace's own key may choose any model.
+    check("cartesia", {"model": "sonic-2"}, "workspace-key", None)
+    check("cartesia", {"model": "sonic-2"}, None, b"stored")

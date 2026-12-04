@@ -548,6 +548,7 @@ async def test_picker_validates_house_voice_and_persists_its_model(client, monke
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(settings, "eleven_api_key", "house-key")
+    monkeypatch.setattr(settings, "elevenlabs_model", "validated-model")
     check = AsyncMock()
     monkeypatch.setattr(
         "hailhq.core.provider_validation.validate_voice_language", check
@@ -597,6 +598,7 @@ async def test_picker_maps_provider_status_errors(
         request=request,
         response=httpx.Response(provider_status, request=request),
     )
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-key")
     monkeypatch.setattr(
         "hailhq.core.provider_validation.validate_voice_language",
