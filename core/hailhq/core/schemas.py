@@ -4812,8 +4812,9 @@ class KnowledgeDocumentTagResponse(BaseModel):
     source: Literal["auto", "manual"] = Field(
         default="manual",
         description=(
-            "`auto`: Hail found it in the file. `manual`: a person set this "
-            "type on this document. Hail never changes a type a person set."
+            "`auto`: Hail found it in the file. `manual`: this type was set "
+            "in the console or through the API. Hail never changes a type "
+            "set that way."
         ),
     )
 

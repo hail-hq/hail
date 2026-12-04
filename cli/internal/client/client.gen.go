@@ -3660,7 +3660,7 @@ type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
-	// Source `auto`: Hail found it in the file. `manual`: a person set this type on this document. Hail never changes a type a person set.
+	// Source `auto`: Hail found it in the file. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
 	Source *KnowledgeDocumentTagResponseSource `json:"source,omitempty"`
 
 	// Type Type of tag: `brand` or `serial_id`.
@@ -3670,7 +3670,7 @@ type KnowledgeDocumentTagResponse struct {
 	Value string `json:"value"`
 }
 
-// KnowledgeDocumentTagResponseSource `auto`: Hail found it in the file. `manual`: a person set this type on this document. Hail never changes a type a person set.
+// KnowledgeDocumentTagResponseSource `auto`: Hail found it in the file. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
 type KnowledgeDocumentTagResponseSource string
 
 // KnowledgeDocumentTagUpdate Set the values of one type of tag on a document.
