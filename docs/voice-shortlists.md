@@ -35,7 +35,7 @@ without accents. Additional multilingual accents count as support.
 set of languages a voice can speak.
 
 ElevenLabs discovery lists the voices saved on Hail's ElevenLabs account. It
-keeps the default premade voices and Hail's approved voices. Private clones and
+keeps only Hail's approved voices. Default premade voices, private clones and
 other saved voices are excluded.
 
 Selection applies these rules in order:

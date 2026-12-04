@@ -17,7 +17,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Charon is Hail's default voice in every language it speaks. Saved voices stay.
 - A voice that is not one of Hail's voices needs your own key for its voice provider.
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
-- The voice picker offers Charon first, then up to 3 phone voices chosen to stay available for years.
+- The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 
 ## [0.49.0] (2026-12-03)

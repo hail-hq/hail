@@ -1034,7 +1034,7 @@ async def test_a_row_language_the_provider_cannot_speak_is_still_checked(
         )
 
 
-def test_approved_voices_are_two_or_three_per_supported_language():
+def test_approved_voices_are_one_to_three_per_supported_language():
     ids = [v.voice_id for vs in approved_voices.APPROVED_VOICES.values() for v in vs]
     assert len(ids) == len(set(ids))
     for language, voices in approved_voices.APPROVED_VOICES.items():

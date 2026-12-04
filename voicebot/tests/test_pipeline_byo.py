@@ -349,7 +349,7 @@ def test_decrypt_llm_metadata_roundtrip(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("gemini_voice", ["Charon", "Kore"])
-def test_gemini_default_only_applies_to_inherited_english(
+def test_inherited_voice_starts_with_the_configured_gemini_voice(
     monkeypatch, captured_plugins, gemini_voice
 ):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
@@ -956,3 +956,25 @@ def test_english_with_gemini_keeps_charon_over_the_approved_voices(
     chain = build_tts(language="en")
 
     assert chain._tts_instances[0].label == "gemini"
+
+
+def test_charon_leads_with_the_approved_voice_as_first_backup(
+    monkeypatch, captured_plugins
+):
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "es": (
+                ApprovedVoice(provider="elevenlabs", voice_id="es-voice", reason="r"),
+            )
+        },
+    )
+
+    chain = build_tts(language="es")
+
+    labels = [item.label for item in chain._tts_instances]
+    assert labels[:2] == ["gemini", "elevenlabs"]
+    assert "es-voice" in [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]]
