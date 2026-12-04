@@ -304,6 +304,7 @@ async def upsert_provider_config(
                     params,
                     body.api_key,
                     row.encrypted_api_key if row is not None else None,
+                    saved_model=row.params.get("model") if row is not None else None,
                 )
                 await require_hail_voice(
                     body.provider,

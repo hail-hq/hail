@@ -1039,6 +1039,7 @@ async def test_an_approved_voice_keeps_its_provider_in_any_language(
         "APPROVED_VOICES",
         {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
     )
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
     saved = {"voice_id": "picked", "voice_provider": "cartesia"}
 
     out = await catalog.with_voice_provider(
@@ -1059,3 +1060,34 @@ def test_a_row_on_hails_key_must_use_hails_model(monkeypatch):
     # The workspace's own key may choose any model.
     check("cartesia", {"model": "sonic-2"}, "workspace-key", None)
     check("cartesia", {"model": "sonic-2"}, None, b"stored")
+    # A row resent with its saved model still saves a new voice or language.
+    check("cartesia", {"model": "sonic-2"}, None, None, saved_model="sonic-2")
+    with pytest.raises(ValueError, match="Hail's model"):
+        check("cartesia", {"model": "sonic-3"}, None, None, saved_model="sonic-2")
+
+
+async def test_an_approved_voice_is_hails_only_for_its_provider_with_hails_key(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
+    )
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(settings, "cartesia_api_key", "")
+    monkeypatch.setattr(settings, "cartesia_voice_id", "")
+    monkeypatch.setattr(settings, "elevenlabs_voice_id", "")
+
+    async def catalogue(language, **_):
+        return {"voices": [], "partial": False}
+
+    monkeypatch.setattr(catalog, "voice_catalogue", catalogue)
+
+    assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is True
+    # The voice is not Cartesia's.
+    assert await catalog.is_hail_voice("cartesia", "regina", "en") is not True
+    # Without Hail's ElevenLabs key, Hail does not offer it.
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is not True

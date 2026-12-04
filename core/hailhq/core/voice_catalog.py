@@ -393,8 +393,10 @@ async def voice_catalogue(language: str, *, include_direct: bool = False) -> dic
     first_approved = next(
         (v for v in voices if (v["provider"], v["id"]) in approved), None
     )
-    if first_approved and not (default and default["provider"] == "gemini"):
-        # Calls with no saved voice speak the first approved voice.
+    # Calls with no saved voice speak the first approved voice. English keeps
+    # Gemini where it is configured, as build_tts does.
+    english_gemini = language == "en" and tts_preset_configured("gemini")
+    if first_approved and not english_gemini:
         default = first_approved
     return {
         "voices": voices,
@@ -608,19 +610,11 @@ async def is_hail_voice(
         if provider not in _preset_lists:
             return None
         return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
-    if (
-        configured_house_voice_provider(voice_id)
-        or voice_id in (settings.cartesia_voice_id, settings.elevenlabs_voice_id)
-        or any(
-            # Hail offers an approved voice only where it holds that key.
-            voice_id in approved_voice_ids(p)
-            and (
-                settings.cartesia_api_key
-                if p == "cartesia"
-                else settings.eleven_api_key
-            )
-            for p in ((provider,) if provider else ("cartesia", "elevenlabs"))
-        )
+    if voice_id in (settings.cartesia_voice_id, settings.elevenlabs_voice_id) or any(
+        # Hail offers an approved voice only where it holds that key.
+        voice_id in approved_voice_ids(p)
+        and (settings.cartesia_api_key if p == "cartesia" else settings.eleven_api_key)
+        for p in ((provider,) if provider else ("cartesia", "elevenlabs"))
     ):
         return True
     if not (settings.cartesia_api_key or settings.eleven_api_key):

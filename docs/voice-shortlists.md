@@ -15,8 +15,8 @@ Cartesia does not provide a model-capability discovery endpoint. The registry
 therefore records reviewed Sonic 3.5 and 3.6 model IDs and their intersection
 with Hail's pipeline languages. Unknown models get no automatic suggestions.
 Operators can declare another model's capabilities through
-`CARTESIA_MODEL_LANGUAGES`. Advanced provider editing can still use other model
-IDs. Review the model documentation before adding a capability override.
+`CARTESIA_MODEL_LANGUAGES`. With the workspace's own key, Advanced provider
+editing can still use other model IDs. Review the model documentation before adding a capability override.
 
 ElevenLabs capabilities come from `GET /v1/models`. A voice must also list the
 requested language and the configured model in `verified_languages`.

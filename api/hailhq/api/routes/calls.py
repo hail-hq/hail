@@ -600,8 +600,12 @@ async def create_call(
         if not voice_config_sent
         or (
             body.voice_config.voice_id == agent_voice.get("voice_id")
-            and body.voice_config.voice_provider
-            in (None, agent_voice.get("voice_provider"))
+            # An older agent saved no provider: naming one is not a new voice.
+            and (
+                agent_voice.get("voice_provider") is None
+                or body.voice_config.voice_provider
+                in (None, agent_voice.get("voice_provider"))
+            )
         )
         else None
     )

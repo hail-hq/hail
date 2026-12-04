@@ -173,16 +173,25 @@ async def validate_tts_options(
 
 
 def require_hail_model(
-    provider: str, params: dict, api_key: str | None, stored_key: str | None
+    provider: str,
+    params: dict,
+    api_key: str | None,
+    stored_key: str | None,
+    *,
+    saved_model: str | None = None,
 ) -> None:
-    """On Hail's key, a Cartesia or ElevenLabs row speaks Hail's model."""
+    """On Hail's key, a Cartesia or ElevenLabs row speaks Hail's model.
+
+    The row's saved model passes unchanged: clients resend a row's params with
+    a new voice or language, and calls on Hail's key ignore it anyway.
+    """
     if api_key is not None or stored_key is not None:
         return
     house = {
         "cartesia": settings.cartesia_model,
         "elevenlabs": settings.elevenlabs_model,
     }.get(provider)
-    if params.get("model") not in (None, "", house):
+    if params.get("model") not in (None, "", house, saved_model):
         raise ValueError(
             "Calls on Hail's key use Hail's model. Add your own key to choose "
             "another model."
