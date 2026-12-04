@@ -9,23 +9,54 @@ score. See docs/voice-shortlists.md for sources and selection policy.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Mapping
+from functools import partial
+from typing import Any
 
+import google.auth
 import httpx
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request
+from hailhq.core.approved_voices import approved_voice_ids, approved_voices
 from hailhq.core.config import settings
 from hailhq.core.languages import (
     CARTESIA_MODEL_LANGUAGES,
     SUPPORTED_LANGUAGES,
     elevenlabs_language,
+    xai_language,
 )
+from hailhq.core.provider_config import (
+    TTS_PRESET_MODELS,
+    configured_house_voice_provider,
+    gemini_vertex_location,
+    tts_preset,
+    tts_preset_configured,
+)
+from hailhq.core.schemas import VoiceConfig
 
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
 _cache: dict[tuple[str, str, str], tuple[float, dict]] = {}
 _catalogue_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# Each preset provider keeps one saved default voice (tts_preset). Every other
+# voice comes from the provider's own list, cached here. AssemblyAI has no list.
+_PRESET_LIST_TTL = 900.0
+_PRESET_LIST_RETRY_SECONDS = 60.0
+_preset_lists: dict[str, tuple[float, list[dict]]] = {}
+# When a provider's last list load failed. A failed load keeps the old list.
+_preset_failed_at: dict[str, float] = {}
+_preset_tasks: dict[str, asyncio.Task] = {}
+_GOOGLE_AUTH_TIMEOUT = 4.0
+# Reuse one credentials object (it refreshes its own token). After a failed
+# lookup, wait before asking again so picker loads do not each wait on it.
+_GOOGLE_AUTH_RETRY_SECONDS = 60.0
+_vertex_auth: dict[str, object] = {"credentials": None, "failed_at": None}
+SAMPLE_RATE = 24000
 
 
 def language_options() -> list[dict]:
@@ -139,10 +170,14 @@ def elevenlabs_choices(
         return []
     choices = []
     for row in rows:
-        # Default/premade voices avoid exposing house-account private clones
-        # or assuming a shared library voice is accessible on a customer's key.
+        # Default voices and Hail's approved voices only: never a private
+        # clone on the account, or a library voice nobody approved.
         if (
-            (not allow_private and row.get("category") != "premade")
+            (
+                not allow_private
+                and row.get("category") != "premade"
+                and row.get("voice_id") not in approved_voice_ids("elevenlabs")
+            )
             or not row.get("voice_id")
             or not row.get("name")
         ):
@@ -178,17 +213,25 @@ def elevenlabs_choices(
 
 
 def shortlist(choices: list[dict], language: str) -> list[dict]:
-    """Up to three compatible choices; curation, current default, then variety."""
+    """Up to three compatible choices; Hail's approved voices, else variety."""
 
     def identity(voice):
         return voice["provider"], voice["id"]
 
     available = {identity(v): v for v in choices if v["language"] == language}
-    selected: list[dict] = []
-    preferred = [
-        (p.provider, p.voice_id)
-        for p in settings.voice_shortlist_preferences.get(language, [])
+    approved = [
+        available[(p.provider, p.voice_id)]
+        for p in approved_voices(language)
+        if (p.provider, p.voice_id) in available
     ]
+    if approved:
+        # A language with approved voices offers only those.
+        return [
+            {k: v for k, v in row.items() if k != "original_language"}
+            for row in approved[:3]
+        ]
+    selected: list[dict] = []
+    preferred: list[tuple[str, str]] = []
     # Preserve a compatible configured default without pinning any voice ID.
     preferred.extend(
         [
@@ -235,11 +278,9 @@ async def _pages(client: httpx.AsyncClient, provider: str) -> list[dict]:
             "voices",
             "next_page_token",
         )
-        params = {
-            "page_size": 100,
-            "voice_type": "default",
-            "include_total_count": "false",
-        }
+        # Every voice saved on the account: the default voices, and the
+        # approved library voices Hail saved there.
+        params = {"page_size": 100, "include_total_count": "false"}
     rows, seen = [], set()
     for _ in range(100):
         response = await client.get(url, params=params)
@@ -288,7 +329,7 @@ async def _provider_catalogue(provider: str, model: str, key: str) -> dict:
         return result
 
 
-async def voice_catalogue(language: str) -> dict:
+async def voice_catalogue(language: str, *, include_direct: bool = False) -> dict:
     if language not in SUPPORTED_LANGUAGES:
         raise ValueError("Choose a supported language")
     providers = [
@@ -333,6 +374,30 @@ async def voice_catalogue(language: str) -> dict:
             ),
             None,
         )
+    if include_direct:
+        # Older consoles only accept the two original provider IDs.
+        presets = [
+            choice
+            for provider in TTS_PRESET_MODELS
+            if (choice := await _preset_choice(provider, language))
+        ]
+        # Only English calls inherit Gemini. Other languages keep their default,
+        # and consoles that pick the first voice keep picking the same one.
+        if language == "en":
+            if presets and presets[0]["provider"] == "gemini":
+                default = presets[0]
+            voices = [*presets, *voices]
+        else:
+            voices = [*voices, *presets]
+    approved = {(v.provider, v.voice_id) for v in approved_voices(language)}
+    first_approved = next(
+        (v for v in voices if (v["provider"], v["id"]) in approved), None
+    )
+    # Calls with no saved voice speak the first approved voice. English keeps
+    # Gemini where it is configured, as build_tts does.
+    english_gemini = language == "en" and tts_preset_configured("gemini")
+    if first_approved and not english_gemini:
+        default = first_approved
     return {
         "voices": voices,
         "languages": language_options(),
@@ -341,6 +406,486 @@ async def voice_catalogue(language: str) -> dict:
             {"provider": default["provider"], "id": default["id"]} if default else None
         ),
     }
+
+
+def _gemini_list_key() -> str:
+    # The list needs a Gemini API key. Calls on a Cloud project may not speak
+    # every listed voice, so those keep the saved default only.
+    return "" if settings.google_cloud_project else settings.google_api_key.strip()
+
+
+# Providers whose voices a list can name. Any other provider's voices
+# (Cartesia, ElevenLabs, AssemblyAI) are only known from the client.
+_LISTED_PROVIDERS = frozenset({"gemini", "xai"})
+
+
+def _list_key(provider: str) -> str:
+    if provider == "gemini":
+        return _gemini_list_key()
+    return settings.xai_api_key.strip() if provider == "xai" else ""
+
+
+async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
+    """One provider's voices as {id, name, gender, locale}; locale None = any."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        if provider == "xai":
+            # https://docs.x.ai/developers/rest-api-reference/inference/voice
+            response = await client.get(
+                "https://api.x.ai/v1/tts/voices",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            response.raise_for_status()
+            body = response.json()
+            rows = body.get("voices") if isinstance(body, dict) else None
+            if not isinstance(rows, list):
+                raise TypeError("Invalid voice list")
+            # Every xAI voice speaks every language xAI supports.
+            return [
+                {
+                    "id": row["voice_id"],
+                    "name": row.get("name") or row["voice_id"],
+                    "gender": "",
+                    "locale": None,
+                }
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get("voice_id"), str)
+            ]
+        # https://ai.google.dev/gemini-api/docs/speech-generation (GET voices)
+        voices, token, seen = [], None, set()
+        for _ in range(20):
+            params: dict[str, str | int] = {"page_size": 1000}
+            if token:
+                params["page_token"] = token
+            response = await client.get(
+                "https://generativelanguage.googleapis.com/v1beta/voices",
+                headers={"x-goog-api-key": key},
+                params=params,
+            )
+            response.raise_for_status()
+            body = response.json()
+            if not isinstance(body, dict):
+                raise TypeError("Invalid voice list")
+            rows = body.get("voices")
+            if not isinstance(rows, list):
+                raise TypeError("Invalid voice list")
+            voices.extend(
+                {
+                    "id": row["id"],
+                    "name": row.get("display_name") or row["id"],
+                    "gender": row.get("gender") or "",
+                    "locale": row.get("language_code") or None,
+                }
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get("id"), str)
+            )
+            token = body.get("next_page_token")
+            if not token:
+                return voices
+            if token in seen:
+                raise ValueError("Voice list pagination did not advance")
+            seen.add(token)
+        raise ValueError("Voice list pagination exceeded its request budget")
+
+
+async def _refresh_preset_voices(provider: str, key: str) -> list[dict]:
+    try:
+        rows = await _fetch_preset_voices(provider, key)
+    except Exception:
+        # Fail open: keep the last good list, and wait before asking again.
+        log.warning("Voice list could not load for %s", provider, exc_info=True)
+        _preset_failed_at[provider] = time.monotonic()
+        cached = _preset_lists.get(provider)
+        return cached[1] if cached else []
+    _preset_failed_at.pop(provider, None)
+    _preset_lists[provider] = (time.monotonic(), rows)
+    return rows
+
+
+async def preset_voices(provider: str, *, timeout: float | None = 10.0) -> list[dict]:
+    """The provider's live voices; [] when it has no list or it is unavailable.
+
+    A failed load is not retried for a minute and keeps the last good list.
+    An old list is returned at once while a new one loads. A load that
+    outlives ``timeout`` keeps running while its event loop runs, so the next
+    caller gets its result; the worker's startup warmup ends with its loop.
+    """
+    key = _list_key(provider)
+    if not key:
+        return []
+    cached = _preset_lists.get(provider)
+    now = time.monotonic()
+    if cached and now - cached[0] < _PRESET_LIST_TTL:
+        return cached[1]
+    failed_at = _preset_failed_at.get(provider)
+    if failed_at is not None and now - failed_at < _PRESET_LIST_RETRY_SECONDS:
+        return cached[1] if cached else []
+    loop = asyncio.get_running_loop()
+    task = _preset_tasks.get(provider)
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task(_refresh_preset_voices(provider, key))
+        _preset_tasks[provider] = task
+    if cached:
+        return cached[1]
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout)
+    except TimeoutError:
+        return []
+
+
+def reset_preset_voice_cache() -> None:
+    """Forget loaded voice lists (tests, and a key change in one process)."""
+    _preset_lists.clear()
+    _preset_failed_at.clear()
+    _preset_tasks.clear()
+
+
+def _same_voice(provider: str, a: str, b: str) -> bool:
+    # Gemini voice names match in any case ("Charon" and "charon").
+    return a.casefold() == b.casefold() if provider == "gemini" else a == b
+
+
+def default_voice_owner(voice_id: str | None) -> str | None:
+    """The preset provider whose saved default voice this is. No network."""
+    if not isinstance(voice_id, str) or not voice_id:
+        return None
+    return next(
+        (
+            provider
+            for provider in TTS_PRESET_MODELS
+            if _same_voice(provider, voice_id, tts_preset(provider)[0])
+        ),
+        None,
+    )
+
+
+async def preset_voice_owner(voice_id: str | None, *, timeout: float = 10.0):
+    """The preset provider that has ``voice_id``, or None when none is known."""
+    if not isinstance(voice_id, str) or not voice_id:
+        return None
+    for provider in TTS_PRESET_MODELS:
+        if _same_voice(provider, voice_id, tts_preset(provider)[0]):
+            return provider
+    listed = await asyncio.gather(
+        *(preset_voices(p, timeout=timeout) for p in TTS_PRESET_MODELS)
+    )
+    for provider, rows in zip(TTS_PRESET_MODELS, listed, strict=True):
+        if any(_same_voice(provider, voice_id, row["id"]) for row in rows):
+            return provider
+    return None
+
+
+class VoiceNeedsOwnKey(ValueError):
+    """A voice outside Hail's voices, saved without the workspace's own key."""
+
+
+async def _picker_provider(voice_id: str, language: str) -> str | None:
+    """The provider of this voice in Hail's Cartesia and ElevenLabs picker."""
+    if not (settings.cartesia_api_key or settings.eleven_api_key):
+        return None
+    try:
+        catalogue = await voice_catalogue(language)
+    except ValueError:
+        return None
+    return next(
+        (v["provider"] for v in catalogue["voices"] if v["id"] == voice_id), None
+    )
+
+
+async def is_hail_voice(
+    provider: str | None, voice_id: str, language: str
+) -> bool | None:
+    """Whether Hail offers this voice: True, False, or None when unknown.
+
+    Hail offers each preset provider's default and listed voices, and the
+    Cartesia and ElevenLabs voices its picker shows. None means a list or the
+    picker could not load, or Hail has no key to compare with.
+    """
+    if provider in TTS_PRESET_MODELS:
+        if _same_voice(provider, voice_id, tts_preset(provider)[0]):
+            return True
+        if not _list_key(provider):
+            # Without a list, Hail offers only this provider's default voice.
+            return False
+        rows = await preset_voices(provider)
+        if provider not in _preset_lists:
+            return None
+        return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
+    providers = (provider,) if provider else ("cartesia", "elevenlabs")
+    defaults = {
+        "cartesia": settings.cartesia_voice_id,
+        "elevenlabs": settings.elevenlabs_voice_id,
+    }
+    if any(voice_id == defaults.get(p) for p in providers) or any(
+        # Hail offers an approved voice only where it holds that key.
+        voice_id in approved_voice_ids(p)
+        and (settings.cartesia_api_key if p == "cartesia" else settings.eleven_api_key)
+        for p in providers
+    ):
+        return True
+    if not (settings.cartesia_api_key or settings.eleven_api_key):
+        return None
+    try:
+        catalogue = await voice_catalogue(language)
+    except ValueError:
+        return None
+    if any(
+        voice["id"] == voice_id and provider in (None, voice["provider"])
+        for voice in catalogue["voices"]
+    ):
+        return True
+    if catalogue["partial"]:
+        return None
+    if provider is None and any(
+        _list_key(p) and p not in _preset_lists for p in TTS_PRESET_MODELS
+    ):
+        return None
+    return False
+
+
+async def with_voice_provider(
+    voice_config: VoiceConfig,
+    saved: Mapping[str, Any] | None = None,
+    *,
+    own_key_provider: str | None = None,
+) -> VoiceConfig:
+    """Save the voice's provider next to it, so a call never has to find it.
+
+    Runs when an agent or a call is saved. An ID no provider list knows stays
+    without a provider: calls give it to Hail's voices in order, which switch
+    when one cannot speak it. A list that cannot load never blocks a save.
+    ``saved`` is the config being replaced. Clients that edit it (MCP, CLI,
+    console) send its old provider with a new voice: that provider is found
+    again, so it never sticks to another provider's voice.
+
+    A new voice that Hail does not offer needs the workspace's own key
+    (``own_key_provider``, the provider of its active speech key), or the
+    save is refused with ``VoiceNeedsOwnKey``.
+    """
+    voice_id = voice_config.voice_id
+    if not voice_id:
+        return voice_config
+    saved = saved if isinstance(saved, Mapping) else {}
+    same_voice = voice_id == saved.get("voice_id")
+    sent = voice_config.voice_provider
+    if same_voice and saved.get("voice_provider") is None:
+        # An older save has no provider: one named now is not trusted
+        # unchecked, so the voice stays as it was saved.
+        sent = None
+    # The saved voice resent with another provider is a new choice.
+    unchanged = same_voice and sent in (None, saved.get("voice_provider"))
+    carried = not unchanged and sent == saved.get("voice_provider")
+    provider = sent
+    if sent is None or carried:
+        provider = await preset_voice_owner(
+            voice_id
+        ) or configured_house_voice_provider(voice_id)
+        # No list names this provider's voices, or its list has not loaded.
+        unlisted = sent not in _LISTED_PROVIDERS or (
+            _list_key(sent) and sent not in _preset_lists
+        )
+        if provider is None and carried and sent is not None and unlisted:
+            # No list can say the voice is not this provider's own. Hail's
+            # picker can: a voice it shows takes the picker's provider.
+            # Otherwise keep the provider the client sent.
+            provider = (
+                await _picker_provider(voice_id, voice_config.language or "en") or sent
+            )
+    if unchanged:
+        provider = provider or saved.get("voice_provider")
+    elif not (own_key_provider and provider in (None, own_key_provider)):
+        offered = await is_hail_voice(provider, voice_id, voice_config.language or "en")
+        if offered is False:
+            raise VoiceNeedsOwnKey(
+                "This voice is not one of Hail's voices. Choose one of Hail's "
+                "voices, or add your own key for its voice provider."
+            )
+    return voice_config.model_copy(update={"voice_provider": provider})
+
+
+async def is_preset_voice(provider: str, voice_id: str) -> bool:
+    if _same_voice(provider, voice_id, tts_preset(provider)[0]):
+        return True
+    rows = await preset_voices(provider)
+    return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
+
+
+def _voice_label(voice_id: str) -> str:
+    return voice_id.removeprefix("aai-").replace("-", " ").title()
+
+
+async def _preset_choice(provider: str, language: str) -> dict | None:
+    if provider not in SUPPORTED_LANGUAGES[language].tts:
+        return None
+    if not await preset_credentials_available(provider):
+        return None
+    default = tts_preset(provider)[0]
+    rows = await preset_voices(provider)
+    # A voice recorded in the call's language, its main region first.
+    native = sorted(
+        (
+            row
+            for row in rows
+            if language != "en"
+            and (row["locale"] or "").split("-")[0].casefold() == language
+        ),
+        key=lambda row: (
+            row["locale"].casefold() != f"{language}-{language}",
+            row["id"],
+        ),
+    )
+    saved = next(
+        (row for row in rows if _same_voice(provider, row["id"], default)), None
+    )
+    if native:
+        voice = native[0]
+    else:
+        voice = {**(saved or {}), "id": default}
+    return {
+        "provider": provider,
+        "model": TTS_PRESET_MODELS[provider],
+        "id": voice["id"],
+        "name": voice.get("name") or _voice_label(default),
+        "gender": voice.get("gender") or "",
+        "language": language,
+        "description": "",
+        "accent": None,
+    }
+
+
+def _vertex_credentials():
+    if _vertex_auth["credentials"] is not None:
+        return _vertex_auth["credentials"]
+    failed_at = _vertex_auth["failed_at"]
+    if failed_at is not None and time.monotonic() - failed_at < (
+        _GOOGLE_AUTH_RETRY_SECONDS
+    ):
+        raise GoogleAuthError("Google Cloud credentials were unavailable.")
+    try:
+        credentials, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+    except (GoogleAuthError, OSError):
+        _vertex_auth["failed_at"] = time.monotonic()
+        raise
+    _vertex_auth.update(credentials=credentials, failed_at=None)
+    return credentials
+
+
+async def preset_credentials_available(provider: str) -> bool:
+    if provider != "gemini" or not settings.google_cloud_project:
+        return tts_preset_configured(provider)
+    try:
+        gemini_vertex_location()
+        async with asyncio.timeout(_GOOGLE_AUTH_TIMEOUT):
+            await asyncio.to_thread(_vertex_credentials)
+    except TimeoutError:
+        # The lookup thread keeps running; do not start another one per load.
+        if _vertex_auth["credentials"] is None:
+            _vertex_auth["failed_at"] = time.monotonic()
+        return False
+    except (GoogleAuthError, OSError, ValueError):
+        return False
+    return True
+
+
+def _vertex_headers(url: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    _vertex_credentials().before_request(
+        partial(Request(), timeout=_GOOGLE_AUTH_TIMEOUT), "POST", url, headers
+    )
+    return headers
+
+
+async def synthesize_preset(
+    client: httpx.AsyncClient,
+    provider: str,
+    voice: str,
+    text: str,
+    *,
+    language: str = "en",
+    api_key: str | None = None,
+) -> bytes:
+    """Fetch PCM for short signed previews and the explicit Test key action."""
+    key = tts_preset(provider)[1] if api_key is None else api_key
+    if provider == "gemini":
+        model = TTS_PRESET_MODELS[provider]
+        audio_format = {"audio": {"mimeType": "AUDIO_L16"}}
+        use_vertex = api_key is None and bool(settings.google_cloud_project)
+        if use_vertex:
+            location = gemini_vertex_location()
+            host = (
+                "aiplatform.googleapis.com"
+                if location == "global"
+                else f"aiplatform.{location}.rep.googleapis.com"
+            )
+            project = settings.google_cloud_project
+            url = (
+                f"https://{host}/v1/projects/{project}/locations/{location}"
+                f"/publishers/google/models/{model}:generateContent"
+            )
+            try:
+                async with asyncio.timeout(_GOOGLE_AUTH_TIMEOUT):
+                    headers = await asyncio.to_thread(_vertex_headers, url)
+            except (GoogleAuthError, OSError, TimeoutError) as exc:
+                if (
+                    isinstance(exc, TimeoutError)
+                    and _vertex_auth["credentials"] is None
+                ):
+                    # The lookup thread keeps running; do not start one per preview.
+                    _vertex_auth["failed_at"] = time.monotonic()
+                raise ValueError(
+                    "Google Cloud speech credentials are unavailable."
+                ) from exc
+        else:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            headers = {"x-goog-api-key": key}
+        response = await client.post(
+            url,
+            headers=headers,
+            json={
+                "contents": [{"role": "user", "parts": [{"text": text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "responseFormat": [audio_format] if use_vertex else audio_format,
+                    "speechConfig": {"voiceConfig": {"voice": voice}},
+                },
+            },
+        )
+        response.raise_for_status()
+        return b"".join(
+            base64.b64decode(inline["data"], validate=True)
+            for candidate in response.json().get("candidates", [])
+            for part in candidate.get("content", {}).get("parts", [])
+            if (inline := part.get("inlineData")) and inline.get("data")
+        )
+
+    headers = {"Authorization": f"Bearer {key}"}
+    if provider == "xai":
+        response = await client.post(
+            "https://api.x.ai/v1/tts",
+            headers=headers,
+            json={
+                "text": text,
+                "voice_id": voice,
+                "language": xai_language(language),
+                "output_format": {"codec": "pcm", "sample_rate": SAMPLE_RATE},
+            },
+        )
+    else:
+        response = await client.post(
+            "https://tts.us.assemblyai.com/v1/openai/audio/speech",
+            headers=headers,
+            json={
+                "input": text,
+                "voice": voice,
+                "model": TTS_PRESET_MODELS[provider],
+                "language": language,
+                "response_format": "pcm",
+                "sample_rate": SAMPLE_RATE,
+            },
+        )
+    response.raise_for_status()
+    return response.content
 
 
 async def validate_voice_language(

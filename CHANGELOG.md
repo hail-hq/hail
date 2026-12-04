@@ -4,10 +4,22 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+
 ### Changed
 
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Agents that use Hail's English voice now speak with Charon; saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
+- In English, Spanish, French, German, Portuguese, Italian, Dutch, Hindi, Japanese, Chinese and Arabic, the voice picker offers 2 to 3 phone voices, chosen to stay available for years.
+- In those languages, a call with no saved voice speaks the first of those voices. English keeps Charon.
+- On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 
 ## [0.49.0] (2026-12-03)
 
