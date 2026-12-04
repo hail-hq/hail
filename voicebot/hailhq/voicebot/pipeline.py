@@ -90,28 +90,6 @@ from hailhq.core.provider_config import (
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.openai_api import is_openai_api
 from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
-from hailhq.core.providers.tts.direct import (
-    DIRECT_VOICES,
-    DirectSpeech,
-    house_voice_ready,
-from hailhq.core.providers.tts.routing import (
-    ProviderKeyError,
-    SpeechRoute,
-    house_credentials_available,
-    resolve_tts_routes,
-)
-from hailhq.core.providers.tts import PCM_ADAPTERS, GeminiSpeech
-from hailhq.core.providers.tts import (
-    PCM_ADAPTERS,
-    GeminiSpeech,
-    match_legacy_fallback_voice,
-)
-from hailhq.core.providers.tts import PCM_ADAPTERS, GeminiSpeech
-from hailhq.core.providers.tts import (
-    PCM_ADAPTERS,
-    GeminiSpeech,
-    configured_house_voice_provider,
-)
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import default_voice_owner
 from hailhq.voicebot.spoken_lines import spoken_lines

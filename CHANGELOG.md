@@ -4,7 +4,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 ### Added
 
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
