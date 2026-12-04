@@ -46,10 +46,10 @@ _SERIAL_PART = regex.compile(r"[\p{L}\p{M}\p{N}]+")
 MAX_TAG_CHARS = 255
 # A model or product code is short; a longer value is a sentence.
 MAX_SERIAL_ID_CHARS = 64
-# A guard on the size of one request, not a limit on a file's tags: a
-# person edits a type by sending its whole list, so this sits far above
-# any list the automatic step finds.
-MAX_TAG_VALUES_PER_REQUEST = 5000
+# A guard on the size of one request (about 1.3 MB of serial IDs), not a
+# limit on a file's tags: a person edits a type by sending its whole list,
+# so this sits far above any list the automatic step finds in a real file.
+MAX_TAG_VALUES_PER_REQUEST = 20_000
 
 
 def tag_key(tag_type: str, value: str) -> str:

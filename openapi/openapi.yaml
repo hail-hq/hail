@@ -5376,9 +5376,13 @@ paths:
 
         For very large files, such as spreadsheets with codes all the way to
 
-        the end. Types a person set on the document stay as they are. Hail
+        the end. Types a person set on the document stay as they are. A column
 
-        reads in the background: poll `GET /v1/knowledge/documents/{id}`."
+        with a different value on almost every row (such as unit serial
+
+        numbers) still gives no tags. Hail reads in the background: poll
+
+        `GET /v1/knowledge/documents/{id}`."
       operationId: find_knowledge_document_tags
       parameters:
         - name: document_id
@@ -5404,18 +5408,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/KnowledgeTagFindResponse"
         "429":
-          description: Try again later.
+          description: Hail has searched as many files as it can today.
         "403":
           description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
+            User credentials need workspace owner or admin access, or the
+            knowledge base is not turned on for this workspace.
         "404":
           description: No such document in this workspace.
         "409":
           description:
-            The file is not ready yet, has no text, or Hail is already
-            reading it.
+            The file is not ready yet, has no text, its stored file is
+            gone, both tag types were set by hand, or Hail is already reading it.
         "503":
           description: Finding tags is not available right now; try again.
         "422":
@@ -12203,7 +12206,7 @@ components:
                 maxLength: 255
                 minLength: 1
               type: array
-              maxItems: 5000
+              maxItems: 20000
             - type: "null"
           title: Values
           description:
