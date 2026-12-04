@@ -64,6 +64,8 @@ from hailhq.core.knowledge.embed import EmbeddingUnavailable, get_embedder
 from hailhq.core.knowledge.ingest import FileRefused, decode_file
 from hailhq.core.knowledge.search import search_pieces
 from hailhq.core.knowledge.tagger import (
+    DAILY_TAG_CALLS,
+    WORKER_RESERVE,
     find_and_write_tags,
     reserve_tag_calls,
     tag_calls_left,
@@ -680,9 +682,9 @@ async def _find_in_background(
         404: {"description": "No such document in this workspace."},
         409: {
             "description": (
-                "The file is not ready yet, has no text, its stored file is "
-                "gone, both tag types were set by hand, or Hail is already "
-                "reading it."
+                "The file is not ready yet, has no text, is too large to read "
+                "in full, its stored file is gone, both tag types were set by "
+                "hand, or Hail is already reading it."
             )
         },
         429: {"description": "Hail has searched as many files as it can today."},
@@ -760,7 +762,7 @@ async def find_knowledge_document_tags(
                 "is nothing to find; change them with PATCH .../tags"
             ),
         )
-    if room <= 0:
+    if room <= WORKER_RESERVE:
         raise _tags_today()
     if document_id in _finding:
         raise HTTPException(
@@ -795,7 +797,15 @@ async def find_knowledge_document_tags(
                     raise FileRefused("not the file")
                 decoded = await decode_file(stored.content_type, data)
                 del data
+                # Still under the slot: the decoded file is the large part.
+                parts = await asyncio.to_thread(
+                    tag_parts, stored.name, decoded, full=True
+                )
+                del decoded
         except FileRefused as exc:
+            if str(exc).startswith("reading the file took too long"):
+                # Read once already at upload: a slow read now is load.
+                raise unavailable from exc
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="the stored file could not be read; delete it and upload it again",
@@ -807,15 +817,23 @@ async def find_knowledge_document_tags(
                 type(exc).__name__,
             )
             raise unavailable from exc
-        parts = await asyncio.to_thread(tag_parts, stored.name, decoded, full=True)
-        del decoded
         if not parts:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="the file has no text; upload a file with text in it",
             )
+        if len(parts) > DAILY_TAG_CALLS - WORKER_RESERVE:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=(
+                    "this file is too large to read in full; split it into "
+                    "smaller files and upload those"
+                ),
+            )
         async with session_scope() as counter:
-            reserved = await reserve_tag_calls(counter, org, document_id, len(parts))
+            reserved = await reserve_tag_calls(
+                counter, org, document_id, len(parts), keep=WORKER_RESERVE
+            )
         if reserved is None:
             raise _tags_today()
         task = asyncio.create_task(

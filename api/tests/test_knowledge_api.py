@@ -788,6 +788,15 @@ async def test_find_tags_refuses_members_a_switched_off_base_and_a_used_day(
     assert (await client.post(path, headers=_auth(plain))).status_code == 429
     monkeypatch.setattr(tagger_module, "DAILY_TAG_CALLS", 1000)
 
+    # More parts than a day can take: split the file.
+    daily, reserve = knowledge_routes.DAILY_TAG_CALLS, knowledge_routes.WORKER_RESERVE
+    monkeypatch.setattr(knowledge_routes, "DAILY_TAG_CALLS", 1)
+    monkeypatch.setattr(knowledge_routes, "WORKER_RESERVE", 1)
+    response = await client.post(path, headers=_auth(plain))
+    assert response.status_code == 409 and "too large" in response.text
+    monkeypatch.setattr(knowledge_routes, "DAILY_TAG_CALLS", daily)
+    monkeypatch.setattr(knowledge_routes, "WORKER_RESERVE", reserve)
+
     # Both types set by hand: nothing to find, nothing counted.
     for tag_type in ("brand", "serial_id"):
         await client.patch(

@@ -1,7 +1,7 @@
 """Tag the knowledge files that were read before automatic tags existed.
 
-Goes through ``ready`` documents with no tag row at all, in workspaces with
-the knowledge base on. For each it fetches and decodes the file and runs
+Goes through ``ready`` documents missing every row of a tag type, in
+workspaces with the knowledge base on. For each it fetches and decodes the file and runs
 only the tagging step (``tagger.tag_document``): it does not rewrite pieces,
 so no new embeddings. Types a person set are skipped by the write. Safe to
 run again: a file where Hail found nothing is tried again. Each file counts
@@ -25,8 +25,13 @@ from collections import Counter
 
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
+from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.knowledge.ingest import decode_file
-from hailhq.core.knowledge.tagger import tag_document, tagging_configured
+from hailhq.core.knowledge.tagger import (
+    tag_calls_left,
+    tag_document,
+    tagging_configured,
+)
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
@@ -40,16 +45,22 @@ __all__ = ["backfill", "untagged_documents"]
 
 
 def untagged_documents():
-    """Ready documents with no tag row, in workspaces with the knowledge
-    base on, oldest first."""
-    has_tags = (
-        select(KnowledgeDocumentTag.id)
-        .where(
-            KnowledgeDocumentTag.organization_id == KnowledgeDocument.organization_id,
-            KnowledgeDocumentTag.document_id == KnowledgeDocument.id,
+    """Ready documents with no row of one tag type (no value and no cleared
+    row), in workspaces with the knowledge base on, oldest first. The write
+    skips a type a person set."""
+
+    def has(tag_type: str):
+        return (
+            select(KnowledgeDocumentTag.id)
+            .where(
+                KnowledgeDocumentTag.organization_id
+                == KnowledgeDocument.organization_id,
+                KnowledgeDocumentTag.document_id == KnowledgeDocument.id,
+                KnowledgeDocumentTag.type == tag_type,
+            )
+            .exists()
         )
-        .exists()
-    )
+
     return (
         select(
             KnowledgeDocument.id,
@@ -65,7 +76,7 @@ def untagged_documents():
             KnowledgeDocument.organization_id.in_(
                 select(OrganizationKnowledge.organization_id)
             ),
-            ~has_tags,
+            ~(has("brand") & has("serial_id")),
         )
         .order_by(KnowledgeDocument.created_at, KnowledgeDocument.id)
     )
@@ -81,9 +92,26 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
             print(f"workspace {org}: {count} file(s) to tag")
         outcome["to_tag"] = len(rows)
         return outcome
+    used_up: set = set()
     for row in rows:
+        if row.organization_id in used_up:
+            outcome["skipped"] += 1
+            continue
+        async with session_scope() as db:
+            left = await tag_calls_left(db, row.organization_id)
+        if left <= 0:
+            print(
+                f"workspace {row.organization_id}: daily count used; run again tomorrow"
+            )
+            used_up.add(row.organization_id)
+            outcome["skipped"] += 1
+            continue
         try:
             data = await store.fetch_raw(row.s3_key, max_bytes=row.size_bytes)
+            if len(data) != row.size_bytes or not matches_declared_type(
+                data, row.content_type
+            ):
+                raise ValueError("not the uploaded file")
             decoded = await decode_file(row.content_type, data)
             del data
             written = await tag_document(

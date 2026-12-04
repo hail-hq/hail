@@ -71,14 +71,14 @@ Hail tags each file with its brands and serial IDs (model or product codes). Cod
 - **Tables:** a column whose values differ on almost every row (at least 10 filled rows, over 90% different) gives no tags: unit serials, or a price list's codes. Its values stay searchable as pieces.
 - **A person wins:** an edit sets every value of that type on that file and marks it manual (`is_manual`). The automatic step skips a type with a manual row and replaces only its own rows (`is_manual = false`). Brand and serial ID are separate.
 - **No cap** on values per file. Each value: printable, up to 255 characters; a serial ID up to 64 with a letter or digit.
-- **Daily count:** each model call is a row in `agent_send_log` with `channel = 'knowledge_tag'` (document id as `recipient`), at most 1,000 per workspace per UTC day (`DAILY_TAG_CALLS`, code constant). Past it, the worker adds no tags (file stays ready, no error) and the whole-file search answers 429. Included in Pro, Business and Enterprise.
+- **Daily count:** each model call is a row in `agent_send_log` with `channel = 'knowledge_tag'` (document id as `recipient`), at most 1,000 per workspace per UTC day (`DAILY_TAG_CALLS`, code constant). Past it, the worker adds no tags (file stays ready, no error) and the whole-file search answers 429. A whole-file search leaves 200 calls of the day for new uploads (`WORKER_RESERVE`); a file that needs more parts than the rest answers 409 (split the file). Included in Pro, Business and Enterprise.
 - **Failures:** any error, timeout or bad answer gives no automatic tags; the file stays ready. Logs hold ids, counts and error types only.
 
 Check today's calls per workspace:
 
 ```sql
 SELECT organization_id, count(*) FROM agent_send_log
-WHERE channel = 'knowledge_tag' AND created_at >= date_trunc('day', now() at time zone 'utc')
+WHERE channel = 'knowledge_tag' AND created_at >= date_trunc('day', now(), 'UTC')
 GROUP BY 1 ORDER BY 2 DESC;
 ```
 
@@ -92,7 +92,7 @@ GROUP BY 1, 2 ORDER BY 1;
 
 ### Backfill (files read before automatic tags)
 
-Tags `ready` files with no tag row, in workspaces with the knowledge base on. It reads each file again but writes no pieces, so no new embeddings. Safe to run again. On the VM, from the deploy directory (where `docker-compose.prod.yml` is), after the deploy:
+Tags `ready` files missing a tag type (no brand rows, or no serial ID rows), in workspaces with the knowledge base on. It skips a workspace whose daily count is used; run it again the next day. It reads each file again but writes no pieces, so no new embeddings. Safe to run again. On the VM, from the deploy directory (where `docker-compose.prod.yml` is), after the deploy:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \

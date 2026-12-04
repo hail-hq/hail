@@ -261,7 +261,9 @@ async def test_backfill_tags_ready_files_with_no_tags_once(
         doc.status = "ready"
     await async_session.commit()
     async with session_factory() as db:
-        await tagger.write_auto_tags(db, org, tagged, {"brand": ["Ardent"]})
+        await tagger.write_auto_tags(
+            db, org, tagged, {"brand": ["Ardent"], "serial_id": ["NX-1"]}
+        )
 
     dry = await backfill_tags.backfill(store, dry_run=True)
     assert dry["to_tag"] == 1 and model.call_count == 0
@@ -271,7 +273,10 @@ async def test_backfill_tags_ready_files_with_no_tags_once(
         ("brand", "Northgate Solar", False),
         ("serial_id", "NS-5000", False),
     ]
-    assert await _tags(async_session, tagged) == [("brand", "Ardent", False)]
+    assert await _tags(async_session, tagged) == [
+        ("brand", "Ardent", False),
+        ("serial_id", "NX-1", False),
+    ]
     assert (await backfill_tags.backfill(store)) == {}
 
 
@@ -315,3 +320,21 @@ async def test_calls_come_back_when_nothing_was_sent(
         )
     count = select(func.count()).where(AgentSendLog.organization_id == org)
     assert (await async_session.execute(count)).scalar_one() == 0
+
+
+async def test_a_partial_answer_adds_to_automatic_tags(
+    async_session, session_factory, store, monkeypatch
+) -> None:
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, b"# a\n\nb\n")
+    async with session_factory() as db:
+        await tagger.write_auto_tags(db, org, doc_id, {"serial_id": ["NX-1"]})
+    answer = AsyncMock(side_effect=[None, None, {"brands": [], "serial_ids": ["NX-2"]}])
+    monkeypatch.setattr(tagger, "read_text", answer)
+    monkeypatch.setattr(tagger, "PARALLEL_CALLS", 1)
+    written = await tagger.find_and_write_tags(session_factory, org, doc_id, ["a", "b"])
+    assert written == {"brand": 0, "serial_id": 1}
+    assert await _tags(async_session, doc_id) == [
+        ("serial_id", "NX-1", False),
+        ("serial_id", "NX-2", False),
+    ]
