@@ -3660,8 +3660,8 @@ type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
-	// Source `auto`: Hail found it in the file. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
-	Source *KnowledgeDocumentTagResponseSource `json:"source,omitempty"`
+	// Source `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+	Source KnowledgeDocumentTagResponseSource `json:"source"`
 
 	// Type Type of tag: `brand` or `serial_id`.
 	Type string `json:"type"`
@@ -3670,7 +3670,7 @@ type KnowledgeDocumentTagResponse struct {
 	Value string `json:"value"`
 }
 
-// KnowledgeDocumentTagResponseSource `auto`: Hail found it in the file. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+// KnowledgeDocumentTagResponseSource `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
 type KnowledgeDocumentTagResponseSource string
 
 // KnowledgeDocumentTagUpdate Set the values of one type of tag on a document.
@@ -3681,7 +3681,7 @@ type KnowledgeDocumentTagUpdate struct {
 	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
 	Value *string `json:"value,omitempty"`
 
-	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list (or null) to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
 	Values *[]string `json:"values,omitempty"`
 }
 

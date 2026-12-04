@@ -555,13 +555,20 @@ async def test_old_value_body_sets_the_list_to_one_value(
         path, json={"type": "brand", "value": None}, headers=_auth(plain)
     )
     assert response.json()["tags"] == []
+    await client.patch(
+        path, json={"type": "brand", "values": ["Coast"]}, headers=_auth(plain)
+    )
+    response = await client.patch(
+        path, json={"type": "brand", "values": None}, headers=_auth(plain)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["tags"] == []
 
 
 @pytest.mark.parametrize(
     "body",
     [
         {"type": "brand", "value": "Ardent", "values": ["Ardent"]},
-        {"type": "brand", "values": None},
         {"type": "brand", "values": ["Ardent", "  "]},
         {"type": "brand", "values": ["a" * 256]},
         {"type": "serial_id", "values": ["--/--"]},
@@ -570,7 +577,6 @@ async def test_old_value_body_sets_the_list_to_one_value(
     ],
     ids=[
         "value-and-values",
-        "null-values",
         "blank-item",
         "long-brand",
         "serial-without-letter-or-digit",

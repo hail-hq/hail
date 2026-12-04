@@ -4765,7 +4765,7 @@ class KnowledgeDocumentTagUpdate(BaseModel):
         description=(
             "Every value of this type the document should have. "
             "It replaces the document's values of this type. Send an empty "
-            "list to clear them: the type then stays empty, and Hail does "
+            "list (or null) to clear them: the type then stays empty, and Hail does "
             "not add values of it to this document by itself. Existing values reuse the workspace's "
             "display spelling: a brand regardless of case, a serial ID "
             "regardless of case, spaces and separators (`NX 3600` is "
@@ -4788,7 +4788,8 @@ class KnowledgeDocumentTagUpdate(BaseModel):
         if len(sent) != 1:
             raise ValueError("send either values or value")
         if "values" in sent and self.values is None:
-            raise ValueError("values must be a list; send [] to clear")
+            # Null clears, like `value: null`.
+            self.values = []
         return self
 
     @model_validator(mode="after")
@@ -4810,11 +4811,10 @@ class KnowledgeDocumentTagResponse(BaseModel):
     type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
     source: Literal["auto", "manual"] = Field(
-        default="manual",
         description=(
-            "`auto`: Hail found it in the file. `manual`: this type was set "
-            "in the console or through the API. Hail never changes a type "
-            "set that way."
+            "`auto`: found by Hail. `manual`: this type was set in the "
+            "console or through the API. Hail never changes a type set "
+            "that way."
         ),
     )
 

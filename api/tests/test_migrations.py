@@ -1254,6 +1254,75 @@ def test_0102_lets_a_document_hold_several_values_of_one_tag_type(
         rows = conn.execute(
             "SELECT type, value_key FROM knowledge_document_tags ORDER BY type"
         ).fetchall()
-        assert rows == [("brand", "ardent"), ("serial_id", None)]
+        # Serial ID tags go: the old schema knew only brands.
+        assert rows == [("brand", "ardent")]
         values = conn.execute("SELECT value_key FROM knowledge_tag_values").fetchall()
         assert values == [("ardent",)]
+
+
+def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> None:
+    """A brand saved the old way with a run of spaces, or a non-breaking
+    space, gets the key the API uses now. Two spellings that now share a key
+    become one value, and every document points at it."""
+    from hailhq.core.knowledge.tags import check_tag_value, tag_key
+
+    _run_alembic(empty_db, ["upgrade", "0101"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    with psycopg.connect(url, autocommit=True) as conn:
+        docs = []
+        for name in ("a.md", "b.md", "c.md"):
+            upload = conn.execute(
+                "INSERT INTO file_uploads (organization_id, purpose, filename, "
+                "content_type, s3_key) VALUES (%s, 'knowledge_document', %s, "
+                "'text/markdown', %s) RETURNING id",
+                (org, name, name),
+            ).fetchone()[0]
+            docs.append(
+                conn.execute(
+                    "INSERT INTO knowledge_documents (organization_id, "
+                    "file_upload_id, name, content_type, size_bytes) VALUES "
+                    "(%s, %s, %s, 'text/markdown', 1) RETURNING id",
+                    (org, upload, name),
+                ).fetchone()[0]
+            )
+        for key, value in (
+            ("northgate solar", "Northgate Solar"),
+            ("northgate  solar", "Northgate  Solar"),
+            ("ardent\u00a0co", "Ardent\u00a0Co"),
+        ):
+            conn.execute(
+                "INSERT INTO knowledge_tag_values VALUES (%s, 'brand', %s, %s)",
+                (org, key, value),
+            )
+        for doc, key, manual in (
+            (docs[0], "northgate solar", True),
+            (docs[1], "northgate  solar", False),
+            (docs[2], "ardent\u00a0co", False),
+        ):
+            conn.execute(
+                "INSERT INTO knowledge_document_tags VALUES (%s, %s, 'brand', %s, %s)",
+                (org, doc, key, manual),
+            )
+
+    _run_alembic(empty_db, ["upgrade", "0102"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        values = conn.execute(
+            "SELECT value_key, value FROM knowledge_tag_values ORDER BY value_key"
+        ).fetchall()
+        assert values == [
+            ("ardent co", "Ardent Co"),
+            ("northgate solar", "Northgate Solar"),
+        ]
+        for key, value in values:
+            assert tag_key("brand", check_tag_value("brand", value)) == key
+        tags = conn.execute(
+            "SELECT document_id, value_key, is_manual FROM knowledge_document_tags"
+        ).fetchall()
+        assert sorted(tags) == sorted(
+            [
+                (docs[0], "northgate solar", True),
+                (docs[1], "northgate solar", False),
+                (docs[2], "ardent co", False),
+            ]
+        )
