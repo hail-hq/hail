@@ -2685,7 +2685,9 @@ class AgentSendLog(Base):
 
     ``channel = 'document_read'`` rows count AI reads of verification
     documents instead (document_reads.py, the daily cap), with the slot
-    name as ``recipient``. Every query here filters by channel, so those
+    name as ``recipient``. ``channel = 'knowledge_tag'`` rows count model
+    calls of automatic document tags (knowledge/tagger.py, the daily
+    count), with the document id as ``recipient``. Every query here filters by channel, so those
     rows never count as agent sends; a new query must do the same."""
 
     __tablename__ = "agent_send_log"
@@ -2698,7 +2700,7 @@ class AgentSendLog(Base):
     )
     channel: Mapped[str] = mapped_column(
         Text, nullable=False
-    )  # 'email' | 'sms' | 'voice' | 'document_read'
+    )  # 'email' | 'sms' | 'voice' | 'document_read' | 'knowledge_tag'
     recipient: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         TS, nullable=False, server_default=text("now()")

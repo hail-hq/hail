@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import voice_catalog
+from hailhq.core.knowledge import tagger
 
 
 @pytest.fixture(autouse=True)
@@ -17,3 +18,10 @@ def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
     )
     yield
     voice_catalog.reset_preset_voice_cache()
+
+
+@pytest.fixture(autouse=True)
+def no_live_tag_model(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call a real model for automatic tags: no answer, unless a
+    test sets one."""
+    monkeypatch.setattr(tagger, "read_text", AsyncMock(return_value=None))
