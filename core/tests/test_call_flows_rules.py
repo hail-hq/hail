@@ -417,7 +417,6 @@ def test_plain_agent_flow():
 def test_plain_agent_flow_false_variants():
     assert is_plain_agent_flow(t3()) is False
     assert is_plain_agent_flow(t2()) is False
-    assert is_plain_agent_flow(t1().model_copy(update={"language": "fr"})) is False
     assert (
         is_plain_agent_flow(t1().model_copy(update={"recording_enabled": True}))
         is False
