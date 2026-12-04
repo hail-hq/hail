@@ -40,7 +40,7 @@ from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.text_agent import should_queue_reply
 from hailhq.core.threads import ACTIVE_CALL_SKIP, active_call_for_thread
 from hailhq.core.webhook_fanout import fanout_sms_event
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -204,15 +204,19 @@ async def _trial_number_keyword(
     also sends phone check codes to US and Canada phones. STOP opts the
     phone out in every workspace that holds it as its trial phone
     (verified, waiting for its code, or the new phone waiting beside a
-    verified one) or sent it a phone check code text from this number
-    (``phone_checks.shared_sender_at``). The consent check then refuses
-    trial texts, and ``start_phone_proof`` and ``POST /phone-checks`` send
-    no more code texts. START removes only those
-    opt-outs (``TRIAL_STOP_SOURCE``); a workspace's own STOP stays. Every
-    other text (HELP too), and a phone no workspace holds, is dropped:
-    Hail does not read replies."""
+    verified one). The consent check then refuses trial texts, and
+    ``start_phone_proof`` sends no more code texts. START removes only those
+    opt-outs (``TRIAL_STOP_SOURCE``); a workspace's own STOP stays.
+
+    A phone that got a phone check code text from this number is marked on
+    its phone checks (``phone_checks.shared_stop_at``), in every workspace:
+    the number then sends it no more code texts, but each workspace's own
+    numbers may still text it. START clears the mark. Every other text
+    (HELP too), and a phone neither list holds, is dropped: Hail does not
+    read replies."""
     action = _opt_out_action(body, opt_out_type)
     organization_ids: list[UUID] = []
+    checked = False
     if action in ("STOP", "START"):
         trial = select(SmsTrialPhone.organization_id).where(
             or_(
@@ -220,15 +224,19 @@ async def _trial_number_keyword(
                 SmsTrialPhone.pending_phone_e164 == from_e164,
             )
         )
-        checks = select(PhoneCheck.organization_id).where(
-            PhoneCheck.phone_e164 == from_e164,
-            PhoneCheck.shared_sender_at.is_not(None),
+        organization_ids = sorted(set((await db.execute(trial)).scalars()))
+        marked = await db.execute(
+            update(PhoneCheck)
+            .where(
+                PhoneCheck.phone_e164 == from_e164,
+                PhoneCheck.shared_sender_at.is_not(None),
+            )
+            .values(
+                shared_stop_at=datetime.now(timezone.utc) if action == "STOP" else None
+            )
         )
-        organization_ids = sorted(
-            set((await db.execute(trial)).scalars())
-            | set((await db.execute(checks)).scalars())
-        )
-    if not organization_ids:
+        checked = (marked.rowcount or 0) > 0
+    if not organization_ids and not checked:
         return IngestResult(sms_id=None, dropped_reason="unknown_number")
     for organization_id in organization_ids:
         if action == "STOP":

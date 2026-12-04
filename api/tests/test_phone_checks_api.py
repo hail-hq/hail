@@ -13,7 +13,7 @@ import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
 from hailhq.core.billing import CALL_META_BILLED
-from hailhq.core.compliance_gate import GateResult, add_suppression
+from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
 from hailhq.core.models import (
     AuditLog,
@@ -185,8 +185,10 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     client, org_and_key, sms_mock, async_session
 ):
     """A code text from the shared number says "Reply STOP to opt out".
-    STOP opts the phone out of this workspace's code texts."""
-    _, _, plain = org_and_key
+    STOP stops code texts from that number to the phone, in every
+    workspace. The workspace's own numbers may still text it. START undoes
+    it."""
+    org_id, _, plain = org_and_key
     await seed_sms_trial(async_session, e164=TRIAL_E164)
     assert (await _start(client, plain, US_PHONE)).status_code == 201
     assert "Reply STOP" in sms_mock.send_sms.call_args.kwargs["body"]
@@ -205,8 +207,25 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
 
     resp = await _start(client, plain, US_PHONE)
     assert resp.status_code == 403
-    assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
+    assert _msg(resp) == phone_check_routes._CODE_TEXTS_STOPPED
     assert sms_mock.send_sms.call_count == 1
+    # Not a workspace opt-out: its own numbers may still text the phone.
+    assert (await check_sms_allowed(async_session, org_id, US_PHONE)).allowed
+    # Another workspace gets no code text from the shared number either.
+    _, _, other = await insert_org_and_key(async_session, org_slug="other-co")
+    assert (await _start(client, other, US_PHONE)).status_code == 403
+
+    await ingest_inbound_sms(
+        async_session,
+        carrier="twilio",
+        from_e164=US_PHONE,
+        to_e164=TRIAL_E164,
+        body="START",
+        provider_message_sid=f"SM{uuid.uuid4().hex}",
+        opt_out_type=None,
+    )
+    await async_session.commit()
+    assert (await _start(client, plain, US_PHONE)).status_code == 201
 
 
 @pytest.mark.parametrize("phone", [NO_SENDER_PHONE, US_PHONE])

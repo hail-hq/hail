@@ -880,8 +880,12 @@ class PhoneCheck(Base):
     verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     # The last code text sent from Hail's shared US number. That text says
-    # "Reply STOP": a STOP to that number opts the phone out here.
+    # "Reply STOP".
     shared_sender_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # The phone replied STOP to the shared number: no more code texts from
+    # it, in any workspace, until START. The workspace's own numbers may
+    # still text the phone.
+    shared_stop_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )

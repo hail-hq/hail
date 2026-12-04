@@ -94,6 +94,10 @@ _CODE_TEXT_SEND_SECONDS = 15
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
+_CODE_TEXTS_STOPPED = (
+    "This phone asked not to get code texts. Use a call instead, or ask the "
+    "person to text START to the number the code came from."
+)
 _TEXT_REFUSED = "Hail could not text this phone. Check the number, or use a call."
 _SEND_FAILED = "Hail could not send the code. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
@@ -250,6 +254,21 @@ async def start_phone_check(
     return await _send_code_call(db, principal, lk, background, phone, body.language)
 
 
+async def _shared_stopped(db: AsyncSession, phone: str) -> bool:
+    """The phone replied STOP to the shared number's code texts, in any
+    workspace (``sms_ingest``): the shared number texts it no more codes."""
+    return (
+        await db.scalar(
+            select(PhoneCheck.id)
+            .where(
+                PhoneCheck.phone_e164 == phone,
+                PhoneCheck.shared_stop_at.is_not(None),
+            )
+            .limit(1)
+        )
+    ) is not None
+
+
 def _denied(detail: str) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
 
@@ -311,6 +330,8 @@ async def _send_code_text(
         from_e164, provider_name, opt_out = shared.e164, shared.provider, True
     else:
         raise unprocessable(_NO_TEXT_SENDER, loc=["body", "method"])
+    if opt_out and await _shared_stopped(db, phone):
+        raise _denied(_CODE_TEXTS_STOPPED)
 
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
