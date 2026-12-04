@@ -113,6 +113,28 @@ Put new adapters under `core/hailhq/core/providers/<channel>/<name>.py`. Each ad
 - **Cartesia** (primary TTS): API key + a voice ID from the Cartesia voice library.
 - **ElevenLabs** (fallback TTS, optional): API key + a voice ID. If `ELEVEN_API_KEY` is set, the system uses it automatically when Cartesia fails.
 - **At least one LLM provider**: OpenAI / Gemini / Anthropic API key. The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
+- **Google Cloud API key** (optional): `GOOGLE_CLOUD_API_KEY` lets the number place search understand nicknames and neighborhoods ("NYC", "Brooklyn"). Without it, place search matches exact city names. See [Google Cloud API key](#google-cloud-api-key).
+
+### Google Cloud API key
+
+`GOOGLE_API_KEY` is the Gemini key. Google can bind it to a service account,
+and then it calls only Gemini and Vertex AI. Other Google Cloud APIs use
+`GOOGLE_CLOUD_API_KEY`, which the `infra/google` stack creates. The stack also
+turns on each API the key may call.
+
+```bash
+# Once: sign in to Google Cloud (opens a browser)
+gcloud auth login --update-adc
+
+# Set GOOGLE_CLOUD_PROJECT in .env to your project id, then:
+cd infra/google
+terragrunt apply
+terragrunt output -raw key   # paste into GOOGLE_CLOUD_API_KEY in .env
+```
+
+To let the key call another Google Cloud API, add its service name to the
+`apis` list in `infra/google/terraform/main.tf` and apply again. The key stays
+the same.
 
 For detailed setup walkthroughs, see [Twilio](./twilio.md),
 [LiveKit Cloud](./livekit-cloud.md), and [MCP](../mcp.md). To run the stack on a

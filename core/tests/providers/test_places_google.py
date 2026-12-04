@@ -29,7 +29,7 @@ def _google(handler) -> httpx.AsyncClient:
 @pytest.fixture(autouse=True)
 def _key(monkeypatch):
     monkeypatch.setattr(google, "_warned_no_key", False)
-    monkeypatch.setattr(settings, "google_api_key", "test-key")
+    monkeypatch.setattr(settings, "google_cloud_api_key", "test-key")
 
 
 async def test_us_guess_has_its_state():
@@ -146,7 +146,7 @@ async def test_timeout_gives_no_places(caplog):
 
 
 async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "google_cloud_api_key", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("Google must not be called without a key")
@@ -155,7 +155,7 @@ async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
         # Not a failure: exact city names only.
         assert await google.google_guesses("nyc", "US", client=client) == []
         assert await google.google_guesses("nyc", "US", client=client) == []
-    assert caplog.text.count("GOOGLE_API_KEY is not set") == 1
+    assert caplog.text.count("GOOGLE_CLOUD_API_KEY is not set") == 1
 
 
 @pytest.mark.parametrize("answer", [{}, {"suggestions": []}])

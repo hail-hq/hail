@@ -1,7 +1,7 @@
 """Google Places Autocomplete (New): place names from what a person typed.
 
 The number place search (``hailhq.core.number_places``) reads nicknames
-("NYC") and city parts ("Brooklyn") through it. It uses ``GOOGLE_API_KEY``
+("NYC") and city parts ("Brooklyn") through it. It uses ``GOOGLE_CLOUD_API_KEY``
 with Places API (New) turned on in that key's Google Cloud project. It
 never raises. An HTTP error (a quota 429 too), a timeout or a bad answer
 logs a warning and gives None, so a caller can tell "Google failed" from
@@ -116,13 +116,13 @@ async def google_guesses(
     empty list when nothing matches, or when no key is set). Never raises:
     a failure logs a warning and gives None."""
     global _warned_no_key
-    key = settings.google_api_key
+    key = settings.google_cloud_api_key
     if not key:
         # Once per process: this runs while people type.
         if not _warned_no_key:
             _warned_no_key = True
             logger.warning(
-                "number place search: GOOGLE_API_KEY is not set; "
+                "number place search: GOOGLE_CLOUD_API_KEY is not set; "
                 "searching exact city names only"
             )
         return []

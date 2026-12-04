@@ -143,7 +143,7 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     """End to end through the core module, Google off: "places" is its own
     route, and the text as typed is checked as an exact city name."""
     _, _, key = org_and_key
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "google_cloud_api_key", "")
     monkeypatch.setattr(google, "_warned_no_key", True)
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
