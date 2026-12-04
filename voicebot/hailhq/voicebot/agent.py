@@ -61,6 +61,11 @@ from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
 from hailhq.core.models import Call, CallEvent, UsageEvent
+from hailhq.core.phone_checks import (
+    PHONE_CHECK_LINE_SECONDS,
+    PHONE_CHECK_RING_SECONDS,
+    PHONE_CHECK_SETUP_SECONDS,
+)
 from hailhq.core.pool import CALL_META_FROM_POOL, release_pool_reservation
 from hailhq.core.prompts import (
     VOICE_PREAMBLE,
@@ -79,6 +84,7 @@ from hailhq.core.sip_connections import (
     CHECK_CODE_SECONDS,
     CHECK_RING_SECONDS,
     CHECK_SEND_DELAY_SECONDS,
+    CHECK_SETUP_SECONDS,
     PBX_CHECK_LINE_SECONDS,
     carrier_caller,
     check_outcomes,
@@ -1859,13 +1865,15 @@ async def collect_check_digits(
     return "".join(digits)
 
 
-async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
-    """Say the ownership check line in ``language`` (English when unknown) in
-    Hail's house voice (no STT or LLM). Best effort, at most
-    ``PBX_CHECK_LINE_SECONDS``; errors are logged."""
+async def say_fixed_line(
+    ctx: JobContext, line: str, language: str | None, seconds: float
+) -> None:
+    """Say ``line`` once in Hail's house voice for ``language`` (no STT or
+    LLM, no recording). Best effort, at most ``seconds``. Errors are logged
+    by type only: a line may hold a code."""
     session: AgentSession | None = None
     try:
-        async with asyncio.timeout(PBX_CHECK_LINE_SECONDS):
+        async with asyncio.timeout(seconds):
             session = AgentSession(tts=build_tts(language=language))
             await session.start(
                 agent=Agent(instructions=""),
@@ -1874,17 +1882,61 @@ async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
                 room_options=room_io.RoomOptions(audio_input=False, text_input=False),
                 session_host=False,
             )
-            await session.say(
-                spoken_lines(language).pbx_check, allow_interruptions=False
-            )
-    except Exception:
-        logger.warning("check line not played in room %s", ctx.room.name, exc_info=True)
+            await session.say(line, allow_interruptions=False)
+    except Exception as exc:
+        logger.warning(
+            "fixed line not played in room %s (%s)", ctx.room.name, type(exc).__name__
+        )
     finally:
         if session is not None:
             try:
                 await asyncio.wait_for(session.aclose(), timeout=2)
-            except Exception:
-                logger.warning("check line session did not close", exc_info=True)
+            except Exception as exc:
+                logger.warning(
+                    "fixed line session did not close (%s)", type(exc).__name__
+                )
+
+
+async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
+    """Say the ownership check line in ``language`` (English when unknown).
+    Best effort, at most ``PBX_CHECK_LINE_SECONDS``."""
+    await say_fixed_line(
+        ctx, spoken_lines(language).pbx_check, language, PBX_CHECK_LINE_SECONDS
+    )
+
+
+# Phone check code call: how long the dialed phone may take to answer,
+# timed from when the voicebot joins, before the API dials.
+PHONE_CHECK_ANSWER_WAIT_SECONDS = PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
+
+
+async def say_phone_check_code(
+    ctx: JobContext, call_id: UUID, code: str, language: str | None
+) -> None:
+    """The phone check code call: once the phone answers, say the code line
+    (it reads the code twice), then hang up. No conversation, transcript or
+    call event; the API closes the call (free, never billed). Never logs
+    the code."""
+    try:
+        if await _check_leg_answered(ctx.room, PHONE_CHECK_ANSWER_WAIT_SECONDS):
+            line = spoken_lines(language).phone_check_code.format(code=" ".join(code))
+            await say_fixed_line(ctx, line, language, PHONE_CHECK_LINE_SECONDS)
+        else:
+            logger.info("phone check call %s: not answered", call_id)
+    except Exception as exc:
+        logger.warning(
+            "phone check call %s: line not said (%s)", call_id, type(exc).__name__
+        )
+    finally:
+        try:
+            await ctx.delete_room()
+        except Exception as exc:
+            logger.warning(
+                "phone check call %s: room not deleted (%s)",
+                call_id,
+                type(exc).__name__,
+            )
+        ctx.shutdown(reason="phone_check")
 
 
 async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
@@ -1911,8 +1963,9 @@ async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
 # second send could never help. It waits CHECK_ARRIVAL_WAIT_SECONDS for
 # "arrived", then CHECK_SEND_DELAY_SECONDS (both in core: the API derives
 # its result wait from them).
-# How long the dialed leg may take to answer.
-CHECK_ANSWER_WAIT_SECONDS = CHECK_RING_SECONDS + 5
+# How long the dialed leg may take to answer, timed from when the voicebot
+# joins, before the API dials.
+CHECK_ANSWER_WAIT_SECONDS = CHECK_SETUP_SECONDS + CHECK_RING_SECONDS
 # How often to look for "arrived".
 CHECK_ARRIVAL_POLL_SECONDS = 0.25
 
@@ -2715,6 +2768,18 @@ async def _run_call(
         await send_check_code(ctx, metadata["call_id"], metadata["pbx_check_send"])
         return
 
+    if metadata.get("phone_check_code"):
+        # Phone check code call: only the code line. The API closes the call
+        # (free); no session, no transcript, no event, no webhook.
+        language = metadata.get("phone_check_language")
+        await say_phone_check_code(
+            ctx,
+            metadata["call_id"],
+            str(metadata["phone_check_code"]),
+            language if isinstance(language, str) else None,
+        )
+        return
+
     inbound = metadata.get("direction") == "inbound"
     # The caller's SIP leg as first seen: it may leave before the leg
     # tracker exists, and the carrier bills it anyway.
@@ -3391,6 +3456,8 @@ __all__ = [
     "parse_metadata",
     "play_check_line",
     "prewarm",
+    "say_fixed_line",
+    "say_phone_check_code",
     "send_check_code",
     "soft_cap_announce_and_hangup",
     "speak_greeting",

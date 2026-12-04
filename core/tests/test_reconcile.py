@@ -20,8 +20,8 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.reconcile import sweep_stale_calls
-from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import select, update
 
 
@@ -382,16 +382,18 @@ async def test_sweep_closes_unanswered_handover_past_max_duration(async_session)
 
 
 @pytest.mark.asyncio
-async def test_sweep_closes_a_check_call_without_a_webhook(async_session):
-    """An ownership check call is Hail's own: closed, but no customer webhook.
-    A normal stuck call in the same pass still gets call.failed."""
+@pytest.mark.parametrize("check_key", CHECK_CALL_KEYS)
+async def test_sweep_closes_a_check_call_without_a_webhook(async_session, check_key):
+    """A check call (phone system ownership, phone code) is Hail's own:
+    closed, but no customer webhook. A normal stuck call in the same pass
+    still gets call.failed."""
     now = datetime.now(timezone.utc)
     check = await _make_call(
         async_session,
         status="ringing",
         requested_at=now - timedelta(seconds=600),
         max_duration_seconds=90,
-        metadata={CHECK_CALL_META: str(uuid.uuid4())},
+        metadata={check_key: str(uuid.uuid4())},
     )
     normal = await _make_call(
         async_session,

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from hailhq.core import sms_trial
-from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.compliance_gate import SHARED_SMS_CHANNEL, add_suppression
 from hailhq.core.config import Settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import (
@@ -996,3 +996,18 @@ async def test_start_refuses_a_phone_that_replied_stop(async_session):
     assert str(e.value) == "This phone replied STOP to Hail. Reply START first."
     other = await _org(async_session)
     assert (await _start(async_session, other)).code is not None
+
+
+async def test_start_refuses_a_phone_that_stopped_the_shared_number(async_session):
+    """A STOP to Hail's shared number (the number trial codes come from)
+    holds for every workspace, even one that never knew the phone."""
+    await add_suppression(
+        async_session,
+        organization_id=None,
+        recipient=PHONE,
+        channel=SHARED_SMS_CHANNEL,
+        reason="recipient replied STOP to Hail's shared number",
+        source="shared_stop_keyword",
+    )
+    with pytest.raises(PhoneStopped):
+        await _start(async_session, await _org(async_session))
