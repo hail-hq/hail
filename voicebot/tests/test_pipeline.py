@@ -15,18 +15,27 @@ import json
 
 import httpx2 as httpx
 import pytest
+from hailhq.core import approved_voices
+from hailhq.core.config import settings
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     ResolvedLayer,
     build_llm,
     build_session,
     build_stt,
+    startup_capability_warnings,
 )
 from livekit.agents import AgentSession
 from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
+
+
+@pytest.fixture(autouse=True)
+def no_approved_voices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests wire providers: a call with no voice keeps Hail's default."""
+    monkeypatch.setattr(approved_voices, "APPROVED_VOICES", {})
 
 
 @pytest.fixture(autouse=True)
@@ -820,6 +829,33 @@ def test_startup_capability_warnings_cartesia_empty_eleven_empty_lists_all_tts_l
     assert len(extracted_langs) == 39
 
 
+@pytest.mark.parametrize(
+    "setting",
+    ["google_api_key", "google_cloud_project", "xai_api_key", "assemblyai_api_key"],
+)
+def test_startup_capability_warnings_count_any_house_preset_for_english(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """A host whose only speech is one preset still speaks English."""
+    for key in (
+        "cartesia_api_key",
+        "eleven_api_key",
+        "google_api_key",
+        "google_cloud_project",
+        "xai_api_key",
+        "assemblyai_api_key",
+    ):
+        monkeypatch.setattr(settings, key, "")
+    monkeypatch.setattr(settings, "speechmatics_api_key", "sm-key")
+    monkeypatch.setattr(settings, setting, "house-speech")
+
+    [warning] = startup_capability_warnings()
+    listed = {code.strip() for code in warning.split(": ", 1)[1].split(", ")}
+    assert "en" not in listed
+    assert "fr" not in listed
+    assert "uk" in listed
+
+
 def test_startup_capability_warnings_speechmatics_empty_lists_22_languages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -890,9 +926,31 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
         fallback_enabled=False,
     )
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
-    tts = build_tts(org=org, language="fr")
-    assert isinstance(tts, cartesia_plugin.TTS)
-    assert tts.model == "sonic-3.6"
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-3.6"
+
+
+@pytest.mark.parametrize("voice", ["picked-voice", "house-default"])
+def test_house_key_voice_row_speaks_hails_model(
+    monkeypatch: pytest.MonkeyPatch, voice: str
+) -> None:
+    """Hail's key speaks Hail's model, whatever model the row names."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
+    from livekit.plugins import cartesia as cartesia_plugin
+
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key=None,
+        params={"voice_id": voice, "model": "sonic-2", "language": "fr"},
+        fallback_enabled=False,
+    )
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-3.6"
 
 
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:

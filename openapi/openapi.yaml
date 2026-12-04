@@ -16075,8 +16075,9 @@ components:
           title: Voice Id
           description:
             "Per-call TTS voice override, applied to whichever TTS provider
-            serves the call. Omitted: the organization's or environment's default
-            voice."
+            serves the call. Use one of Hail's voices, or a voice from the provider
+            of the workspace's own speech key; any other voice returns 422. Omitted:
+            the organization's or environment's default voice."
         language:
           anyOf:
             - type: string
@@ -16127,6 +16128,20 @@ components:
             \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
             \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
             \ (English)."
+        voice_provider:
+          anyOf:
+            - type: string
+              enum:
+                - cartesia
+                - elevenlabs
+                - gemini
+                - xai
+                - assemblyai
+            - type: "null"
+          title: Voice Provider
+          description:
+            "Text-to-speech provider that owns voice_id. Omitted: Hail
+            finds it when the voice is saved, from the provider's voice list."
       additionalProperties: false
       type: object
       title: VoiceConfig
