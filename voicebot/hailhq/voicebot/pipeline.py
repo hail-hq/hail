@@ -675,8 +675,9 @@ def _house_tts(
     # Every configured preset joins the chain, so a call speaks while any
     # house voice can. An explicit preset voice leads; inherited voices
     # start with Gemini. The others are backups with their default voice.
-    inherited_english = not voice_id_override and language in (None, "en")
-    lead = preset or ("gemini" if inherited_english else None)
+    # A call with no voice starts with Gemini (Charon) where it speaks the
+    # language; it is left out of ``allowed`` elsewhere.
+    lead = preset or ("gemini" if not voice_id_override else None)
     for provider in TTS_PRESET_MODELS:
         if provider == skip_preset:
             continue
@@ -907,22 +908,24 @@ def build_tts(
             if house:
                 return agents_tts.FallbackAdapter([byo, *house])
         return byo
-    if not voice_id_override and not (
-        language in (None, "en") and tts_preset_configured("gemini")
-    ):
-        # A call with no voice speaks the language's first approved voice
-        # Hail can speak. English keeps Gemini where it is configured.
-        first = next(
-            (
-                voice
-                for voice in approved_voices(language)
-                if voice.provider in tts_providers_for(language)
-                and _house_key(voice.provider)
-            ),
-            None,
-        )
-        if first is not None:
-            voice_id_override, voice_provider = first.voice_id, first.provider
+    # The language's first approved voice Hail can speak.
+    first = next(
+        (
+            voice
+            for voice in approved_voices(language)
+            if voice.provider in tts_providers_for(language)
+            and _house_key(voice.provider)
+        ),
+        None,
+    )
+    gemini_leads = "gemini" in tts_providers_for(language) and tts_preset_configured(
+        "gemini"
+    )
+    inherited = not voice_id_override
+    if inherited and first is not None and not gemini_leads:
+        # A call with no voice speaks Charon where Gemini speaks the language,
+        # else the language's first approved voice.
+        voice_id_override, voice_provider = first.voice_id, first.provider
     if override_provider is None and voice_provider in ("cartesia", "elevenlabs"):
         # A voice saved with its own provider is not sent to the other one.
         override_provider = voice_provider
@@ -932,6 +935,15 @@ def build_tts(
         override_provider=override_provider,
         voice_provider=voice_provider,
     )
+    if inherited and first is not None and gemini_leads and instances:
+        # Charon leads; the language's approved voice is its first backup,
+        # so a Gemini failure keeps a voice made for the language.
+        backup = _org_tts(
+            ResolvedLayer(first.provider, None, {"voice_id": first.voice_id}, False),
+            None,
+            language,
+        )
+        instances.insert(1, backup)
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.
         if (

@@ -270,7 +270,17 @@ def test_unknown_model_requires_explicit_capability_configuration(monkeypatch):
     )
 
 
-def test_elevenlabs_requires_both_model_and_voice_language_evidence():
+def _approve(monkeypatch, voice_id):
+    """Approve one ElevenLabs voice: the picker offers no other."""
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {"fr": (ApprovedVoice(provider="elevenlabs", voice_id=voice_id, reason="r"),)},
+    )
+
+
+def test_elevenlabs_requires_both_model_and_voice_language_evidence(monkeypatch):
+    _approve(monkeypatch, "one")
     models = [
         {
             "model_id": "model-a",
@@ -420,7 +430,8 @@ async def test_retained_voice_validation_checks_supported_language_without_synth
         assert all(call.request.method == "GET" for call in mock.calls)
 
 
-def test_elevenlabs_tagalog_uses_the_filipino_provider_code():
+def test_elevenlabs_tagalog_uses_the_filipino_provider_code(monkeypatch):
+    _approve(monkeypatch, "one")
     models = [
         {
             "model_id": "model-a",
@@ -443,7 +454,7 @@ def test_elevenlabs_tagalog_uses_the_filipino_provider_code():
 
 
 @pytest.mark.parametrize("gemini_voice", ["Charon", "Kore"])
-async def test_catalogue_marks_gemini_as_default_only_for_english(
+async def test_catalogue_marks_gemini_as_default_in_every_language_it_speaks(
     monkeypatch, gemini_voice
 ):
     monkeypatch.setattr(settings, "cartesia_api_key", "")
@@ -473,14 +484,17 @@ async def test_catalogue_marks_gemini_as_default_only_for_english(
     ]
     assert [voice["name"] for voice in english["voices"][1:]] == ["Ara", "Audrey"]
     french = await catalog.voice_catalogue("fr", include_direct=True)
-    assert [voice["provider"] for voice in french["voices"]] == [
-        "gemini",
-        "xai",
-        "assemblyai",
+    assert [voice["id"] for voice in french["voices"]] == [
+        gemini_voice,
+        "ara",
+        "aai-audrey",
     ]
     assert {voice["language"] for voice in french["voices"]} == {"fr"}
-    # Only English calls inherit Gemini.
-    assert french["default_voice"] is None
+    # Calls with no voice inherit Gemini in every language it speaks.
+    assert french["default_voice"] == {"provider": "gemini", "id": gemini_voice}
+    ukrainian = await catalog.voice_catalogue("uk", include_direct=True)
+    assert "gemini" not in {voice["provider"] for voice in ukrainian["voices"]}
+    assert ukrainian["default_voice"] is None
 
 
 async def test_english_audition_keeps_regular_voices_available_for_preview(monkeypatch):
@@ -514,7 +528,10 @@ async def test_english_audition_keeps_regular_voices_available_for_preview(monke
     legacy = await catalog.voice_catalogue("en")
     audition = await catalog.voice_catalogue("en", include_direct=True)
     assert [voice["id"] for voice in legacy["voices"]] == ["current", "woman", "a-man"]
-    assert audition["voices"][2:] == legacy["voices"]
+    # Gemini first, then the regular voices, then the other preset voices.
+    assert audition["voices"][0]["provider"] == "gemini"
+    assert audition["voices"][1:-1] == legacy["voices"]
+    assert audition["voices"][-1]["provider"] == "xai"
 
 
 @pytest.fixture()
@@ -623,9 +640,7 @@ async def test_a_cloud_project_keeps_the_saved_gemini_voice_only(
 
 
 @respx.mock
-async def test_picker_offers_a_native_voice_and_keeps_english_on_the_saved_one(
-    live_lists, monkeypatch
-):
+async def test_picker_offers_charon_in_every_language(live_lists, monkeypatch):
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")
@@ -656,10 +671,10 @@ async def test_picker_offers_a_native_voice_and_keeps_english_on_the_saved_one(
     }
     french = await catalog.voice_catalogue("fr", include_direct=True)
     gemini, xai = french["voices"]
-    assert (gemini["id"], gemini["name"], gemini["gender"]) == (
-        "fr-fr-advisor-2",
-        "Conseiller",
-        "male",
+    assert (gemini["id"], gemini["name"], gemini["language"]) == (
+        "Charon",
+        "Charon",
+        "fr",
     )
     assert (xai["id"], xai["name"]) == ("ara", "Ara")
 
@@ -679,7 +694,7 @@ async def test_saving_accepts_any_listed_voice_of_the_provider(live_lists):
         )
 
 
-async def test_non_english_picker_keeps_the_regular_voices_first(monkeypatch):
+async def test_gemini_leads_the_non_english_picker(monkeypatch):
     monkeypatch.setattr(settings, "xai_api_key", "xai-key")
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(
@@ -709,12 +724,9 @@ async def test_non_english_picker_keeps_the_regular_voices_first(monkeypatch):
 
     french = await catalog.voice_catalogue("fr", include_direct=True)
 
-    assert french["voices"][0]["id"] == "cartesia-fr"
-    assert {v["provider"] for v in french["voices"][1:]} <= {
-        "gemini",
-        "xai",
-        "assemblyai",
-    }
+    assert french["voices"][0]["provider"] == "gemini"
+    assert french["voices"][1]["id"] == "cartesia-fr"
+    assert {v["provider"] for v in french["voices"][2:]} <= {"xai", "assemblyai"}
 
 
 @respx.mock
@@ -1022,12 +1034,12 @@ async def test_a_row_language_the_provider_cannot_speak_is_still_checked(
         )
 
 
-def test_approved_voices_are_two_or_three_per_supported_language():
+def test_approved_voices_are_one_to_three_per_supported_language():
     ids = [v.voice_id for vs in approved_voices.APPROVED_VOICES.values() for v in vs]
     assert len(ids) == len(set(ids))
     for language, voices in approved_voices.APPROVED_VOICES.items():
         assert language in SUPPORTED_LANGUAGES
-        assert 2 <= len(voices) <= 3
+        assert 1 <= len(voices) <= 3
         assert all(v.provider in SUPPORTED_LANGUAGES[language].tts for v in voices)
 
 
@@ -1140,3 +1152,24 @@ async def test_an_approved_voice_is_hails_only_for_its_provider_with_hails_key(
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
     assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is False
+
+
+def test_elevenlabs_offers_no_default_voice_it_retires():
+    models = [
+        {
+            "model_id": "model-a",
+            "can_do_text_to_speech": True,
+            "languages": [{"language_id": "fr"}],
+        }
+    ]
+    verified = [{"language": "fr", "model_id": "model-a", "locale": "fr-FR"}]
+    rows = [
+        {
+            "voice_id": "old",
+            "name": "Old",
+            "category": "premade",
+            "verified_languages": verified,
+        }
+    ]
+
+    assert catalog.elevenlabs_choices(rows, models, "fr", "model-a") == []

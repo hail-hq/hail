@@ -170,12 +170,12 @@ def elevenlabs_choices(
         return []
     choices = []
     for row in rows:
-        # Default voices and Hail's approved voices only: never a private
-        # clone on the account, or a library voice nobody approved.
+        # Hail's approved voices only: never a private clone on the account,
+        # a library voice nobody approved, or a default voice ElevenLabs
+        # retires (on December 31, 2026).
         if (
             (
                 not allow_private
-                and row.get("category") != "premade"
                 and row.get("voice_id") not in approved_voice_ids("elevenlabs")
             )
             or not row.get("voice_id")
@@ -381,22 +381,23 @@ async def voice_catalogue(language: str, *, include_direct: bool = False) -> dic
             for provider in TTS_PRESET_MODELS
             if (choice := await _preset_choice(provider, language))
         ]
-        # Only English calls inherit Gemini. Other languages keep their default,
-        # and consoles that pick the first voice keep picking the same one.
-        if language == "en":
-            if presets and presets[0]["provider"] == "gemini":
-                default = presets[0]
-            voices = [*presets, *voices]
-        else:
-            voices = [*voices, *presets]
+        # Gemini (Charon) leads in every language it speaks and is the
+        # default there; the other preset voices follow the list.
+        gemini = [p for p in presets if p["provider"] == "gemini"]
+        others = [p for p in presets if p["provider"] != "gemini"]
+        if gemini:
+            default = gemini[0]
+        voices = [*gemini, *voices, *others]
     approved = {(v.provider, v.voice_id) for v in approved_voices(language)}
     first_approved = next(
         (v for v in voices if (v["provider"], v["id"]) in approved), None
     )
-    # Calls with no saved voice speak the first approved voice. English keeps
-    # Gemini where it is configured, as build_tts does.
-    english_gemini = language == "en" and tts_preset_configured("gemini")
-    if first_approved and not english_gemini:
+    # Calls with no saved voice speak Charon where Gemini speaks the language,
+    # else the first approved voice, as build_tts does.
+    gemini_speaks = "gemini" in SUPPORTED_LANGUAGES[language].tts and (
+        tts_preset_configured("gemini")
+    )
+    if first_approved and not gemini_speaks:
         default = first_approved
     return {
         "voices": voices,
@@ -720,26 +721,12 @@ async def _preset_choice(provider: str, language: str) -> dict | None:
         return None
     default = tts_preset(provider)[0]
     rows = await preset_voices(provider)
-    # A voice recorded in the call's language, its main region first.
-    native = sorted(
-        (
-            row
-            for row in rows
-            if language != "en"
-            and (row["locale"] or "").split("-")[0].casefold() == language
-        ),
-        key=lambda row: (
-            row["locale"].casefold() != f"{language}-{language}",
-            row["id"],
-        ),
-    )
+    # Each preset offers its saved default voice in every language it speaks:
+    # Charon for Gemini, which speaks them all.
     saved = next(
         (row for row in rows if _same_voice(provider, row["id"], default)), None
     )
-    if native:
-        voice = native[0]
-    else:
-        voice = {**(saved or {}), "id": default}
+    voice = {**(saved or {}), "id": default}
     return {
         "provider": provider,
         "model": TTS_PRESET_MODELS[provider],
