@@ -4,6 +4,9 @@ terraform {
     google = {
       source = "hashicorp/google"
     }
+    time = {
+      source = "hashicorp/time"
+    }
   }
 }
 
@@ -40,6 +43,14 @@ resource "google_project_service" "apis" {
   disable_on_destroy = false
 }
 
+# Google needs about a minute after turning an API on before it answers.
+resource "time_sleep" "apis_ready" {
+  create_duration = "60s"
+  depends_on      = [google_project_service.apis]
+}
+
+# Google keeps a deleted key id for 30 days: after a destroy, change `name`
+# (for example hail-cloud-2) before the next apply.
 resource "google_apikeys_key" "cloud" {
   name         = "hail-cloud"
   display_name = "Hail Google Cloud key"
@@ -53,7 +64,7 @@ resource "google_apikeys_key" "cloud" {
     }
   }
 
-  depends_on = [google_project_service.apis]
+  depends_on = [time_sleep.apis_ready]
 }
 
 output "key" {

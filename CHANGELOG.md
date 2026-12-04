@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Find numbers by place: type a city, a nickname like NYC, or a borough.
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, made by `infra/google`.
 
 ### Changed
 

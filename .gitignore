@@ -90,7 +90,6 @@ infra/terraform/backend.tf
 infra/google/terraform/.terraform/
 infra/google/terraform/*.tfstate
 infra/google/terraform/*.tfstate.*
-infra/google/terraform/backend.tf
 
 # SDD scratch ledgers (dot-prefixed; not the tracked docs/superpowers/ docs)
 .superpowers/
