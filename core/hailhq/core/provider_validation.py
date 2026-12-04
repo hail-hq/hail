@@ -249,6 +249,8 @@ async def validate_tts_voice_selection(
     await require_hail_voice(
         provider, params, api_key, stored_key, saved_voice_id=saved_voice_id
     )
+    # Calls on Hail's key speak Hail's model, whatever model the row saved.
+    own_key = api_key is not None or stored_key is not None
     if api_key is None and stored_key is not None:
         api_key = provider_cipher().decrypt(stored_key)
     if provider == "cartesia":
@@ -262,7 +264,7 @@ async def validate_tts_voice_selection(
     await validate_voice_language(
         provider,
         params.get("voice_id") or voice,
-        params.get("model") or model,
+        (params.get("model") or model) if own_key else model,
         key if api_key is None else api_key,
         params["language"],
     )

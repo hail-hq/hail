@@ -911,6 +911,30 @@ async def test_a_workspace_voice_on_hails_key_must_be_one_of_hails(
 
 
 @respx.mock
+async def test_a_row_on_hails_key_checks_the_voice_with_hails_model(
+    hail_picker, monkeypatch
+):
+    models = []
+
+    async def language_check(*args):
+        models.append(args[2])
+
+    monkeypatch.setattr(provider_validation, "validate_voice_language", language_check)
+    monkeypatch.setattr(settings, "cartesia_model", "house-model")
+    params = {"voice_id": "picked", "language": "en", "model": "older-model"}
+
+    # Calls on Hail's key ignore the row's saved model.
+    await validate_tts_voice_selection(
+        "cartesia", params, None, None, saved_voice_id=None
+    )
+    # The workspace's own key speaks the row's model.
+    await validate_tts_voice_selection(
+        "cartesia", params, "workspace-key", None, saved_voice_id=None
+    )
+    assert models == ["house-model", "older-model"]
+
+
+@respx.mock
 async def test_a_carried_provider_gives_way_to_hails_picker(hail_picker):
     # MCP and the CLI send the old provider with a new voice.
     saved = {"voice_id": "account-voice", "voice_provider": "elevenlabs"}
@@ -919,6 +943,26 @@ async def test_a_carried_provider_gives_way_to_hails_picker(hail_picker):
     out = await catalog.with_voice_provider(new, saved)
 
     assert out.voice_provider == "cartesia"
+
+
+@respx.mock
+async def test_a_saved_voice_resent_with_another_provider_is_checked(hail_picker):
+    # An older save has no provider: a provider named now is not trusted.
+    old = {"voice_id": "cloned-voice", "voice_provider": None}
+    out = await catalog.with_voice_provider(
+        VoiceConfig(voice_id="cloned-voice", voice_provider="cartesia"), old
+    )
+    assert out.voice_provider is None
+    # A saved provider is kept; naming another one is a new choice.
+    saved = {"voice_id": "cloned-voice", "voice_provider": "elevenlabs"}
+    out = await catalog.with_voice_provider(
+        VoiceConfig(voice_id="cloned-voice", voice_provider="elevenlabs"), saved
+    )
+    assert out.voice_provider == "elevenlabs"
+    with pytest.raises(catalog.VoiceNeedsOwnKey):
+        await catalog.with_voice_provider(
+            VoiceConfig(voice_id="cloned-voice", voice_provider="cartesia"), saved
+        )
 
 
 @respx.mock
@@ -1086,8 +1130,13 @@ async def test_an_approved_voice_is_hails_only_for_its_provider_with_hails_key(
 
     assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is True
     # The voice is not Cartesia's.
-    assert await catalog.is_hail_voice("cartesia", "regina", "en") is not True
+    assert await catalog.is_hail_voice("cartesia", "regina", "en") is False
+    # A default voice is Hail's only for its own provider.
+    monkeypatch.setattr(settings, "elevenlabs_voice_id", "eleven-default")
+    assert await catalog.is_hail_voice("elevenlabs", "eleven-default", "en") is True
+    assert await catalog.is_hail_voice(None, "eleven-default", "en") is True
+    assert await catalog.is_hail_voice("cartesia", "eleven-default", "en") is False
     # Without Hail's ElevenLabs key, Hail does not offer it.
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
-    assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is not True
+    assert await catalog.is_hail_voice("elevenlabs", "regina", "en") is False

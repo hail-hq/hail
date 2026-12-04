@@ -2218,3 +2218,70 @@ async def test_outbound_call_from_answer_only_pbx_number_is_refused(
     quote.assert_not_awaited()
     livekit_mock.create_room.assert_not_awaited()
     assert await async_session.scalar(select(func.count()).select_from(Call)) == 0
+
+
+@pytest.mark.parametrize(
+    ("saved_provider", "sent_provider", "status", "kept"),
+    [
+        # An older agent saved no provider: a provider the call names is dropped.
+        (None, "elevenlabs", 201, None),
+        # The agent's own provider is kept as saved.
+        ("cartesia", "cartesia", 201, "cartesia"),
+        # Another provider for the agent's voice is a new choice: it is checked.
+        ("cartesia", "elevenlabs", 422, None),
+    ],
+)
+async def test_a_call_resending_its_agents_voice(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_provider,
+    sent_provider,
+    status,
+    kept,
+) -> None:
+    from hailhq.core import voice_catalog
+    from hailhq.core.models import Agent
+
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": False}),
+    )
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    voice = {"voice_id": "cloned-voice"}
+    if saved_provider:
+        voice["voice_provider"] = saved_provider
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions.",
+        voice_config=voice,
+        tools=["end_call"],
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {
+                "voice_id": "cloned-voice",
+                "voice_provider": sent_provider,
+            },
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert resp.status_code == status, resp.text
+    if status == 201:
+        md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+        assert md["voice_config"].get("voice_provider") == kept

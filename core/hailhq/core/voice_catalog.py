@@ -610,11 +610,16 @@ async def is_hail_voice(
         if provider not in _preset_lists:
             return None
         return any(_same_voice(provider, voice_id, row["id"]) for row in rows)
-    if voice_id in (settings.cartesia_voice_id, settings.elevenlabs_voice_id) or any(
+    providers = (provider,) if provider else ("cartesia", "elevenlabs")
+    defaults = {
+        "cartesia": settings.cartesia_voice_id,
+        "elevenlabs": settings.elevenlabs_voice_id,
+    }
+    if any(voice_id == defaults.get(p) for p in providers) or any(
         # Hail offers an approved voice only where it holds that key.
         voice_id in approved_voice_ids(p)
         and (settings.cartesia_api_key if p == "cartesia" else settings.eleven_api_key)
-        for p in ((provider,) if provider else ("cartesia", "elevenlabs"))
+        for p in providers
     ):
         return True
     if not (settings.cartesia_api_key or settings.eleven_api_key):
@@ -660,8 +665,14 @@ async def with_voice_provider(
     if not voice_id:
         return voice_config
     saved = saved if isinstance(saved, Mapping) else {}
-    unchanged = voice_id == saved.get("voice_id")
+    same_voice = voice_id == saved.get("voice_id")
     sent = voice_config.voice_provider
+    if same_voice and saved.get("voice_provider") is None:
+        # An older save has no provider: one named now is not trusted
+        # unchecked, so the voice stays as it was saved.
+        sent = None
+    # The saved voice resent with another provider is a new choice.
+    unchanged = same_voice and sent in (None, saved.get("voice_provider"))
     carried = not unchanged and sent == saved.get("voice_provider")
     provider = sent
     if sent is None or carried:
