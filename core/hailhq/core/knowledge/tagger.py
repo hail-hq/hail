@@ -3,8 +3,9 @@ serial IDs (``tags``).
 
 When it runs:
 
-* The ingest worker calls ``tag_document`` right after a file is ready,
-  with the decoded text it still holds. It reads the start of the file
+* The ingest worker builds the parts (``tag_parts``) right after a file is
+  ready, from the decoded text it still holds, and runs
+  ``tag_document_parts`` in a task of its own. It reads the start of the file
   (``PART_CHARS``) or a summary of its tables. Best effort: any failure
   leaves the file ready with no automatic tags.
 * "Find tags in the whole file" (``POST /knowledge/documents/{id}/tags/find``)
@@ -125,10 +126,12 @@ MAX_EXISTING_SERIAL_IDS = 500
 # every file never reaches it. Not in .env on purpose: one number for every
 # deploy.
 DAILY_TAG_CALLS = 1000
+# Calls a whole-file search leaves for the worker's new uploads that day.
+WORKER_RESERVE = 200
 TAG_CHANNEL = "knowledge_tag"
 # One model call's time, and its answer's room: a part full of codes can
-# list many (about 10 tokens each).
-CALL_SECONDS = 30.0
+# list many (about 10 tokens each), and a long answer takes a while.
+CALL_SECONDS = 120.0
 ANSWER_TOKENS = 16_384
 # A failed call is tried this many times more (a throttle on one of many
 # parts must not drop a whole-file search).
@@ -371,15 +374,16 @@ async def tag_calls_left(db: AsyncSession, org: UUID) -> int:
 
 
 async def reserve_tag_calls(
-    db: AsyncSession, org: UUID, document_id: UUID, calls: int
+    db: AsyncSession, org: UUID, document_id: UUID, calls: int, *, keep: int = 0
 ) -> list[UUID] | None:
     """Reserve ``calls`` model calls for a document, all or none, in one
     short transaction under a lock of its own (not the workspace's
-    knowledge lock). The row ids, or None when today's count has no room.
+    knowledge lock). The row ids, or None when today's count has no room
+    (``keep`` calls left over, for a whole-file search).
     Give it its own session: it commits."""
     try:
         await key_lock(db, f"{TAG_CHANNEL}:{org}")
-        if await tag_calls_today(db, org) + calls > DAILY_TAG_CALLS:
+        if await tag_calls_today(db, org) + calls + keep > DAILY_TAG_CALLS:
             await db.rollback()
             return None
         rows = [
@@ -430,8 +434,9 @@ async def _find(
     parts: list[str], existing: dict[str, list[str]]
 ) -> tuple[dict[str, list[str]] | None, int]:
     """Brands and serial IDs from every part, merged in order, and how many
-    calls were tries again. None when any part failed: a partial answer
-    must not replace the file's tags."""
+    calls were tries again. None when every part failed. When only some
+    failed, the result also has a ``partial`` key: the write then adds to
+    the automatic tags instead of replacing them."""
     slots = asyncio.Semaphore(PARALLEL_CALLS)
     retries = 0
 
@@ -456,25 +461,40 @@ async def _find(
         return None
 
     answers = await asyncio.gather(*(one(part) for part in parts))
-    if any(answer is None for answer in answers):
+    if all(answer is None for answer in answers):
         return None, retries
     found: dict[str, list[str]] = {"brand": [], "serial_id": []}
+    if any(answer is None for answer in answers):
+        # Some parts failed: a partial answer must not take tags away.
+        found["partial"] = []
     for answer in answers:
+        if answer is None:
+            continue
         found["brand"] += _answer_values(answer, "brands", "brand")
         found["serial_id"] += _answer_values(answer, "serial_ids", "serial_id")
     merged = {
-        t: [v for _, v in unique_tag_values(t, values)] for t, values in found.items()
+        t: [v for _, v in unique_tag_values(t, values)]
+        for t, values in found.items()
+        if t != "partial"
     }
+    if "partial" in found:
+        merged["partial"] = []
     return merged, retries
 
 
 async def write_auto_tags(
-    db: AsyncSession, org: UUID, document_id: UUID, found: dict[str, list[str]]
+    db: AsyncSession,
+    org: UUID,
+    document_id: UUID,
+    found: dict[str, list[str]],
+    *,
+    keep: bool = False,
 ) -> dict[str, int] | None:
     """Replace the document's automatic tags of each type in ``found``,
-    except a type a person set (it has a manual row). One transaction under
-    the workspace's knowledge lock; commits. The values written per type,
-    or None when the document is gone."""
+    except a type a person set (it has a manual row). With ``keep``, add to
+    them instead (a whole-file search where some parts failed). One
+    transaction under the workspace's knowledge lock; commits. The values
+    written per type, or None when the document is gone."""
     await knowledge_lock(db, org)
     doc = (
         await db.execute(
@@ -529,17 +549,19 @@ async def write_auto_tags(
                     ]
                 )
             )
-        await db.execute(
-            delete(KnowledgeDocumentTag).where(
-                KnowledgeDocumentTag.organization_id == org,
-                KnowledgeDocumentTag.document_id == document_id,
-                KnowledgeDocumentTag.type == tag_type,
-                ~KnowledgeDocumentTag.is_manual,
+        if not keep:
+            await db.execute(
+                delete(KnowledgeDocumentTag).where(
+                    KnowledgeDocumentTag.organization_id == org,
+                    KnowledgeDocumentTag.document_id == document_id,
+                    KnowledgeDocumentTag.type == tag_type,
+                    ~KnowledgeDocumentTag.is_manual,
+                )
             )
-        )
         for start in range(0, len(pairs), _INSERT_ROWS):
             await db.execute(
-                insert(KnowledgeDocumentTag).values(
+                insert(KnowledgeDocumentTag)
+                .values(
                     [
                         {
                             "organization_id": org,
@@ -551,6 +573,7 @@ async def write_auto_tags(
                         for key, _ in pairs[start : start + _INSERT_ROWS]
                     ]
                 )
+                .on_conflict_do_nothing()
             )
         written[tag_type] = len(pairs)
     await prune_unused_tag_values(db, org)
@@ -596,8 +619,16 @@ async def find_and_write_tags(
             len(parts),
         )
         return None
+    partial = found.pop("partial", None) is not None
+    if partial:
+        logger.warning(
+            "knowledge: document %s: some of %d part(s) failed; automatic tags "
+            "are added to, not replaced",
+            document_id,
+            len(parts),
+        )
     async with session_factory() as db:
-        written = await write_auto_tags(db, org, document_id, found)
+        written = await write_auto_tags(db, org, document_id, found, keep=partial)
     if written is not None:
         logger.info(
             "knowledge: document %s tagged from %d part(s): %d brand(s), %d serial ID(s)",

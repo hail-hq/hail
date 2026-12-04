@@ -5417,8 +5417,9 @@ paths:
           description: No such document in this workspace.
         "409":
           description:
-            The file is not ready yet, has no text, its stored file is
-            gone, both tag types were set by hand, or Hail is already reading it.
+            The file is not ready yet, has no text, is too large to read
+            in full, its stored file is gone, both tag types were set by hand, or
+            Hail is already reading it.
         "503":
           description: Finding tags is not available right now; try again.
         "422":
