@@ -595,24 +595,27 @@ async def create_call(
     # that sends that same voice again is not choosing a new one either,
     # unless it names another provider for it: that one is checked.
     agent_voice = (agent.voice_config or {}) if agent else {}
+    sent_voice = body.voice_config
+    same_voice = voice_config_sent and sent_voice.voice_id == agent_voice.get(
+        "voice_id"
+    )
+    if same_voice and agent_voice.get("voice_provider") is None:
+        # An older agent saved no provider. The call keeps the voice as the
+        # agent saved it: a provider named here is not trusted unchecked.
+        sent_voice = sent_voice.model_copy(update={"voice_provider": None})
     saved_voice = (
         agent_voice
         if not voice_config_sent
         or (
-            body.voice_config.voice_id == agent_voice.get("voice_id")
-            # An older agent saved no provider: naming one is not a new voice.
-            and (
-                agent_voice.get("voice_provider") is None
-                or body.voice_config.voice_provider
-                in (None, agent_voice.get("voice_provider"))
-            )
+            same_voice
+            and sent_voice.voice_provider in (None, agent_voice.get("voice_provider"))
         )
         else None
     )
     try:
         voice_config = (
             await with_voice_provider(
-                body.voice_config,
+                sent_voice,
                 saved_voice,
                 own_key_provider=await own_tts_key_provider(
                     db, principal.organization_id
