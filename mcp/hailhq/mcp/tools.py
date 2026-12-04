@@ -4794,7 +4794,7 @@ def register_tools(
         annotations=ToolAnnotations(
             title="Find tags in the whole file",
             readOnlyHint=False,
-            destructiveHint=False,
+            destructiveHint=True,
             idempotentHint=False,
             openWorldHint=True,
         ),

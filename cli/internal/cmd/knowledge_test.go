@@ -164,8 +164,8 @@ func TestKnowledgeTag_SendsEachTypeAsAList(t *testing.T) {
 	if bodies[1]["type"] != "serial_id" || len(bodies[1]["values"].([]any)) != 2 {
 		t.Errorf("serial body: %v", bodies[1])
 	}
-	if !strings.Contains(stdout, "Brands:  Northgate Solar (found by Hail)") ||
-		!strings.Contains(stdout, "Serials: NX-3600, NX-5000 (set by your team)") {
+	if !strings.Contains(stdout, "Brands:     Northgate Solar (found by Hail)") ||
+		!strings.Contains(stdout, "Serial IDs: NX-3600, NX-5000 (set by your team)") {
 		t.Errorf("stdout: %q", stdout)
 	}
 }
@@ -208,14 +208,32 @@ func TestKnowledgeFindTags_And_ListBySerialID(t *testing.T) {
 	}
 }
 
+func TestKnowledgeTag_ChecksValuesBeforeAnyRequest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--brand", "Northgate Solar", "--serial-id=--/--",
+	)
+	if err == nil || !strings.Contains(err.Error(), "needs at least one letter or digit") || calls != 0 {
+		t.Fatalf("err: %v, calls: %d", err, calls)
+	}
+}
+
 func TestKnowledgeTag_SaysWhatWasSavedWhenTheSecondTypeFails(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
 		if calls == 2 {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = w.Write([]byte(`{"detail":"a serial ID needs at least one letter or digit"}`))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(taggedDocument())
@@ -224,7 +242,7 @@ func TestKnowledgeTag_SaysWhatWasSavedWhenTheSecondTypeFails(t *testing.T) {
 	_, _, err := runRoot(t,
 		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
 		"knowledge", "tag", "66666666-6666-6666-6666-666666666666",
-		"--brand", "Northgate Solar", "--serial-id", "--",
+		"--brand", "Northgate Solar", "--serial-id", "NX-3600",
 	)
 	if err == nil || !strings.Contains(err.Error(), "brands saved; serial IDs not saved") {
 		t.Fatalf("err: %v", err)

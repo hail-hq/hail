@@ -67,6 +67,8 @@ _DESTRUCTIVE = {
     "delete_knowledge_document",
     # Replaces every value of a tag type; Hail stops tagging that type.
     "set_knowledge_document_tags",
+    # Replaces a document's automatic tags.
+    "find_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
     "submit_verification",
@@ -205,11 +207,13 @@ async def test_destructive_set_is_exact(tools_by_name) -> None:
         n for n, t in tools_by_name.items() if t.annotations.destructive_hint is True
     }
     assert got == _DESTRUCTIVE
-    # Not idempotent: a repeat submits again or fails.
+    # Not idempotent: a repeat submits again or fails, or reads the file
+    # again (and counts again).
     not_idempotent = {
         "submit_verification",
         "resubmit_verification",
         "cancel_verification",
+        "find_knowledge_document_tags",
     }
     for name in _DESTRUCTIVE:
         a = tools_by_name[name].annotations

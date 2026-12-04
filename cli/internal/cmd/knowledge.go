@@ -11,6 +11,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -387,6 +389,15 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 	if len(changes) == 0 {
 		return fmt.Errorf("pass --brand, --serial-id, --clear-brands or --clear-serial-ids")
 	}
+	// Checked before any request, so a bad value never leaves one type
+	// saved and the other not.
+	for _, c := range changes {
+		for _, v := range c.values {
+			if err := checkTagValue(c.kind, v); err != nil {
+				return err
+			}
+		}
+	}
 	apiClient, err := opts.newClient()
 	if err != nil {
 		return err
@@ -449,10 +460,37 @@ Example:
 				return printJSON(opts.Stdout, resp.JSON202)
 			}
 			fmt.Fprintf(opts.Stdout, "✓ Hail is reading %d part(s) of the file.\n", resp.JSON202.Parts)
-			fmt.Fprintf(opts.Stdout, "  Check:   hail knowledge get %s\n", id)
+			fmt.Fprintf(opts.Stdout, "  Check:      hail knowledge get %s\n", id)
 			return nil
 		},
 	}
+}
+
+// checkTagValue mirrors the API's value check (core/hailhq/core/knowledge/tags.py):
+// printable and not blank, up to 255 characters; a serial ID up to 64,
+// with at least one letter or digit.
+func checkTagValue(kind client.KnowledgeDocumentTagUpdateType, value string) error {
+	v := strings.Join(strings.Fields(value), " ")
+	if v == "" {
+		return fmt.Errorf("a tag value cannot be blank")
+	}
+	for _, r := range v {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("tag value %q has a character that cannot be shown", value)
+		}
+	}
+	n := utf8.RuneCountInString(v)
+	if kind == client.KnowledgeDocumentTagUpdateTypeSerialId {
+		if n > 64 {
+			return fmt.Errorf("serial ID %q has %d characters; a serial ID has up to 64", value, n)
+		}
+		if !strings.ContainsFunc(v, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+			return fmt.Errorf("serial ID %q needs at least one letter or digit", value)
+		}
+	} else if n > 255 {
+		return fmt.Errorf("brand %q has %d characters; a brand has up to 255", value, n)
+	}
+	return nil
 }
 
 func tagTypeLabel(kind client.KnowledgeDocumentTagUpdateType) string {
@@ -504,20 +542,20 @@ func printKnowledgeDocument(opts *Options, d *client.KnowledgeDocumentResponse, 
 	} else {
 		fmt.Fprintf(opts.Stdout, "Document %s\n", d.Id.String())
 	}
-	fmt.Fprintf(opts.Stdout, "  Name:    %s\n", d.Name)
-	fmt.Fprintf(opts.Stdout, "  Status:  %s\n", d.Status)
-	fmt.Fprintf(opts.Stdout, "  Pieces:  %d\n", d.PieceCount)
+	fmt.Fprintf(opts.Stdout, "  Name:       %s\n", d.Name)
+	fmt.Fprintf(opts.Stdout, "  Status:     %s\n", d.Status)
+	fmt.Fprintf(opts.Stdout, "  Pieces:     %d\n", d.PieceCount)
 	if d.Error != nil {
-		fmt.Fprintf(opts.Stdout, "  Error:   %s\n", *d.Error)
+		fmt.Fprintf(opts.Stdout, "  Error:      %s\n", *d.Error)
 	}
 	if line := knowledgeTagLine(d, "brand"); line != "" {
-		fmt.Fprintf(opts.Stdout, "  Brands:  %s\n", line)
+		fmt.Fprintf(opts.Stdout, "  Brands:     %s\n", line)
 	}
 	if line := knowledgeTagLine(d, "serial_id"); line != "" {
-		fmt.Fprintf(opts.Stdout, "  Serials: %s\n", line)
+		fmt.Fprintf(opts.Stdout, "  Serial IDs: %s\n", line)
 	}
 	if d.Status == client.KnowledgeDocumentResponseStatusPending || d.Status == client.KnowledgeDocumentResponseStatusProcessing {
-		fmt.Fprintf(opts.Stdout, "  Check:   hail knowledge get %s\n", d.Id.String())
+		fmt.Fprintf(opts.Stdout, "  Check:      hail knowledge get %s\n", d.Id.String())
 	}
 	return nil
 }
