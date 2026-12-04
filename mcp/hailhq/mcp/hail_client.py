@@ -36,8 +36,6 @@ from hailhq.core.providers.verification import VerificationRequirements
 from hailhq.core.providers.verification.sms_form import CampaignText
 from hailhq.core.regions import NumberRegionsResponse
 from hailhq.core.schemas import (
-    KnowledgeDocumentTagUpdate,
-    KnowledgeTagFindResponse,
     AgentCreate,
     AgentListResponse,
     AgentResponse,
@@ -62,8 +60,10 @@ from hailhq.core.schemas import (
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
+    KnowledgeDocumentTagUpdate,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
+    KnowledgeTagFindResponse,
     NumberAcquireRequest,
     NumberQuoteRequest,
     PhoneNumberListResponse,
