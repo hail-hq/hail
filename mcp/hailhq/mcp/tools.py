@@ -1817,6 +1817,36 @@ async def get_knowledge_document(
         return {"error": _TRANSPORT_ERROR}
 
 
+async def set_knowledge_document_tags(
+    *, client: HailClient, document_id: str, type: str, values: list[str]
+) -> dict[str, Any]:
+    if _as_uuid(document_id) is None:
+        return _not_uuid("document_id")
+    try:
+        return await client.set_knowledge_document_tags(
+            document_id, type=type, values=values
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+
+
+async def find_knowledge_document_tags(
+    *, client: HailClient, document_id: str
+) -> dict[str, Any]:
+    if _as_uuid(document_id) is None:
+        return _not_uuid("document_id")
+    try:
+        return await client.find_knowledge_document_tags(document_id)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+
+
 async def delete_knowledge_document(
     *, client: HailClient, document_id: str, confirm_name: str
 ) -> dict[str, Any]:
@@ -4664,12 +4694,28 @@ def register_tools(
             str | None, _d("``next_cursor`` from the previous page.")
         ] = None,
         limit: Annotated[int | None, _d("Documents per page, 1 to 100.")] = None,
+        tag_type: Annotated[
+            Literal["brand", "serial_id"] | None,
+            _d("Only documents with this tag. Send it with ``tag_value``."),
+        ] = None,
+        tag_value: Annotated[
+            str | None,
+            _d(
+                "The tag's value, like ``Northgate Solar`` or ``NX-3600``. Any "
+                "spelling matches: ``nx 3600`` finds ``NX-3600``."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """List the workspace's knowledge documents, newest first, with their
-        status, size and piece count. Returns ``items`` and ``next_cursor``."""
+        status, size, piece count and tags (brands and serial IDs, each
+        ``auto`` when Hail found it or ``manual``). Filter by one tag with
+        ``tag_type`` and ``tag_value``. Returns ``items`` and
+        ``next_cursor``."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await client.list_knowledge_documents(cursor=cursor, limit=limit)
+                return await client.list_knowledge_documents(
+                    cursor=cursor, limit=limit, tag_type=tag_type, tag_value=tag_value
+                )
         except HailAPIError as exc:
             return _format_api_error(exc)
         except httpx.TransportError:
@@ -4697,6 +4743,75 @@ def register_tools(
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await get_knowledge_document(
+                    client=client, document_id=document_id
+                )
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="set_knowledge_document_tags",
+        title="Set a knowledge document's tags",
+        annotations=ToolAnnotations(
+            title="Set a knowledge document's tags",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def set_knowledge_document_tags_tool(
+        ctx: Context,
+        document_id: Annotated[str, _d("The document's ``id``.")],
+        type: Annotated[
+            Literal["brand", "serial_id"],
+            _d("``brand`` (the maker) or ``serial_id`` (a model or product code)."),
+        ],
+        values: Annotated[
+            list[str],
+            _d(
+                "The full list of values of this type for the document. It replaces "
+                "the current ones; an empty list clears them."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Set every value of one tag type on a knowledge document: its brands
+        or its serial IDs. The other type stays. Hail tags files by itself;
+        after this call it leaves this type on this document as set. Needs a
+        workspace owner or admin. Returns the document with its ``tags``, or
+        an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await set_knowledge_document_tags(
+                    client=client, document_id=document_id, type=type, values=values
+                )
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="find_knowledge_document_tags",
+        title="Find tags in the whole file",
+        annotations=ToolAnnotations(
+            title="Find tags in the whole file",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    )
+    async def find_knowledge_document_tags_tool(
+        ctx: Context,
+        document_id: Annotated[str, _d("The document's ``id``.")],
+    ) -> dict[str, Any]:
+        """Find tags in the whole file: Hail reads every part of a ready
+        document, not only its start, and replaces its automatic tags. For
+        very large files, such as spreadsheets with codes all the way to the
+        end. Types set with ``set_knowledge_document_tags`` stay. Hail reads
+        in the background: check ``get_knowledge_document`` for the new
+        tags. Needs a workspace owner or admin. Returns ``document_id`` and
+        ``parts``, or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await find_knowledge_document_tags(
                     client=client, document_id=document_id
                 )
         except RuntimeError as exc:

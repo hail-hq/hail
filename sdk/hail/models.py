@@ -1036,9 +1036,18 @@ class ProviderValidateResult(BaseModel):
 KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
 
 
+KnowledgeTagType = Literal["brand", "serial_id"]
+
+
 class KnowledgeDocumentTagResponse(BaseModel):
+    """One tag of a document. ``type`` is ``brand`` or ``serial_id`` (a
+    model or product code). ``source``: ``auto`` when Hail found it,
+    ``manual`` when the type was set in the console or through the API
+    (Hail never changes it then); None from an older Hail."""
+
     type: str
     value: str
+    source: Literal["auto", "manual"] | None = None
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -1063,6 +1072,14 @@ class KnowledgeDocumentResponse(BaseModel):
 class KnowledgeDocumentListResponse(BaseModel):
     items: list[KnowledgeDocumentResponse]
     next_cursor: str | None = None
+
+
+class KnowledgeTagFindResponse(BaseModel):
+    """Hail reads ``parts`` parts of the file in the background, then
+    replaces the document's automatic tags."""
+
+    document_id: UUID
+    parts: int
 
 
 class KnowledgeSearchResult(BaseModel):
@@ -1117,6 +1134,8 @@ __all__ = [
     "KnowledgeDocumentResponse",
     "KnowledgeDocumentStatus",
     "KnowledgeDocumentTagResponse",
+    "KnowledgeTagFindResponse",
+    "KnowledgeTagType",
     "KnowledgeSearchResponse",
     "KnowledgeSearchResult",
     "LLMConfig",

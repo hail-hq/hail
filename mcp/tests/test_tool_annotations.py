@@ -91,7 +91,7 @@ _OPEN_WORLD_WRITES = {
     "check_verification_documents",
 }
 
-_EXPECTED_COUNT = 51
+_EXPECTED_COUNT = 53
 
 
 async def test_tool_count(tools_by_name) -> None:
