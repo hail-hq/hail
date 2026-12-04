@@ -3,7 +3,7 @@ first word. Results and how to read them: docs/operations/voice-call-quality.md.
 
 Run from the repo root with the keys of ``.env`` in the environment:
 
-    PYTHONPATH=core uv run python scripts/ops/reply_model_test.py out.json \\
+    PYTHONPATH=core uv run python scripts/ops/reply_model_eval.py out.json \\
         bedrock:eu.anthropic.claude-sonnet-5-5 openai:gpt-4.1
 
 A spec is ``bedrock:<model>``, ``openai:<model>``, ``google:<model>`` or

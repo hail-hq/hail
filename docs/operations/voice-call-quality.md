@@ -6,13 +6,13 @@ before changing reply speed, interruptions or the reply model.
 Compare reply models again (keys from `.env` in the environment):
 
 ```bash
-PYTHONPATH=core uv run python scripts/ops/reply_model_test.py out.json \
+PYTHONPATH=core uv run python scripts/ops/reply_model_eval.py out.json \
   bedrock:eu.anthropic.claude-sonnet-5-5 \
   bedrock:eu.anthropic.claude-haiku-5-5 \
   openai:gpt-4.1
 ```
 
-The script ([`reply_model_test.py`](../../scripts/ops/reply_model_test.py))
+The script ([`reply_model_eval.py`](../../scripts/ops/reply_model_eval.py))
 plays six hard call situations with tools, 4 times each, grades each reply
 and times the first word. Six situations are few: one run moves by 2 to 3
 right answers, so run a model twice before trusting a difference.
