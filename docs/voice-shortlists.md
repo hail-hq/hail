@@ -60,14 +60,19 @@ options remain available, including those without house suggestions.
 
 ## Approved voices
 
-`core/hailhq/core/approved_voices.py` lists Hail's approved voices: 2 to 3 per
+Charon (Gemini) is Hail's default voice in every language Gemini speaks. The
+picker shows it first and calls with no saved voice speak it.
+
+`core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
 language, each listened to at phone quality and approved by the owner. Each
 entry has a provider, a voice ID and a reason.
 
-An approved voice must fit phone calls and have a stated lifetime. ElevenLabs
-voices state a notice period before removal: about 11 years for ElevenLabs' own
-Infinity voices, 2 years for library voices. Cartesia states no lifetime, so no
-Cartesia voice is approved yet.
+An approved voice must fit phone calls, have a stated lifetime and not be
+named after a real person. Only ElevenLabs' own Infinity voices qualify: they
+state a notice period of about 11 years. Library voices recorded and shared by
+people are not approved. Cartesia states no lifetime, so no Cartesia voice is
+approved yet. ElevenLabs' default voices are not offered: ElevenLabs retires
+them on December 31, 2026.
 
 ElevenLabs keeps a voice's notice period only for accounts that saved or used
 it. Save a new approved voice on Hail's ElevenLabs account before adding it:

@@ -757,14 +757,15 @@ def test_unknown_voice_keeps_the_default_voice_as_last_backup(captured_plugins):
     ]
 
 
-def test_inherited_non_english_call_keeps_its_default_voice(
-    monkeypatch, captured_plugins
-):
+def test_inherited_non_english_call_starts_with_charon(monkeypatch, captured_plugins):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
 
     chain = build_tts(language="fr")
 
-    assert [item.label for item in chain._tts_instances] == ["cartesia", "gemini"]
+    assert [item.label for item in chain._tts_instances] == ["gemini", "cartesia"]
+    assert captured_plugins["gemini"][0].kwargs["voice_name"] == "Charon"
+    # Gemini does not speak Ukrainian: Hail's other voices speak it.
+    assert build_tts(language="uk").label == "cartesia"
 
 
 @pytest.mark.parametrize(

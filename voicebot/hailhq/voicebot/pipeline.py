@@ -675,8 +675,9 @@ def _house_tts(
     # Every configured preset joins the chain, so a call speaks while any
     # house voice can. An explicit preset voice leads; inherited voices
     # start with Gemini. The others are backups with their default voice.
-    inherited_english = not voice_id_override and language in (None, "en")
-    lead = preset or ("gemini" if inherited_english else None)
+    # A call with no voice starts with Gemini (Charon) where it speaks the
+    # language; it is left out of ``allowed`` elsewhere.
+    lead = preset or ("gemini" if not voice_id_override else None)
     for provider in TTS_PRESET_MODELS:
         if provider == skip_preset:
             continue
@@ -908,10 +909,10 @@ def build_tts(
                 return agents_tts.FallbackAdapter([byo, *house])
         return byo
     if not voice_id_override and not (
-        language in (None, "en") and tts_preset_configured("gemini")
+        "gemini" in tts_providers_for(language) and tts_preset_configured("gemini")
     ):
-        # A call with no voice speaks the language's first approved voice
-        # Hail can speak. English keeps Gemini where it is configured.
+        # A call with no voice speaks Charon where Gemini speaks the language,
+        # else the language's first approved voice Hail can speak.
         first = next(
             (
                 voice
