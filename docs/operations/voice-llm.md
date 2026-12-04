@@ -4,9 +4,10 @@ The house chain (`voicebot/hailhq/voicebot/pipeline.py`, `_house_llms`) is
 `ANTHROPIC_MODEL`, then `ANTHROPIC_BACKUP_MODEL`, then `OPENAI_MODEL`, then
 `GOOGLE_MODEL` (Gemini) as the last backup. A model without its model id or
 key is skipped (Anthropic needs `ANTHROPIC_BEDROCK_REGION` or
-`ANTHROPIC_API_KEY`). Every Anthropic request runs with thinking off and
-effort `low`, so the first word comes fast. Calls and texts use the same
-chain.
+`ANTHROPIC_API_KEY`). Every Anthropic request runs at effort `low` with
+thinking off, so the first word comes fast. One exception: on a live call on
+Bedrock, Sonnet 5.5 gets no thinking value (see First word below). Calls and
+texts use the same chain of models.
 
 Each model in the chain gets one try per run, with no retry (`max_retry_per_llm=0`
 in `_fallback_chain`, used by `_house_llm` and by `build_llm` for an org LLM
@@ -131,15 +132,40 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   per-call model URLs are in [Bring your own LLM](../public/byo-llm.md).
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
   (`THINKING_OFF` in
-  [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py), shared
-  with the document reader). Opus 5.5 cannot turn it off, so it runs with
-  thinking on and answers slower.
+  [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py)). Texts,
+  emails, call summaries and the document reader send these values. Opus 5.5
+  cannot turn it off, so it runs with thinking on and answers slower.
+- First word: on a live call on Bedrock, Sonnet 5.5 gets no thinking value,
+  only effort `low` (`CALL_THINKING` in the same file). Measured on
+  2026-12-03, Bedrock eu-central-1, six hard call turns with tools, 96 turns
+  per setting, the two settings in turns:
+
+  | Setting           | Median | 90th   | 95th   | Slowest | Right answers |
+  | ----------------- | ------ | ------ | ------ | ------- | ------------- |
+  | no thinking value | 0.64 s | 0.71 s | 0.73 s | 1.49 s  | 89 of 96      |
+  | `between_tools`   | 0.88 s | 1.01 s | 1.03 s | 1.92 s  | 86 of 96      |
+
+  Two earlier runs of 24 turns per setting gave the same medians and a
+  mixed 90th percentile (1.55 and 2.50 s against 2.16 and 1.43 s). Every
+  measured turn gave text or a tool call.
+  - Sonnet 5.5 then thinks before some replies, for about 50 tokens.
+    Thinking counts against the output limit, so a call's client allows 2048
+    tokens (`CALL_MAX_TOKENS`). A reply that used the whole limit on
+    thinking would come out empty or cut. This was not seen.
+  - A tool call whose thinking block is left out of the history was
+    accepted 6 of 6 times.
+  - A file the agent reads during a call (an email attachment) is read by
+    the call's client, so with the same setting.
+  - Not measured on Anthropic's own API, so a call there keeps
+    `between_tools`.
+
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
 - A model missing from `THINKING_OFF` runs with thinking `disabled` and logs
   one warning. Add the first-party id there; the region prefix, `anthropic.`
   and `-v1:0` are stripped before the lookup.
-- Sonnet 5.5 can still think between tool calls. The LiveKit plugin drops
+- Sonnet 5.5 can still think: between tool calls, and on a live call before
+  a reply. The LiveKit plugin drops
   those thinking blocks when it sends the history back. Anthropic accepts
   this: a tool result after an assistant turn without its thinking block
   returned 200 on Bedrock (2026-10-22).

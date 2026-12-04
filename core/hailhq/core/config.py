@@ -72,7 +72,8 @@ class Settings(BaseSettings):
     openai_model: str = ""
     # Last backup in the chain. Empty: skipped.
     google_model: str = ""
-    # The first model and its backup, both with thinking off at low effort.
+    # The first model and its backup, both at low effort with thinking off
+    # (a live call on Bedrock sends Sonnet 5.5 no thinking value).
     # See docs/operations/voice-llm.md.
     anthropic_model: str = ""
     anthropic_backup_model: str = ""
