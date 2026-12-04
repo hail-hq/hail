@@ -181,6 +181,13 @@ func newKnowledgeListCmd(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for _, name := range []string{"brand", "serial-id"} {
+				if cmd.Flags().Changed(name) {
+					if v, _ := cmd.Flags().GetString(name); strings.TrimSpace(v) == "" {
+						return fmt.Errorf("--%s needs a value", name)
+					}
+				}
+			}
 			items, next, err := walkCursor(f.all, f.cursor, opts.Stderr, "documents",
 				func(cursor string) (cursorPage[client.KnowledgeDocumentResponse], error) {
 					params := &client.ListKnowledgeDocumentsParams{Cursor: strPtr(cursor), Limit: &f.limit}
@@ -385,15 +392,22 @@ func runKnowledgeTag(cmd *cobra.Command, opts *Options, f *knowledgeTagFlags, ra
 		return err
 	}
 	var doc *client.KnowledgeDocumentResponse
-	for _, c := range changes {
+	for i, c := range changes {
 		values := c.values
 		resp, err := apiClient.UpdateKnowledgeDocumentTagWithResponse(cmd.Context(), openapi_types.UUID(id),
 			&client.UpdateKnowledgeDocumentTagParams{}, client.KnowledgeDocumentTagUpdate{Type: c.kind, Values: &values})
-		if err != nil {
-			return fmt.Errorf("knowledge API: %w", err)
+		if err == nil && (resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil) {
+			err = apiError(resp.HTTPResponse.StatusCode, resp.Body)
+		} else if err != nil {
+			err = fmt.Errorf("knowledge API: %w", err)
 		}
-		if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
-			return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+		if err != nil {
+			if i > 0 {
+				// The first type is saved already: say so, so nobody thinks
+				// nothing changed.
+				return fmt.Errorf("%s saved; %s not saved: %w", tagTypeLabel(changes[0].kind), tagTypeLabel(c.kind), err)
+			}
+			return err
 		}
 		doc = resp.JSON200
 	}
@@ -441,6 +455,13 @@ Example:
 	}
 }
 
+func tagTypeLabel(kind client.KnowledgeDocumentTagUpdateType) string {
+	if kind == client.KnowledgeDocumentTagUpdateTypeBrand {
+		return "brands"
+	}
+	return "serial IDs"
+}
+
 // knowledgeTagLine is one tag type of a document for printing: its values,
 // then who set them.
 func knowledgeTagLine(d *client.KnowledgeDocumentResponse, kind string) string {
@@ -448,24 +469,30 @@ func knowledgeTagLine(d *client.KnowledgeDocumentResponse, kind string) string {
 		return ""
 	}
 	var values []string
-	auto := true
+	auto, manual := false, false
 	for _, t := range *d.Tags {
 		if t.Type != kind {
 			continue
 		}
 		values = append(values, t.Value)
-		if t.Source != client.KnowledgeDocumentTagResponseSourceAuto {
-			auto = false
+		switch t.Source {
+		case client.KnowledgeDocumentTagResponseSourceAuto:
+			auto = true
+		case client.KnowledgeDocumentTagResponseSourceManual:
+			manual = true
 		}
 	}
 	if len(values) == 0 {
 		return ""
 	}
-	who := "set by your team"
-	if auto {
-		who = "found by Hail"
+	// An older Hail sends no source: no label then.
+	line := strings.Join(values, ", ")
+	if manual {
+		line += " (set by your team)"
+	} else if auto {
+		line += " (found by Hail)"
 	}
-	return fmt.Sprintf("%s (%s)", strings.Join(values, ", "), who)
+	return line
 }
 
 func printKnowledgeDocument(opts *Options, d *client.KnowledgeDocumentResponse, verb string) error {
@@ -487,7 +514,7 @@ func printKnowledgeDocument(opts *Options, d *client.KnowledgeDocumentResponse, 
 		fmt.Fprintf(opts.Stdout, "  Brands:  %s\n", line)
 	}
 	if line := knowledgeTagLine(d, "serial_id"); line != "" {
-		fmt.Fprintf(opts.Stdout, "  Serial IDs: %s\n", line)
+		fmt.Fprintf(opts.Stdout, "  Serials: %s\n", line)
 	}
 	if d.Status == client.KnowledgeDocumentResponseStatusPending || d.Status == client.KnowledgeDocumentResponseStatusProcessing {
 		fmt.Fprintf(opts.Stdout, "  Check:   hail knowledge get %s\n", d.Id.String())

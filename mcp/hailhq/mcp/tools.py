@@ -4701,8 +4701,9 @@ def register_tools(
         tag_value: Annotated[
             str | None,
             _d(
-                "The tag's value, like ``Northgate Solar`` or ``NX-3600``. Any "
-                "spelling matches: ``nx 3600`` finds ``NX-3600``."
+                "The tag's value, like ``Northgate Solar`` or ``NX-3600``. A brand "
+                "matches in any case; a serial ID in any spelling: ``nx 3600`` "
+                "finds ``NX-3600``."
             ),
         ] = None,
     ) -> dict[str, Any]:
@@ -4754,7 +4755,7 @@ def register_tools(
         annotations=ToolAnnotations(
             title="Set a knowledge document's tags",
             readOnlyHint=False,
-            destructiveHint=False,
+            destructiveHint=True,
             idempotentHint=True,
             openWorldHint=False,
         ),
@@ -4795,7 +4796,7 @@ def register_tools(
             readOnlyHint=False,
             destructiveHint=False,
             idempotentHint=False,
-            openWorldHint=False,
+            openWorldHint=True,
         ),
     )
     async def find_knowledge_document_tags_tool(

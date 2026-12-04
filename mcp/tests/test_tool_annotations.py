@@ -65,6 +65,8 @@ _DESTRUCTIVE = {
     "update_agent",
     "release_number",
     "delete_knowledge_document",
+    # Replaces every value of a tag type; Hail stops tagging that type.
+    "set_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
     "submit_verification",
@@ -89,6 +91,8 @@ _OPEN_WORLD_WRITES = {
     "confirm_verification",
     # Uses the workspace's daily document reads, which cost money.
     "check_verification_documents",
+    # Sends the whole file to the tagging model; uses the daily tag count.
+    "find_knowledge_document_tags",
 }
 
 _EXPECTED_COUNT = 53
