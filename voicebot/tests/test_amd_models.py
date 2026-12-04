@@ -182,7 +182,7 @@ def test_haiku_classifies_first_then_every_usable_checker(layers, monkeypatch):
     monkeypatch.setattr(settings, "anthropic_backup_model", "claude-haiku-5-5")
     monkeypatch.setattr(settings, "anthropic_bedrock_region", "eu-central-1")
     monkeypatch.setattr(
-        pipeline, "house_anthropic", lambda model: built.append(model) or haiku
+        pipeline, "house_anthropic", lambda model, **_: built.append(model) or haiku
     )
     result = amd.build_amd_models(session)
     assert built == ["claude-haiku-5-5"]
@@ -199,7 +199,7 @@ def test_sonnet_never_checks_when_another_checker_exists(layers, monkeypatch):
     monkeypatch.setattr(settings, "anthropic_model", "claude-sonnet-5-5")
     monkeypatch.setattr(settings, "anthropic_bedrock_region", "eu-central-1")
     monkeypatch.setattr(
-        pipeline, "house_anthropic", lambda model: built.append(model) or FakeLLM()
+        pipeline, "house_anthropic", lambda model, **_: built.append(model) or FakeLLM()
     )
     llm, owned = amd.build_classifier(session)
     assert built == []
@@ -219,7 +219,7 @@ def test_anthropic_only_uses_anthropic_model_as_checker(layers, monkeypatch):
     monkeypatch.setattr(settings, "openai_api_key", "")
     monkeypatch.setattr(settings, "google_api_key", "")
     monkeypatch.setattr(
-        pipeline, "house_anthropic", lambda model: built.append(model) or checker
+        pipeline, "house_anthropic", lambda model, **_: built.append(model) or checker
     )
     llm, owned = amd.build_classifier(session)
     assert built == ["claude-haiku-5-5"]
@@ -239,7 +239,7 @@ def test_org_llm_with_fallback_checks_first_then_house_checkers(layers, monkeypa
     monkeypatch.setattr(settings, "anthropic_bedrock_region", "eu-central-1")
     built = []
     monkeypatch.setattr(
-        pipeline, "house_anthropic", lambda model: built.append(model) or haiku
+        pipeline, "house_anthropic", lambda model, **_: built.append(model) or haiku
     )
     monkeypatch.setattr(amd, "org_llm", lambda org: org_client)
     org = ResolvedLayer("anthropic", "org-llm", {"model": "org-model"}, True)

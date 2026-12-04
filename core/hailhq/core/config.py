@@ -59,8 +59,6 @@ class Settings(BaseSettings):
     openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
     google_api_key: str = ""
-    # Knowledge base embeddings (Gemini). Empty: GOOGLE_API_KEY is used.
-    gemini_api_key: str = ""
     google_application_credentials: str = ""
     google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
@@ -72,7 +70,8 @@ class Settings(BaseSettings):
     openai_model: str = ""
     # Last backup in the chain. Empty: skipped.
     google_model: str = ""
-    # The first model and its backup, both with thinking off at low effort.
+    # The first model and its backup, both at low effort with thinking off
+    # (a live call on Bedrock sends Sonnet 5.5 no thinking value).
     # See docs/operations/voice-llm.md.
     anthropic_model: str = ""
     anthropic_backup_model: str = ""
@@ -394,7 +393,7 @@ class Settings(BaseSettings):
     hail_verification_poll_seconds: int = 600
     # Knowledge base embeddings: any OpenAI-compatible /embeddings API
     # (hailhq.core.knowledge.embed). Code defaults only. An empty key uses
-    # GEMINI_API_KEY, then GOOGLE_API_KEY, while the base URL is Google's; no key at all leaves the
+    # GOOGLE_API_KEY while the base URL is Google's; no key at all leaves the
     # knowledge base on keyword search. The width must match the
     # knowledge_pieces column (halfvec(1536)): another one needs a migration
     # and a re-embed (docs/operations/knowledge-base.md).
