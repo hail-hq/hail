@@ -410,9 +410,14 @@ async def delete_call_flow(
 ) -> Response:
     """Remove the number's call flow. The number is unregistered for
     inbound calls and loses its ``voice_agent_id``. A number with no flow
-    returns 204 and is not changed."""
+    and no agent returns 204 and is not changed."""
     number = await _locked_number(db, number_id, principal)
-    if not await delete_flow(db, number):
+    # An agent with no flow row (written by an older API during a deploy)
+    # still answers calls: clear it and unregister too.
+    had_agent = (
+        number.voice_agent_id is not None or number.inbound_registered_at is not None
+    )
+    if not await delete_flow(db, number) and not had_agent:
         # delete_flow also cleared voice_agent_id: keep the number as it was.
         await db.rollback()
         return Response(status_code=http_status.HTTP_204_NO_CONTENT)

@@ -94,8 +94,9 @@ def start_agent(flow: FlowIn) -> UUID | None:
 
 
 def is_plain_agent_flow(flow: FlowIn) -> bool:
-    """Just `start -> agent` with every setting at its default."""
-    if flow.show_caller_number or flow.recording_enabled or flow.language != "en":
+    """Just `start -> agent` with every setting at its default. The language
+    is not read: only ring step lines use it, and this flow has none."""
+    if flow.show_caller_number or flow.recording_enabled:
         return False
     if len(flow.nodes) != 2 or len(flow.edges) != 1:
         return False

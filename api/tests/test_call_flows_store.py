@@ -257,6 +257,12 @@ async def test_agent_flow_is_plain() -> None:
     assert call_flows.check_graph(flow) == []
 
 
+async def test_agent_flow_in_another_language_is_plain() -> None:
+    """Only ring step lines use the language: a plain flow stays plain."""
+    flow = call_flows.agent_flow(uuid.uuid4()).model_copy(update={"language": "fr"})
+    assert call_flows.is_plain_agent_flow(flow)
+
+
 async def test_edge_to_missing_step_refused(async_session, number) -> None:
     flow = _end_flow()
     flow.edges.append(FlowEdgeIn(from_key="start", to_key="gone", kind="next"))

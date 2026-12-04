@@ -665,6 +665,25 @@ async def test_delete_unregisters(
     assert len(await _audits(async_session, org_id, "number.call_flow.delete")) == 1
 
 
+async def test_delete_clears_an_agent_with_no_flow_row(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """A number whose agent was written without a flow row (an older API
+    during a deploy) still answers calls: DELETE clears and unregisters it."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    number.voice_agent_id = await _agent(async_session, org_id)
+    number.inbound_registered_at = datetime.now(timezone.utc)
+    await async_session.commit()
+
+    r = await client.delete(f"/v1/numbers/{number_id}/call-flow", headers=headers)
+    assert r.status_code == 204, r.text
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+
+
 async def test_delete_failure_keeps_the_flow(
     client, org, async_session, inbound_hooks
 ) -> None:

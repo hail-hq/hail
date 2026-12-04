@@ -3275,7 +3275,7 @@ paths:
 
         inbound calls and loses its ``voice_agent_id``. A number with no flow
 
-        returns 204 and is not changed."
+        and no agent returns 204 and is not changed."
       operationId: delete_call_flow_v1_numbers__number_id__call_flow_delete
       parameters:
         - name: number_id
