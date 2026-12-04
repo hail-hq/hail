@@ -11,7 +11,9 @@ agents use.
 Adding and searching need the workspace's knowledge base (a plan on Hail's
 cloud; on a self-hosted Hail, the operator turns it on): until then they
 answer 403 (``knowledge_off_detail``). Existing documents can still be
-opened, tagged and removed while it is off. The workspace's document limit
+opened, tagged and removed while it is off. A document has tags of two
+types, ``brand`` and ``serial_id``, with any number of values of each
+(``hailhq.core.knowledge.tags``). The workspace's document limit
 and Hail's global storage cap are checked under the workspace's knowledge
 lock, so two requests never both take the last slot. Every query filters
 on the caller's organization.
@@ -21,7 +23,6 @@ from __future__ import annotations
 
 import logging
 from typing import Annotated
-from unicodedata import normalize
 from urllib.parse import quote
 from uuid import UUID
 
@@ -57,6 +58,7 @@ from hailhq.core.knowledge.access import (
 )
 from hailhq.core.knowledge.embed import EmbeddingUnavailable, get_embedder
 from hailhq.core.knowledge.search import search_pieces
+from hailhq.core.knowledge.tags import TagType, check_tag_value, tag_key
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
@@ -103,6 +105,9 @@ _OFF = {
 _NOT_FOUND = "knowledge document not found"
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 100
+# Rows per INSERT: far under Postgres' 32,767 query parameters at a few
+# columns per row.
+_INSERT_ROWS = 1000
 
 
 async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
@@ -143,17 +148,26 @@ async def _document_responses(
                 KnowledgeDocumentTag.document_id,
                 KnowledgeDocumentTag.type,
                 KnowledgeTagValue.value,
+                KnowledgeDocumentTag.is_manual,
             )
             .join(KnowledgeTagValue)
             .where(
                 KnowledgeDocumentTag.organization_id == org,
                 KnowledgeDocumentTag.document_id.in_(items),
             )
-            .order_by(KnowledgeDocumentTag.type)
+            .order_by(
+                KnowledgeDocumentTag.type,
+                KnowledgeTagValue.value,
+                KnowledgeDocumentTag.value_key,
+            )
         )
-        for document_id, tag_type, value in tags:
+        for document_id, tag_type, value, is_manual in tags:
             items[document_id].tags.append(
-                KnowledgeDocumentTagResponse(type=tag_type, value=value)
+                KnowledgeDocumentTagResponse(
+                    type=tag_type,
+                    value=value,
+                    source="manual" if is_manual else "auto",
+                )
             )
     return list(items.values())
 
@@ -331,15 +345,53 @@ async def list_knowledge_documents(
     db: Annotated[AsyncSession, Depends(get_session)],
     cursor: str | None = Query(default=None),
     limit: int = Query(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT),
+    tag_type: TagType | None = Query(
+        default=None,
+        description="Only documents with this tag. Send it with `tag_value`.",
+    ),
+    tag_value: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "The tag's value, for example `Northgate Solar` or `NX-3600`. "
+            "Matches any spelling of it: a brand regardless of case, a "
+            "serial ID regardless of case, spaces and separators."
+        ),
+    ),
 ) -> KnowledgeDocumentListResponse:
     """List the workspace's knowledge documents, newest first. Works while
     the knowledge base is off too, so a workspace can see and remove its
-    files."""
+    files. Send `tag_type` and `tag_value` to list only the documents with
+    that tag."""
+    org = principal.organization_id
+    query = select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+    if (tag_type is None) != (tag_value is None):
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="send tag_type and tag_value together",
+        )
+    if tag_type is not None and tag_value is not None:
+        try:
+            key = tag_key(tag_type, check_tag_value(tag_type, tag_value))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        query = query.where(
+            select(KnowledgeDocumentTag.id)
+            .where(
+                KnowledgeDocumentTag.organization_id == org,
+                KnowledgeDocumentTag.document_id == KnowledgeDocument.id,
+                KnowledgeDocumentTag.type == tag_type,
+                KnowledgeDocumentTag.value_key == key,
+            )
+            .exists()
+        )
     rows, next_cursor = await fetch_cursor_page(
         db,
-        select(KnowledgeDocument).where(
-            KnowledgeDocument.organization_id == principal.organization_id
-        ),
+        query,
         KnowledgeDocument.created_at,
         KnowledgeDocument.id,
         cursor=cursor,
@@ -347,7 +399,7 @@ async def list_knowledge_documents(
         newest_first=True,
     )
     return KnowledgeDocumentListResponse(
-        items=await _document_responses(db, principal.organization_id, rows),
+        items=await _document_responses(db, org, rows),
         next_cursor=next_cursor,
     )
 
@@ -467,7 +519,9 @@ async def update_knowledge_document_tag(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> KnowledgeDocumentResponse:
-    """Set or clear a document's tag without changing its other tags."""
+    """Set every value of one tag type on a document, without changing its
+    other types. An empty list clears the type. From then on Hail never
+    changes that type on this document by itself."""
     org = principal.organization_id
     is_staff = (
         principal.auth_kind == "jwt"
@@ -481,18 +535,22 @@ async def update_knowledge_document_tag(
                 status_code=http_status.HTTP_403_FORBIDDEN,
                 detail="only workspace owners and admins can edit document tags",
             )
+    values = body.tag_values()
     await knowledge_lock(db, org)
     doc = await _owned(db, document_id, org, lock=True)
-    value_key = None
-    if body.value is not None:
-        value_key = normalize("NFC", normalize("NFD", body.value).casefold())
+    for start in range(0, len(values), _INSERT_ROWS):
         await db.execute(
             insert(KnowledgeTagValue)
             .values(
-                organization_id=org,
-                type=body.type,
-                value_key=value_key,
-                value=body.value,
+                [
+                    {
+                        "organization_id": org,
+                        "type": body.type,
+                        "value_key": key,
+                        "value": value,
+                    }
+                    for key, value in values[start : start + _INSERT_ROWS]
+                ]
             )
             .on_conflict_do_nothing(
                 index_elements=[
@@ -502,24 +560,29 @@ async def update_knowledge_document_tag(
                 ]
             )
         )
+    # A person's list replaces every row of this type, automatic or not.
     await db.execute(
-        insert(KnowledgeDocumentTag)
-        .values(
-            organization_id=org,
-            document_id=doc.id,
-            type=body.type,
-            value_key=value_key,
-            is_manual=True,
-        )
-        .on_conflict_do_update(
-            index_elements=[
-                KnowledgeDocumentTag.organization_id,
-                KnowledgeDocumentTag.document_id,
-                KnowledgeDocumentTag.type,
-            ],
-            set_={"value_key": value_key, "is_manual": True},
+        delete(KnowledgeDocumentTag).where(
+            KnowledgeDocumentTag.organization_id == org,
+            KnowledgeDocumentTag.document_id == doc.id,
+            KnowledgeDocumentTag.type == body.type,
         )
     )
+    # No values: one cleared row, so the type stays empty.
+    rows = [
+        {
+            "organization_id": org,
+            "document_id": doc.id,
+            "type": body.type,
+            "value_key": key,
+            "is_manual": True,
+        }
+        for key in ([key for key, _ in values] or [None])
+    ]
+    for start in range(0, len(rows), _INSERT_ROWS):
+        await db.execute(
+            insert(KnowledgeDocumentTag).values(rows[start : start + _INSERT_ROWS])
+        )
     await prune_unused_tag_values(db, org)
     (response,) = await _document_responses(db, org, [doc])
     await db.commit()
@@ -530,7 +593,7 @@ async def update_knowledge_document_tag(
         action="knowledge_document.tag.update",
         resource_type="knowledge_document",
         resource_id=document_id,
-        payload={"type": body.type, "cleared": value_key is None},
+        payload={"type": body.type, "cleared": not values, "count": len(values)},
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )

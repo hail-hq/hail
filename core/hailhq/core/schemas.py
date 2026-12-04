@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,6 +17,13 @@ from hailhq.core.file_uploads import (
     valid_content_type,
 )
 from hailhq.core.hail_mail import ROLE_MAILBOXES
+from hailhq.core.knowledge.tags import (
+    MAX_TAG_CHARS,
+    MAX_TAG_VALUES_PER_REQUEST,
+    TagType,
+    check_tag_value,
+    unique_tag_values,
+)
 from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
@@ -29,6 +36,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    StringConstraints,
     ValidationInfo,
     computed_field,
     field_validator,
@@ -4823,34 +4831,77 @@ class KnowledgeUploadComplete(BaseModel):
 
 
 class KnowledgeDocumentTagUpdate(BaseModel):
-    """Set or clear one type of tag on a document."""
+    """Set the values of one type of tag on a document."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["brand"] = Field(description="Type of tag to set.")
-    value: str | None = Field(
-        min_length=1,
-        max_length=255,
+    type: TagType = Field(
         description=(
-            "Tag name. Existing tags reuse the workspace's display spelling regardless "
-            "of case. Send null to clear the tag. A manual choice overrides automatic tagging."
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a model "
+            "or product code, like `NX-3600`)."
+        )
+    )
+    values: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]]
+        | None
+    ) = Field(
+        default=None,
+        max_length=MAX_TAG_VALUES_PER_REQUEST,
+        description=(
+            "Every value of this type the document should have. "
+            "It replaces the document's values of this type. Send an empty "
+            "list (or null) to clear them: the type then stays empty, and Hail does "
+            "not add values of it to this document by itself. Existing values reuse the workspace's "
+            "display spelling: a brand regardless of case, a serial ID "
+            "regardless of case, spaces and separators (`NX 3600` is "
+            "`NX-3600`). Send `values` or `value`, not both."
+        ),
+    )
+    value: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_TAG_CHARS,
+        description=(
+            "One value: the same as `values` with just this value. Send null "
+            "to clear this type. Kept for older clients; prefer `values`."
         ),
     )
 
-    @field_validator("value")
-    @classmethod
-    def _value_printable(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value or not value.isprintable():
-            raise ValueError("tag value must be printable and not blank")
-        return value
+    @model_validator(mode="after")
+    def _one_field(self) -> "KnowledgeDocumentTagUpdate":
+        sent = {"value", "values"} & self.model_fields_set
+        if len(sent) != 1:
+            raise ValueError("send either values or value")
+        if "values" in sent and self.values is None:
+            # Null clears, like `value: null`.
+            self.values = []
+        return self
+
+    @model_validator(mode="after")
+    def _check_values(self) -> "KnowledgeDocumentTagUpdate":
+        if self.values is not None:
+            self.values = [check_tag_value(self.type, v) for v in self.values]
+        if self.value is not None:
+            self.value = check_tag_value(self.type, self.value)
+        return self
+
+    def tag_values(self) -> list[tuple[str, str]]:
+        """``(key, display value)`` for each value to set, first spelling of
+        each key only. Empty: clear the type."""
+        values = self.values if self.values is not None else [self.value]
+        return unique_tag_values(self.type, [v for v in values if v is not None])
 
 
 class KnowledgeDocumentTagResponse(BaseModel):
-    type: str = Field(description="Type of tag, for example `brand`.")
+    type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
+    source: Literal["auto", "manual"] = Field(
+        description=(
+            "`auto`: found by Hail. `manual`: this type was set in the "
+            "console or through the API. Hail never changes a type set "
+            "that way."
+        ),
+    )
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -4878,7 +4929,8 @@ class KnowledgeDocumentResponse(BaseModel):
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
     tags: list[KnowledgeDocumentTagResponse] = Field(
-        default_factory=list, description="Assigned tags, ordered by type."
+        default_factory=list,
+        description="Assigned tags, ordered by type, then value. A document can have several values of one type.",
     )
 
 

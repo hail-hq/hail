@@ -5524,7 +5524,9 @@ paths:
 
         the knowledge base is off too, so a workspace can see and remove its
 
-        files."
+        files. Send `tag_type` and `tag_value` to list only the documents with
+
+        that tag."
       operationId: list_knowledge_documents
       parameters:
         - name: cursor
@@ -5544,6 +5546,37 @@ paths:
             minimum: 1
             default: 50
             title: Limit
+        - name: tag_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - brand
+                  - serial_id
+                type: string
+              - type: "null"
+            description: Only documents with this tag. Send it with `tag_value`.
+            title: Tag Type
+          description: Only documents with this tag. Send it with `tag_value`.
+        - name: tag_value
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                minLength: 1
+                maxLength: 255
+              - type: "null"
+            description:
+              "The tag's value, for example `Northgate Solar` or `NX-3600`.
+              Matches any spelling of it: a brand regardless of case, a serial ID regardless
+              of case, spaces and separators."
+            title: Tag Value
+          description:
+            "The tag's value, for example `Northgate Solar` or `NX-3600`.
+            Matches any spelling of it: a brand regardless of case, a serial ID regardless
+            of case, spaces and separators."
         - name: authorization
           in: header
           required: false
@@ -5783,7 +5816,13 @@ paths:
       tags:
         - knowledge
       summary: Update Knowledge Document Tag
-      description: Set or clear a document's tag without changing its other tags.
+      description:
+        "Set every value of one tag type on a document, without changing
+        its
+
+        other types. An empty list clears the type. From then on Hail never
+
+        changes that type on this document by itself."
       operationId: update_knowledge_document_tag
       parameters:
         - name: document_id
@@ -12923,7 +12962,9 @@ components:
             $ref: "#/components/schemas/KnowledgeDocumentTagResponse"
           type: array
           title: Tags
-          description: Assigned tags, ordered by type.
+          description:
+            Assigned tags, ordered by type, then value. A document can
+            have several values of one type.
       type: object
       required:
         - id
@@ -12942,23 +12983,55 @@ components:
         type:
           type: string
           title: Type
-          description: Type of tag, for example `brand`.
+          description: "Type of tag: `brand` or `serial_id`."
         value:
           type: string
           title: Value
           description: The workspace's display spelling of the tag.
+        source:
+          type: string
+          enum:
+            - auto
+            - manual
+          title: Source
+          description:
+            "`auto`: found by Hail. `manual`: this type was set in the
+            console or through the API. Hail never changes a type set that way."
       type: object
       required:
         - type
         - value
+        - source
       title: KnowledgeDocumentTagResponse
     KnowledgeDocumentTagUpdate:
       properties:
         type:
           type: string
-          const: brand
+          enum:
+            - brand
+            - serial_id
           title: Type
-          description: Type of tag to set.
+          description:
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a
+            model or product code, like `NX-3600`)."
+        values:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 255
+                minLength: 1
+              type: array
+              maxItems: 20000
+            - type: "null"
+          title: Values
+          description:
+            "Every value of this type the document should have. It replaces
+            the document's values of this type. Send an empty list (or null) to clear
+            them: the type then stays empty, and Hail does not add values of it to
+            this document by itself. Existing values reuse the workspace's display
+            spelling: a brand regardless of case, a serial ID regardless of case,
+            spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`,
+            not both."
         value:
           anyOf:
             - type: string
@@ -12967,16 +13040,14 @@ components:
             - type: "null"
           title: Value
           description:
-            Tag name. Existing tags reuse the workspace's display spelling
-            regardless of case. Send null to clear the tag. A manual choice overrides
-            automatic tagging.
+            "One value: the same as `values` with just this value. Send
+            null to clear this type. Kept for older clients; prefer `values`."
       additionalProperties: false
       type: object
       required:
         - type
-        - value
       title: KnowledgeDocumentTagUpdate
-      description: Set or clear one type of tag on a document.
+      description: Set the values of one type of tag on a document.
     KnowledgeSearchRequest:
       properties:
         query:
