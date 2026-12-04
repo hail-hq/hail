@@ -1,6 +1,6 @@
 # Knowledge base (operations)
 
-Customers upload documents; agents answer calls, texts and email from them. Public docs: [agents.md](../public/agents.md#answer-from-your-documents-knowledge-base). Code: [`core/hailhq/core/knowledge/`](../../core/hailhq/core/knowledge/), [`api/hailhq/api/routes/knowledge.py`](../../api/hailhq/api/routes/knowledge.py), [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py).
+Customers upload documents; agents answer calls, texts and email from them. Public docs: [agents.md](../public/agents.md#answer-from-your-documents-knowledge-base). Code: [`core/hailhq/core/knowledge/`](../../core/hailhq/core/knowledge/), [`api/hailhq/api/routes/knowledge.py`](../../api/hailhq/api/routes/knowledge.py), [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py). Automatic tags: [below](#automatic-tags).
 
 ## Turn it on for a paying workspace
 
@@ -61,6 +61,47 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 | Calls                                 | Each call process            | Loads pieces + vectors during the greeting; top 3 pieces per turn, before the model call |
 
 The worker polls every 5 s (`HAIL_KNOWLEDGE_POLL_SECONDS`, code default; 0 turns it off). Untouched uploads are deleted after 24 hours (upload sweep). A document not ready one day after it was added fails. A workspace with more than 5,000 pieces is searched in SQL during calls instead of in memory.
+
+## Automatic tags
+
+Hail tags each file with its brands and serial IDs (model or product codes). Code: [`tagger.py`](../../core/hailhq/core/knowledge/tagger.py) (what runs and when), [`tags.py`](../../core/hailhq/core/knowledge/tags.py) (types, keys, value checks).
+
+- **When:** the ingest worker tags a file right after it is `ready`, from the start of the file (24,000 characters) or a summary of its tables. "Find tags in the whole file" (`POST /v1/knowledge/documents/{id}/tags/find`) reads every part and replaces the automatic tags. Owners and admins only, knowledge base on.
+- **Model:** `ANTHROPIC_BACKUP_MODEL` (Haiku 5.5, `eu.anthropic.claude-haiku-5-5` on Bedrock `eu-central-1`), one call per part, 20 s, thinking off, a JSON schema. No new setting. With no model or key, nothing is tagged and everything else works. About 0.1 US cent per file.
+- **Tables:** a column whose values differ on almost every row (at least 10 filled rows, over 90% different) gives no tags: unit serials, or a price list's codes. Its values stay searchable as pieces.
+- **A person wins:** an edit sets every value of that type on that file and marks it manual (`is_manual`). The automatic step skips a type with a manual row and replaces only its own rows (`is_manual = false`). Brand and serial ID are separate.
+- **No cap** on values per file. Each value: printable, up to 255 characters; a serial ID up to 64 with a letter or digit.
+- **Daily count:** each model call is a row in `agent_send_log` with `channel = 'knowledge_tag'` (document id as `recipient`), at most 1,000 per workspace per UTC day (`DAILY_TAG_CALLS`, code constant). Past it, the worker adds no tags (file stays ready, no error) and the whole-file search answers 429. Included in Pro, Business and Enterprise.
+- **Failures:** any error, timeout or bad answer gives no automatic tags; the file stays ready. Logs hold ids, counts and error types only.
+
+Check today's calls per workspace:
+
+```sql
+SELECT organization_id, count(*) FROM agent_send_log
+WHERE channel = 'knowledge_tag' AND created_at >= date_trunc('day', now() at time zone 'utc')
+GROUP BY 1 ORDER BY 2 DESC;
+```
+
+Check tags per file:
+
+```sql
+SELECT d.id, t.type, count(*) FILTER (WHERE NOT t.is_manual) AS auto, count(*) FILTER (WHERE t.is_manual) AS manual
+FROM knowledge_documents d JOIN knowledge_document_tags t ON t.document_id = d.id
+GROUP BY 1, 2 ORDER BY 1;
+```
+
+### Backfill (files read before automatic tags)
+
+Tags `ready` files with no tag row, in workspaces with the knowledge base on. It reads each file again but writes no pieces, so no new embeddings. Safe to run again. On the VM, from the deploy directory (where `docker-compose.prod.yml` is), after the deploy:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+  run --rm api python -m hailhq.core.knowledge.backfill_tags --dry-run
+docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+  run --rm api python -m hailhq.core.knowledge.backfill_tags
+```
+
+It prints one line per file (ids and counts) and a total. Then run the two SQL checks above.
 
 ## Embedding model
 

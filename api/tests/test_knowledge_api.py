@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import uploads as uploads_routes
 from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.file_uploads import object_key
+from hailhq.core.knowledge import tagger as tagger_module
 from hailhq.core.knowledge.access import delete_org_knowledge
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
@@ -720,6 +722,100 @@ async def test_console_documents_query_still_reads_tags(
     ).one()
     # The cleared brand row has no value and drops out of the join.
     assert row.tags == [{"type": "serial_id", "value": "NX-3600"}]
+
+
+@pytest.fixture()
+def tag_model(monkeypatch):
+    """A model that finds one brand and one serial ID in every part."""
+    monkeypatch.setattr(knowledge_routes, "tagging_configured", lambda: True)
+    answer = AsyncMock(
+        return_value={"brands": ["Northgate Solar"], "serial_ids": ["NX-3600"]}
+    )
+    monkeypatch.setattr(tagger_module, "read_text", answer)
+    return answer
+
+
+async def _ready(session, doc_id) -> None:
+    await session.execute(
+        update(KnowledgeDocument)
+        .where(KnowledgeDocument.id == doc_id)
+        .values(status="ready")
+    )
+    await session.commit()
+
+
+async def test_find_tags_in_the_whole_file_replaces_automatic_tags(
+    client, async_session, org_and_key, s3, tag_model
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    await _auto_tags(async_session, org, doc["id"], "brand", ["Ardent"])
+    path = f"/v1/knowledge/documents/{doc['id']}/tags/find"
+    assert (await client.post(path, headers=_auth(plain))).status_code == 409
+    await _ready(async_session, UUID(doc["id"]))
+    s3.fetch_raw = AsyncMock(return_value=_MD)
+
+    response = await client.post(path, headers=_auth(plain))
+    assert response.status_code == 202, response.text
+    assert response.json() == {"document_id": doc["id"], "parts": 1}
+    await asyncio.gather(*knowledge_routes._find_tasks)
+    read = await client.get(
+        f"/v1/knowledge/documents/{doc['id']}", headers=_auth(plain)
+    )
+    assert read.json()["tags"] == [
+        _tag("brand", "Northgate Solar", "auto"),
+        _tag("serial_id", "NX-3600", "auto"),
+    ]
+    count = await async_session.scalar(
+        text("SELECT count(*) FROM agent_send_log WHERE channel = 'knowledge_tag'")
+    )
+    assert count == 1
+    assert "NS-5000" in tag_model.call_args.kwargs["prompt"]
+
+
+async def test_find_tags_refuses_members_a_switched_off_base_and_a_used_day(
+    client, async_session, org_and_key, s3, tag_model, monkeypatch
+) -> None:
+    org, key, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    await _ready(async_session, UUID(doc["id"]))
+    s3.fetch_raw = AsyncMock(return_value=_MD)
+    path = f"/v1/knowledge/documents/{doc['id']}/tags/find"
+
+    monkeypatch.setattr(tagger_module, "DAILY_TAG_CALLS", 0)
+    assert (await client.post(path, headers=_auth(plain))).status_code == 429
+    monkeypatch.setattr(tagger_module, "DAILY_TAG_CALLS", 1000)
+
+    monkeypatch.setattr(knowledge_routes, "tagging_configured", lambda: False)
+    assert (await client.post(path, headers=_auth(plain))).status_code == 503
+    monkeypatch.setattr(knowledge_routes, "tagging_configured", lambda: True)
+
+    await async_session.execute(
+        text("DELETE FROM organization_knowledge WHERE organization_id = :org"),
+        {"org": org},
+    )
+    await async_session.commit()
+    assert (await client.post(path, headers=_auth(plain))).status_code == 403
+    await _turn_on(async_session, org)
+
+    await async_session.execute(
+        update(OrganizationMember)
+        .where(
+            OrganizationMember.organization_id == org,
+            OrganizationMember.user_id == UUID(key.reference_id),
+        )
+        .values(role="member")
+    )
+    await async_session.commit()
+    assert (await client.post(path, headers=_auth(plain))).status_code == 403
+    assert (
+        await client.post(
+            f"/v1/knowledge/documents/{uuid4()}/tags/find", headers=_auth(plain)
+        )
+    ).status_code in (403, 404)
+    tag_model.assert_not_called()
 
 
 async def _piece(session, org, doc_id, body: str, ordinal: int = 0) -> None:

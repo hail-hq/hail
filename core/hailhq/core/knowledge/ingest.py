@@ -20,6 +20,10 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
    with this file's pieces counted by ``access.piece_bytes``), writes the
    pieces (no vectors yet), records their bytes in ``stored_bytes`` and
    marks it ``ready``. Keyword search finds them from here on.
+6. finds the file's brands and serial IDs (``tagger.tag_document``) from the
+   decoded text it still holds, and writes them in a short transaction of
+   their own. Best effort: any failure leaves the file ready with no
+   automatic tags.
 
 Then the embedding pass (``_embed_pieces``) sends every piece of a
 workspace with the knowledge base on whose vector is missing or was made
@@ -110,6 +114,7 @@ from hailhq.core.knowledge.embed import (
     get_embedder,
 )
 from hailhq.core.knowledge.search import vector_literal
+from hailhq.core.knowledge.tagger import tag_document
 from hailhq.core.knowledge.text import (
     Block,
     Chunk,
@@ -135,7 +140,9 @@ __all__ = [
     "LEASE",
     "MAX_ATTEMPTS",
     "STALE_AFTER",
+    "FileRefused",
     "KnowledgeIngestWorker",
+    "decode_file",
 ]
 
 logger = logging.getLogger(__name__)
@@ -181,7 +188,7 @@ _INSERT_BATCH = 100
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
-class _Refused(Exception):
+class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
 
 
@@ -621,7 +628,7 @@ class KnowledgeIngestWorker:
     async def _ingest(self, document_id: UUID, attempt: int) -> None:
         try:
             await self._ingest_claimed(document_id, attempt)
-        except _Refused as exc:
+        except FileRefused as exc:
             await self._finish(document_id, attempt, "failed", error=str(exc))
             logger.info("knowledge: document %s refused", document_id)
         except asyncio.CancelledError:
@@ -677,6 +684,7 @@ class KnowledgeIngestWorker:
                 await db.execute(
                     select(
                         KnowledgeDocument.organization_id,
+                        KnowledgeDocument.name,
                         KnowledgeDocument.content_type,
                         FileUpload.s3_key,
                         FileUpload.size_bytes,
@@ -690,26 +698,28 @@ class KnowledgeIngestWorker:
             org_id = row.organization_id
             limits = await knowledge_limits(db, org_id)
         if limits is None:
-            raise _Refused("the knowledge base is not turned on for this workspace")
+            raise FileRefused("the knowledge base is not turned on for this workspace")
 
         try:
             data = await self._get_s3().fetch_raw(row.s3_key, max_bytes=row.size_bytes)
             if len(data) != row.size_bytes:
                 raise ValueError("size mismatch")
         except ValueError:
-            raise _Refused("the stored file is not the one uploaded; upload it again")
+            raise FileRefused(
+                "the stored file is not the one uploaded; upload it again"
+            )
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in _GONE:
-                raise _Refused("the stored file is gone; upload it again") from exc
+                raise FileRefused("the stored file is gone; upload it again") from exc
             if code in _DENIED:
                 raise
             raise _Unavailable(f"bucket ({code or 'error'})") from exc
         except (BotoCoreError, OSError) as exc:
             raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
         if not data or not matches_declared_type(data, row.content_type):
-            raise _Refused(f"the file does not look like {row.content_type}")
-        decoded = await self._decode(row.content_type, data)
+            raise FileRefused(f"the file does not look like {row.content_type}")
+        decoded = await decode_file(row.content_type, data)
         del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
@@ -726,33 +736,34 @@ class KnowledgeIngestWorker:
         cap = min(limits.max_pieces, per_file)
         chunks = await asyncio.to_thread(_chunks, decoded, cap)
         if not chunks:
-            raise _Refused("the file has no text")
+            raise FileRefused("the file has no text")
         if len(chunks) > cap:
             if cap < limits.max_pieces:
-                raise _Refused(
+                raise FileRefused(
                     f"one file gives at most {cap} pieces; split it into "
                     "smaller files"
                 )
-            raise _Refused(_too_many(limits))
-        await self._store(document_id, attempt, org_id, chunks)
+            raise FileRefused(_too_many(limits))
+        if await self._store(document_id, attempt, org_id, chunks):
+            await self._tag(document_id, org_id, row.name, decoded)
 
-    async def _decode(self, content_type: str, data: bytes) -> dict:
+    async def _tag(
+        self, document_id: UUID, org_id: UUID, name: str, decoded: dict
+    ) -> None:
+        """Automatic tags for a file just made ready. Never raises: a
+        failure leaves the file ready with no automatic tags."""
         try:
-            out = await run_isolated(
-                "hailhq.core.knowledge.decode",
-                content_type,
-                stdin=data,
-                timeout_s=DECODE_SECONDS,
-                max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
+            await tag_document(
+                self._session_factory, org_id, document_id, name, decoded
             )
-        except TimeoutError:
-            raise _Refused("reading the file took too long") from None
-        except ValueError:
-            raise _Refused("the file could not be read") from None
-        result = await asyncio.to_thread(json.loads, out)
-        if "error" in result:
-            raise _Refused(str(result["error"])[:300])
-        return result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "knowledge: tags for document %s failed (%s)",
+                document_id,
+                type(exc).__name__,
+            )
 
     async def _store(
         self,
@@ -760,7 +771,9 @@ class KnowledgeIngestWorker:
         attempt: int,
         org_id: UUID,
         chunks: list[Chunk],
-    ) -> None:
+    ) -> bool:
+        """Writes the pieces and marks the document ready. False when the
+        document was deleted or taken over by a newer claim meanwhile."""
         # Search words for every piece: before the lock, off the event loop.
         rows = await asyncio.to_thread(_piece_rows, document_id, org_id, chunks)
         async with self._session_factory() as db:
@@ -779,11 +792,13 @@ class KnowledgeIngestWorker:
             if doc is None:
                 # Deleted, or taken over by a newer claim, while it was read.
                 await db.rollback()
-                return
+                return False
             limits = await knowledge_limits(db, org_id)
             if limits is None:
                 await db.rollback()
-                raise _Refused("the knowledge base is not turned on for this workspace")
+                raise FileRefused(
+                    "the knowledge base is not turned on for this workspace"
+                )
             held = (
                 await db.execute(
                     select(func.count())
@@ -796,7 +811,7 @@ class KnowledgeIngestWorker:
             ).scalar_one()
             if held + len(chunks) > limits.max_pieces:
                 await db.rollback()
-                raise _Refused(_too_many(limits, held))
+                raise FileRefused(_too_many(limits, held))
             # Live data only: the new pieces with their vectors (counted
             # whether or not an embedding API is set up yet), this
             # document's earlier pieces left out since they are replaced.
@@ -806,7 +821,7 @@ class KnowledgeIngestWorker:
             await key_lock(db, "knowledge:global-cap")
             if await storage_full(db, adding=adding, excluding_document=document_id):
                 await db.rollback()
-                raise _Refused(STORAGE_FULL)
+                raise FileRefused(STORAGE_FULL)
             await db.execute(
                 delete(KnowledgePiece).where(KnowledgePiece.document_id == document_id)
             )
@@ -820,6 +835,29 @@ class KnowledgeIngestWorker:
             doc.updated_at = datetime.now(timezone.utc)
             await db.commit()
         logger.info("knowledge: document %s ready, %d pieces", document_id, len(rows))
+        return True
+
+
+async def decode_file(content_type: str, data: bytes) -> dict:
+    """The file's text (``decode``) from a credential-free child process.
+    ``FileRefused`` with a reason for the customer when it cannot be read.
+    Used by the worker, the whole-file tag search and the tag backfill."""
+    try:
+        out = await run_isolated(
+            "hailhq.core.knowledge.decode",
+            content_type,
+            stdin=data,
+            timeout_s=DECODE_SECONDS,
+            max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
+        )
+    except TimeoutError:
+        raise FileRefused("reading the file took too long") from None
+    except ValueError:
+        raise FileRefused("the file could not be read") from None
+    result = await asyncio.to_thread(json.loads, out)
+    if "error" in result:
+        raise FileRefused(str(result["error"])[:300])
+    return result
 
 
 _INSERT_PIECES = text("""
