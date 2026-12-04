@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
+- One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
 
 ## [0.49.0] (2026-12-03)
 
