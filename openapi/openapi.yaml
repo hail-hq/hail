@@ -12203,7 +12203,7 @@ components:
                 maxLength: 255
                 minLength: 1
               type: array
-              maxItems: 5000
+              maxItems: 20000
             - type: "null"
           title: Values
           description:
