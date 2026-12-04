@@ -127,6 +127,14 @@ _TAG_EDITORS = {
 # tasks (kept so they are not garbage collected while they run).
 _finding: set[UUID] = set()
 _find_tasks: set[asyncio.Task] = set()
+
+
+class _Busy(Exception):
+    """Another file is being read again for too long."""
+
+
+# A request waits at most this long for its turn to read the file again.
+_DECODE_WAIT_S = 30.0
 # One file read again at a time per event loop (tests run several loops).
 _decode_slots: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, asyncio.Semaphore
@@ -649,7 +657,9 @@ async def _find_in_background(
     org: UUID, document_id: UUID, parts: list[str], reserved: list[UUID]
 ) -> None:
     try:
-        await find_and_write_tags(session_scope, org, document_id, parts, reserved)
+        await find_and_write_tags(
+            session_scope, org, document_id, parts, reserved, keep=WORKER_RESERVE
+        )
     except asyncio.CancelledError:
         # A restart while it reads: its calls stay counted, no tags change.
         logger.warning(
@@ -779,7 +789,11 @@ async def find_knowledge_document_tags(
             # little memory, and live calls run beside it.
             loop = asyncio.get_running_loop()
             slot = _decode_slots.setdefault(loop, asyncio.Semaphore(1))
-            async with slot:
+            try:
+                await asyncio.wait_for(slot.acquire(), timeout=_DECODE_WAIT_S)
+            except TimeoutError as exc:
+                raise _Busy from exc
+            try:
                 try:
                     data = await s3.fetch_raw(
                         stored.s3_key, max_bytes=stored.size_bytes
@@ -802,6 +816,10 @@ async def find_knowledge_document_tags(
                     tag_parts, stored.name, decoded, full=True
                 )
                 del decoded
+            finally:
+                slot.release()
+        except _Busy as exc:
+            raise unavailable from exc
         except FileRefused as exc:
             if str(exc).startswith("reading the file took too long"):
                 # Read once already at upload: a slow read now is load.
@@ -848,16 +866,24 @@ async def find_knowledge_document_tags(
     _find_tasks.add(task)
     task.add_done_callback(_find_tasks.discard)
     actor_user_id, actor_kind = actor_of(principal)
-    await write_audit_log(
-        organization_id=org,
-        api_key_id=principal.api_key_id,
-        action="knowledge_document.tag.find",
-        resource_type="knowledge_document",
-        resource_id=document_id,
-        payload={"parts": len(parts)},
-        actor_user_id=actor_user_id,
-        actor_kind=actor_kind,
-    )
+    try:
+        await write_audit_log(
+            organization_id=org,
+            api_key_id=principal.api_key_id,
+            action="knowledge_document.tag.find",
+            resource_type="knowledge_document",
+            resource_id=document_id,
+            payload={"parts": len(parts)},
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
+    except Exception as exc:
+        # The search already runs: the answer stays 202.
+        logger.warning(
+            "knowledge: audit log for whole-file tags of %s failed (%s)",
+            document_id,
+            type(exc).__name__,
+        )
     return KnowledgeTagFindResponse(document_id=document_id, parts=len(parts))
 
 

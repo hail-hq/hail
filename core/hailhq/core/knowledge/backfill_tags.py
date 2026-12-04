@@ -28,6 +28,7 @@ from hailhq.core.db import session_scope
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.knowledge.ingest import decode_file
 from hailhq.core.knowledge.tagger import (
+    WORKER_RESERVE,
     tag_calls_left,
     tag_document,
     tagging_configured,
@@ -99,7 +100,8 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
             continue
         async with session_scope() as db:
             left = await tag_calls_left(db, row.organization_id)
-        if left <= 0:
+        # The day's last calls stay for the worker's new uploads.
+        if left <= WORKER_RESERVE:
             print(
                 f"workspace {row.organization_id}: daily count used; run again tomorrow"
             )
@@ -115,7 +117,12 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
             decoded = await decode_file(row.content_type, data)
             del data
             written = await tag_document(
-                session_scope, row.organization_id, row.id, row.name, decoded
+                session_scope,
+                row.organization_id,
+                row.id,
+                row.name,
+                decoded,
+                keep=WORKER_RESERVE,
             )
         except Exception as exc:
             print(f"document {row.id}: not tagged ({type(exc).__name__})")
