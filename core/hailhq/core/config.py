@@ -59,7 +59,6 @@ class Settings(BaseSettings):
     openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
     google_api_key: str = ""
-    # Knowledge base embeddings (Gemini). Empty: GOOGLE_API_KEY is used.
     google_application_credentials: str = ""
     google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
