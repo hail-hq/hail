@@ -3091,15 +3091,28 @@ class KnowledgeTagValue(Base):
 
 
 class KnowledgeDocumentTag(Base):
-    """One assignment per tag type. A manual clear keeps a row with no value."""
+    """One tag value on a document. A document can hold several values of
+    one type, each once (``knowledge_document_tags_value_uq``, which also
+    serves the lookups of one document's tags).
+
+    Two kinds of rows: a value (``value_key`` set), and a "cleared" row
+    (``value_key`` null, at most one per type: ``..._cleared_uq``) that
+    says a person removed every value of that type. ``is_manual`` is true
+    for a type a person set; the automatic tagging step never writes a
+    type that has a manual row. A cleared row and value rows of one type
+    never sit on one document together: the writers delete a type's rows
+    before they write it again."""
 
     __tablename__ = "knowledge_document_tags"
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
     value_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
@@ -3133,6 +3146,22 @@ class KnowledgeDocumentTag(Base):
             "type",
             "value_key",
             postgresql_where=text("value_key IS NOT NULL"),
+        ),
+        Index(
+            "knowledge_document_tags_value_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            "value_key",
+            unique=True,
+        ),
+        Index(
+            "knowledge_document_tags_cleared_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            unique=True,
+            postgresql_where=text("value_key IS NULL"),
         ),
     )
 

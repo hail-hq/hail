@@ -206,16 +206,16 @@ func (e ConnectedNumberCheckState) Valid() bool {
 
 // Defines values for ContactEntryKind.
 const (
-	Manual ContactEntryKind = "manual"
-	Member ContactEntryKind = "member"
+	ContactEntryKindManual ContactEntryKind = "manual"
+	ContactEntryKindMember ContactEntryKind = "member"
 )
 
 // Valid indicates whether the value is a known member of the ContactEntryKind enum.
 func (e ContactEntryKind) Valid() bool {
 	switch e {
-	case Manual:
+	case ContactEntryKindManual:
 		return true
-	case Member:
+	case ContactEntryKindMember:
 		return true
 	default:
 		return false
@@ -762,6 +762,42 @@ func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	case KnowledgeDocumentResponseStatusProcessing:
 		return true
 	case KnowledgeDocumentResponseStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagResponseSource.
+const (
+	KnowledgeDocumentTagResponseSourceAuto   KnowledgeDocumentTagResponseSource = "auto"
+	KnowledgeDocumentTagResponseSourceManual KnowledgeDocumentTagResponseSource = "manual"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagResponseSource enum.
+func (e KnowledgeDocumentTagResponseSource) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagResponseSourceAuto:
+		return true
+	case KnowledgeDocumentTagResponseSourceManual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagUpdateType.
+const (
+	KnowledgeDocumentTagUpdateTypeBrand    KnowledgeDocumentTagUpdateType = "brand"
+	KnowledgeDocumentTagUpdateTypeSerialId KnowledgeDocumentTagUpdateType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagUpdateType enum.
+func (e KnowledgeDocumentTagUpdateType) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagUpdateTypeBrand:
+		return true
+	case KnowledgeDocumentTagUpdateTypeSerialId:
 		return true
 	default:
 		return false
@@ -1860,6 +1896,24 @@ func (e GetEmailStatsV1EmailsStatsGetParamsBucket) Valid() bool {
 	case GetEmailStatsV1EmailsStatsGetParamsBucketDay:
 		return true
 	case GetEmailStatsV1EmailsStatsGetParamsBucketHour:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListKnowledgeDocumentsParamsTagType.
+const (
+	ListKnowledgeDocumentsParamsTagTypeBrand    ListKnowledgeDocumentsParamsTagType = "brand"
+	ListKnowledgeDocumentsParamsTagTypeSerialId ListKnowledgeDocumentsParamsTagType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the ListKnowledgeDocumentsParamsTagType enum.
+func (e ListKnowledgeDocumentsParamsTagType) Valid() bool {
+	switch e {
+	case ListKnowledgeDocumentsParamsTagTypeBrand:
+		return true
+	case ListKnowledgeDocumentsParamsTagTypeSerialId:
 		return true
 	default:
 		return false
@@ -3594,7 +3648,7 @@ type KnowledgeDocumentResponse struct {
 	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
-	// Tags Assigned tags, ordered by type.
+	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
 	Tags *[]KnowledgeDocumentTagResponse `json:"tags,omitempty"`
 
 	// UpdatedAt ISO 8601 timestamp.
@@ -3606,21 +3660,33 @@ type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
-	// Type Type of tag, for example `brand`.
+	// Source `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+	Source KnowledgeDocumentTagResponseSource `json:"source"`
+
+	// Type Type of tag: `brand` or `serial_id`.
 	Type string `json:"type"`
 
 	// Value The workspace's display spelling of the tag.
 	Value string `json:"value"`
 }
 
-// KnowledgeDocumentTagUpdate Set or clear one type of tag on a document.
-type KnowledgeDocumentTagUpdate struct {
-	// Type Type of tag to set.
-	Type string `json:"type"`
+// KnowledgeDocumentTagResponseSource `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+type KnowledgeDocumentTagResponseSource string
 
-	// Value Tag name. Existing tags reuse the workspace's display spelling regardless of case. Send null to clear the tag. A manual choice overrides automatic tagging.
-	Value *string `json:"value"`
+// KnowledgeDocumentTagUpdate Set the values of one type of tag on a document.
+type KnowledgeDocumentTagUpdate struct {
+	// Type Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+	Type KnowledgeDocumentTagUpdateType `json:"type"`
+
+	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
+	Value *string `json:"value,omitempty"`
+
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list (or null) to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	Values *[]string `json:"values,omitempty"`
 }
+
+// KnowledgeDocumentTagUpdateType Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+type KnowledgeDocumentTagUpdateType string
 
 // KnowledgeSearchRequest Body of “POST /knowledge/search“.
 type KnowledgeSearchRequest struct {
@@ -5436,10 +5502,19 @@ type CreateIntegrationConnectionParams struct {
 
 // ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
 type ListKnowledgeDocumentsParams struct {
-	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// TagType Only documents with this tag. Send it with `tag_value`.
+	TagType *ListKnowledgeDocumentsParamsTagType `form:"tag_type,omitempty" json:"tag_type,omitempty"`
+
+	// TagValue The tag's value, for example `Northgate Solar` or `NX-3600`. Matches any spelling of it: a brand regardless of case, a serial ID regardless of case, spaces and separators.
+	TagValue      *string `form:"tag_value,omitempty" json:"tag_value,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
+
+// ListKnowledgeDocumentsParamsTagType defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParamsTagType string
 
 // CreateKnowledgeDocumentParams defines parameters for CreateKnowledgeDocument.
 type CreateKnowledgeDocumentParams struct {
@@ -11206,6 +11281,38 @@ func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocume
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_type", *params.TagType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagValue != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_value", *params.TagValue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
