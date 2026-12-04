@@ -7,7 +7,8 @@ commits.
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -782,6 +783,65 @@ async def refresh_registration(
         await inbound_routing.register(db, lk, number)
     else:
         await inbound_routing.unregister(db, lk, number)
+
+
+@asynccontextmanager
+async def undo_registration_on_error(
+    db: AsyncSession,
+    lk: LiveKitClient | None,
+    number: PhoneNumber,
+    *,
+    was_registered: bool,
+) -> AsyncIterator[None]:
+    """Wrap the work after :func:`refresh_registration` up to its commit.
+
+    The carrier and LiveKit step runs before the commit. If that work fails,
+    the row rolls back while the carrier keeps the new state. This puts the
+    carrier back, then re-raises. ``was_registered`` is the row's state
+    before the refresh."""
+    number_id = number.id
+    did = (number.inbound_registered_at is not None) != was_registered
+    try:
+        yield
+    except Exception:
+        await db.rollback()
+        if did and lk is not None:
+            await _undo_registration(db, lk, number_id, registered=not was_registered)
+        raise
+
+
+async def _undo_registration(
+    db: AsyncSession, lk: LiveKitClient, number_id: UUID, *, registered: bool
+) -> None:
+    """Undo a carrier step whose row change rolled back: ``registered`` is
+    what the step did. Under the workspace lock, and only while the row
+    still shows the old state (a save in between wins). Best effort: logs
+    a failure."""
+    try:
+        number = await db.get(PhoneNumber, number_id, populate_existing=True)
+        if number is None:
+            return
+        if number.organization_id is not None:
+            await org_lock(db, number.organization_id)
+            await db.refresh(number)
+        if (number.inbound_registered_at is not None) == registered:
+            return  # A later save already made the row match the carrier.
+        if registered:
+            # The step registered: take it off again. The row says
+            # unregistered, so tell unregister it is registered.
+            number.inbound_registered_at = datetime.now(UTC)
+            await inbound_routing.unregister(db, lk, number)
+        else:
+            number.inbound_registered_at = None
+            await inbound_routing.register(db, lk, number)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.warning(
+            "number %s: could not undo the inbound registration after a failed save",
+            number_id,
+            exc_info=True,
+        )
 
 
 async def numbers_using(

@@ -684,6 +684,33 @@ async def test_delete_clears_an_agent_with_no_flow_row(
     assert row.inbound_registered_at is None
 
 
+async def test_failed_save_after_registering_undoes_the_carrier_step(
+    client, org, async_session, inbound_hooks, livekit_mock, monkeypatch
+) -> None:
+    """The carrier step runs before the commit. When the save fails after
+    it, the carrier is put back, so the number does not answer calls the
+    database knows nothing about."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+
+    async def _gone(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(call_flows_routes, "load_flow", _gone)
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow", json=_template(agent), headers=headers
+    )
+    assert r.status_code == 500, r.text
+    inbound_hooks["attach"].assert_awaited_once()
+    inbound_hooks["detach"].assert_awaited_once()
+    livekit_mock.remove_inbound_number.assert_awaited()
+    row = await _number_row(async_session, number_id)
+    assert row.inbound_registered_at is None
+    assert row.voice_agent_id is None
+
+
 async def test_delete_failure_keeps_the_flow(
     client, org, async_session, inbound_hooks
 ) -> None:

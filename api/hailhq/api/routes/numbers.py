@@ -59,6 +59,7 @@ from hailhq.core.call_flows import (
     refresh_registration,
     replace_flow,
     start_agent,
+    undo_registration_on_error,
     with_agent,
 )
 from hailhq.core.carrier_offer import (
@@ -594,6 +595,7 @@ async def route_number(
             db, number, get_verification_provider
         )
 
+    was_registered = number.inbound_registered_at is not None
     try:
         if "voice_agent_id" in fields:
             if body.voice_agent_id is None:
@@ -629,8 +631,11 @@ async def route_number(
             exc_info=True,
         )
         raise _routing_http_error(exc) from exc
-    number.updated_at = datetime.now(timezone.utc)
-    await db.commit()
+    async with undo_registration_on_error(
+        db, lk, number, was_registered=was_registered
+    ):
+        number.updated_at = datetime.now(timezone.utc)
+        await db.commit()
     await db.refresh(number)
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(

@@ -42,6 +42,7 @@ from hailhq.core.call_flows import (
     load_flow,
     refresh_registration,
     replace_flow,
+    undo_registration_on_error,
 )
 from hailhq.core.compliance_gate import check_handover_allowed
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
@@ -354,6 +355,7 @@ async def put_call_flow(
     errors = check_graph(body) + await _save_errors(db, number, body)
     if errors:
         raise _flow_422(errors)
+    was_registered = number.inbound_registered_at is not None
     try:
         await replace_flow(db, number, body)
     except FlowSaveError as exc:
@@ -361,19 +363,23 @@ async def put_call_flow(
         raise _flow_422([FlowError(exc.key, exc.msg)]) from exc
     await _refresh_or_raise(db, lk, number, number_id)
 
-    flow = await load_flow(db, number.id)
-    if flow is None:
-        # Written above, in this transaction: never expected.
-        await db.rollback()
-        logger.error("number %s call flow: not found right after its save", number_id)
-        raise HTTPException(
-            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="The call flow could not be saved. Try again.",
-        )
-    e164 = number.e164
-    voice_agent_id = number.voice_agent_id
-    number.updated_at = datetime.now(timezone.utc)
-    await db.commit()
+    async with undo_registration_on_error(
+        db, lk, number, was_registered=was_registered
+    ):
+        flow = await load_flow(db, number.id)
+        if flow is None:
+            # Written above, in this transaction: never expected.
+            logger.error(
+                "number %s call flow: not found right after its save", number_id
+            )
+            raise HTTPException(
+                status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="The call flow could not be saved. Try again.",
+            )
+        e164 = number.e164
+        voice_agent_id = number.voice_agent_id
+        number.updated_at = datetime.now(timezone.utc)
+        await db.commit()
 
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
@@ -421,10 +427,14 @@ async def delete_call_flow(
         # delete_flow also cleared voice_agent_id: keep the number as it was.
         await db.rollback()
         return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+    was_registered = number.inbound_registered_at is not None
     await _refresh_or_raise(db, lk, number, number_id)
-    e164 = number.e164
-    number.updated_at = datetime.now(timezone.utc)
-    await db.commit()
+    async with undo_registration_on_error(
+        db, lk, number, was_registered=was_registered
+    ):
+        e164 = number.e164
+        number.updated_at = datetime.now(timezone.utc)
+        await db.commit()
 
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
