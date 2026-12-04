@@ -38,16 +38,16 @@ Downgrade drops the five tables, so flows and phone checks are lost, and
 restores the old ``call_legs.role`` CHECK. It fails while ``forward`` legs
 exist: remove those rows first.
 
-Revision ID: 0102
-Revises: 0101
+Revision ID: 0103
+Revises: 0102
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0102"
-down_revision: str | None = "0101"
+revision: str = "0103"
+down_revision: str | None = "0102"
 branch_labels = None
 depends_on = None
 
