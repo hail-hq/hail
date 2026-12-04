@@ -1183,3 +1183,77 @@ def test_0094_uses_an_extensions_schema(empty_db: str) -> None:
             conn.execute("GRANT ALL ON SCHEMA public TO public")
             conn.execute("DROP EXTENSION IF EXISTS vector CASCADE")
             conn.execute("DROP SCHEMA IF EXISTS extensions CASCADE")
+
+
+def test_0102_lets_a_document_hold_several_values_of_one_tag_type(
+    empty_db: str,
+) -> None:
+    """0102 keys document tags on a new id: existing value and cleared rows
+    stay, a type can hold several values (each once), and at most one
+    cleared row. Downgrade keeps one row per type."""
+    _run_alembic(empty_db, ["upgrade", "0101"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    with psycopg.connect(url, autocommit=True) as conn:
+        upload = conn.execute(
+            "INSERT INTO file_uploads (organization_id, purpose, filename, "
+            "content_type, s3_key) VALUES (%s, 'knowledge_document', 'a.md', "
+            "'text/markdown', 'k') RETURNING id",
+            (org,),
+        ).fetchone()[0]
+        doc = conn.execute(
+            "INSERT INTO knowledge_documents (organization_id, file_upload_id, "
+            "name, content_type, size_bytes) VALUES (%s, %s, 'a.md', "
+            "'text/markdown', 1) RETURNING id",
+            (org, upload),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO knowledge_tag_values VALUES "
+            "(%s, 'brand', 'northgate solar', 'Northgate Solar')",
+            (org,),
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_tags VALUES "
+            "(%s, %s, 'brand', 'northgate solar', false), "
+            "(%s, %s, 'serial_id', NULL, true)",
+            (org, doc, org, doc),
+        )
+
+    _run_alembic(empty_db, ["upgrade", "0102"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT id IS NOT NULL, type, value_key, is_manual "
+            "FROM knowledge_document_tags ORDER BY type"
+        ).fetchall()
+        assert rows == [
+            (True, "brand", "northgate solar", False),
+            (True, "serial_id", None, True),
+        ]
+        conn.execute(
+            "INSERT INTO knowledge_tag_values VALUES (%s, 'brand', 'ardent', 'Ardent')",
+            (org,),
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_tags "
+            "(organization_id, document_id, type, value_key, is_manual) "
+            "VALUES (%s, %s, 'brand', 'ardent', false)",
+            (org, doc),
+        )
+        insert = (
+            "INSERT INTO knowledge_document_tags "
+            "(organization_id, document_id, type, value_key, is_manual) "
+            "VALUES (%s, %s, %s, %s, true)"
+        )
+        # A value once per type; one cleared row per type.
+        for tag_type, value_key in (("brand", "ardent"), ("serial_id", None)):
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(insert, (org, doc, tag_type, value_key))
+
+    _run_alembic(empty_db, ["downgrade", "0101"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT type, value_key FROM knowledge_document_tags ORDER BY type"
+        ).fetchall()
+        assert rows == [("brand", "ardent"), ("serial_id", None)]
+        values = conn.execute("SELECT value_key FROM knowledge_tag_values").fetchall()
+        assert values == [("ardent",)]

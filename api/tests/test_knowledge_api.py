@@ -16,6 +16,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.file_uploads import object_key
 from hailhq.core.knowledge.access import delete_org_knowledge
 from hailhq.core.knowledge.search import vector_literal
+from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
     FileUpload,
@@ -218,7 +219,7 @@ async def test_brand_tags_reuse_the_first_spelling_within_a_workspace(
         strict=True,
     ):
         path = f"/v1/knowledge/documents/{doc['id']}"
-        tags = [{"type": "brand", "value": expected}]
+        tags = [{"type": "brand", "value": expected, "source": "manual"}]
         response = await client.patch(
             f"{path}/tags", json={"type": "brand", "value": value}, headers=_auth(token)
         )
@@ -232,7 +233,7 @@ async def test_brand_tags_reuse_the_first_spelling_within_a_workspace(
         documents[1]["id"],
     }
     assert all(
-        doc["tags"] == [{"type": "brand", "value": display}]
+        doc["tags"] == [{"type": "brand", "value": display, "source": "manual"}]
         for doc in listed.json()["items"]
     )
     for doc in documents[:2]:
@@ -255,8 +256,8 @@ async def test_brand_move_replaces_the_value_and_clear_keeps_manual_choice(
     path = f"/v1/knowledge/documents/{doc['id']}/tags"
 
     for value, expected in [
-        ("Ardent", [{"type": "brand", "value": "Ardent"}]),
-        ("Coast", [{"type": "brand", "value": "Coast"}]),
+        ("Ardent", [{"type": "brand", "value": "Ardent", "source": "manual"}]),
+        ("Coast", [{"type": "brand", "value": "Coast", "source": "manual"}]),
         (None, []),
         (None, []),
     ]:
@@ -369,7 +370,9 @@ async def test_tag_update_requires_a_workspace_admin_for_jwt_users(
     read = await client.get(path, headers=_auth(token))
     assert read.status_code == 200
     assert read.json()["tags"] == (
-        [{"type": "brand", "value": "Ardent"}] if expected == 200 else []
+        [{"type": "brand", "value": "Ardent", "source": "manual"}]
+        if expected == 200
+        else []
     )
 
 
@@ -412,7 +415,291 @@ async def test_self_hosted_shared_key_can_edit_tags(client, async_session, monke
         headers=_auth(plain),
     )
     assert response.status_code == 200
-    assert response.json()["tags"] == [{"type": "brand", "value": "Ardent"}]
+    assert response.json()["tags"] == [
+        {"type": "brand", "value": "Ardent", "source": "manual"}
+    ]
+
+
+def _tag(tag_type: str, value: str, source: str = "manual") -> dict[str, str]:
+    return {"type": tag_type, "value": value, "source": source}
+
+
+async def _auto_tags(session, org, doc_id, tag_type: str, values: list[str]) -> None:
+    """Rows the automatic tagging step writes: ``is_manual`` false."""
+    for value in values:
+        key = tag_key(tag_type, value)
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_tag_values (organization_id, type, value_key, value) "
+                "VALUES (:org, :type, :key, :value) ON CONFLICT DO NOTHING"
+            ),
+            {"org": org, "type": tag_type, "key": key, "value": value},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_document_tags "
+                "(organization_id, document_id, type, value_key, is_manual) "
+                "VALUES (:org, :doc, :type, :key, false)"
+            ),
+            {"org": org, "doc": doc_id, "type": tag_type, "key": key},
+        )
+    await session.commit()
+
+
+async def test_a_document_holds_several_values_of_each_type(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    path = f"/v1/knowledge/documents/{doc['id']}/tags"
+
+    response = await client.patch(
+        path,
+        json={"type": "serial_id", "values": ["NX-5000", "NX-3600", "nx 3600"]},
+        headers=_auth(plain),
+    )
+    assert response.status_code == 200, response.text
+    response = await client.patch(
+        path,
+        json={"type": "brand", "values": ["Northgate Solar", "Ardent"]},
+        headers=_auth(plain),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["tags"] == [
+        _tag("brand", "Ardent"),
+        _tag("brand", "Northgate Solar"),
+        _tag("serial_id", "NX-3600"),
+        _tag("serial_id", "NX-5000"),
+    ]
+
+    # A serial ID matches across case, spaces and separators (the first
+    # spelling stays); a letter or digit more is another one.
+    response = await client.patch(
+        path,
+        json={"type": "serial_id", "values": ["nx3600", "NX-3600B"]},
+        headers=_auth(plain),
+    )
+    assert [t for t in response.json()["tags"] if t["type"] == "serial_id"] == [
+        _tag("serial_id", "NX-3600"),
+        _tag("serial_id", "NX-3600B"),
+    ]
+
+    # An empty list clears the type and keeps it manual.
+    response = await client.patch(
+        path, json={"type": "serial_id", "values": []}, headers=_auth(plain)
+    )
+    assert response.status_code == 200
+    assert response.json()["tags"] == [
+        _tag("brand", "Ardent"),
+        _tag("brand", "Northgate Solar"),
+    ]
+    rows = await async_session.execute(
+        text(
+            "SELECT value_key, is_manual FROM knowledge_document_tags "
+            "WHERE document_id = :doc AND type = 'serial_id'"
+        ),
+        {"doc": doc["id"]},
+    )
+    assert rows.all() == [(None, True)]
+    values = await async_session.execute(
+        text("SELECT type, value FROM knowledge_tag_values ORDER BY type, value")
+    )
+    assert values.all() == [("brand", "Ardent"), ("brand", "Northgate Solar")]
+
+    # Values again after a clear: the cleared row goes.
+    response = await client.patch(
+        path, json={"type": "serial_id", "values": ["NX-3600"]}, headers=_auth(plain)
+    )
+    rows = await async_session.execute(
+        text(
+            "SELECT value_key FROM knowledge_document_tags "
+            "WHERE document_id = :doc AND type = 'serial_id'"
+        ),
+        {"doc": doc["id"]},
+    )
+    assert rows.scalars().all() == ["nx3600"]
+
+
+async def test_old_value_body_sets_the_list_to_one_value(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    path = f"/v1/knowledge/documents/{doc['id']}/tags"
+    await client.patch(
+        path,
+        json={"type": "brand", "values": ["Ardent", "Coast"]},
+        headers=_auth(plain),
+    )
+    response = await client.patch(
+        path, json={"type": "brand", "value": "Northgate Solar"}, headers=_auth(plain)
+    )
+    assert response.json()["tags"] == [_tag("brand", "Northgate Solar")]
+    response = await client.patch(
+        path, json={"type": "brand", "value": None}, headers=_auth(plain)
+    )
+    assert response.json()["tags"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "brand", "value": "Ardent", "values": ["Ardent"]},
+        {"type": "brand", "values": None},
+        {"type": "brand", "values": ["Ardent", "  "]},
+        {"type": "brand", "values": ["a" * 256]},
+        {"type": "serial_id", "values": ["--/--"]},
+        {"type": "serial_id", "value": "N" * 65},
+        {"type": "serial_id", "values": "NX-3600"},
+    ],
+    ids=[
+        "value-and-values",
+        "null-values",
+        "blank-item",
+        "long-brand",
+        "serial-without-letter-or-digit",
+        "long-serial",
+        "values-not-a-list",
+    ],
+)
+async def test_tag_update_rejects_bad_value_lists(
+    client, async_session, org_and_key, body
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    response = await client.patch(
+        f"/v1/knowledge/documents/{doc['id']}/tags", json=body, headers=_auth(plain)
+    )
+    assert response.status_code == 422, response.text
+
+
+async def test_a_person_edit_replaces_only_that_type_of_automatic_tags(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    await _auto_tags(async_session, org, doc["id"], "brand", ["Northgate Solar"])
+    await _auto_tags(async_session, org, doc["id"], "serial_id", ["NX-3600", "NX-5000"])
+    path = f"/v1/knowledge/documents/{doc['id']}"
+    assert (await client.get(path, headers=_auth(plain))).json()["tags"] == [
+        _tag("brand", "Northgate Solar", "auto"),
+        _tag("serial_id", "NX-3600", "auto"),
+        _tag("serial_id", "NX-5000", "auto"),
+    ]
+
+    response = await client.patch(
+        f"{path}/tags",
+        json={"type": "brand", "values": ["northgate solar", "Ardent"]},
+        headers=_auth(plain),
+    )
+    assert response.status_code == 200, response.text
+    # The workspace's first spelling stays; serial IDs stay automatic.
+    assert response.json()["tags"] == [
+        _tag("brand", "Ardent"),
+        _tag("brand", "Northgate Solar"),
+        _tag("serial_id", "NX-3600", "auto"),
+        _tag("serial_id", "NX-5000", "auto"),
+    ]
+    manual = await async_session.execute(
+        text(
+            "SELECT type, bool_and(is_manual) FROM knowledge_document_tags "
+            "WHERE document_id = :doc GROUP BY type ORDER BY type"
+        ),
+        {"doc": doc["id"]},
+    )
+    assert manual.all() == [("brand", True), ("serial_id", False)]
+
+
+async def test_list_filters_by_tag_in_any_spelling(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    other_org, _, other_plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    await _turn_on(async_session, org)
+    await _turn_on(async_session, other_org)
+    docs = [
+        await _add_document(client, plain, await _stored_upload(async_session, org))
+        for _ in range(3)
+    ]
+    other = await _add_document(
+        client, other_plain, await _stored_upload(async_session, other_org)
+    )
+    await _auto_tags(async_session, org, docs[0]["id"], "serial_id", ["NX-3600"])
+    await _auto_tags(async_session, org, docs[1]["id"], "serial_id", ["NX 3600"])
+    await _auto_tags(async_session, org, docs[2]["id"], "serial_id", ["NX-3600B"])
+    await _auto_tags(async_session, org, docs[2]["id"], "brand", ["Northgate Solar"])
+    await _auto_tags(async_session, other_org, other["id"], "serial_id", ["NX-3600"])
+
+    async def listed(**params) -> list[str]:
+        ids: list[str] = []
+        cursor = None
+        while True:
+            page = await client.get(
+                "/v1/knowledge/documents",
+                params={**params, "limit": 1, **({"cursor": cursor} if cursor else {})},
+                headers=_auth(plain),
+            )
+            assert page.status_code == 200, page.text
+            ids += [doc["id"] for doc in page.json()["items"]]
+            cursor = page.json()["next_cursor"]
+            if cursor is None:
+                return ids
+
+    assert sorted(await listed(tag_type="serial_id", tag_value="nx3600")) == sorted(
+        [docs[0]["id"], docs[1]["id"]]
+    )
+    assert await listed(tag_type="brand", tag_value="NORTHGATE SOLAR") == [
+        docs[2]["id"]
+    ]
+    assert await listed(tag_type="brand", tag_value="Coast") == []
+    for params in (
+        {"tag_type": "brand"},
+        {"tag_value": "Ardent"},
+        {"tag_type": "model", "tag_value": "NX-3600"},
+        {"tag_type": "serial_id", "tag_value": "--"},
+    ):
+        response = await client.get(
+            "/v1/knowledge/documents", params=params, headers=_auth(plain)
+        )
+        assert response.status_code == 422, params
+
+
+# The console's documents query (hail-website lib/knowledge-queries.ts), word
+# for word: it reads the tag tables directly, so their shape must keep it
+# working.
+_CONSOLE_DOCUMENTS_SQL = """SELECT d.id::text, d.name, d.content_type, d.size_bytes, d.status, d.error, d.created_at,
+            COALESCE((
+              SELECT json_agg(json_build_object('type', t.type, 'value', v.value) ORDER BY t.type)
+                FROM knowledge_document_tags t
+                JOIN knowledge_tag_values v USING (organization_id, type, value_key)
+               WHERE t.organization_id = d.organization_id AND t.document_id = d.id
+            ), '[]'::json) AS tags
+       FROM knowledge_documents d
+    WHERE d.organization_id = :org
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT 1000"""
+
+
+async def test_console_documents_query_still_reads_tags(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    path = f"/v1/knowledge/documents/{doc['id']}/tags"
+    await client.patch(path, json={"type": "brand", "values": []}, headers=_auth(plain))
+    await _auto_tags(async_session, org, doc["id"], "serial_id", ["NX-3600"])
+    row = (
+        await async_session.execute(text(_CONSOLE_DOCUMENTS_SQL), {"org": org})
+    ).one()
+    # The cleared brand row has no value and drops out of the join.
+    assert row.tags == [{"type": "serial_id", "value": "NX-3600"}]
 
 
 async def _piece(session, org, doc_id, body: str, ordinal: int = 0) -> None:
