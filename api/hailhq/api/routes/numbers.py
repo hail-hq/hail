@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -36,7 +36,7 @@ from hailhq.api.number_orders import (
     purchase_number,
 )
 from hailhq.api.pagination import fetch_cursor_page
-from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
+from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES, enforce_route_limit
 from hailhq.api.route_prefixes import request_mount_prefix
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.verifications import (
@@ -45,6 +45,7 @@ from hailhq.api.routes.verifications import (
 )
 from hailhq.core import (
     inbound_routing,
+    number_places,
     sms_setup,
     telephony_catalog,
     verification_hold,
@@ -83,11 +84,13 @@ from hailhq.core.regions import REGIONS_RESPONSE, NumberRegionsResponse
 from hailhq.core.schemas import (
     Capability,
     NumberAcquireRequest,
+    NumberPlacesResponse,
     NumberQuoteRequest,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
 )
+from pydantic import BeforeValidator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -607,6 +610,121 @@ async def list_number_regions(
     ``POST /numbers/quotes``. In the US and Canada a city search needs one:
     city names repeat across states."""
     return REGIONS_RESPONSE
+
+
+# Place searches per workspace per minute (60). A search box asks on each
+# pause in typing, and each search can ask Google and the carriers: this
+# keeps one workspace's keys from flooding them. Customer copy never states
+# the number.
+_PLACES_PER_MINUTE = 60
+_PLACES_LIMITED = "Too many place searches. Wait a moment, then try again."
+_PLACES_RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {
+        **GENERAL_RATE_LIMITED_RESPONSES[429],
+        "description": (
+            f"{_PLACES_LIMITED} The Retry-After header gives the seconds to wait."
+        ),
+    }
+}
+
+# The place search's default: voice and SMS, as quote_numbers and the CLI's
+# quotes ask by default. FastAPI copies a query default per request, so the
+# shared list is never changed.
+_PLACE_CAPABILITIES: list[Capability] = list(number_places.DEFAULT_CAPABILITIES)
+
+
+def _unique(value: Any) -> Any:
+    """Repeats dropped before the length check: voice,voice,sms is two."""
+    return list(dict.fromkeys(value)) if isinstance(value, list) else value
+
+
+# Declared before "/{number_id}": that route would read "places" as an id.
+@router.get(
+    "/places",
+    response_model=NumberPlacesResponse,
+    responses=_PLACES_RATE_LIMITED_RESPONSES,
+)
+async def find_number_places(
+    request: Request,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    country_code: Annotated[
+        str,
+        Query(
+            min_length=2,
+            max_length=2,
+            pattern="^[A-Za-z]{2}$",
+            description="ISO alpha-2 country code, such as US. Case-insensitive.",
+        ),
+    ],
+    query: Annotated[
+        str,
+        Query(
+            min_length=2,
+            max_length=64,
+            description=(
+                "What the person typed, 2 to 64 characters: a city, a nickname "
+                "such as NYC, or a part of a city such as Brooklyn."
+            ),
+        ),
+    ],
+    capabilities: Annotated[
+        list[Capability],
+        BeforeValidator(_unique),
+        Query(
+            min_length=1,
+            max_length=2,
+            description=(
+                "Channels the number must support: voice, sms, or both "
+                "(repeat the parameter). Default both. Send the same "
+                "capabilities to POST /numbers/quotes."
+            ),
+        ),
+    ] = _PLACE_CAPABILITIES,
+) -> NumberPlacesResponse:
+    """Places that match what a person typed and have local numbers in stock.
+
+    Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+    5 places, best match first, each with a local number that has
+    `capabilities` (default voice and SMS) in stock now. Only local numbers
+    belong to a city. Send a place's `city` and `region` to POST
+    /numbers/quotes with `number_type: local` and the same `capabilities`.
+    When the place lookup names the city a part of a city belongs to, the
+    place comes back with that city (`city` "New York" for Brooklyn), and
+    `label` still names the part. In the US and Canada every place has a
+    `region`. When none of the matching places has stock, the
+    text as typed is checked as an exact city name too, since a carrier can
+    list a city under another spelling. No match is an empty `places` list,
+    not an error. `incomplete: true` means the place lookup or a carrier did
+    not answer, so the list may be short: try again in a moment.
+    Answers are kept for 10 minutes. Too many searches in a short time
+    return 429: wait a moment, then try again."""
+    country = country_code.upper()
+    text = query.strip()
+    if len(text) < 2:
+        raise unprocessable(
+            "query must have at least 2 characters", loc=["query", "query"]
+        )
+    if telephony_catalog.capabilities(country, "local", "auto") is None:
+        raise unprocessable(
+            f"we don't offer local numbers in {country} yet",
+            loc=["query", "country_code"],
+        )
+    # Counted only for searches that run: a refused request costs nothing.
+    enforce_route_limit(
+        request,
+        "number-places",
+        _PLACES_PER_MINUTE,
+        key=f"org:{principal.organization_id}",
+        detail=_PLACES_LIMITED,
+    )
+    # Google and the carriers take seconds. End the transaction the auth
+    # lookup opened so this request does not hold a pooled connection.
+    await db.commit()
+    found = await number_places.find_number_places(
+        principal.organization_id, country, text, capabilities
+    )
+    return NumberPlacesResponse(places=found.places, incomplete=found.incomplete)
 
 
 # Declared before "/{number_id}": that route would read "options" as an id.

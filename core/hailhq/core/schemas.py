@@ -877,7 +877,7 @@ class NumberQuoteRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=64,
-        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.",
+        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart. For what a person typed (a nickname like NYC, a borough), GET /numbers/places first and send a place's city and region.",
     )
     region: str | None = Field(
         default=None,
@@ -1062,6 +1062,27 @@ class NumberQuoteRequest(BaseModel):
                 "city and the digits, or with the digits alone"
             )
         return self
+
+
+class NumberPlace(BaseModel):
+    city: str = Field(
+        description="City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes."
+    )
+    region: str | None = Field(
+        description="US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes."
+    )
+    label: str = Field(
+        description="The place in words, to show a person, such as Brooklyn, New York, NY, USA."
+    )
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace] = Field(
+        description="Up to 5 places with local numbers in stock, best match first. Empty when none has stock."
+    )
+    incomplete: bool = Field(
+        description="True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment."
+    )
 
 
 class PhoneNumberResponse(BaseModel):

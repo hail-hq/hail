@@ -54,6 +54,7 @@ from hail.models import (
     KnowledgeDocumentResponse,
     KnowledgeSearchResponse,
     LLMConfig,
+    NumberPlacesResponse,
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
@@ -896,6 +897,39 @@ class _NumbersResource:
         params = {"limit": limit, "cursor": cursor}
         data = await self._http.request("GET", "/numbers", params=params)
         return PhoneNumberListResponse.model_validate(data)
+
+    async def places(
+        self,
+        country_code: str,
+        query: str,
+        *,
+        capabilities: list[Literal["voice", "sms"]] | None = None,
+    ) -> NumberPlacesResponse:
+        """Places with local numbers in stock for what a person typed.
+
+        ``query`` (2 to 64 characters) is a city, a nickname (``"nyc"``) or
+        a part of a city (``"Brooklyn"``). Returns up to 5 places, best
+        match first, each with a local number that has ``capabilities``
+        (default ``["voice", "sms"]``) in stock now. Pass a place's ``city``
+        and ``region`` to :meth:`quotes` with ``number_type="local"`` and the
+        same ``capabilities``. No match is an empty ``places`` list.
+        ``incomplete`` is True when the place lookup or a carrier did not
+        answer, so the list may be short: try again in a moment. An empty
+        ``capabilities`` list raises ``ValueError``: leave it out for the
+        default.
+        """
+        if capabilities is not None and not capabilities:
+            raise ValueError(
+                "capabilities needs voice, sms or both; leave it out for both"
+            )
+        params: dict[str, Any] = {
+            "country_code": country_code.upper(),
+            "query": query,
+        }
+        if capabilities is not None:
+            params["capabilities"] = list(dict.fromkeys(capabilities))
+        data = await self._http.request("GET", "/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(data)
 
     async def regions(self) -> NumberRegionsResponse:
         """US state and Canadian province codes that :meth:`quotes` accepts

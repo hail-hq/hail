@@ -63,6 +63,7 @@ from hailhq.core.schemas import (
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
     NumberAcquireRequest,
+    NumberPlacesResponse,
     NumberQuoteRequest,
     PhoneNumberListResponse,
     PhoneNumberResponse,
@@ -465,6 +466,21 @@ class HailClient:
             params["cursor"] = cursor
         resp = await self._client.get("/numbers", params=params)
         return PhoneNumberListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def find_number_places(
+        self,
+        *,
+        country_code: str,
+        query: str,
+        capabilities: list[str] | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"country_code": country_code, "query": query}
+        if capabilities:
+            params["capabilities"] = list(dict.fromkeys(capabilities))
+        resp = await self._client.get("/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
 

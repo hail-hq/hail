@@ -167,6 +167,7 @@ OUTPUT_SCHEMAS = {
     ),
     "list_numbers": _result(_model(api.PhoneNumberListResponse)),
     "list_number_regions": _result(_model(NumberRegionsResponse)),
+    "find_number_places": _result(_model(api.NumberPlacesResponse)),
     "get_number": _NUMBER,
     "release_number": _result(
         _object({"released": _TRUE, "number_id": _STRING, "e164": _STRING}),

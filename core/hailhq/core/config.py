@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     google_application_credentials: str = ""
     google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
+    # Hail's general Google Cloud API key (not the Gemini key, which Google
+    # binds to a service account): the number place search, and any other
+    # Google Cloud API added to infra/google. Empty: exact city names only.
+    google_cloud_api_key: str = ""
     google_genai_use_vertexai: bool = True
     anthropic_api_key: str = ""
 

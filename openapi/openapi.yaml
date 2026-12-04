@@ -2810,6 +2810,136 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/places:
+    get:
+      tags:
+        - numbers
+      summary: Find Number Places
+      description:
+        'Places that match what a person typed and have local numbers in
+        stock.
+
+
+        Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+
+        5 places, best match first, each with a local number that has
+
+        `capabilities` (default voice and SMS) in stock now. Only local numbers
+
+        belong to a city. Send a place''s `city` and `region` to POST
+
+        /numbers/quotes with `number_type: local` and the same `capabilities`.
+
+        When the place lookup names the city a part of a city belongs to, the
+
+        place comes back with that city (`city` "New York" for Brooklyn), and
+
+        `label` still names the part. In the US and Canada every place has a
+
+        `region`. When none of the matching places has stock, the
+
+        text as typed is checked as an exact city name too, since a carrier can
+
+        list a city under another spelling. No match is an empty `places` list,
+
+        not an error. `incomplete: true` means the place lookup or a carrier did
+
+        not answer, so the list may be short: try again in a moment.
+
+        Answers are kept for 10 minutes. Too many searches in a short time
+
+        return 429: wait a moment, then try again.'
+      operationId: find_number_places_v1_numbers_places_get
+      parameters:
+        - name: country_code
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 2
+            pattern: ^[A-Za-z]{2}$
+            description: ISO alpha-2 country code, such as US. Case-insensitive.
+            title: Country Code
+          description: ISO alpha-2 country code, such as US. Case-insensitive.
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 64
+            description:
+              "What the person typed, 2 to 64 characters: a city, a nickname
+              such as NYC, or a part of a city such as Brooklyn."
+            title: Query
+          description:
+            "What the person typed, 2 to 64 characters: a city, a nickname
+            such as NYC, or a part of a city such as Brooklyn."
+        - name: capabilities
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              enum:
+                - voice
+                - sms
+              type: string
+            minItems: 1
+            maxItems: 2
+            description:
+              "Channels the number must support: voice, sms, or both (repeat
+              the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+            default:
+              - voice
+              - sms
+            title: Capabilities
+          description:
+            "Channels the number must support: voice, sms, or both (repeat
+            the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberPlacesResponse"
+        "429":
+          description:
+            Too many place searches. Wait a moment, then try again. The
+            Retry-After header gives the seconds to wait.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/numbers/options:
     get:
       tags:
@@ -11370,8 +11500,8 @@ components:
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. This type
-            is stored; the PUT request's own `Content-Type` header is not used.
+            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
+            PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -12018,8 +12148,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed.
-            `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. `failed`:
+            see `error`."
         error:
           anyOf:
             - type: string
@@ -12158,7 +12288,9 @@ components:
             - type: integer
             - type: "null"
           title: Row
-          description: Where the piece starts in a CSV or Excel table (a row number), or null.
+          description:
+            Where the piece starts in a CSV or Excel table (a row number),
+            or null.
         score:
           type: number
           title: Score
@@ -12202,8 +12334,8 @@ components:
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
             `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
-            `text/plain`, `text/markdown` or `text/csv`. The upload
-            must send this type."
+            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
+            type."
         size_bytes:
           type: integer
           minimum: 1.0
@@ -12477,6 +12609,57 @@ components:
         - needs_paperwork
         - types
       title: NumberOptionsResponse
+    NumberPlace:
+      properties:
+        city:
+          type: string
+          title: City
+          description:
+            City name the carriers list numbers under. For a part of a
+            city, such as Brooklyn, this is the city it belongs to (New York). Send
+            it as city to POST /numbers/quotes.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description:
+            US state or Canadian province code, such as NY, or null. Send
+            it as region to POST /numbers/quotes.
+        label:
+          type: string
+          title: Label
+          description:
+            The place in words, to show a person, such as Brooklyn, New
+            York, NY, USA.
+      type: object
+      required:
+        - city
+        - region
+        - label
+      title: NumberPlace
+    NumberPlacesResponse:
+      properties:
+        places:
+          items:
+            $ref: "#/components/schemas/NumberPlace"
+          type: array
+          title: Places
+          description:
+            Up to 5 places with local numbers in stock, best match first.
+            Empty when none has stock.
+        incomplete:
+          type: boolean
+          title: Incomplete
+          description:
+            "True when the place lookup or a carrier did not answer, or
+            a place could not be checked in time: the list may be short. Try again
+            in a moment."
+      type: object
+      required:
+        - places
+        - incomplete
+      title: NumberPlacesResponse
     NumberQuoteRequest:
       properties:
         country_code:
@@ -12537,7 +12720,9 @@ components:
           title: City
           description:
             City name as the carriers list it, such as London or Phoenix.
-            Each offer's locality and region tell same-named cities apart.
+            Each offer's locality and region tell same-named cities apart. For what
+            a person typed (a nickname like NYC, a borough), GET /numbers/places first
+            and send a place's city and region.
         region:
           anyOf:
             - type: string

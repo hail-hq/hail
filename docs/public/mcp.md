@@ -65,6 +65,7 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 | `route_number`                  | Choose which agent answers a number.                                                                                                          |
 | `route_email_domain`            | Choose which agent answers an email address, and who it answers.                                                                              |
 | `quote_numbers`                 | Compare live carrier offers for a new number (read-only).                                                                                     |
+| `find_number_places`            | Turn what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock (read-only).                        |
 | `list_number_regions`           | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                                            |
 | `acquire_number`                | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                               |
 | `list_numbers`                  | List the org's numbers (cursor-paginated).                                                                                                    |
@@ -106,6 +107,8 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 ### Getting a number over MCP
 
 1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+
+   To find a local number in a place, start with what the person typed. `find_number_places`: `{"country_code": "US", "query": "nyc"}` returns places with local numbers in stock, best match first, such as `{"city": "New York", "region": "NY", "label": "New York, NY, USA"}`. Send that `city` and `region` to `quote_numbers` with `"number_type": "local"` and the same `capabilities` (both default to voice and SMS). When the place lookup names the city a borough belongs to, the place has that city (`"city": "New York"` for Brooklyn), with the borough in `label`. `incomplete: true` means the place lookup or a carrier did not answer, so the list may be short: search again in a moment.
 
    To pick a number by its digits, add `ends_with` or `contains` (2 to 10 digits, one of the two), alone, with `city`, or in the US and Canada with a 3-digit `area_code`: `{"country_code": "US", "number_type": "local", "area_code": "415", "ends_with": "2026"}`. A search returns a longer list. No offers means no free number has those digits now. To quote a number again after its quote expired, send its `e164` with the same `capabilities` and `number_type` as before, for example `{"country_code": "US", "number_type": "local", "capabilities": ["voice", "sms"], "e164": "+14155550123"}`. No offers means it is no longer available.
 

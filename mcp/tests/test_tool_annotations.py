@@ -33,6 +33,7 @@ _READ_ONLY = {
     "get_agent",
     "list_numbers",
     "list_number_regions",
+    "find_number_places",
     "get_number",
     "quote_numbers",
     "get_verification_requirements",
@@ -51,6 +52,8 @@ _READ_ONLY_OPEN_WORLD = {
     "get_sms_application",
     "preview_sms_application",
     "quote_numbers",
+    # Asks the carriers for stock, and Google for place names.
+    "find_number_places",
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
@@ -91,7 +94,7 @@ _OPEN_WORLD_WRITES = {
     "check_verification_documents",
 }
 
-_EXPECTED_COUNT = 51
+_EXPECTED_COUNT = 52
 
 
 async def test_tool_count(tools_by_name) -> None:

@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, made by `infra/google`.
+
 ### Changed
 
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
