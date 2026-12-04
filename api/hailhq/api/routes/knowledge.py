@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
@@ -63,6 +64,7 @@ from hailhq.core.knowledge.search import search_pieces
 from hailhq.core.knowledge.tagger import (
     find_and_write_tags,
     reserve_tag_calls,
+    tag_calls_left,
     tag_parts,
     tagging_configured,
 )
@@ -121,6 +123,14 @@ _TAG_EDITORS = {
 # tasks (kept so they are not garbage collected while they run).
 _finding: set[UUID] = set()
 _find_tasks: set[asyncio.Task] = set()
+# One file read again at a time per event loop (tests run several loops).
+_decode_slots: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+_TAGS_TODAY = HTTPException(
+    status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+    detail="Hail has searched as many files as it can today; try again tomorrow",
+)
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 100
 # Rows per INSERT: far under Postgres' 32,767 query parameters at a few
@@ -624,9 +634,11 @@ async def update_knowledge_document_tag(
     return response
 
 
-async def _find_in_background(org: UUID, document_id: UUID, parts: list[str]) -> None:
+async def _find_in_background(
+    org: UUID, document_id: UUID, parts: list[str], reserved: list[UUID]
+) -> None:
     try:
-        await find_and_write_tags(session_scope, org, document_id, parts)
+        await find_and_write_tags(session_scope, org, document_id, parts, reserved)
     except Exception as exc:
         logger.warning(
             "knowledge: whole-file tags for document %s failed (%s)",
@@ -652,7 +664,7 @@ async def _find_in_background(org: UUID, document_id: UUID, parts: list[str]) ->
                 "reading it."
             )
         },
-        429: {"description": "The workspace used today's tag searches."},
+        429: {"description": "Try again later."},
         503: {"description": "Finding tags is not available right now; try again."},
     },
 )
@@ -702,49 +714,82 @@ async def find_knowledge_document_tags(
             status_code=http_status.HTTP_409_CONFLICT,
             detail="the file is not ready; wait until Hail has read it",
         )
-    busy = HTTPException(
-        status_code=http_status.HTTP_409_CONFLICT,
-        detail="Hail is already reading this file",
+    manual = set(
+        (
+            await db.execute(
+                select(KnowledgeDocumentTag.type)
+                .distinct()
+                .where(
+                    KnowledgeDocumentTag.organization_id == org,
+                    KnowledgeDocumentTag.document_id == document_id,
+                    KnowledgeDocumentTag.is_manual,
+                )
+            )
+        ).scalars()
     )
-    if document_id in _finding:
-        raise busy
-    try:
-        data = await s3.fetch_raw(stored.s3_key, max_bytes=stored.size_bytes)
-        decoded = await decode_file(stored.content_type, data)
-    except FileRefused as exc:
+    room = await tag_calls_left(db, org)
+    await db.rollback()
+    if manual >= {"brand", "serial_id"}:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail="the file could not be read again",
-        ) from exc
-    except Exception as exc:
-        logger.warning(
-            "knowledge: whole-file tags for document %s: file not read (%s)",
-            document_id,
-            type(exc).__name__,
+            detail=(
+                "this file's brands and serial IDs were set by hand, so there "
+                "is nothing to find; change them with PATCH .../tags"
+            ),
         )
-        raise unavailable from exc
-    del data
-    parts = await asyncio.to_thread(tag_parts, stored.name, decoded, full=True)
-    del decoded
-    if not parts:
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT, detail="the file has no text"
-        )
+    if room <= 0:
+        raise _TAGS_TODAY
     if document_id in _finding:
-        raise busy
-    async with session_scope() as counter:
-        reserved = await reserve_tag_calls(counter, org, document_id, len(parts))
-    if reserved is None:
         raise HTTPException(
-            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Hail has searched as many files as it can today; try again tomorrow",
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="Hail is already reading this file; check its tags in a few minutes",
         )
+    # Marked at once: a second request for the file is refused while this
+    # one reads it.
     _finding.add(document_id)
-    task = asyncio.create_task(
-        _find_in_background(org, document_id, parts),
-        name=f"knowledge-tags-{document_id}",
-        context=background_context(),
-    )
+    started = False
+    try:
+        try:
+            # One file read again at a time per process: the server has
+            # little memory, and live calls run beside it.
+            loop = asyncio.get_running_loop()
+            slot = _decode_slots.setdefault(loop, asyncio.Semaphore(1))
+            async with slot:
+                data = await s3.fetch_raw(stored.s3_key, max_bytes=stored.size_bytes)
+                decoded = await decode_file(stored.content_type, data)
+                del data
+        except FileRefused as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="the file could not be read again; delete it and upload it again",
+            ) from exc
+        except Exception as exc:
+            logger.warning(
+                "knowledge: whole-file tags for document %s: file not read (%s)",
+                document_id,
+                type(exc).__name__,
+            )
+            raise unavailable from exc
+        parts = await asyncio.to_thread(tag_parts, stored.name, decoded, full=True)
+        del decoded
+        if not parts:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="the file has no text; upload a file with text in it",
+            )
+        async with session_scope() as counter:
+            reserved = await reserve_tag_calls(counter, org, document_id, len(parts))
+        if reserved is None:
+            raise _TAGS_TODAY
+        task = asyncio.create_task(
+            _find_in_background(org, document_id, parts, reserved),
+            name=f"knowledge-tags-{document_id}",
+            context=background_context(),
+        )
+        started = True
+    finally:
+        if not started:
+            _finding.discard(document_id)
     _find_tasks.add(task)
     task.add_done_callback(_find_tasks.discard)
     actor_user_id, actor_kind = actor_of(principal)

@@ -273,3 +273,42 @@ async def test_backfill_tags_ready_files_with_no_tags_once(
     ]
     assert await _tags(async_session, tagged) == [("brand", "Ardent", False)]
     assert (await backfill_tags.backfill(store)) == {}
+
+
+def test_a_column_name_with_braces_is_summarized() -> None:
+    rows = [{"r": i, "c": [f"SN{i}", "NX-3600"]} for i in range(50)]
+    table = {
+        "name": "Units {2026}",
+        "header": ["Serial {unit}", "Model {a"],
+        "rows": rows,
+    }
+    (part,) = tagger.tag_parts("units.csv", {"tables": [table]})
+    assert (
+        "- Serial {unit}: different on almost every row (50 values in 50 rows)" in part
+    )
+
+
+async def test_a_failed_call_is_tried_once_more(monkeypatch) -> None:
+    answer = AsyncMock(side_effect=[None, {"brands": ["Coast"], "serial_ids": []}])
+    monkeypatch.setattr(tagger, "read_text", answer)
+    found = await tagger._find(["File name: a\nx"], {"brand": [], "serial_id": []})
+    assert found == {"brand": ["Coast"], "serial_id": []}
+    assert answer.call_count == 2
+    assert answer.call_args.kwargs["max_tokens"] == tagger.ANSWER_TOKENS
+
+
+async def test_calls_come_back_when_nothing_was_sent(
+    async_session, session_factory, monkeypatch
+) -> None:
+    org, doc = uuid.uuid4(), uuid.uuid4()
+    async with session_factory() as db:
+        reserved = await tagger.reserve_tag_calls(db, org, doc, 2)
+    monkeypatch.setattr(
+        tagger, "existing_values", AsyncMock(side_effect=RuntimeError("db"))
+    )
+    with pytest.raises(RuntimeError):
+        await tagger.find_and_write_tags(
+            session_factory, org, doc, ["a", "b"], reserved
+        )
+    count = select(func.count()).where(AgentSendLog.organization_id == org)
+    assert (await async_session.execute(count)).scalar_one() == 0

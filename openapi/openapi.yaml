@@ -5404,7 +5404,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/KnowledgeTagFindResponse"
         "429":
-          description: The workspace used today's tag searches.
+          description: Try again later.
         "403":
           description:
             The knowledge base is not turned on for this workspace. On
