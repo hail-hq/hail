@@ -21,20 +21,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
 
-# Shared spoken fallback when the internal route's response carries no
-# ``spoken`` text (defensive: the route always sets one today). Both send
-# tools and the voicebot's own tool-failure path use this exact string so
-# the callee hears one consistent apology regardless of where it originates.
-SPOKEN_FALLBACK = "Sorry, that didn't work."
-# A call-scoped tool run with no call (the text agent).
-NO_CALL = "I can do that only during a call."
-
 
 class Refusal(str):
     """A tool's spoken answer when it did not do what was asked (nothing was
     pressed, sent or changed). It is still a plain sentence for the agent;
     the voicebot records the run as ``ok: false`` in its ``tool_call`` event.
     Any tool may return one."""
+
+
+# Shared spoken fallback when the internal route's response carries no
+# ``spoken`` text (defensive: the route always sets one today). Both send
+# tools and the voicebot's own tool-failure path use this exact string so
+# the callee hears one consistent apology regardless of where it originates.
+SPOKEN_FALLBACK = "Sorry, that didn't work."
+# A call-scoped tool run with no call (the text agent).
+NO_CALL = Refusal("I can do that only during a call.")
+
+
+def api_answer(resp: dict[str, Any]) -> str:
+    """The sentence an internal agent route answered (``{ok, spoken}``): a
+    Refusal when the route did not do it (``ok`` false)."""
+    spoken = str(resp.get("spoken") or SPOKEN_FALLBACK)
+    return Refusal(spoken) if resp.get("ok") is False else spoken
 
 
 @dataclass(frozen=True)
@@ -154,5 +162,6 @@ __all__ = [
     "RiskTier",
     "ToolContext",
     "ToolSpec",
+    "api_answer",
     "fit_descriptions",
 ]

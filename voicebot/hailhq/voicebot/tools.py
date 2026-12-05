@@ -81,7 +81,9 @@ class SpeechTracker:
 
 # How each wrapped tool run went, per session and LiveKit function call id,
 # until the session's ``tool_call`` event reads it (``pop_tool_outcome``).
-# Weak keys: a session's runs go away with it.
+# Weak keys: a session's runs go away with it. A run whose event never comes
+# (an interrupted turn) is dropped once a session holds more than this many.
+_MAX_OUTCOMES = 64
 _OUTCOMES: weakref.WeakKeyDictionary[Any, dict[str, dict[str, Any]]] = (
     weakref.WeakKeyDictionary()
 )
@@ -94,16 +96,21 @@ def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
     if session is None or not call_id:
         return
     try:
-        _OUTCOMES.setdefault(session, {})[call_id] = outcome
+        runs = _OUTCOMES.setdefault(session, {})
     except TypeError:
         # A session that cannot be weakly referenced: no outcome, no harm.
         return
+    runs[call_id] = outcome
+    while len(runs) > _MAX_OUTCOMES:
+        runs.pop(next(iter(runs)))
 
 
 def pop_tool_outcome(session: Any, call_id: str | None) -> dict[str, Any] | None:
     """How a wrapped tool run went: ``ok`` (False when the tool refused or
     raised), and ``started_at`` / ``ended_at``, the wall times (time.time())
-    when the tool began and finished acting. None when Hail did not wrap
+    when the tool began acting and when it returned. A tool that goes on
+    after it returns (a transfer rings on) has ``ok`` for what it did before
+    returning (it started the dial). None when Hail did not wrap
     that tool (a framework tool) or the run left no record."""
     if not call_id:
         return None
@@ -137,6 +144,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     logger.info(
                         "call_id=%s end_call skipped: still talking", tctx.call_id
                     )
+                    _record_outcome(context, {"ok": False})
                     return STILL_TALKING
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
@@ -154,18 +162,14 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             # key a send_dtmf presses).
             started_at = time.time()
             result = await spec.execute(tctx, raw_arguments)
-            _record_outcome(
-                context,
-                {
-                    "ok": not isinstance(result, Refusal),
-                    "started_at": started_at,
-                    "ended_at": time.time(),
-                },
-            )
-            if isinstance(result, Refusal):
+            ok = not isinstance(result, Refusal)
+            if not ok:
                 result = str(result)
             if spec.name in ("read_email", "read_browser_inbox"):
                 result = await inspect_tool_file(result, context.session.llm)
+            _record_outcome(
+                context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
+            )
             return result
         except Exception:
             logger.exception(

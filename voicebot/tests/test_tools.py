@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import uuid
 from unittest.mock import AsyncMock
@@ -171,7 +172,7 @@ class OutcomeRunContext(FakeRunContext):
 
 
 async def test_wrapper_records_a_run_that_worked(monkeypatch):
-    clock = iter([100.0, 101.5])
+    clock = itertools.count(100.0, 1.5)
     monkeypatch.setattr(tools_mod.time, "time", lambda: next(clock))
     session = _Session()
     handler = _make_handler(_spec(), _tctx())
@@ -224,6 +225,17 @@ async def test_outcomes_stay_per_session_and_call():
     assert pop_tool_outcome(first, "call_b") is None
     assert pop_tool_outcome(first, None) is None
     assert pop_tool_outcome(first, "call_a")["ok"] is True
+
+
+async def test_outcomes_drop_the_oldest_runs_past_the_cap(monkeypatch):
+    monkeypatch.setattr(tools_mod, "_MAX_OUTCOMES", 2)
+    session = _Session()
+    handler = _make_handler(_spec(), _tctx())
+    for call_id in ("a", "b", "c"):
+        await handler({}, OutcomeRunContext(session, call_id))
+
+    assert pop_tool_outcome(session, "a") is None
+    assert pop_tool_outcome(session, "c")["ok"] is True
 
 
 async def test_session_control_waits_for_playout():
@@ -368,8 +380,12 @@ async def test_end_call_keeps_the_call_when_they_talk_over_the_goodbye():
 
     end_call = _spec(name="end_call", tier="session_control", execute=record)
     talked = dataclasses.replace(_tctx(), spoke_since=lambda _t: True)
-    assert await _make_handler(end_call, talked)({}, FakeRunContext()) == STILL_TALKING
+    session = _Session()
+    rc = OutcomeRunContext(session)
+    assert await _make_handler(end_call, talked)({}, rc) == STILL_TALKING
     assert hung_up == []
+    # The call stays open: the event says end_call did not work.
+    assert pop_tool_outcome(session, "call_1") == {"ok": False}
 
     quiet = dataclasses.replace(_tctx(), spoke_since=lambda _t: False)
     assert await _make_handler(end_call, quiet)({}, FakeRunContext()) == "Call ended."
