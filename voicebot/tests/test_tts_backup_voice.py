@@ -1,0 +1,297 @@
+"""A call's backup voice matches its voice and stays until the call ends."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from google.auth.exceptions import GoogleAuthError
+from hailhq.core.approved_voices import APPROVED_VOICES
+from hailhq.core.config import settings
+from hailhq.core.languages import SUPPORTED_LANGUAGES, tts_providers_for
+from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, voice_gender
+from hailhq.voicebot import pipeline
+from hailhq.voicebot.pipeline import (
+    ResolvedLayer,
+    _CallTTSFallbackAdapter,
+    build_tts,
+)
+from hailhq.voicebot.spoken_lines import SpokenLines
+from livekit.agents import APIConnectionError
+from livekit.agents import tts as agents_tts
+
+_VOICE_FIELD = {
+    "cartesia": "voice",
+    "elevenlabs": "voice_id",
+    "gemini": "voice_name",
+    "xai": "voice",
+}
+
+
+@pytest.fixture()
+def prod_like(monkeypatch):
+    """Gemini on an API key, Cartesia and ElevenLabs with default voices.
+
+    Each built voice keeps its provider and voice, so a test reads the chain.
+    """
+    monkeypatch.setattr(settings, "google_api_key", "house-google")
+    monkeypatch.setattr(settings, "google_cloud_project", "")
+    monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-voice")
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(settings, "elevenlabs_voice_id", "eleven-house-voice")
+    monkeypatch.setattr(settings, "xai_api_key", "")
+    monkeypatch.setattr(settings, "assemblyai_api_key", "")
+    monkeypatch.delenv("GOOGLE_GEMINI_BASE_URL", raising=False)
+
+    def make(provider):
+        class Stub:
+            num_channels = 1
+            sample_rate = 24000
+
+            class capabilities:
+                streaming = False
+                aligned_transcript = False
+
+            label = provider
+
+            def __init__(self, **kwargs):
+                self.provider = provider
+                self.voice = kwargs.get(_VOICE_FIELD[provider])
+
+            def on(self, *args, **kwargs):
+                pass
+
+        return Stub
+
+    monkeypatch.setattr(pipeline.cartesia_plugin, "TTS", make("cartesia"))
+    monkeypatch.setattr(pipeline.elevenlabs_plugin, "TTS", make("elevenlabs"))
+    monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", make("gemini"))
+    monkeypatch.setattr(pipeline.xai_plugin, "TTS", make("xai"))
+
+
+def _genders(chain) -> list[str | None]:
+    instances = getattr(chain, "_tts_instances", [chain])
+    return [voice_gender(i.provider, i.voice) for i in instances]
+
+
+@pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
+def test_charon_is_backed_up_by_a_male_voice_in_every_language(prod_like, language):
+    chain = build_tts(language=language)
+    genders = _genders(chain)
+    providers = tts_providers_for(language)
+    if "gemini" not in providers:
+        return
+    assert chain._tts_instances[0].voice == "Charon"
+    if "elevenlabs" in providers:
+        # An approved male voice backs Charon up first, never a female one.
+        assert genders[1] == "male"
+    assert "female" not in genders[: genders.index(None) if None in genders else None]
+
+
+_APPROVED = [
+    (language, voice)
+    for language, voices in APPROVED_VOICES.items()
+    for voice in voices
+]
+
+
+@pytest.mark.parametrize(
+    ("language", "voice"), _APPROVED, ids=[v.voice_id for _, v in _APPROVED]
+)
+def test_a_chosen_approved_voice_is_backed_up_by_its_gender(prod_like, language, voice):
+    chain = build_tts(
+        voice_id_override=voice.voice_id,
+        language=language,
+        voice_provider=voice.provider,
+    )
+    genders = _genders(chain)
+    assert chain._tts_instances[0].voice == voice.voice_id
+    assert genders[0] == voice.gender
+    assert genders[1] == voice.gender
+
+
+@pytest.mark.parametrize(
+    ("name", "gender"),
+    [(n, g) for n, g in PRESET_VOICE_GENDERS["gemini"].items() if g != "neutral"],
+)
+def test_a_chosen_gemini_voice_is_backed_up_by_its_gender(prod_like, name, gender):
+    chain = build_tts(voice_id_override=name, language="en", voice_provider="gemini")
+    genders = _genders(chain)
+    assert chain._tts_instances[0].voice == name
+    assert genders[1] == gender
+
+
+def test_a_voice_of_unknown_gender_keeps_the_default_backups(prod_like):
+    chain = build_tts(
+        voice_id_override="customer-voice", language="en", voice_provider="cartesia"
+    )
+    voices = [i.voice for i in chain._tts_instances]
+    assert voices == ["customer-voice", "house-voice", "eleven-house-voice", "Charon"]
+
+
+def test_a_gemini_voice_that_cannot_start_the_call_does_not_pick_backups(
+    prod_like, monkeypatch
+):
+    def broken(**_):
+        raise GoogleAuthError("no credentials")
+
+    monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", broken)
+    chain = build_tts(language="fr")
+    voices = [i.voice for i in chain._tts_instances]
+    # Hail's default voices start the call: their backups keep the defaults.
+    assert voices == ["house-voice", "eleven-house-voice"]
+
+
+def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
+    org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
+    chain = build_tts(org, language="en")
+    instances = chain._tts_instances
+    assert [i.provider for i in instances][-1] == "gemini"
+    # Hail's Gemini backs up the workspace's Kore with Kore.
+    assert instances[-1].voice == "Kore"
+    assert _genders(chain)[1] in ("female", None)
+
+
+def test_the_voice_switch_line_is_gone():
+    assert "voice_switch" not in SpokenLines._fields
+    assert not hasattr(pipeline, "announce_voice_switch")
+
+
+# The speech chain itself: a voice that failed is not used again.
+
+
+class _Voice(agents_tts.TTS):
+    def __init__(
+        self,
+        name: str,
+        *,
+        fails: int = 0,
+        always_fails: bool = False,
+        fail_on: frozenset[int] = frozenset(),
+    ):
+        super().__init__(
+            capabilities=agents_tts.TTSCapabilities(streaming=False),
+            sample_rate=16000,
+            num_channels=1,
+        )
+        self.name = name
+        self.fails = fails
+        self.always_fails = always_fails
+        self.fail_on = fail_on
+        self.calls = 0
+        self.served = 0
+
+    def synthesize(self, text, *, conn_options=None):
+        return _Speech(tts=self, input_text=text, conn_options=conn_options)
+
+
+class _Speech(agents_tts.ChunkedStream):
+    async def _run(self, output_emitter) -> None:
+        voice = self._tts
+        voice.calls += 1
+        if (
+            voice.always_fails
+            or voice.calls <= voice.fails
+            or voice.calls in voice.fail_on
+        ):
+            raise APIConnectionError(f"{voice.name} is down", retryable=False)
+        voice.served += 1
+        output_emitter.initialize(
+            request_id="r", sample_rate=16000, num_channels=1, mime_type="audio/pcm"
+        )
+        output_emitter.push(b"\0\0" * 1600)
+
+
+async def _say(adapter, text: str, *, streamed: bool) -> None:
+    if streamed:
+        stream = adapter.stream()
+        stream.push_text(text)
+        stream.end_input()
+        async with stream:
+            async for _ in stream:
+                pass
+    else:
+        async with adapter.synthesize(text) as stream:
+            async for _ in stream:
+                pass
+    # Room for a background check of the failed voice, if one started.
+    await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_the_call_stays_on_the_backup_after_one_failure(streamed):
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup")
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        for _ in range(3):
+            await _say(adapter, "Hello there.", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    # The first voice failed once and was never asked again, not even in
+    # the background, so it never comes back during the call.
+    assert first.calls == 1
+    assert first.served == 0
+    assert backup.served == 3
+    assert adapter._status[0].available is False
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_when_every_voice_failed_the_backups_go_first(streamed):
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", fails=1)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Hello there.", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    assert first.calls == 1
+    assert backup.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failing(
+    streamed,
+):
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", always_fails=True)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        for text in ("Hello there.", "Are you there?"):
+            with pytest.raises(APIConnectionError):
+                await _say(adapter, text, streamed=streamed)
+        # Every voice failed twice with nothing spoken: the first one is
+        # tried again rather than leaving the caller in silence.
+        await _say(adapter, "Can you hear me?", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    assert first.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
+    first = _Voice("first", fails=1)
+    # The backup fails, speaks, then fails once more later in the call.
+    backup = _Voice("backup", fail_on=frozenset({1, 3}))
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Hello there.", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Can you hear me?", streamed=streamed)
+        await _say(adapter, "Good, let's go on.", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    # The backup spoke between its two failures: the first voice stays out.
+    assert first.calls == 1
+    assert backup.served == 2

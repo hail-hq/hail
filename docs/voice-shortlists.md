@@ -65,7 +65,7 @@ picker shows it first and calls with no saved voice speak it.
 
 `core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
 language, each listened to at phone quality and approved by the owner. Each
-entry has a provider, a voice ID and a reason.
+entry has a provider, a voice ID, a gender and a reason.
 
 An approved voice must fit phone calls, have a stated lifetime and not be
 named after a real person. Only ElevenLabs' own Infinity voices qualify: they
@@ -81,3 +81,35 @@ one test request with the voice ID saves it.
 Without the workspace's own key, an agent, a call or a workspace voice setting
 can use only Hail's voices: the approved voices, the picker's voices and the
 configured default voices.
+
+## Backup voices during a call
+
+A call's speech chain has the call's voice first, then backup voices. When a
+voice fails, the call moves to the next one and keeps it for the rest of the
+call (`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`).
+The agent says nothing about it.
+
+Each backup has the gender of the call's voice
+(`core/hailhq/core/voice_genders.py`). For each provider, the backup is, in
+order:
+
+1. Its default voice, when it has that gender.
+2. An approved voice of that gender made for the call's language.
+3. An approved voice of that gender made for another language.
+4. A Gemini voice of that gender, for Gemini.
+5. Its default voice.
+
+On Hail's keys, backups on another provider come first: a quota or an outage
+takes down every voice on one provider. Within each group, backups of the same
+gender come first, then those of unknown gender, then the others. A call whose
+voice has no known gender keeps the default order. A workspace speaking on its
+own key keeps the default order of Hail's backups, with their voices chosen by
+gender.
+
+When every voice has failed, the backups are tried again first. The call's
+first voice comes back only when every voice failed twice with nothing spoken
+in between.
+
+Add a voice's gender to its approved entry, or to `PRESET_VOICE_GENDERS` for a
+Gemini, xAI or AssemblyAI voice. Only Gemini voices are listed there today: a
+voice not listed has no known gender.

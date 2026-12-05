@@ -6,14 +6,12 @@ import inspect
 import uuid
 from dataclasses import dataclass
 from importlib import import_module
-from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
 from hailhq.core import approved_voices
 from hailhq.core.approved_voices import ApprovedVoice
 from hailhq.core.config import settings
-from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.voice_catalog import default_voice_owner, preset_voice_owner
@@ -21,15 +19,12 @@ from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     ResolvedLayer,
-    announce_voice_switch,
     build_llm,
     build_stt,
     build_tts,
     decrypt_llm_metadata,
     resolve_org_configs,
 )
-from hailhq.voicebot.spoken_lines import SPOKEN_LINES
-from livekit.agents.tts.fallback_adapter import AvailabilityChangedEvent
 
 
 @pytest.fixture(autouse=True)
@@ -393,11 +388,28 @@ def test_explicit_charon_works_when_gemini_is_the_only_house_provider(
 
 
 @pytest.mark.parametrize(
-    ("voice", "provider", "field", "backup"),
-    [("Charon", "gemini", "voice_name", "xai"), ("ara", "xai", "voice", "gemini")],
+    ("voice", "provider", "field", "backups", "eleven_voice"),
+    [
+        # Charon is male: the male approved voice backs it up first.
+        (
+            "Charon",
+            "gemini",
+            "voice_name",
+            ["elevenlabs", "cartesia", "xai"],
+            "E5vwBa1swCEXshQFkLEu",
+        ),
+        # Hail does not know this voice's gender: the order stays.
+        (
+            "ara",
+            "xai",
+            "voice",
+            ["cartesia", "elevenlabs", "gemini"],
+            "eleven-house-voice",
+        ),
+    ],
 )
 def test_explicit_preset_voice_leads_the_house_chain(
-    monkeypatch, captured_plugins, voice, provider, field, backup
+    monkeypatch, captured_plugins, voice, provider, field, backups, eleven_voice
 ):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "gemini_voice_id", "Kore")
@@ -407,15 +419,10 @@ def test_explicit_preset_voice_leads_the_house_chain(
 
     chain = build_tts(voice_id_override=voice, language="en", voice_provider=provider)
 
-    assert [item.label for item in chain._tts_instances] == [
-        provider,
-        "cartesia",
-        "elevenlabs",
-        backup,
-    ]
+    assert [item.label for item in chain._tts_instances] == [provider, *backups]
     assert captured_plugins[provider][0].kwargs[field] == voice
     assert captured_plugins["cartesia"][0].kwargs["voice"] == "house-voice"
-    assert captured_plugins["elevenlabs"][0].kwargs["voice_id"] == "eleven-house-voice"
+    assert captured_plugins["elevenlabs"][0].kwargs["voice_id"] == eleven_voice
 
 
 def test_explicit_preset_voice_without_its_key_uses_house_defaults(
@@ -602,7 +609,16 @@ def test_fallback_honors_a_voice_with_a_known_provider(
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"uk": (ApprovedVoice(provider=provider, voice_id=voice, reason="Ukrainian"),)},
+        {
+            "uk": (
+                ApprovedVoice(
+                    provider=provider,
+                    voice_id=voice,
+                    gender="female",
+                    reason="Ukrainian",
+                ),
+            )
+        },
     )
 
     chain = build_tts(org, voice, "uk", voice_id_explicit=True)
@@ -877,56 +893,6 @@ def test_calls_never_load_voice_lists(module):
         assert name not in source
 
 
-class _Session:
-    def __init__(self, tts):
-        self.tts = tts
-        self.handlers = {}
-        self.said = []
-
-    def on(self, event):
-        def register(fn):
-            self.handlers[event] = fn
-            return fn
-
-        return register
-
-    def say(self, text, **_):
-        self.said.append(text)
-
-
-def test_a_voice_switch_is_announced_once_after_the_caller_heard_the_agent(
-    captured_plugins,
-):
-    chain = build_tts(voice_id_override="unknown-voice", language="en")
-    session = _Session(chain)
-    announce_voice_switch(session, "switched")
-    first, second = chain._tts_instances
-
-    def fail(instance):
-        chain.emit(
-            "tts_availability_changed",
-            AvailabilityChangedEvent(tts=instance, available=False),
-        )
-
-    # A voice that fails before the agent first speaks changes nothing heard.
-    fail(first)
-    assert session.said == []
-    session.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking"))
-    chain.emit(
-        "tts_availability_changed",
-        AvailabilityChangedEvent(tts=first, available=True),
-    )
-    assert session.said == []
-    fail(first)
-    fail(second)
-    assert session.said == ["switched"]
-
-
-def test_the_voice_switch_line_exists_in_every_language():
-    assert set(SPOKEN_LINES) == set(SUPPORTED_LANGUAGES)
-    assert all(lines.voice_switch.strip() for lines in SPOKEN_LINES.values())
-
-
 def test_a_call_with_no_voice_speaks_the_first_approved_voice(
     monkeypatch, captured_plugins
 ):
@@ -934,7 +900,16 @@ def test_a_call_with_no_voice_speaks_the_first_approved_voice(
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
+        {
+            "es": (
+                ApprovedVoice(
+                    provider="elevenlabs",
+                    voice_id="regina",
+                    gender="female",
+                    reason="r",
+                ),
+            )
+        },
     )
 
     chain = build_tts(language="es")
@@ -958,8 +933,17 @@ def test_english_with_gemini_keeps_charon_over_the_approved_voices(
     assert chain._tts_instances[0].label == "gemini"
 
 
-def test_charon_leads_with_the_approved_voice_as_first_backup(
-    monkeypatch, captured_plugins
+@pytest.mark.parametrize(
+    ("gender", "first_backup"),
+    [
+        # A voice of Charon's gender, made for the language, backs it up first.
+        ("male", "elevenlabs"),
+        # Only a voice of the other gender: one of unknown gender comes first.
+        ("female", "cartesia"),
+    ],
+)
+def test_charon_leads_with_the_approved_voice_of_its_gender_as_first_backup(
+    monkeypatch, captured_plugins, gender, first_backup
 ):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
@@ -968,7 +952,12 @@ def test_charon_leads_with_the_approved_voice_as_first_backup(
         "APPROVED_VOICES",
         {
             "es": (
-                ApprovedVoice(provider="elevenlabs", voice_id="es-voice", reason="r"),
+                ApprovedVoice(
+                    provider="elevenlabs",
+                    voice_id="es-voice",
+                    gender=gender,
+                    reason="r",
+                ),
             )
         },
     )
@@ -976,5 +965,5 @@ def test_charon_leads_with_the_approved_voice_as_first_backup(
     chain = build_tts(language="es")
 
     labels = [item.label for item in chain._tts_instances]
-    assert labels[:2] == ["gemini", "elevenlabs"]
+    assert labels[:2] == ["gemini", first_backup]
     assert "es-voice" in [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]]
