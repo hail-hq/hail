@@ -15,9 +15,11 @@ three steps:
    10 minutes per call in total. The API adds only what the workspace's
    plan minutes and balance pay for. It prices the whole call with the new
    limit, the way a call start does (per-call fee from the plan first),
-   against what no other call holds, and grows the call's balance hold to
-   that before the voicebot moves its deadline. It refuses when the price
-   is unknown, after a handover contact answered, and on browser calls. `calls.max_duration_seconds` grows with it, so the sweepers do
+   against what no other call holds, and replaces the call's balance hold
+   with that (cents and plan minutes as one pair) before the voicebot moves
+   its deadline. It refuses when the price is unknown, once a handover dial
+   was approved (that hold also pays for the contact's line), and on
+   browser calls. `calls.max_duration_seconds` grows with it, so the sweepers do
    not close a call that still runs. The added minutes are billed like the
    rest of the call. A call whose `tools` list leaves out `extend_call`
    cannot be extended.

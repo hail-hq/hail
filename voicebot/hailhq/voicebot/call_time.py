@@ -74,7 +74,10 @@ class CallLimit:
         return None
 
     def handover_connected(self) -> bool:
-        return bool(self._bridge_state.get("connected"))
+        """A contact answered and passed the settle check (a leg that hangs
+        up during it gives the caller back)."""
+        state = self._bridge_state
+        return bool(state.get("connected")) and not state.get("settling")
 
     def can_extend(self) -> bool:
         return (

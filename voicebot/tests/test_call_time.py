@@ -143,6 +143,31 @@ async def test_soft_end_note_sent_once_the_caller_is_given_back(monkeypatch):
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_soft_end_note_sent_after_a_leg_that_hangs_up_while_settling(
+    monkeypatch,
+):
+    # The contact's line answered (connected, settling) and then hung up
+    # within the settle check: the caller is back and still gets the note.
+    _lead(monkeypatch, 5)
+    session = QuietSession()
+    state = {"picked_up": True, "connected": True, "settling": True}
+    limit = CallLimit(6, state)
+    task = asyncio.create_task(
+        warn_before_end(
+            session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
+        )
+    )
+    try:
+        await asyncio.sleep(1.2)
+        assert session.replies == []
+        state.clear()
+        await asyncio.sleep(0.2)
+        assert len(session.replies) == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def test_soft_end_note_without_the_tool_does_not_name_it():
     note = soft_end_note(100, can_extend=False)
     assert "extend_call" not in note
@@ -233,7 +258,7 @@ async def test_extend_tool_reports_the_end_when_the_goodbye_started_meanwhile():
     "state,expected",
     [
         ({"soft_cap_fired": True}, "already ending"),
-        ({"connected": True}, "connected to another person"),
+        ({"connected": True}, "after a transfer"),
     ],
 )
 async def test_extend_tool_refused_locally(state, expected):

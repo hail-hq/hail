@@ -283,3 +283,41 @@ async def test_plan_pays_the_call_fee(
     # 11 billed minutes plus the fee's minute, all from the plan.
     assert held.plan_minutes == Decimal(12)
     assert held.cents == Decimal(0)
+
+
+async def test_extension_refused_after_a_handover_dial(
+    client, async_session, add_phone_number, quote
+):
+    # The hold also pays for a contact's line: the extension leaves it and
+    # the limit alone, ringing or given back.
+    call = await _call(async_session, add_phone_number, hold_cents=Decimal(300))
+    call_id = call.id
+    held = await _fresh(async_session, CallBalanceHold, call_id)
+    held.dials = 1
+    await async_session.commit()
+    data = await _extend(client, call_id, 900)
+    assert data["ok"] is False and data["reason"] == "handover"
+    held = await _fresh(async_session, CallBalanceHold, call_id)
+    assert held.cents == Decimal(300) and held.dials == 1
+    row = await _fresh(async_session, Call, call_id)
+    assert row.max_duration_seconds == 300
+
+
+async def test_hold_moves_from_the_balance_to_the_plan(
+    client, async_session, add_phone_number, quote, monkeypatch
+):
+    # Started on the balance; the plan now pays every minute. The hold is
+    # replaced as one pair, so the old cents are not kept as well.
+    quote.price = (Decimal(20), Decimal(0), Decimal(1), Decimal(20))
+
+    async def plan_left(*_args, **_kwargs):
+        return Decimal(100)
+
+    monkeypatch.setattr(f"{MODULE}.plan_minutes_left", plan_left)
+    call = await _call(async_session, add_phone_number, hold_cents=Decimal(120))
+    call_id = call.id
+    data = await _extend(client, call_id, 600)
+    assert data["ok"] is True
+    held = await _fresh(async_session, CallBalanceHold, call_id)
+    assert held.cents == Decimal(0)
+    assert held.plan_minutes == Decimal(11)

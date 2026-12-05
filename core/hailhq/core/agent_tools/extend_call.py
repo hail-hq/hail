@@ -34,7 +34,7 @@ _FINISH = " Finish the task in the time left and confirm the details you still n
 _REFUSALS = {
     "max_total": "This call already has all the extra time it can get.",
     "balance": "More time can't be added to this call.",
-    "handover": "This call is connected to another person, so time can't be added.",
+    "handover": "Time can't be added to this call after a transfer.",
 }
 _REFUSED = "Time could not be added right now."
 

@@ -141,8 +141,8 @@ agent says goodbye and the call ends.
 - To keep calls within the limit, leave `extend_call` out of the agent's
   `tools` list (`hail agents update <id> --tools send_sms,send_email` keeps
   only the tools you name).
-- Time cannot be added once a handover contact answers: the handover limit
-  applies then.
+- Time cannot be added once the call was transferred to a person. When a
+  handover contact answers, the handover limit applies.
 
 ## Call your API (HTTP tools)
 
