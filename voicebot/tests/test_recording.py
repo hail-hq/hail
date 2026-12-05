@@ -305,6 +305,40 @@ async def test_late_start_after_give_up_stops_egress(async_session, monkeypatch)
     assert lk.egress.stop_egress.await_args.args[0].egress_id == "egress-late"
 
 
+@pytest.mark.parametrize(
+    "egress_status,expected",
+    [(api.EGRESS_STARTING, "starting"), (api.EGRESS_ACTIVE, "recording")],
+)
+async def test_started_egress_keeps_recording(
+    async_session, monkeypatch, egress_status, expected
+):
+    """LiveKit starts the Egress. The call keeps its Egress id and a live
+    status, and nothing stops the Egress."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "s3_bucket", "recordings-test")
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {"recording_enabled": True, "recording_status": "requested"}
+    await async_session.commit()
+    info = api.EgressInfo(
+        egress_id="egress-ok", room_name=call.livekit_room, status=egress_status
+    )
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(
+            start_room_composite_egress=AsyncMock(return_value=info),
+            stop_egress=AsyncMock(),
+        )
+    )
+
+    await start_recording(call_id, call.livekit_room, lk)
+
+    await async_session.refresh(call)
+    assert call.recording_status == expected
+    assert call.metadata_["recording_egress_id"] == "egress-ok"
+    lk.egress.stop_egress.assert_not_awaited()
+
+
 async def test_stop_keeps_an_egress_saved_during_its_lookup(async_session):
     """The stop path looks the Egress up by room before LiveKit lists it, and
     the start saves its id meanwhile. The stop stops that Egress and never

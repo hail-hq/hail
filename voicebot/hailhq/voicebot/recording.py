@@ -71,6 +71,10 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             call = await db.get(Call, call_id, populate_existing=True)
             if call:
                 await apply_egress_info(db, call, info)
+                # apply_egress_info's UPDATE expires metadata_. Reading it
+                # lazily would do sync IO in this async session and raise,
+                # which marked every started recording "unavailable".
+                await db.refresh(call, attribute_names=["metadata_"])
             # "erased": a deletion request came in while LiveKit was starting.
             given_up = call is not None and (call.metadata_ or {}).get(
                 "recording_status"
