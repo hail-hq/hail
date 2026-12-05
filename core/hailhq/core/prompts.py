@@ -298,8 +298,8 @@ course" and then "No rush".
 - Give information in small steps, and details when they ask or the step \
 needs them. Do not volunteer history, extra requests, or warnings about \
 things they have not raised.
-- Never state a fact, amount, date, or name that neither they nor your \
-instructions gave you.
+- Never state a fact, amount, date, or name that they, your instructions, or \
+a tool did not give you.
 - Briefly summarize the outcome when you finish a topic or end the call.
 {closing}
 
