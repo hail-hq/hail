@@ -17,7 +17,6 @@ import httpx2 as httpx
 import pytest
 from hailhq.core import approved_voices
 from hailhq.core.config import settings
-from hailhq.voicebot.ivr import CallSession
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     ResolvedLayer,
@@ -26,6 +25,7 @@ from hailhq.voicebot.pipeline import (
     build_stt,
     startup_capability_warnings,
 )
+from livekit.agents import AgentSession
 from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
@@ -352,8 +352,7 @@ def test_build_session_smoke_constructs_full_pipeline() -> None:
         pass
 
     session = build_session(llm_cfg=None, vad=_StubVAD())  # type: ignore[arg-type]
-    # A call session: its phone-menu helper says why it asks for a reply.
-    assert isinstance(session, CallSession)
+    assert isinstance(session, AgentSession)
 
 
 def test_build_tts_both_keys_returns_fallback_adapter() -> None:
@@ -503,7 +502,7 @@ def test_workspace_language_reaches_both_speech_layers(explicit, expected):
     with (
         patch("hailhq.voicebot.pipeline.build_stt") as stt,
         patch("hailhq.voicebot.pipeline.build_tts") as tts,
-        patch("hailhq.voicebot.pipeline.CallSession"),
+        patch("hailhq.voicebot.pipeline.AgentSession"),
     ):
         build_session(None, MagicMock(), org_cfgs={"tts": org_tts}, language=explicit)
     assert stt.call_args.args[1] == expected

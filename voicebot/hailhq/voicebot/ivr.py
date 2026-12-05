@@ -8,11 +8,8 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 
 from hailhq.voicebot.classify import classify_speech
-from livekit.agents import AgentSession
 from livekit.agents.llm import LLM
-from livekit.agents.voice import UserInputTranscribedEvent
 from livekit.agents.voice.amd import AMDCategory
-from livekit.agents.voice.ivr import IVRActivity
 
 logger = logging.getLogger("hailhq.voicebot")
 GREET_TIMEOUT_SECONDS = 8.0
@@ -262,60 +259,3 @@ class PhoneMenu:
             self.unconfirmed = text
             self._arm_deadline()
         return category
-
-
-# Why LiveKit's phone-menu helper asks for a reply. They must stay true when a
-# person is on the line: the helper can still be running then.
-MENU_SILENCE_INSTRUCTIONS = (
-    "Nothing new has been said for a few seconds since your last turn. "
-    "Carry on as your instructions say. If a phone menu is waiting for a "
-    "choice, make it now."
-)
-MENU_LOOP_INSTRUCTIONS = (
-    "The other side has said the same words several times. If it is a phone "
-    "menu waiting for a choice, make it now, as your instructions say."
-)
-
-
-class MenuPrompts(IVRActivity):
-    """LiveKit's phone-menu helper (keypad tool, silence and loop checks),
-    but each reply it asks for says why.
-
-    LiveKit asks with no reason, so the request ends on whatever came last,
-    often the agent's own turn. Claude 4.6 and later reject that request, and
-    other models add a turn with nothing new to answer. LiveKit sends the
-    instructions as the last user turn, so the request ends on a user turn
-    for every provider. The two methods copy livekit-agents 1.8.10 except for
-    the instructions; test_ivr.py fails if they change there."""
-
-    def _on_user_input_transcribed(self, ev: UserInputTranscribedEvent) -> None:
-        if not ev.is_final:
-            return
-        self._loop_detector.add_chunk(ev.transcript)
-        if self._loop_detector.check_loop_detection():
-            self._session.generate_reply(
-                instructions=MENU_LOOP_INSTRUCTIONS, allow_interruptions=False
-            )
-            self._loop_detector.reset()
-
-    async def _on_silence_detected(self) -> None:
-        self._session.generate_reply(instructions=MENU_SILENCE_INSTRUCTIONS)
-
-
-class CallSession(AgentSession):
-    """The session of a phone call. Its phone-menu helper is
-    :class:`MenuPrompts`, started by LiveKit's answering machine detection or
-    by ours (``run_amd``). The method copies livekit-agents 1.8.10 with that
-    one class changed; test_ivr.py fails if it changes there."""
-
-    async def _start_ivr_detection(self, transcript: str | None = None) -> None:
-        if self._ivr_activity is not None:
-            logger.warning("phone-menu helper already started")
-            return
-        self._ivr_activity = MenuPrompts(self)
-        self._tools.extend(self._ivr_activity.tools)
-        await self._ivr_activity.start()
-        if transcript is not None:
-            self._ivr_activity._on_user_input_transcribed(
-                UserInputTranscribedEvent(transcript=transcript, is_final=True)
-            )

@@ -22,7 +22,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- Calls through a phone menu: no extra turn right after the greeting, and replies no longer switch to a backup model.
+- Calls through a phone menu: no extra turn right after the greeting.
 
 ## [0.49.0] (2026-12-03)
 

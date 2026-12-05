@@ -92,7 +92,6 @@ from hailhq.core.providers.llm.openai_api import is_openai_api
 from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import default_voice_owner
-from hailhq.voicebot.ivr import CallSession
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents import (
     AgentSession,
@@ -1219,7 +1218,7 @@ def build_session(
         provider = "deepgram"
     mode = turn_mode_for(language, provider)
     turn_detection: Any = inference.TurnDetector() if mode == "semantic" else mode
-    session = CallSession(
+    session = AgentSession(
         vad=vad,
         stt=build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
         tts=build_tts(

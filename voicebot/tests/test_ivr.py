@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import inspect
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,20 +12,14 @@ from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import classify
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.ivr import (
-    MENU_LOOP_INSTRUCTIONS,
-    MENU_SILENCE_INSTRUCTIONS,
-    CallSession,
-    MenuPrompts,
     PhoneMenu,
     classify_remote_speech,
     try_classify_remote_speech,
 )
 from livekit.agents import Agent, AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage, function_tool
-from livekit.agents.voice import UserInputTranscribedEvent
 from livekit.agents.voice.agent_activity import AgentActivity
 from livekit.agents.voice.amd import AMDCategory
-from livekit.agents.voice.ivr import IVRActivity
 
 from ._fakes import FakeLLM
 from .test_pickup import Classifier
@@ -71,6 +64,29 @@ async def test_every_menu_generation_receives_navigation_rules(monkeypatch):
             )
             assert "Wait for the complete menu" in instructions
             assert "Do not narrate" in instructions
+
+
+async def test_menu_prompts_end_on_a_user_turn():
+    """LiveKit's phone-menu helper asks for a reply with no reason (after 5 s
+    of silence, or when the menu repeats). While the menu plays, the
+    navigation rules go last, so the request ends on a user turn even when
+    the agent spoke last. Claude 4.6 and later reject one that does not."""
+    llm = FakeLLM(reply="...")
+    llm.chat = Mock(wraps=llm.chat)
+    agent = SpeechSanitizingAgent(instructions="Check an existing reservation.")
+    agent.phone_menu = SimpleNamespace(active=True, checking=False, can_navigate=True)
+    async with AgentSession(llm=llm) as session:
+        await session.start(agent=agent)
+        await session.run(user_input="For bookings, press one.")
+        assert agent.chat_ctx.messages()[-1].role == "assistant"
+        await session.generate_reply()
+        messages, _ = (
+            llm.chat.call_args_list[-1]
+            .kwargs["chat_ctx"]
+            .to_provider_format("anthropic")
+        )
+    assert llm.chat.call_count == 2
+    assert messages[-1]["role"] == "user"
 
 
 async def test_menu_generation_without_send_dtmf_names_no_tool():
@@ -939,114 +955,3 @@ async def test_menu_check_never_uses_the_call_chain():
         assert await agent.phone_menu.observe("Hello?") == AMDCategory.UNCERTAIN
     finally:
         await agent.phone_menu.aclose()
-
-
-async def _menu_prompt(session_cls, prompt):
-    """A real session where the agent's own turn is last when LiveKit's
-    phone-menu helper asks for a reply. Returns the model requests."""
-    requests = []
-
-    class Recording(FakeLLM):
-        def chat(self, **kwargs):
-            requests.append(kwargs["chat_ctx"].copy())
-            return super().chat(**kwargs)
-
-    async with session_cls(llm=Recording(reply="One moment.")) as session:
-        await session.start(agent=Agent(instructions="test"))
-        await session.say(
-            "Hi, this is the assistant of Sam Lee, calling to move a booking."
-        )
-        await session._start_ivr_detection()
-        prompt(session)
-
-        async def asked():
-            while not requests:
-                await asyncio.sleep(0.01)
-
-        await asyncio.wait_for(asked(), 2)
-        # A second request would come within this time.
-        await asyncio.sleep(0.2)
-    return requests
-
-
-def _silence(session):
-    # The helper's own timer, run now instead of after 5 s of silence.
-    session._ivr_activity._debounced_silence.run()
-
-
-def _loop(session):
-    for _ in range(5):
-        session.emit(
-            "user_input_transcribed",
-            UserInputTranscribedEvent(
-                transcript="For bookings, press one. For opening hours, press two.",
-                is_final=True,
-            ),
-        )
-
-
-@pytest.mark.parametrize(
-    "prompt,reason",
-    [(_silence, MENU_SILENCE_INSTRUCTIONS), (_loop, MENU_LOOP_INSTRUCTIONS)],
-)
-async def test_menu_prompts_end_on_a_user_turn(prompt, reason):
-    """LiveKit's phone-menu helper asks for a reply after 5 s of silence and
-    when the menu repeats itself, with no reason. The request then ends on
-    the agent's own turn, which Claude 4.6 and later reject. On a call
-    session each one gives its reason, so it ends on a user turn."""
-    requests = await _menu_prompt(CallSession, prompt)
-    assert len(requests) == 1
-    messages, _ = requests[0].to_provider_format("anthropic")
-    assert messages[-1]["role"] == "user"
-    assert reason in messages[-1]["content"][-1]["text"]
-
-
-@pytest.mark.parametrize("prompt", [_silence, _loop])
-async def test_livekits_own_menu_prompts_end_on_the_agents_turn(prompt):
-    """Why CallSession exists: on a plain session the same request ends on
-    the agent's own turn. When LiveKit gives these prompts a reason, this
-    test fails and CallSession can go."""
-    requests = await _menu_prompt(AgentSession, prompt)
-    messages, _ = requests[0].to_provider_format("anthropic")
-    assert messages[-1]["role"] == "assistant"
-
-
-async def test_call_session_keeps_the_menu_helper():
-    """The keypad tool is added and the helper sits where LiveKit keeps it,
-    so code that closes it (``session._ivr_activity.aclose()``) still works."""
-    async with CallSession(llm=FakeLLM()) as session:
-        await session.start(agent=Agent(instructions="test"))
-        await session._start_ivr_detection()
-        helper = session._ivr_activity
-        assert isinstance(helper, MenuPrompts)
-        keypad = [t.id for t in helper.tools]
-        assert keypad
-        assert set(keypad) <= {t.id for t in session.tools}
-        # A second start keeps the first helper, as in LiveKit.
-        await session._start_ivr_detection()
-        assert session._ivr_activity is helper
-        await helper.aclose()
-
-
-def test_menu_prompts_follow_livekits_helper():
-    """MenuPrompts and CallSession copy small private parts of livekit-agents
-    1.8.10. Fail when they move."""
-    start = inspect.getsource(AgentSession._start_ivr_detection)
-    for part in (
-        "self._ivr_activity = IVRActivity(self)",
-        "self._tools.extend(self._ivr_activity.tools)",
-        "await self._ivr_activity.start()",
-        "self._ivr_activity._on_user_input_transcribed(",
-    ):
-        assert part in start
-    assert "self._session.generate_reply()" in inspect.getsource(
-        IVRActivity._on_silence_detected
-    )
-    loop = inspect.getsource(IVRActivity._on_user_input_transcribed)
-    for part in (
-        "self._loop_detector.add_chunk(ev.transcript)",
-        "self._loop_detector.check_loop_detection()",
-        "self._session.generate_reply(allow_interruptions=False)",
-        "self._loop_detector.reset()",
-    ):
-        assert part in loop
