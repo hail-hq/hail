@@ -164,7 +164,14 @@ def test_the_voice_switch_line_is_gone():
 
 
 class _Voice(agents_tts.TTS):
-    def __init__(self, name: str, *, fails: int = 0, always_fails: bool = False):
+    def __init__(
+        self,
+        name: str,
+        *,
+        fails: int = 0,
+        always_fails: bool = False,
+        fail_on: frozenset[int] = frozenset(),
+    ):
         super().__init__(
             capabilities=agents_tts.TTSCapabilities(streaming=False),
             sample_rate=16000,
@@ -173,6 +180,7 @@ class _Voice(agents_tts.TTS):
         self.name = name
         self.fails = fails
         self.always_fails = always_fails
+        self.fail_on = fail_on
         self.calls = 0
         self.served = 0
 
@@ -184,7 +192,11 @@ class _Speech(agents_tts.ChunkedStream):
     async def _run(self, output_emitter) -> None:
         voice = self._tts
         voice.calls += 1
-        if voice.always_fails or voice.calls <= voice.fails:
+        if (
+            voice.always_fails
+            or voice.calls <= voice.fails
+            or voice.calls in voice.fail_on
+        ):
             raise APIConnectionError(f"{voice.name} is down", retryable=False)
         voice.served += 1
         output_emitter.initialize(
@@ -262,3 +274,24 @@ async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failin
         await adapter.aclose()
 
     assert first.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
+    first = _Voice("first", fails=1)
+    # The backup fails, speaks, then fails once more later in the call.
+    backup = _Voice("backup", fail_on=frozenset({1, 3}))
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Hello there.", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Can you hear me?", streamed=streamed)
+        await _say(adapter, "Good, let's go on.", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    # The backup spoke between its two failures: the first voice stays out.
+    assert first.calls == 1
+    assert backup.served == 2
