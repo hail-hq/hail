@@ -102,12 +102,21 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             info.egress_id if info else None,
             exc_info=True,
         )
+        stop_late = False
         try:
             async with session_scope() as db:
                 if info is not None:
                     # LiveKit is already recording. Keep its Egress id so the
                     # stop path and the Egress events link the upload; marking
                     # it unavailable would delete the audio when it ends.
+                    # Lock the row: the stop path may have given up meanwhile.
+                    call = await db.get(
+                        Call, call_id, with_for_update=True, populate_existing=True
+                    )
+                    # Read before the UPDATE, which expires the row.
+                    stop_late = call is not None and (call.metadata_ or {}).get(
+                        "recording_status"
+                    ) in {"unavailable", "erased"}
                     await recording_state(
                         db, call_id, recording_egress_id=info.egress_id
                     )
@@ -118,6 +127,23 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             logger.warning(
                 "recording state write failed for call_id=%s", call_id, exc_info=True
             )
+        if stop_late:
+            # Nothing else stops this Egress: the stop path already gave up.
+            try:
+                await asyncio.wait_for(
+                    lkapi.egress.stop_egress(
+                        api.StopEgressRequest(egress_id=info.egress_id)
+                    ),
+                    timeout=5,
+                )
+            except Exception:
+                logger.warning(
+                    "late Egress stop failed for call_id=%s egress_id=%s; "
+                    "it runs until the room closes",
+                    call_id,
+                    info.egress_id,
+                    exc_info=True,
+                )
 
 
 async def _active_egress_id(room_name: str | None, lkapi) -> str | None:
