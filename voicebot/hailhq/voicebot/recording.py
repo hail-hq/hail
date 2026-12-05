@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
     """One Egress per call. Never retry a full quota or ambiguous start."""
+    info: api.EgressInfo | None = None
     try:
         async with session_scope() as db:
             call = await db.get(Call, call_id, with_for_update=True)
@@ -71,10 +72,6 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             call = await db.get(Call, call_id, populate_existing=True)
             if call:
                 await apply_egress_info(db, call, info)
-                # apply_egress_info's UPDATE expires metadata_. Reading it
-                # lazily would do sync IO in this async session and raise,
-                # which marked every started recording "unavailable".
-                await db.refresh(call, attribute_names=["metadata_"])
             # "erased": a deletion request came in while LiveKit was starting.
             given_up = call is not None and (call.metadata_ or {}).get(
                 "recording_status"
@@ -100,13 +97,22 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
                 )
     except Exception:
         logger.warning(
-            "recording unavailable for call_id=%s; continuing call",
+            "recording start failed for call_id=%s egress_id=%s; continuing call",
             call_id,
+            info.egress_id if info else None,
             exc_info=True,
         )
         try:
             async with session_scope() as db:
-                await recording_state(db, call_id, recording_status="unavailable")
+                if info is not None:
+                    # LiveKit is already recording. Keep its Egress id so the
+                    # stop path and the Egress events link the upload; marking
+                    # it unavailable would delete the audio when it ends.
+                    await recording_state(
+                        db, call_id, recording_egress_id=info.egress_id
+                    )
+                else:
+                    await recording_state(db, call_id, recording_status="unavailable")
                 await db.commit()
         except Exception:
             logger.warning(

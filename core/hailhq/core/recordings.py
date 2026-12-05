@@ -173,6 +173,9 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
     elif info.status in {api.EGRESS_FAILED, api.EGRESS_ABORTED}:
         values["recording_status"] = "failed"
     await recording_state(db, call.id, **values)
+    # The UPDATEs above expire the call's columns. Reload them here, so a
+    # caller that reads them next does no lazy IO in its async session.
+    await db.refresh(call)
 
 
 async def presign_recording(call: Call) -> str | None:

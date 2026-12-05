@@ -22,7 +22,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- Call recordings are saved again. Since 3 December a started recording was marked unavailable and not shown.
+- Call recordings are saved and shown again.
 
 ## [0.49.0] (2026-12-03)
 
