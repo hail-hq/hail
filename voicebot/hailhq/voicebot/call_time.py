@@ -73,6 +73,9 @@ class CallLimit:
             return "handover"
         return None
 
+    def handover_connected(self) -> bool:
+        return bool(self._bridge_state.get("connected"))
+
     def can_extend(self) -> bool:
         return (
             self.blocked() is None
@@ -128,10 +131,12 @@ async def _wait_for_pause(
     quiet_for = 0.0
     while limit.seconds_left() > SOFT_END_MIN_SECONDS:
         blocked = limit.blocked()
-        if blocked == "ending":
+        # Ending, or a contact answered: the handover limit runs the call
+        # from here.
+        if blocked == "ending" or limit.handover_connected():
             return False
-        # A handover contact on the line: wait, the caller may come back
-        # (a silent mailbox, a line that hangs up at once).
+        # A contact picked up but is not connected yet: wait, the caller may
+        # come back (a silent mailbox, a line that hangs up at once).
         if blocked is None and ready() and _quiet(session):
             quiet_for += _POLL_SECONDS
             if quiet_for >= PAUSE_SECONDS:

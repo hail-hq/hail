@@ -26,7 +26,7 @@ MODULE = "hailhq.api.routes.internal.call_time"
 @pytest.fixture()
 def quote(monkeypatch):
     class Quote:
-        price: tuple[Decimal, Decimal] | None = (Decimal(20), Decimal(0))
+        price: tuple[Decimal, ...] | None = (Decimal(20), Decimal(0))
         legs: ClassVar[list] = []
 
     async def fake(org, legs):
@@ -135,9 +135,9 @@ async def test_extension_grows_limit_and_hold(
     # The sweepers read the new limit.
     assert row.max_duration_seconds == 600
     assert row.metadata_[EXTEND_BASE_META] == 300
-    # 300 s is 6 billed minutes, 600 s is 11: 5 more at 20 cents.
+    # The hold pays for the whole call: 600 s is 11 billed minutes at 20.
     held = await _fresh(async_session, CallBalanceHold, call_id)
-    assert held.cents == Decimal(200)
+    assert held.cents == Decimal(220)
     event = (
         await async_session.execute(
             select(CallEvent).where(
@@ -156,7 +156,7 @@ async def test_resent_request_adds_nothing(
     again = await _extend(client, call.id, 600)
     assert again["ok"] is True and again["max_duration_seconds"] == 600
     held = await _fresh(async_session, CallBalanceHold, call.id)
-    assert held.cents == Decimal(200)
+    assert held.cents == Decimal(220)
 
 
 async def test_total_extension_is_capped(
@@ -174,14 +174,15 @@ async def test_total_extension_is_capped(
 async def test_extension_stops_at_the_balance(
     client, async_session, add_phone_number, quote
 ):
-    # 160 cents, 100 already held for this call: 60 cents buy 3 minutes.
+    # 160 cents pay for 8 minutes of the whole call; this call's own
+    # hold is part of those 160, not extra.
     call = await _call(
         async_session, add_phone_number, cents=160, hold_cents=Decimal(100)
     )
     data = await _extend(client, call.id, 900)
     assert data["ok"] is True
-    # 6 billed minutes plus 3, less the goodbye.
-    assert data["max_duration_seconds"] == 9 * 60 - 10
+    # 8 billed minutes, less the goodbye.
+    assert data["max_duration_seconds"] == 8 * 60 - 10
     held = await _fresh(async_session, CallBalanceHold, call.id)
     assert held.cents == Decimal(160)
 
@@ -262,3 +263,23 @@ async def test_less_than_a_minute_of_allowance_is_max_total(
     await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS - 30)
     data = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS + 60)
     assert data["ok"] is False and data["reason"] == "max_total"
+
+
+async def test_plan_pays_the_call_fee(
+    client, async_session, add_phone_number, quote, monkeypatch
+):
+    # 20 cents a minute and a 5 cent call fee, all paid by plan minutes:
+    # a 3 cent balance does not block the extension.
+    quote.price = (Decimal(20), Decimal(5), Decimal(1), Decimal(20), Decimal(1))
+
+    async def plan_left(*_args, **_kwargs):
+        return Decimal(100)
+
+    monkeypatch.setattr(f"{MODULE}.plan_minutes_left", plan_left)
+    call = await _call(async_session, add_phone_number, cents=3)
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is True and data["max_duration_seconds"] == 600
+    held = await _fresh(async_session, CallBalanceHold, call.id)
+    # 11 billed minutes plus the fee's minute, all from the plan.
+    assert held.plan_minutes == Decimal(12)
+    assert held.cents == Decimal(0)

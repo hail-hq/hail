@@ -30,6 +30,7 @@ from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fees_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -41,7 +42,7 @@ from hailhq.core.call_limits import EXTEND_MAX_TOTAL_SECONDS
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import has_answered_handover
 from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
-from hailhq.core.models import Call, CallBalanceHold, CallEvent
+from hailhq.core.models import Call, CallEvent
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -171,44 +172,45 @@ async def extend_call(
     if quote is not None:
         now = datetime.now(timezone.utc)
         org = call.organization_id
-        held = (
-            await db.execute(
-                select(CallBalanceHold).where(CallBalanceHold.call_id == call.id)
-            )
-        ).scalar_one_or_none()
-        # A call whose start set money aside: that hold stays counted in
-        # what is available and pays for the minutes it already had, so only
-        # the added minutes must fit. A call that holds nothing (inbound on
-        # a positive balance, or started at an unknown price) holds its
-        # whole limit and its per-call fee now.
-        covered = held is not None and (held.cents > 0 or held.plan_minutes > 0)
-        have = paid_minutes(current) if covered else 0
-        fee = Decimal(0) if covered else quote.cents_per_call
+        # Priced as if the call started now with the new limit, the way the
+        # call start does (routes/calls.py _cap_to_balance), against the
+        # money and plan minutes no other call holds. Whatever this call
+        # already holds (from its start, a handover dial, or nothing) is
+        # left out, so the new hold pays for the whole call: no minute
+        # before the old limit goes unheld.
         plan_left = (
-            await plan_minutes_left(db, org, now=now)
-            if quote.plan_minutes_per_minute > 0
+            await plan_minutes_left(db, org, exclude=call.id, now=now)
+            if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
             else Decimal(0)
         )
-        affordable, on_plan = plan_split(
-            await available_cents(db, org, now=now), plan_left, quote, fee
+        # The per-call fee first: from the plan when its minutes cover it.
+        fee_paid, plan_left, fee_plan = fees_from_plan(
+            plan_left, [(quote.cents_per_call, quote.plan_minutes_per_call)]
         )
-        new_limit = min(target, cap_seconds(have + affordable))
+        fee = quote.cents_per_call - fee_paid
+        affordable, on_plan = plan_split(
+            await available_cents(db, org, exclude=call.id, now=now),
+            plan_left,
+            quote,
+            fee,
+        )
+        new_limit = min(target, cap_seconds(affordable))
         # The seconds up to the next billed minute alone are already held.
         if new_limit - current < 60:
             return _refuse("balance", call)
-        minutes = paid_minutes(new_limit) - have
-        cents, plan = hold_parts(quote, fee, minutes, min(minutes, on_plan))
+        cents, plan = hold_parts(quote, fee, paid_minutes(new_limit), on_plan)
         since = call.started_at or call.requested_at
         elapsed = max(0, int((now - since).total_seconds()))
-        # hold() only grows a hold, so the old amount plus the added minutes.
+        # hold() keeps the larger value of each column, so an older, larger
+        # hold (a handover dial) is never shrunk.
         await hold(
             db,
             call.id,
-            (held.cents if held else Decimal(0)) + cents,
+            cents,
             hold_until(now, max(0, new_limit - elapsed)),
             cents_per_minute=quote.cents_per_minute,
             cents_per_call=quote.cents_per_call,
-            plan_minutes=(held.plan_minutes if held else Decimal(0)) + plan,
+            plan_minutes=plan + fee_plan,
         )
     call.max_duration_seconds = new_limit
     call.metadata_ = {**call.metadata_, EXTEND_BASE_META: base}
