@@ -7,19 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
-from twilio.request_validator import RequestValidator
 
-from .conftest import approve_us_sms, insert_org_and_key  # noqa: F401
-
-STATUS_AUTH_TOKEN = "test-twilio-auth-token"
-STATUS_URL = "http://t/sms/status"
-
-
-def _signed_status_form(
-    params: dict[str, str],
-) -> tuple[dict[str, str], dict[str, str]]:
-    sig = RequestValidator(STATUS_AUTH_TOKEN).compute_signature(STATUS_URL, params)
-    return params, {"X-Twilio-Signature": sig}
+from .conftest import (  # noqa: F401
+    STATUS_AUTH_TOKEN,
+    _signed_status_form,
+    approve_us_sms,
+    insert_org_and_key,
+)
 
 
 async def _seed_sent_sms(async_session, organization_id, *, provider_message_sid: str):
@@ -711,6 +705,48 @@ async def test_sms_status_failed_fans_out(
     assert len(deliveries) == 1
 
 
+async def test_status_callback_stores_error_code(
+    client, async_session, org_and_key, monkeypatch
+) -> None:
+    from hailhq.core.config import settings
+    from hailhq.core.models import Sms, WebhookDelivery, WebhookSubscription
+
+    monkeypatch.setattr(settings, "twilio_auth_token", STATUS_AUTH_TOKEN)
+    monkeypatch.setattr(settings, "hail_api_url", "http://t")
+
+    org_id, _, _ = org_and_key
+    sms = await _seed_sent_sms(async_session, org_id, provider_message_sid="SM_21610")
+    sms_id = sms.id
+    async_session.add(
+        WebhookSubscription(
+            organization_id=org_id,
+            target_url="https://example.com/firehose",
+            secret_encrypted="hash",
+            event_types=["sms.failed"],
+        )
+    )
+    await async_session.commit()
+
+    form, headers = _signed_status_form(
+        {"MessageSid": "SM_21610", "MessageStatus": "failed", "ErrorCode": "21610"}
+    )
+    resp = await client.post("/sms/status", data=form, headers=headers)
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "applied"}
+
+    async_session.expire_all()
+    row = await async_session.get(Sms, sms_id)
+    assert row.status == "failed"
+    assert row.error_code == "21610"
+
+    delivery = (
+        await async_session.execute(
+            select(WebhookDelivery).where(WebhookDelivery.event_type == "sms.failed")
+        )
+    ).scalar_one()
+    assert delivery.payload["data"]["error_code"] == "21610"
+
+
 async def test_sms_status_out_of_order_terminal_callback_is_absorbed(
     client, async_session, org_and_key, monkeypatch
 ) -> None:
@@ -1027,7 +1063,7 @@ async def test_unapproved_registration_does_not_count(
     assert resp.status_code == 422, resp.text
 
 
-async def test_toll_free_and_non_us_are_not_gated(
+async def test_unverified_tollfree_is_gated_and_non_us_longcode_is_not(
     client, async_session, org_and_key, sms_mock
 ) -> None:
     org_id, _, key = org_and_key
@@ -1040,7 +1076,8 @@ async def test_toll_free_and_non_us_are_not_gated(
     )
     headers = {"Authorization": f"Bearer {key}"}
     resp = await client.post("/sms", json=_us_text(), headers=headers)
-    assert resp.status_code == 201, resp.text
+    assert resp.status_code == 422, resp.text
+    assert "Toll-free" in resp.text
     # Long code to a non-US destination is not gated either.
     await _seed_dedicated_number(
         async_session, org_id, e164="+14155556666", register_sms=False
@@ -1049,6 +1086,50 @@ async def test_toll_free_and_non_us_are_not_gated(
         "/sms",
         json=_us_text(to="+447700900123", **{"from": "+14155556666"}),
         headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+
+
+async def test_unverifiable_tollfree_is_refused_to_the_us_and_canada(
+    client, async_session, org_and_key, sms_mock
+) -> None:
+    # Hail cannot verify toll-free texting at this carrier: the carrier would
+    # block the text, so Hail refuses it with a clear message.
+    org_id, _, key = org_and_key
+    await _seed_dedicated_number(
+        async_session,
+        org_id,
+        e164="+18005550102",
+        number_type="toll_free",
+        provider="telnyx",
+        register_sms=False,
+    )
+    headers = {"Authorization": f"Bearer {key}"}
+    resp = await client.post(
+        "/sms", json=_us_text(**{"from": "+18005550102"}), headers=headers
+    )
+    assert resp.status_code == 422, resp.text
+    assert "cannot text the US or Canada" in resp.text
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_territory_tollfree_is_not_gated_as_10dlc(
+    client, async_session, org_and_key, sms_mock
+) -> None:
+    # A toll-free number is never on the 10DLC registry.
+    org_id, _, key = org_and_key
+    await _seed_dedicated_number(
+        async_session,
+        org_id,
+        e164="+18005550101",
+        number_type="toll_free",
+        country_code="PR",
+        register_sms=False,
+    )
+    resp = await client.post(
+        "/sms",
+        json=_us_text(**{"from": "+18005550101"}),
+        headers={"Authorization": f"Bearer {key}"},
     )
     assert resp.status_code == 201, resp.text
 

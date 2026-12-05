@@ -46,6 +46,7 @@ import hashlib
 import time
 from typing import Any
 
+from fastapi import HTTPException
 from hailhq.api.route_prefixes import INTERNAL_PREFIX as _INTERNAL_PREFIX
 from hailhq.api.route_prefixes import V1_PREFIX as _V1_PREFIX
 from hailhq.core.config import settings
@@ -99,8 +100,10 @@ def rate_limit_string() -> str:
 _HEALTHZ_PATH = "/healthz"
 
 # Unauthenticated, static docs/spec endpoints (never dual-mounted under /v1).
-# Anonymous callers share one remote-IP bucket behind the proxy, so without
-# this exemption an anonymous flood would 429 the spec agents fetch.
+# Anonymous callers are keyed on their IP (in prod read from Caddy's
+# X-Forwarded-For, see docker-compose.prod.yml). Many share one IP behind a
+# NAT or a hosted sandbox, so without this exemption an anonymous flood from
+# one of those would 429 the spec agents fetch.
 _DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
 
 # Self-credentialed public routes with no Authorization header by design
@@ -109,12 +112,18 @@ _DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/re
 # plus the static public webhook event catalog that the console fetches
 # without a key.
 # Without this exemption they fall back to the
-# remote-IP rate-limit key (_rate_limit_key below) — and in production every
-# anonymous caller resolves to the same upstream-proxy IP, so all anonymous
-# traffic would share one bucket with these legitimate routes. Listed
+# client-IP rate-limit key (_rate_limit_key below). A carrier sends its
+# webhooks from a few IPs, and many callers share one IP behind a NAT, so
+# these routes would share buckets with unrelated anonymous traffic. Listed
 # unprefixed; dual-mounted at both /v1/... and the legacy path (main.py), so
 # matching strips a leading /v1 before comparing.
-_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types"}
+_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types", "/oauth/callback"}
+
+
+# Unprefixed path prefixes, for public GET routes with an id in the path.
+# Other methods under the same prefix (a signed-in DELETE) stay limited.
+_EXEMPT_PREFIXES: set[str] = set()
+_READ_METHODS = frozenset({"GET", "HEAD"})
 
 
 def exempt_path(path: str) -> None:
@@ -122,7 +131,14 @@ def exempt_path(path: str) -> None:
     _EXEMPT_PATHS.add(path)
 
 
-def _is_exempt(path: str) -> bool:
+def exempt_prefix(prefix: str) -> None:
+    """Exempt GET and HEAD on every unprefixed path under ``prefix``."""
+    if not prefix.endswith("/"):
+        raise ValueError("an exempt prefix ends with /")
+    _EXEMPT_PREFIXES.add(prefix)
+
+
+def _is_exempt(path: str, method: str = "GET") -> bool:
     if (
         path == _HEALTHZ_PATH
         or path in _DOCS_PATHS
@@ -130,7 +146,11 @@ def _is_exempt(path: str) -> bool:
     ):
         return True
     unprefixed = path[len(_V1_PREFIX) - 1 :] if path.startswith(_V1_PREFIX) else path
-    return unprefixed in _EXEMPT_PATHS
+    if unprefixed in _EXEMPT_PATHS:
+        return True
+    return method.upper() in _READ_METHODS and any(
+        unprefixed.startswith(p) for p in _EXEMPT_PREFIXES
+    )
 
 
 class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
@@ -145,7 +165,7 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if _is_exempt(request.url.path):
+        if _is_exempt(request.url.path, request.method):
             return await call_next(request)
 
         key = _rate_limit_key(request)
@@ -181,10 +201,36 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         response = await call_next(request)
-        response.headers["RateLimit-Limit"] = str(item.amount)
-        response.headers["RateLimit-Remaining"] = str(remaining)
-        response.headers["RateLimit-Reset"] = str(reset_in)
+        # A route limit's 429 (enforce_route_limit) already names its own,
+        # stricter bucket: keep those numbers.
+        response.headers.setdefault("RateLimit-Limit", str(item.amount))
+        response.headers.setdefault("RateLimit-Remaining", str(remaining))
+        response.headers.setdefault("RateLimit-Reset", str(reset_in))
         return response
+
+
+def enforce_route_limit(request: Request, name: str, per_minute: int) -> None:
+    """Stricter per-caller limit for one expensive route, on top of the general one.
+
+    Same caller key and in-memory storage as the middleware. Raises 429.
+    """
+    item: RateLimitItem = parse(f"{per_minute}/minute")
+    storage_key = item.key_for(name, _rate_limit_key(request))
+    count = limiter.limiter.storage.incr(storage_key, item.get_expiry())
+    if count > item.amount:
+        reset_in = max(
+            int(limiter.limiter.storage.get_expiry(storage_key) - time.time()), 1
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Retry after the Retry-After header (seconds).",
+            headers={
+                "Retry-After": str(reset_in),
+                "RateLimit-Limit": str(item.amount),
+                "RateLimit-Remaining": "0",
+                "RateLimit-Reset": str(reset_in),
+            },
+        )
 
 
 # OpenAPI doc for the 429 this middleware can return. FastAPI does not infer

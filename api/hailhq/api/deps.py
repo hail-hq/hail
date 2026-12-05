@@ -30,7 +30,7 @@ from hailhq.api.auth import (
     verify_jwt,
 )
 from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
-from hailhq.core.db import get_session, session_scope
+from hailhq.core.db import get_session
 from hailhq.core.models import ApiKey, Organization, OrganizationMember
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.telemetry import telemetry_enabled
@@ -93,6 +93,10 @@ class Principal(BaseModel):
 
     ``superadmin`` is True only on the JWT path when the website minted
     ``superadmin: true``; never for API keys.
+
+    ``console_session`` is True only on the JWT path for a first-party
+    console token (no ``azp`` claim). MCP OAuth tokens are JWTs too and
+    always carry ``azp``; API keys never set it.
     """
 
     auth_kind: Literal["apikey", "jwt", "shared"]
@@ -101,6 +105,7 @@ class Principal(BaseModel):
     organization_id: uuid.UUID
     scopes: list[str]
     superadmin: bool = False
+    console_session: bool = False
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -156,22 +161,25 @@ async def _apikey_table_exists(db: AsyncSession) -> bool:
     return _caches.apikey_table_present
 
 
-async def _stamp_last_used(api_key_id: uuid.UUID, ts: datetime) -> None:
-    """Update ``lastRequest`` and bump ``requestCount`` in a fresh session.
+async def _stamp_last_used(
+    db: AsyncSession, api_key_id: uuid.UUID, ts: datetime
+) -> None:
+    """Commit key usage through the request's authentication connection.
 
     ``requestCount`` is nullable in the apikey schema; treat NULL as 0 so the
-    first hit becomes 1 instead of staying NULL forever.
+    first hit becomes 1 instead of staying NULL forever. Authentication runs
+    before the handler, so this commit cannot commit handler writes. A nested
+    session would need another connection while the auth SELECT holds one.
     """
-    async with session_scope() as session:
-        await session.execute(
-            update(ApiKey)
-            .where(ApiKey.id == api_key_id)
-            .values(
-                last_request=ts,
-                request_count=func.coalesce(ApiKey.request_count, 0) + 1,
-            )
+    await db.execute(
+        update(ApiKey)
+        .where(ApiKey.id == api_key_id)
+        .values(
+            last_request=ts,
+            request_count=func.coalesce(ApiKey.request_count, 0) + 1,
         )
-        await session.commit()
+    )
+    await db.commit()
 
 
 def _check_shared_key(token: str) -> bool:
@@ -223,9 +231,6 @@ async def _principal_from_apikey_table(token: str, db: AsyncSession) -> Principa
             ),
         )
 
-    if api_key.last_request is None or now - api_key.last_request > _LAST_USED_THROTTLE:
-        await _stamp_last_used(api_key.id, now)
-
     try:
         user_id = uuid.UUID(api_key.reference_id)
     except ValueError:
@@ -237,13 +242,16 @@ async def _principal_from_apikey_table(token: str, db: AsyncSession) -> Principa
         # rewritten to tolerate non-UUID reference_ids).
         user_id = None
 
-    return Principal(
+    principal = Principal(
         auth_kind="apikey",
         api_key_id=api_key.id,
         user_id=user_id,
         organization_id=organization_id,
         scopes=_scopes_from_permissions(api_key.permissions),
     )
+    if api_key.last_request is None or now - api_key.last_request > _LAST_USED_THROTTLE:
+        await _stamp_last_used(db, api_key.id, now)
+    return principal
 
 
 def _looks_like_jwt(token: str) -> bool:
@@ -317,7 +325,8 @@ async def _principal_from_jwt(token: str, db: AsyncSession) -> Principal:
     # so a claims payload from an untrusted source can't smuggle it in.
     # OAuth-provider access tokens (MCP clients) always carry azp; the staff
     # role is only for first-party console session tokens.
-    is_superadmin = claims.get("superadmin") is True and "azp" not in claims
+    console_session = "azp" not in claims
+    is_superadmin = claims.get("superadmin") is True and console_session
 
     active_org_claim = claims.get("activeOrganizationId")
     active_org_uuid: uuid.UUID | None = None
@@ -348,6 +357,7 @@ async def _principal_from_jwt(token: str, db: AsyncSession) -> Principal:
             organization_id=active_org_uuid,
             scopes=_scopes_from_jwt(claims),
             superadmin=True,
+            console_session=console_session,
         )
 
     # Prefer the session's *selected* org (the ``activeOrganizationId`` claim the
@@ -387,6 +397,7 @@ async def _principal_from_jwt(token: str, db: AsyncSession) -> Principal:
         organization_id=organization_id,
         scopes=_scopes_from_jwt(claims),
         superadmin=is_superadmin,
+        console_session=console_session,
     )
 
 
@@ -445,7 +456,29 @@ async def _resolve_current_principal(
     raise _unauthorized("invalid API key")
 
 
+async def organization_member_role(
+    db: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID | None
+) -> str | None:
+    """Read a user's current role in the workspace, if they are a member."""
+    return (
+        await db.execute(
+            select(OrganizationMember.role).where(
+                OrganizationMember.organization_id == organization_id,
+                OrganizationMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
 def get_s3_mail() -> S3MailClient:
     """Shared mail-bucket S3 client, used by every route touching an
     attachment (inbound reads, outbound uploads, outbound sends)."""
     return S3MailClient(bucket=settings.hail_mail_bucket)
+
+
+def get_s3_mail_optional() -> S3MailClient | None:
+    """``get_s3_mail``, or None when no mail bucket is configured. For
+    routes that answer 503 then, or need S3 only for some requests."""
+    if not settings.hail_mail_bucket:
+        return None
+    return get_s3_mail()

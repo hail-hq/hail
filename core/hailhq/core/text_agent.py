@@ -6,42 +6,78 @@ voicebot's text worker (``hailhq.voicebot.textbot``) claims pending rows,
 builds the chat from the agent's instructions plus the recent texts, asks
 the LLM for one reply (it may read older texts and calls with the
 ``thread_history`` tool), and sends it through ``POST /internal/agent/reply-sms``.
-This module holds the DB side so the worker stays LLM-only.
+This module holds the DB side so the worker stays LLM-only. The claim skips
+texts of an org with no funds, so no model call runs for a reply the API
+would refuse.
 """
 
 from __future__ import annotations
 
+import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
+from hailhq.core.billing import has_funds
 from hailhq.core.config import settings
+from hailhq.core.handover import country_of
+from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Agent, PhoneNumber, Sms
-from hailhq.core.prompts import TEXT_PREAMBLE, build_text_instructions
+from hailhq.core.prompts import (
+    TEXT_PREAMBLE,
+    build_text_instructions,
+    safe_clock_section,
+)
 from hailhq.core.threads import ThreadItem, thread_items
-from sqlalchemy import DateTime, and_, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    and_,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "AGENT_CAPS_SKIP",
+    "CARRIER_REJECTED_SKIP",
     "CHAT_LIMIT",
     "CHAT_WINDOW",
     "CLAIM_LEASE",
+    "EMPTY_REPLY_SKIP",
+    "EXPIRED_SKIP",
+    "INSUFFICIENT_FUNDS_SKIP",
     "MAX_ATTEMPTS",
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
+    "NO_AGENT_SKIP",
+    "PROVIDER_ERROR_SKIP",
+    "REPLY_FAILED_SKIP",
     "RETRY_BACKOFF",
+    "SEND_BLOCKED_SKIP",
+    "SKIP_REASONS",
+    "SMS_REGISTRATION_SKIP",
     "TEXT_PREAMBLE",
+    "THREAD_CAP_SKIP",
     "ClaimedReply",
     "ReplyState",
     "answers_texts",
     "build_chat_messages",
     "claim_pending_reply",
     "finish_reply",
+    "prior_reply",
     "replies_in_thread",
+    "reply_clock",
     "retry_reply",
     "should_queue_reply",
     "thread_history_for_reply",
+    "with_skip_reason",
 ]
+
+logger = logging.getLogger(__name__)
 
 MAX_REPLY_CHARS = 480  # same cap as the voice send_sms tool (about 3 segments)
 # The chat holds at most this many texts (the new one included) from this
@@ -59,6 +95,42 @@ CLAIM_LEASE = timedelta(minutes=2)
 # Claims per text (the first try included) before it is marked failed.
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = timedelta(seconds=30)  # doubled after each failed attempt
+# ``sms.metadata_["skipped_reason"]`` for a text skipped at claim because the
+# org has no funds. Never requeued (only ``threads.ACTIVE_CALL_SKIP`` is).
+INSUFFICIENT_FUNDS_SKIP = "insufficient_funds"
+# Other codes saved as ``sms.metadata_["skipped_reason"]`` (and on a failed
+# reply) so the console can say why a text got no answer. The website names
+# each one; keep these values stable.
+NO_AGENT_SKIP = "no_agent"
+EXPIRED_SKIP = "expired"
+EMPTY_REPLY_SKIP = "empty_reply"
+THREAD_CAP_SKIP = "thread_cap"
+SEND_BLOCKED_SKIP = "send_blocked"
+SMS_REGISTRATION_SKIP = "sms_registration"
+AGENT_CAPS_SKIP = "agent_caps"
+# A failed send: the carrier could not be reached, or it refused the reply
+# (its own error code stays in ``sms.error_code`` of the reply row).
+PROVIDER_ERROR_SKIP = "provider_error"
+CARRIER_REJECTED_SKIP = "carrier_rejected"
+# Any other failed reply: model errors past ``MAX_ATTEMPTS``, a missing model
+# key, or an older API that sent no code.
+REPLY_FAILED_SKIP = "reply_failed"
+# Every code above: the worker stores only these from reply-sms.
+SKIP_REASONS = frozenset(
+    {
+        INSUFFICIENT_FUNDS_SKIP,
+        NO_AGENT_SKIP,
+        EXPIRED_SKIP,
+        EMPTY_REPLY_SKIP,
+        THREAD_CAP_SKIP,
+        SEND_BLOCKED_SKIP,
+        SMS_REGISTRATION_SKIP,
+        AGENT_CAPS_SKIP,
+        PROVIDER_ERROR_SKIP,
+        CARRIER_REJECTED_SKIP,
+        REPLY_FAILED_SKIP,
+    }
+)
 
 ReplyState = Literal["done", "skipped", "failed"]
 
@@ -105,13 +177,35 @@ async def _expire_unclaimable(db: AsyncSession, now: datetime) -> None:
         Sms.requested_at,
     )
     await db.execute(
-        update(Sms).where(*base, age_from < cutoff).values(agent_reply_state="skipped")
+        update(Sms)
+        .where(*base, age_from < cutoff)
+        .values(agent_reply_state="skipped", metadata_=with_skip_reason(EXPIRED_SKIP))
     )
     await db.execute(
         update(Sms)
         .where(*base, Sms.agent_reply_attempts >= MAX_ATTEMPTS)
-        .values(agent_reply_state="failed")
+        .values(
+            agent_reply_state="failed", metadata_=with_skip_reason(REPLY_FAILED_SKIP)
+        )
     )
+
+
+async def prior_reply(db: AsyncSession, inbound: Sms) -> Sms | None:
+    """The first agent reply row to ``inbound``, or None. The one lookup for
+    "this text was already answered": reply-sms idempotency and the claim."""
+    stmt = (
+        select(Sms)
+        .where(
+            Sms.organization_id == inbound.organization_id,
+            Sms.direction == "outbound",
+            Sms.agent_id.is_not(None),
+            Sms.to_e164 == inbound.from_e164,
+            Sms.metadata_["reply_to_sms_id"].astext == str(inbound.id),
+        )
+        .order_by(Sms.requested_at)
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalars().first()
 
 
 async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
@@ -123,6 +217,9 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
     crashed worker's lease runs out and the row is claimed again, up to
     ``MAX_ATTEMPTS`` claims. Texts older than
     ``HAIL_TEXT_REPLY_MAX_AGE_SECONDS`` are skipped, not answered late.
+    A retried text whose reply was already sent is marked done. A text whose
+    org has no funds (``has_funds``, the same rule as
+    ``POST /internal/agent/reply-sms``) is skipped before any model call.
     """
     now = datetime.now(timezone.utc)
     await _expire_unclaimable(db, now)
@@ -148,6 +245,9 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         .limit(1)
         .with_for_update(skip_locked=True)
     )
+    # (org, destination country) pairs already read as unfunded in this call:
+    # a backlog of one org's texts costs one ledger read, not one per text.
+    unfunded: set[tuple[uuid.UUID, str | None]] = set()
     while True:
         sms = (await db.execute(stmt)).scalar_one_or_none()
         if sms is None:
@@ -161,16 +261,37 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
             if number is not None and number.sms_agent_id
             else None
         )
-        if number is not None and agent is not None and answers_texts(agent):
-            sms.agent_reply_state = "processing"
-            sms.agent_reply_attempts += 1
-            sms.agent_reply_available_at = now + CLAIM_LEASE
-            attempt = sms.agent_reply_attempts
-            await db.commit()
-            return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
-        # Routing changed between ingest and now: drop it quietly and take the
-        # next row, so a backlog of dropped texts does not cost a poll each.
-        await finish_reply(db, sms, "skipped")
+        if number is None or agent is None or not answers_texts(agent):
+            # Routing changed between ingest and now: drop it quietly and take
+            # the next row, so a backlog of dropped texts does not cost a poll
+            # each.
+            await finish_reply(db, sms, "skipped", reason=NO_AGENT_SKIP)
+            continue
+        org = sms.organization_id
+        # Also for an expired lease: a worker still running cannot overwrite
+        # the row (finish_reply checks the attempt), and reply-sms checks
+        # funds again before it sends.
+        if sms.agent_reply_attempts and await prior_reply(db, sms) is not None:
+            # An earlier attempt sent the reply but its POST timed out.
+            await finish_reply(db, sms, "done")
+            continue
+        # The reply goes to the sender; a plan includes texts to some
+        # countries only, so the check is per destination country.
+        funds_key = (org, country_of(sms.from_e164))
+        if funds_key in unfunded or not await has_funds(
+            db, org, "text", country=funds_key[1]
+        ):
+            # reply-sms would refuse the send: skip before the model runs.
+            unfunded.add(funds_key)
+            logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
+            await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
+            continue
+        sms.agent_reply_state = "processing"
+        sms.agent_reply_attempts += 1
+        sms.agent_reply_available_at = now + CLAIM_LEASE
+        attempt = sms.agent_reply_attempts
+        await db.commit()
+        return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
 
 
 def _thread_filter(a: str, b: str):
@@ -228,16 +349,31 @@ async def replies_in_thread(db: AsyncSession, sms: Sms) -> int:
     return int((await db.execute(stmt)).scalar_one() or 0)
 
 
+def reply_clock(sms: Sms) -> str | None:
+    """The date and time section for a reply to ``sms``: the business's number
+    is the one texted, the other party's is the sender's. A failure leaves the
+    section out instead of failing the reply."""
+    return safe_clock_section(
+        started_at=datetime.now(timezone.utc),
+        channel="text",
+        business_number=sms.to_e164,
+        other_number=sms.from_e164,
+        received_at=sms.requested_at,
+    )
+
+
 def build_chat_messages(
-    agent: Agent, history: list[ThreadItem]
+    agent: Agent, history: list[ThreadItem], *, clock: str | None = None
 ) -> list[dict[str, Any]]:
-    """OpenAI-style messages: system (preamble, the thread_history hint and
-    the instructions) then the texts, inbound as ``user`` and outbound as
-    ``assistant``. Call items are left out."""
+    """OpenAI-style messages: system (preamble, the thread_history hint, the
+    instructions and the ``clock``) then the texts, inbound as ``user`` and
+    outbound as ``assistant``. Call items are left out."""
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
-            "content": build_text_instructions(agent.system_prompt, thread_tool=True),
+            "content": build_text_instructions(
+                agent.system_prompt, thread_tool=True, clock=clock
+            ),
         }
     ]
     for item in history:
@@ -248,19 +384,42 @@ def build_chat_messages(
     return messages
 
 
+def with_skip_reason(reason: str, detail: str | None = None) -> ColumnElement[Any]:
+    """``metadata`` with ``skipped_reason`` (and ``skipped_detail``) merged in,
+    so the console can say why the agent did not reply. An older detail is
+    dropped first, so it never sits under a new reason."""
+    fields: dict[str, str] = {"skipped_reason": reason}
+    if detail:
+        fields["skipped_detail"] = detail
+    return merge_object(Sms.metadata_, fields, drop="skipped_detail")
+
+
 async def finish_reply(
-    db: AsyncSession, sms: Sms, state: ReplyState, *, attempt: int | None = None
+    db: AsyncSession,
+    sms: Sms,
+    state: ReplyState,
+    *,
+    attempt: int | None = None,
+    reason: str | None = None,
+    detail: str | None = None,
 ) -> None:
     """Record the final state. With ``attempt`` it only applies while that
     claim still owns the row (a reclaimed row is not overwritten by a worker
-    that was presumed dead)."""
+    that was presumed dead). A skipped or failed row records ``reason`` (a
+    short code) and ``detail`` in its metadata. A failed row with no reason
+    records ``REPLY_FAILED_SKIP``."""
     stmt = update(Sms).where(Sms.id == sms.id)
     if attempt is not None:
         stmt = stmt.where(
             Sms.agent_reply_state == "processing",
             Sms.agent_reply_attempts == attempt,
         )
-    await db.execute(stmt.values(agent_reply_state=state))
+    values: dict[str, Any] = {"agent_reply_state": state}
+    if state == "failed" and not reason:
+        reason, detail = REPLY_FAILED_SKIP, None
+    if state in ("skipped", "failed") and reason:
+        values["metadata_"] = with_skip_reason(reason, detail)
+    await db.execute(stmt.values(**values))
     await db.commit()
 
 

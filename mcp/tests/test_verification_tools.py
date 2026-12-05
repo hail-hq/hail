@@ -10,11 +10,13 @@ from __future__ import annotations
 import base64
 import json
 import re
+from dataclasses import asdict
 from uuid import uuid4
 
 import httpx
 import pytest
 import respx
+from hailhq.core.providers.verification.sms_form import campaign_text
 from hailhq.mcp import tools
 from hailhq.mcp.hail_client import HailClient
 
@@ -515,6 +517,7 @@ async def test_submit_returns_only_the_api_response(client: HailClient) -> None:
     result = await tools.submit_verification(**_kwargs(client))
     assert set(result) == {
         "id",
+        "number_id",
         "country_code",
         "number_type",
         "subject_type",
@@ -529,6 +532,13 @@ async def test_submit_returns_only_the_api_response(client: HailClient) -> None:
         "confirmation",
         "step",
         "identity_confirmed",
+        "campaign_accepted",
+        "runtime_ready",
+        "cancellable",
+        "kept_until",
+        "resubmittable",
+        "waiting_for_credit",
+        "credit_needed_cents",
     }
     _assert_no_sentinel(result)
 
@@ -579,7 +589,7 @@ _BAD_CASES = {
         "files": [_file(slot=f"s{i}") for i in range(21)],
         "documents": {f"s{i}": {"option": "x", "fields": {}} for i in range(21)},
     },
-    "too_many_fields": {"fields": {f"f{i}": _FIELD_VALUE for i in range(21)}},
+    "too_many_fields": {"fields": {f"f{i}": _FIELD_VALUE for i in range(101)}},
     "malformed_file_entry": {"files": [{"slot": "identity", "extra": _NAME}]},
     "file_not_a_dict": {"files": [_NAME]},
     "fields_too_large": {"fields": {"f": _FIELD_VALUE * 5000}},
@@ -811,6 +821,19 @@ async def test_submit_409_named_duplicate_does_not_echo_the_name(
 
 
 @respx.mock
+async def test_submit_402_says_how_much_credit(client: HailClient) -> None:
+    detail = (
+        "not enough credit to start verification; setup and the first month "
+        "cost $23.00; add credit first"
+    )
+    respx.post(f"{_BASE_URL}/verifications").mock(
+        return_value=httpx.Response(402, json={"detail": detail})
+    )
+    result = await tools.submit_verification(**_kwargs(client))
+    assert detail in result["error"]
+
+
+@respx.mock
 async def test_submit_503(client: HailClient) -> None:
     respx.post(f"{_BASE_URL}/verifications").mock(
         return_value=httpx.Response(
@@ -936,7 +959,7 @@ async def test_attestation_is_strict_through_the_real_entry_point(
 async def test_wrong_shapes_through_the_real_entry_point_echo_nothing(
     monkeypatch, override
 ) -> None:
-    # FastMCP's own validation would print ``input_value=...``; the shape
+    # MCPServer's own validation would print ``input_value=...``; the shape
     # check inside the tool must run instead and name the argument only.
     srv = await _real_server(monkeypatch)
     route = respx.route().mock(return_value=httpx.Response(500))
@@ -974,7 +997,7 @@ async def test_requirements_tool_requires_subject_type(monkeypatch) -> None:
         for t in await srv.mcp_app.list_tools()
         if t.name == "get_verification_requirements"
     )
-    assert "subject_type" in tool.inputSchema["required"]
+    assert "subject_type" in tool.input_schema["required"]
 
 
 @respx.mock
@@ -994,8 +1017,8 @@ async def test_attestation_schema_is_still_boolean(monkeypatch) -> None:
     tool = next(
         t for t in await srv.mcp_app.list_tools() if t.name == "submit_verification"
     )
-    assert tool.inputSchema["properties"]["attest_authorized"]["type"] == "boolean"
-    assert "attest_authorized" in tool.inputSchema["required"]
+    assert tool.input_schema["properties"]["attest_authorized"]["type"] == "boolean"
+    assert "attest_authorized" in tool.input_schema["required"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1161,3 +1184,1156 @@ async def test_subject_type_must_be_asked_for(client: HailClient) -> None:
         result = await tools.submit_verification(**_kwargs(client, subject_type=bad))
         assert "Nothing was sent" in result["error"]
     assert not route.called
+
+
+@respx.mock
+async def test_sms_submission_accepts_full_evidence_field_count(
+    client: HailClient,
+) -> None:
+    # Every dynamic form field must survive the tool envelope, including
+    # method-specific evidence. The API remains responsible for semantics.
+    from hailhq.core.providers.verification.sms_form import sms_requirements
+    from hailhq.core.providers.verification.telnyx_sms import (
+        TelnyxSmsRegistrationProvider,
+    )
+
+    specs = sms_requirements(
+        TelnyxSmsRegistrationProvider(api_key="test"), "business"
+    ).fields
+    fields = {spec.name: f"supplied-{spec.name}" for spec in specs}
+    assert 20 < len(fields) <= 100
+    route = respx.post(f"{_BASE_URL}/verifications").mock(
+        return_value=httpx.Response(201, json=_verification(purpose="sms"))
+    )
+    result = await tools.submit_verification(
+        **_kwargs(
+            client,
+            purpose="sms",
+            country_code="US",
+            number_type="local",
+            quote_id=None,
+            fields=fields,
+            documents={},
+            files=[],
+        )
+    )
+    assert "error" not in result
+    request = route.calls[0].request
+    body = request.content.decode()
+    for name in fields:
+        assert name in body
+
+
+@respx.mock
+async def test_sms_runtime_readiness_survives_mcp_response(client: HailClient) -> None:
+    vid = str(uuid4())
+    respx.get(f"{_BASE_URL}/verifications/{vid}").mock(
+        return_value=httpx.Response(
+            200,
+            json=_verification(
+                vid,
+                purpose="sms",
+                step="runtime_setup",
+                campaign_accepted=True,
+                runtime_ready=False,
+            ),
+        )
+    )
+    result = await tools.get_verification(client=client, verification_id=vid)
+    assert result["step"] == "runtime_setup"
+    assert result["campaign_accepted"] is True
+    assert result["runtime_ready"] is False
+
+
+@respx.mock
+async def test_get_sms_application_uses_authenticated_same_row(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    application = {
+        "schema_version": 2,
+        "subject_type": "person",
+        "fields": {"program_name": "Acme"},
+        "address": None,
+    }
+    route = respx.get(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(200, json=application)
+    )
+    # The number-registration keys come back empty for an SMS row.
+    assert await tools.get_sms_application(client=client, verification_id=vid) == {
+        **application,
+        "documents": None,
+        "files": [],
+        "kept_until": None,
+        "quote_id": None,
+        "hold_cents": None,
+    }
+    assert route.calls[0].request.headers["authorization"] == f"Bearer {_API_KEY}"
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+async def test_amend_sms_application_patches_same_row_without_create_or_cancel(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    fields = {
+        "program_name": "Acme",
+        "consent_methods": "WEBSITE",
+        "website_evidence_url": "https://acme.org/evidence",
+    }
+    address = _kwargs(client)["address"]
+    route = respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(
+            200,
+            json=_verification(
+                vid,
+                purpose="sms",
+                step="needs_information",
+                information_reason="Complete consent evidence",
+                campaign_accepted=False,
+                runtime_ready=False,
+            ),
+        )
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields=fields,
+        address=address,
+        attest_authorized=True,
+    )
+    assert result["id"] == vid and result["step"] == "needs_information"
+    assert result["runtime_ready"] is False
+    request = route.calls[0].request
+    assert request.headers["authorization"] == f"Bearer {_API_KEY}"
+    assert json.loads(request.content) == {"fields": fields, "address": address}
+    assert len(respx.calls) == 1 and request.method == "PATCH"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"attest_authorized": False},
+        {"fields": {f"f{i}": "x" for i in range(101)}},
+        {"fields": {"x": "x" * 65537}},
+        {"fields": {"private": [_FIELD_VALUE]}},
+        {"address": None},
+        {"address": {"private": [_FIELD_VALUE]}},
+    ],
+)
+async def test_amend_sms_application_refuses_invalid_envelope_without_sending(
+    client: HailClient, over
+) -> None:
+    args = {
+        "client": client,
+        "verification_id": str(uuid4()),
+        "fields": {"program_name": "Acme"},
+        "address": _kwargs(client)["address"],
+        "attest_authorized": True,
+    }
+    args.update(over)
+    result = await tools.amend_sms_application(**args)
+    assert "error" in result and _FIELD_VALUE not in json.dumps(result)
+    assert not respx.calls.called
+
+
+@respx.mock
+async def test_amend_sms_application_field_errors_strip_private_input(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {
+                        "loc": ["body", "opt_in_message"],
+                        "msg": "Include message frequency",
+                        "input": _FIELD_VALUE,
+                        "ctx": {"private": _NAME},
+                    }
+                ]
+            },
+        )
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields={"program_name": "Acme"},
+        address=_kwargs(client)["address"],
+        attest_authorized=True,
+    )
+    assert result["problems"] == [
+        {"loc": ["body", "opt_in_message"], "msg": "Include message frequency"}
+    ]
+    assert _FIELD_VALUE not in json.dumps(result) and _NAME not in json.dumps(result)
+    assert "same verification_id" in result["error"]
+
+
+@respx.mock
+async def test_amend_sms_application_timeout_keeps_recovery_on_same_row(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        side_effect=httpx.ReadTimeout("private details")
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields={"program_name": "Acme"},
+        address=_kwargs(client)["address"],
+        attest_authorized=True,
+    )
+    assert "same verification_id" in result["error"]
+    assert "private details" not in result["error"]
+    assert len(respx.calls) == 1
+
+
+_CAMPAIGN_TEXT = {
+    "use_case": "SOLE_PROPRIETOR",
+    "description": "Appointment reminders.",
+    "message_flow": "Patients tick an unchecked SMS box.",
+    "samples": ["Acme: your visit is tomorrow at 9. Reply STOP to stop."],
+    "has_links": False,
+    "privacy_policy_url": "https://acme.test/privacy",
+    "terms_url": "https://acme.test/terms",
+    "text_types": ["CUSTOMER_CARE"],
+    "contact_email": "ada@acme.test",
+    "has_phone": False,
+    "age_gated": False,
+    "direct_lending": False,
+    "opt_in_message": "",
+    "opt_in_keywords": [],
+    "schema_version": 1,
+}
+
+
+@respx.mock
+async def test_preview_sms_application_returns_campaign_text_without_filing(
+    client: HailClient,
+) -> None:
+    number_id = str(uuid4())
+    fields = {"program_name": "Acme", "campaign_description": "Appointment reminders."}
+    address = _kwargs(client)["address"]
+    preview = _CAMPAIGN_TEXT
+    route = respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(200, json=preview)
+    )
+    result = await tools.preview_sms_application(
+        client=client,
+        subject_type="person",
+        fields=fields,
+        address=address,
+        number_id=number_id,
+    )
+    assert result == preview
+    request = route.calls[0].request
+    assert request.headers["authorization"] == f"Bearer {_API_KEY}"
+    assert json.loads(request.content) == {
+        "subject_type": "person",
+        "fields": fields,
+        "address": address,
+        "number_id": number_id,
+    }
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("extra", "version"),
+    [
+        ({}, 1),
+        ({"consent_methods": "WEBSITE", "website_url": "https://example.com/j"}, 2),
+        ({"consent_methods": "KEYWORD", "keyword_keyword": "JOIN"}, 2),
+    ],
+)
+async def test_preview_sms_application_accepts_every_text_version(
+    client: HailClient, extra: dict[str, str], version: int
+) -> None:
+    # Built by the real campaign_text, for each version it writes today.
+    fields = {
+        "text_types": "ACCOUNT_NOTIFICATION",
+        "campaign_description": "Account notices for signed-up customers.",
+        "opt_in_description": "They tick an unchecked box at sign-up.",
+        "sample_1": "Acme: Your balance is low. Reply STOP to opt out.",
+        "privacy_policy_url": "https://example.com/privacy",
+        "terms_url": "https://example.com/sms",
+        **extra,
+    }
+    preview = asdict(campaign_text(fields, "business"))
+    assert preview["schema_version"] == version
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(200, json=preview)
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="business", fields=fields
+    )
+    assert result == preview
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"subject_type": "robot"},
+        {"number_id": "not-a-uuid"},
+        {"fields": {f"f{i}": "x" for i in range(101)}},
+        {"fields": {"x": "x" * 65537}},
+        {"fields": {"private": [_FIELD_VALUE]}},
+        {"address": {"private": [_FIELD_VALUE]}},
+    ],
+)
+async def test_preview_sms_application_refuses_invalid_input_without_sending(
+    client: HailClient, over
+) -> None:
+    args = {
+        "client": client,
+        "subject_type": "business",
+        "fields": {"program_name": "Acme"},
+    }
+    args.update(over)
+    result = await tools.preview_sms_application(**args)
+    assert "error" in result and _FIELD_VALUE not in json.dumps(result)
+    assert not respx.calls.called
+
+
+@respx.mock
+async def test_preview_sms_application_field_errors_strip_private_input(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {
+                        "loc": ["body", "consent_disclosure"],
+                        "msg": "Include both policy links",
+                        "input": _FIELD_VALUE,
+                    }
+                ]
+            },
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result["problems"] == [
+        {"loc": ["body", "consent_disclosure"], "msg": "Include both policy links"}
+    ]
+    assert _FIELD_VALUE not in json.dumps(result)
+    assert "preview again" in result["error"]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "status,detail",
+    [
+        (404, "Number not found among your active US local numbers that can text."),
+        (422, [{"loc": ["body", "number_id"], "msg": "Pass number_id."}]),
+        (
+            422,
+            [
+                {
+                    "loc": ["body", "number_id"],
+                    "msg": "Buy a US number first, then register it for texting.",
+                }
+            ],
+        ),
+    ],
+)
+async def test_preview_sms_application_passes_the_api_sentence_for_non_field_errors(
+    client: HailClient, status, detail
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(status, json={"detail": detail})
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert "preview again" not in result["error"]
+    assert result["error"] in (
+        "Number not found among your active US local numbers that can text.",
+        "Pass number_id.",
+        "Buy a US number first, then register it for texting.",
+    )
+
+
+@respx.mock
+async def test_preview_sms_application_hides_a_proxy_page(client: HailClient) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(404, text="<html>" + "x" * 500 + "</html>")
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result == {"error": "resource not found"}
+
+
+@respx.mock
+async def test_preview_sms_application_refuses_text_that_is_not_utf8(
+    client: HailClient,
+) -> None:
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"x": "\ud800"}
+    )
+    assert result == {
+        "error": "fields and address must be valid text. Nothing was sent."
+    }
+    assert not respx.calls.called
+
+
+async def test_preview_sms_application_counts_utf8_bytes_not_escapes(
+    client: HailClient,
+) -> None:
+    # 20,000 accented characters: 40 KB in UTF-8, over 64 KiB once escaped.
+    with respx.mock:
+        respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+            return_value=httpx.Response(200, json=_CAMPAIGN_TEXT)
+        )
+        result = await tools.preview_sms_application(
+            client=client,
+            subject_type="person",
+            fields={"campaign_description": "é" * 20000},
+        )
+    assert result == _CAMPAIGN_TEXT
+
+
+@respx.mock
+async def test_preview_sms_application_refuses_a_partial_reply(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(200, json={"description": "Reminders."})
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert "retrying will not help" in result["error"] and "description" not in result
+
+
+@respx.mock
+async def test_preview_sms_application_keeps_the_fix_with_mixed_problems(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {"loc": ["body", "number_id"], "msg": "Pass number_id."},
+                    {"loc": ["body", "terms_url"], "msg": "Required."},
+                ]
+            },
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result["error"].startswith("Pass number_id. Correct the listed fields")
+
+
+@respx.mock
+async def test_preview_sms_application_never_echoes_a_raw_detail(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            422, json={"detail": [{"loc": ["body"], "input": _FIELD_VALUE}]}
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result["error"].startswith(
+        "the API refused the request (422). Nothing was saved."
+    )
+    assert _FIELD_VALUE not in json.dumps(result)
+
+
+@respx.mock
+async def test_amend_sms_application_non_field_refusal_says_what_the_api_said(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(
+            422, json={"detail": "Changing the legal sender requires support."}
+        )
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields={"program_name": "Acme"},
+        address=_kwargs(client)["address"],
+        attest_authorized=True,
+    )
+    assert result == {"error": "Changing the legal sender requires support."}
+
+
+@respx.mock
+async def test_preview_sms_application_refuses_extra_keys_and_coercion(
+    client: HailClient,
+) -> None:
+    route = respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            200, json={**_CAMPAIGN_TEXT, "provider_refs": {"t": "x"}}
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert "retrying will not help" in result["error"]
+    route.mock(
+        return_value=httpx.Response(200, json={**_CAMPAIGN_TEXT, "has_links": "yes"})
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert "retrying will not help" in result["error"]
+
+
+@respx.mock
+async def test_amend_sms_application_path_problem_is_not_an_answer(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {
+                        "loc": ["path", "verification_id"],
+                        "msg": "Input should be a valid UUID",
+                    }
+                ]
+            },
+        )
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields={"program_name": "Acme"},
+        address=_kwargs(client)["address"],
+        attest_authorized=True,
+    )
+    assert result["error"] == "Input should be a valid UUID."
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(200, text="<html>ok</html>"),
+        httpx.Response(
+            200, json={k: v for k, v in _CAMPAIGN_TEXT.items() if k != "opt_in_message"}
+        ),
+        httpx.Response(200, json={**_CAMPAIGN_TEXT, "schema_version": 0}),
+        httpx.Response(200, json={**_CAMPAIGN_TEXT, "schema_version": "2"}),
+        httpx.Response(200, json={**_CAMPAIGN_TEXT, "schema_version": True}),
+        httpx.Response(200, json={**_CAMPAIGN_TEXT, "schema_version": 2.0}),
+        httpx.Response(404, json={"detail": "Not Found"}),
+    ],
+)
+async def test_preview_sms_application_version_mismatch_says_not_to_retry(
+    client: HailClient, reply
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(return_value=reply)
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert "retrying will not help" in result["error"]
+
+
+@respx.mock
+async def test_preview_sms_application_passes_a_plain_422_sentence(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            422, json={"detail": "Keep samples < 160 characters"}
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result == {"error": "Keep samples < 160 characters."}
+
+
+@respx.mock
+async def test_preview_sms_application_drops_problems_with_no_message(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/sms/preview").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {"loc": ["body", "number_id"], "msg": ""},
+                    {"loc": ["body", "number_id"], "msg": "   "},
+                    {"loc": ["body", "number_id"]},
+                    {"loc": ["body", "number_id"], "msg": "Pass number_id."},
+                ]
+            },
+        )
+    )
+    result = await tools.preview_sms_application(
+        client=client, subject_type="person", fields={"program_name": "Acme"}
+    )
+    assert result == {
+        "error": "Pass number_id.",
+        "problems": [{"loc": ["body", "number_id"], "msg": "Pass number_id."}],
+    }
+
+
+@respx.mock
+async def test_amend_sms_application_unclear_refusal_keeps_the_same_row(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    respx.patch(f"{_BASE_URL}/verifications/{vid}/application").mock(
+        return_value=httpx.Response(422, text="<html>gateway</html>")
+    )
+    result = await tools.amend_sms_application(
+        client=client,
+        verification_id=vid,
+        fields={"program_name": "Acme"},
+        address=_kwargs(client)["address"],
+        attest_authorized=True,
+    )
+    assert "Keep the same verification_id" in result["error"]
+    assert "<html>" not in result["error"]
+
+
+# --------------------------------------------------------------------------- #
+# Files by upload id, and check_verification
+# --------------------------------------------------------------------------- #
+
+_UPLOAD = "5a0e0c2e-0000-4000-8000-0000000000aa"
+
+
+@respx.mock
+async def test_submit_sends_an_upload_id_as_its_own_part(client: HailClient) -> None:
+    captured: dict = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["parts"] = _parse_multipart(request)
+        return httpx.Response(201, json=_verification())
+
+    respx.post(f"{_BASE_URL}/verifications").mock(side_effect=_handler)
+    result = await tools.submit_verification(
+        **_kwargs(client, files=[{"slot": "identity", "upload_id": _UPLOAD.upper()}])
+    )
+    assert result["state"] == "submitted"
+    parts = captured["parts"]
+    assert parts["upload.identity"]["body"] == _UPLOAD.encode()
+    assert "file.identity" not in parts
+
+
+@respx.mock
+async def test_submit_mixes_upload_ids_and_base64_files(client: HailClient) -> None:
+    captured: dict = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["parts"] = _parse_multipart(request)
+        return httpx.Response(201, json=_verification())
+
+    respx.post(f"{_BASE_URL}/verifications").mock(side_effect=_handler)
+    documents = {
+        "identity": {"option": "passport", "fields": {}},
+        "address_proof": {"option": "bill", "fields": {}},
+    }
+    await tools.submit_verification(
+        **_kwargs(
+            client,
+            documents=documents,
+            files=[
+                {"slot": "identity", "upload_id": _UPLOAD},
+                _file(slot="address_proof"),
+            ],
+        )
+    )
+    parts = captured["parts"]
+    assert parts["upload.identity"]["body"] == _UPLOAD.encode()
+    assert parts["file.address_proof"]["body"].startswith(b"%PDF")
+
+
+_BAD_UPLOAD_CASES = {
+    "not_a_uuid": [{"slot": "identity", "upload_id": _NAME}],
+    "not_a_string": [{"slot": "identity", "upload_id": 7}],
+    "upload_and_base64": [
+        {
+            "slot": "identity",
+            "upload_id": _UPLOAD,
+            "content_type": "application/pdf",
+            "content_base64": _B64,
+        }
+    ],
+    "upload_for_unknown_slot": [{"slot": "proof_of_address", "upload_id": _UPLOAD}],
+    "upload_twice_for_a_slot": [
+        {"slot": "identity", "upload_id": _UPLOAD},
+        {"slot": "identity", "upload_id": _UPLOAD},
+    ],
+    "upload_with_a_bad_slot": [{"slot": _NAME + "/x", "upload_id": _UPLOAD}],
+}
+
+
+@respx.mock
+@pytest.mark.parametrize("case", sorted(_BAD_UPLOAD_CASES))
+async def test_submit_upload_id_errors_make_no_call_and_leak_nothing(
+    client: HailClient, case: str
+) -> None:
+    catch_all = respx.route().mock(return_value=httpx.Response(500))
+    result = await tools.submit_verification(
+        **_kwargs(client, files=_BAD_UPLOAD_CASES[case])
+    )
+    assert set(result) == {"error"}
+    assert "Nothing was sent" in result["error"]
+    assert catch_all.call_count == 0
+    _assert_no_sentinel(result)
+
+
+def _check_kwargs(client: HailClient, **over) -> dict:
+    kwargs = _kwargs(client, **over)
+    kwargs.pop("attest_authorized")
+    return kwargs
+
+
+_CHECK_OK = {
+    "ok": True,
+    "files": [
+        {
+            "slot": "identity",
+            "upload_id": _UPLOAD,
+            "size_bytes": 12,
+            "sha256": "ab" * 32,
+        }
+    ],
+    "note": "The carrier runs its own checks when you submit.",
+}
+
+
+@respx.mock
+async def test_check_posts_the_same_form_to_the_check_route(
+    client: HailClient,
+) -> None:
+    captured: dict = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["parts"] = _parse_multipart(request)
+        return httpx.Response(200, json=_CHECK_OK)
+
+    route = respx.post(f"{_BASE_URL}/verifications/check").mock(side_effect=_handler)
+    submit = respx.post(f"{_BASE_URL}/verifications")
+    result = await tools.check_verification(
+        **_check_kwargs(client, files=[{"slot": "identity", "upload_id": _UPLOAD}])
+    )
+    assert route.called and not submit.called
+    assert result == _CHECK_OK
+    parts = captured["parts"]
+    assert parts["upload.identity"]["body"] == _UPLOAD.encode()
+    assert parts["quote_id"]["body"] == _QUOTE.encode()
+    assert json.loads(parts["fields"]["body"]) == {"first_name": _FIELD_VALUE}
+
+
+@respx.mock
+async def test_check_422_returns_problems_and_no_values(client: HailClient) -> None:
+    respx.post(f"{_BASE_URL}/verifications/check").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {
+                        "loc": ["body", "last_name"],
+                        "msg": "Last name is required.",
+                        "type": "verification_problem",
+                        "input": _NAME,
+                    }
+                ]
+            },
+        )
+    )
+    result = await tools.check_verification(**_check_kwargs(client))
+    assert result["problems"] == [
+        {"loc": ["body", "last_name"], "msg": "Last name is required."}
+    ]
+    assert "nothing was filed" in result["error"].lower()
+    _assert_no_sentinel(result)
+
+
+@respx.mock
+async def test_check_409_named_duplicate_does_not_echo_the_name(
+    client: HailClient,
+) -> None:
+    respx.post(f"{_BASE_URL}/verifications/check").mock(
+        return_value=httpx.Response(
+            409,
+            json={
+                "detail": f"You already have a verification for {_NAME} as a "
+                "person for this number type."
+            },
+        )
+    )
+    result = await tools.check_verification(**_check_kwargs(client))
+    assert "already exists" in result["error"]
+    _assert_no_sentinel(result)
+
+
+@respx.mock
+@pytest.mark.parametrize("case", sorted(_BAD_CASES))
+async def test_check_local_validation_makes_no_call_and_leaks_nothing(
+    client: HailClient, case: str
+) -> None:
+    catch_all = respx.route().mock(return_value=httpx.Response(500))
+    result = await tools.check_verification(**_check_kwargs(client, **_BAD_CASES[case]))
+    assert set(result) == {"error"}
+    assert catch_all.call_count == 0
+    _assert_no_sentinel(result)
+
+
+@respx.mock
+async def test_check_unexpected_status_hides_body(client: HailClient) -> None:
+    respx.post(f"{_BASE_URL}/verifications/check").mock(
+        return_value=httpx.Response(500, text=_NAME)
+    )
+    result = await tools.check_verification(**_check_kwargs(client))
+    assert "error" in result
+    _assert_no_sentinel(result)
+
+
+# --------------------------------------------------------------------------- #
+# create_file_upload
+# --------------------------------------------------------------------------- #
+
+_LINK = {
+    "id": _UPLOAD,
+    "purpose": "verification_document",
+    "upload_url": f"https://api.example.test/v1/uploads/{_UPLOAD}?token=TOK-_1",
+    "method": "PUT",
+    "content_type": "image/jpeg",
+    "max_bytes": 10 * _MIB,
+    "expires_at": "2026-11-09T18:15:00Z",
+}
+
+
+@respx.mock
+async def test_create_file_upload_returns_a_ready_curl_line(
+    client: HailClient,
+) -> None:
+    route = respx.post(f"{_BASE_URL}/uploads").mock(
+        return_value=httpx.Response(201, json=_LINK)
+    )
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="verification_document",
+        filename="passport.jpg",
+        content_type="image/jpeg",
+    )
+    assert json.loads(route.calls.last.request.content) == {
+        "purpose": "verification_document",
+        "filename": "passport.jpg",
+        "content_type": "image/jpeg",
+    }
+    assert result["id"] == _UPLOAD
+    assert result["upload_url"] == _LINK["upload_url"]
+    assert result["curl"] == (
+        "curl --silent --show-error --globoff --upload-file 'FILE_PATH' "
+        f"'{_LINK['upload_url']}'"
+    )
+    assert "size_bytes" in result["next"] and "sha256" in result["next"]
+    # A quoted path keeps a file name such as $(...).pdf from running.
+    assert "keep the single quotes" in result["next"]
+    assert "'\\''" in result["next"]
+
+
+async def test_create_file_upload_checks_the_purpose_locally(
+    client: HailClient,
+) -> None:
+    result = await tools.create_file_upload(
+        client=client, purpose="other", filename="a", content_type="a/b"
+    )
+    assert "purpose" in result["error"]
+
+
+@respx.mock
+async def test_create_file_upload_for_sms_evidence_says_where_the_url_goes(
+    client: HailClient,
+) -> None:
+    link = {**_LINK, "purpose": "sms_evidence", "content_type": "image/png"}
+    route = respx.post(f"{_BASE_URL}/uploads").mock(
+        return_value=httpx.Response(201, json=link)
+    )
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="sms_evidence",
+        filename="signup-form.png",
+        content_type="image/png",
+    )
+    assert json.loads(route.calls.last.request.content)["purpose"] == "sms_evidence"
+    assert result["curl"].startswith("curl --silent --show-error --globoff")
+    assert "*_evidence_url" in result["next"]
+
+
+async def test_create_file_upload_names_every_purpose_when_it_refuses(
+    client: HailClient,
+) -> None:
+    result = await tools.create_file_upload(
+        client=client, purpose="other", filename="a", content_type="a/b"
+    )
+    for purpose in ("email_attachment", "verification_document", "sms_evidence"):
+        assert f"'{purpose}'" in result["error"]
+
+
+async def test_create_file_upload_refuses_other_types_for_sms_evidence(
+    client: HailClient,
+) -> None:
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="sms_evidence",
+        filename="a.svg",
+        content_type="image/svg+xml",
+    )
+    # Refused locally, before any request.
+    assert "sms_evidence must be image/jpeg" in result["error"]
+
+
+async def test_the_upload_tool_offers_sms_evidence(tools_by_name) -> None:
+    tool = tools_by_name["create_file_upload"]
+    purpose = tool.input_schema["properties"]["purpose"]
+    assert "sms_evidence" in purpose["enum"]
+    assert "*_evidence_url" in purpose["description"]
+    assert "sms_evidence" not in (tools_by_name["send_email"].description or "")
+    assert "public ``url``" in (tool.description or "")
+    # The texting tools point to it.
+    for name in (
+        "get_verification_requirements",
+        "preview_sms_application",
+        "amend_sms_application",
+    ):
+        assert "create_file_upload" in (tools_by_name[name].description or ""), name
+
+
+@respx.mock
+async def test_create_file_upload_refuses_a_url_that_would_break_the_shell(
+    client: HailClient,
+) -> None:
+    bad = {**_LINK, "upload_url": "https://x.test/a?token=' ; rm -rf ~ '"}
+    respx.post(f"{_BASE_URL}/uploads").mock(return_value=httpx.Response(201, json=bad))
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="verification_document",
+        filename="p.jpg",
+        content_type="image/jpeg",
+    )
+    assert "error" in result
+    assert "rm -rf" not in json.dumps(result)
+
+
+@respx.mock
+async def test_create_file_upload_maps_api_errors(client: HailClient) -> None:
+    respx.post(f"{_BASE_URL}/uploads").mock(
+        return_value=httpx.Response(
+            429, json={"detail": "too many unused upload links (50)"}
+        )
+    )
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="email_attachment",
+        filename="a.csv",
+        content_type="text/csv",
+    )
+    assert "429" in result["error"]
+
+
+@respx.mock
+async def test_a_form_with_no_file_part_is_still_multipart(client: HailClient) -> None:
+    """The API takes multipart only; httpx sends ``data`` alone urlencoded."""
+    captured: dict = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["parts"] = _parse_multipart(request)  # asserts multipart
+        return httpx.Response(201, json=_verification(purpose="sms"))
+
+    respx.post(f"{_BASE_URL}/verifications").mock(side_effect=_handler)
+    result = await tools.submit_verification(
+        **_kwargs(
+            client,
+            purpose="sms",
+            quote_id=None,
+            country_code="US",
+            number_type="local",
+            documents={},
+            files=[],
+        )
+    )
+    assert "error" not in result, result
+    assert captured["parts"]["purpose"]["body"] == b"sms"
+
+
+@respx.mock
+async def test_tollfree_submission_preserves_owned_number_and_type(
+    client: HailClient,
+) -> None:
+    number_id = str(uuid4())
+    captured = {}
+
+    def handler(request):
+        captured.update(_parse_multipart(request))
+        return httpx.Response(
+            201,
+            json=_verification(
+                country_code="CA",
+                number_type="toll_free",
+                number_id=number_id,
+                purpose="sms",
+            ),
+        )
+
+    respx.post(f"{_BASE_URL}/verifications").mock(side_effect=handler)
+    result = await tools.submit_verification(
+        **_kwargs(
+            client,
+            country_code="CA",
+            number_type="toll_free",
+            number_id=number_id,
+            purpose="sms",
+            fields={"registration_kind": "toll_free"},
+            documents={},
+            files=[],
+        )
+    )
+    assert result["number_id"] == number_id
+    assert result["number_type"] == "toll_free"
+    assert captured["number_id"]["body"] == number_id.encode()
+    assert captured["country_code"]["body"] == b"CA"
+    assert captured["number_type"]["body"] == b"toll_free"
+
+
+_DOCUMENT_CHECK_OK = {
+    "fields": {"first_name": "Testa"},
+    "address": {},
+    "documents": {
+        "identity": {
+            "read": True,
+            "option": "passport",
+            "fields": {},
+            "expiry_date": "2024-01-15",
+            "printed_name": {
+                "given_names": "Testa",
+                "surnames": "Example",
+                "latin_given_names": "",
+                "latin_surnames": "",
+                "business_name": "",
+            },
+            "skipped": None,
+            "none_of_types": False,
+            "file_slot": "identity",
+        }
+    },
+    "warnings": [
+        {
+            "field": "identity",
+            "kind": "expired",
+            "message": "This document expired on 2024-01-15. Upload one that is still valid.",
+        }
+    ],
+    "note": "Warnings only.",
+}
+
+
+@respx.mock
+async def test_document_check_posts_the_form_and_returns_values_and_warnings(
+    client: HailClient,
+) -> None:
+    captured: dict = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["parts"] = _parse_multipart(request)
+        return httpx.Response(200, json=_DOCUMENT_CHECK_OK)
+
+    route = respx.post(f"{_BASE_URL}/verifications/document-check").mock(
+        side_effect=_handler
+    )
+    kwargs = _check_kwargs(client, files=[{"slot": "identity", "upload_id": _UPLOAD}])
+    for key in ("purpose", "number_id"):
+        kwargs.pop(key, None)
+    result = await tools.check_verification_documents(**kwargs)
+    assert route.called
+    assert result == _DOCUMENT_CHECK_OK
+    parts = captured["parts"]
+    assert parts["upload.identity"]["body"] == _UPLOAD.encode()
+    assert parts["quote_id"]["body"] == _QUOTE.encode()
+
+
+async def test_document_check_needs_a_quote(client: HailClient) -> None:
+    kwargs = _check_kwargs(client, quote_id=None)
+    for key in ("purpose", "number_id"):
+        kwargs.pop(key, None)
+    result = await tools.check_verification_documents(**kwargs)
+    assert "quote_id" in result["error"]
+
+
+# -- resubmit_verification ---------------------------------------------------
+
+
+async def test_resubmit_needs_the_attestation(client: HailClient) -> None:
+    result = await tools.resubmit_verification(
+        client=client, verification_id=str(uuid4()), attest_authorized=False
+    )
+    assert "attest_authorized must be true" in result["error"]
+
+
+@respx.mock
+async def test_resubmit_sends_only_what_changes(client: HailClient) -> None:
+    vid = str(uuid4())
+    route = respx.post(f"{_BASE_URL}/verifications/{vid}/resubmit").mock(
+        return_value=httpx.Response(201, json=_verification())
+    )
+    upload_id = str(uuid4())
+    result = await tools.resubmit_verification(
+        client=client,
+        verification_id=vid,
+        attest_authorized=True,
+        fields={"first_name": "Ada", "last_name": "King"},
+        files=[{"slot": "proof_of_identity", "upload_id": upload_id}],
+    )
+    assert "error" not in result and result["state"]
+    body = route.calls[0].request.content
+    assert b'name="fields"' in body and b"King" in body
+    assert b'name="upload.proof_of_identity"' in body and upload_id.encode() in body
+    for kept in (b'name="documents"', b'name="address"', b'name="quote_id"'):
+        assert kept not in body
+
+
+@respx.mock
+async def test_resubmit_with_nothing_to_change_still_sends_a_form(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    route = respx.post(f"{_BASE_URL}/verifications/{vid}/resubmit").mock(
+        return_value=httpx.Response(201, json=_verification())
+    )
+    await tools.resubmit_verification(
+        client=client, verification_id=vid, attest_authorized=True
+    )
+    assert (
+        route.calls[0].request.headers["content-type"].startswith("multipart/form-data")
+    )
+
+
+async def test_resubmit_refuses_a_file_for_a_slot_not_in_documents(
+    client: HailClient,
+) -> None:
+    result = await tools.resubmit_verification(
+        client=client,
+        verification_id=str(uuid4()),
+        attest_authorized=True,
+        documents={"proof_of_address": {"option": "bill"}},
+        files=[{"slot": "proof_of_identity", "upload_id": str(uuid4())}],
+    )
+    assert "Nothing was sent" in result["error"]

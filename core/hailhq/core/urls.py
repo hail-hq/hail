@@ -1,7 +1,7 @@
 """URL canonicalization across language boundaries.
 
 Trailing slashes are the most common URL-handling foot-gun in the Hail
-stack. Pydantic ``AnyHttpUrl`` (this side — used by FastMCP and FastAPI)
+stack. Pydantic ``AnyHttpUrl`` (this side — used by MCPServer and FastAPI)
 adds a trailing slash to root URLs; the WHATWG URL spec (Node, browser TS)
 does not. A URL minted on one side and compared on the other fails
 exact-string equality — Better Auth's oauth-provider does ``Set.has()``
@@ -21,6 +21,8 @@ comparison, reach for these helpers. URLs are not strings.
 """
 
 from __future__ import annotations
+
+import httpx
 
 
 def canonical_url(url: str) -> str:
@@ -52,4 +54,26 @@ def join_url(base: str, path: str) -> str:
     return f"{canonical_url(base)}/{path.lstrip('/')}"
 
 
-__all__ = ["canonical_url", "join_url", "url_variants"]
+def same_request_url(left: str, right: str) -> bool:
+    """Compare credential destinations without dropping path/query slashes.
+
+    HTTPX normalizes the host, port and root path as it does when sending.
+    Configuration canonicalization is unsuitable for credential binding.
+    """
+    try:
+        urls = [httpx.URL(value) for value in (left, right)]
+        if any(
+            not url.is_absolute_url or url.scheme not in {"http", "https"}
+            for url in urls
+        ):
+            return False
+        targets = [
+            (url.scheme, url.host, url.port, url.userinfo, url.raw_path, url.fragment)
+            for url in urls
+        ]
+    except (httpx.InvalidURL, ValueError):
+        return False
+    return targets[0] == targets[1]
+
+
+__all__ = ["canonical_url", "join_url", "same_request_url", "url_variants"]

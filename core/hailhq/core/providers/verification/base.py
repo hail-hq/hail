@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, TypeVar
 
+from hailhq.core.schemas import Address
 from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "BRAND_REJECTED",
@@ -28,6 +32,8 @@ __all__ = [
     "SMS_VALUE_REFUSED",
     "VALUE_NOT_ACCEPTED",
     "Address",
+    "DiscardFailures",
+    "DiscardRefused",
     "DocumentInput",
     "DocumentOption",
     "DocumentSlot",
@@ -35,6 +41,7 @@ __all__ = [
     "FieldSpec",
     "Problem",
     "ProviderStatus",
+    "RegistrationHoldsAnotherNumber",
     "Requirements",
     "SmsRegistrationProvider",
     "SubjectType",
@@ -44,6 +51,8 @@ __all__ = [
     "VerificationProvider",
     "VerificationProviderError",
     "VerificationRequirements",
+    "counted_discard",
+    "escaped_discard_error",
 ]
 
 SubjectType = Literal["person", "business"]
@@ -52,6 +61,105 @@ FieldKind = Literal["text", "email", "phone", "url", "choices"]
 
 class VerificationProviderError(Exception):
     """The carrier failed in a way the customer cannot fix (outage, auth)."""
+
+
+class DiscardRefused(VerificationProviderError):
+    """``discard`` left a record the carrier still holds, and a retry soon
+    will not delete it: the carrier refused (a 403, a 409 or a final 4xx;
+    ``carrier_routing.failure_kind``), or a step failed with no carrier
+    answer and no network error (a bug). Raised from the first such error,
+    so ``carrier_http_status`` reads its status (None for a bug)."""
+
+
+class DiscardFailures:
+    """The failed steps of one ``discard``, which runs every step and then
+    calls ``raise_any``. Logs the carrier, step, error type and status only,
+    never the carrier's text."""
+
+    def __init__(self, carrier: str) -> None:
+        self.carrier = carrier
+        self.retry: BaseException | None = None
+        self.refused: BaseException | None = None
+
+    def add(self, exc: BaseException, step: str) -> None:
+        # Imported here: carrier_routing imports the voice adapters, and the
+        # Twilio and DIDWW ones import these verification plug-ins.
+        from hailhq.core.carrier_routing import carrier_http_status, failure_kind
+
+        kind = failure_kind(exc, unknown="refused")
+        if kind == "gone":
+            return
+        logger.warning(
+            "%s discard step %s failed (%s, %s, status=%s)",
+            self.carrier,
+            step,
+            kind,
+            type(exc).__name__,
+            carrier_http_status(exc),
+        )
+        if kind == "outage":
+            self.retry = self.retry or exc
+        else:
+            self.refused = self.refused or exc
+
+    def raise_any(self, message: str) -> None:
+        """Raise when a step failed: ``VerificationProviderError`` when one
+        must be tried again (an outage wins: once it passes, a retry may
+        get further), else ``DiscardRefused``."""
+        if self.retry is not None:
+            raise VerificationProviderError(message) from self.retry
+        if self.refused is not None:
+            raise DiscardRefused(message) from self.refused
+
+
+def escaped_discard_error(exc: BaseException) -> VerificationProviderError | None:
+    """``exc`` raised by a ``discard`` outside its steps (``DiscardFailures``
+    only sees errors inside a step), as ``discard`` would have raised it:
+    None when the carrier no longer holds the record (404, 410),
+    ``VerificationProviderError`` for an outage, else ``DiscardRefused``
+    (a refusal, or a bug). Raise the result ``from exc``."""
+    # Imported here: see DiscardFailures.add.
+    from hailhq.core.carrier_routing import failure_kind
+
+    if isinstance(exc, VerificationProviderError):
+        return exc
+    kind = failure_kind(exc, unknown="refused")
+    if kind == "gone":
+        return None
+    if kind == "outage":
+        return VerificationProviderError("discard failed")
+    return DiscardRefused("discard refused")
+
+
+_T = TypeVar("_T")
+
+
+async def counted_discard(call: Awaitable[_T]) -> _T | None:
+    """Await a ``discard`` (or ``discard_rejected``) call, counting an error
+    that escapes its steps as ``escaped_discard_error`` does: None when the
+    carrier no longer holds the record, else ``VerificationProviderError``
+    (an outage) or ``DiscardRefused``."""
+    try:
+        return await call
+    except Exception as exc:
+        error = escaped_discard_error(exc)
+        if error is exc:
+            raise
+        if error is not None:
+            raise error from exc
+        return None
+
+
+class RegistrationHoldsAnotherNumber(VerificationProviderError):
+    """A person's registration holds one number, and the carrier already has
+    another one linked to it, the link done: ``e164``. The caller may record
+    that number as the registration's own when it is one of the
+    organization's. A number the carrier is still linking or unlinking is a
+    plain ``VerificationProviderError``."""
+
+    def __init__(self, message: str, e164: str) -> None:
+        super().__init__(message)
+        self.e164 = e164
 
 
 class SubmitRefused(VerificationProviderError):
@@ -167,6 +275,10 @@ class DocumentSlot(BaseModel):
     options: tuple[DocumentOption, ...] = Field(
         description="The accepted ways to fill this slot. The customer picks one."
     )
+    # Every requirement this slot stands for, as (name, label), when a carrier
+    # that takes one document of each type gets one slot for several of them.
+    # Empty: the slot is its own requirement. Internal: not in the public form.
+    also: tuple[tuple[str, str], ...] = Field(default=(), exclude=True)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -208,10 +320,21 @@ class VerificationRequirements(BaseModel):
     )
 
 
+AddressScope = Literal["any", "country", "area"]
+
+
 class Requirements(VerificationRequirements):
     """Internal requirements: the public form plus the carrier it is for."""
 
     provider: str = Field(description="The carrier these requirements come from.")
+    address_scope: AddressScope | None = Field(
+        default=None,
+        description=(
+            "Where the address may be, when the carrier says: in any country, "
+            "in the country, or in the number's area. None when unknown. "
+            "Only DIDWW sets it, from address_area_level."
+        ),
+    )
 
     @property
     def version(self) -> str:
@@ -222,6 +345,8 @@ class Requirements(VerificationRequirements):
         body = self.model_dump(mode="json", exclude={"subject_types"})
         # Fields added after hashes were stored count only when set, so
         # older forms keep their hash.
+        if body.get("address_scope") is None:
+            body.pop("address_scope", None)
         for field in body["fields"]:
             for key in ("min_choices", "max_choices", "max_length"):
                 if field.get(key) is None:
@@ -231,7 +356,9 @@ class Requirements(VerificationRequirements):
 
 
 class UploadedFile(BaseModel):
-    """File bytes held in memory only. Never written to disk or the database."""
+    """File bytes held in memory for the carrier call. Never written to disk
+    or the database. A number registration also keeps an encrypted copy in
+    the mail bucket for a resubmit (``hailhq.core.file_uploads``)."""
 
     model_config = ConfigDict(frozen=True, repr=False)
 
@@ -249,21 +376,18 @@ class DocumentInput(BaseModel):
     file: UploadedFile | None = None
 
 
-class Address(BaseModel):
-    customer_name: str
-    street: str
-    city: str
-    region: str
-    postal_code: str
-    country_code: str
-
-
-# Hail's own wording for a carrier refusal. The carrier's text goes in
-# ``Problem.raw`` / ``ProviderStatus.raw_reason`` for the operator.
+# Hail's own wording for a carrier refusal. The carrier's full text goes in
+# ``Problem.raw`` / ``ProviderStatus.raw_reason`` for the operator. For US
+# texting, the customer's message quotes it after Hail's sentence
+# (``with_carrier_text``), so never log ``Problem.message`` either.
 NOT_ACCEPTED = (
     "The carrier did not accept the details. Check your entries and try again."
 )
 VALUE_NOT_ACCEPTED = "The carrier did not accept this value."
+# The carrier takes one document of each type per check (Twilio).
+SAME_DOCUMENT = (
+    "This needs the same document as another item. Use one document for both."
+)
 DETAILS_REJECTED = "The carrier rejected the details. Start again."
 # US texting (10DLC): the registry checks the business or person, then the
 # US mobile networks review what will be sent.
@@ -283,9 +407,10 @@ class Problem(BaseModel):
     """A per-field problem the customer can fix. ``field`` is a neutral name
     (a field name, a slot name, or ``address``), or ``""`` for a general one.
 
-    ``message`` is Hail's own wording and is shown to the customer. ``raw`` is
-    the carrier's own text, if any. It is never logged and never sent to the
-    customer: a background refusal keeps it in the audit row, a superadmin
+    ``message`` is shown to the customer: Hail's own wording and, for US
+    texting, the carrier's own words after it (``with_carrier_text`` in
+    ``rejections.py``). ``raw`` is the carrier's own text, if any. It is never
+    logged: a background refusal keeps it in the audit row, a superadmin
     approve shows it to the superadmin, and a refusal at creation drops it."""
 
     field: str
@@ -312,10 +437,14 @@ class ProviderStatus(BaseModel):
     ``pending``: submitted and under review."""
 
     state: Literal["draft", "pending", "approved", "rejected"]
-    # Shown to the customer: Hail's own wording.
+    # Shown to the customer and emailed to the workspace owners. Hail's own
+    # wording, which can quote the carrier's text (see rejections.py), so
+    # never log it.
     reason: str | None = None
-    # The carrier's own text for a rejection. Kept in the audit log only;
-    # never logged, never shown to the customer.
+    # The carrier's own text for a rejection. Kept in the audit log; never
+    # logged. For US texting ``reason`` always quotes it after Hail's fix
+    # (``with_carrier_text``); for a number verification, when Hail has no
+    # fix of its own (see rejections.py).
     raw_reason: str | None = None
 
 
@@ -367,7 +496,25 @@ class VerificationProvider(ABC):
 
     @abstractmethod
     async def discard(self, refs: dict) -> None:
-        """Delete a draft. Best effort; never raises."""
+        """Delete the draft or filing at the carrier. Runs every step, then
+        raises (``DiscardFailures``): ``VerificationProviderError`` when a
+        step must be tried again (an outage), ``DiscardRefused`` when the
+        carrier refused or a step failed with no carrier answer. Either way
+        the carrier still holds a record: the caller keeps its ids. A record
+        the carrier no longer holds (404) counts as done."""
+
+    async def discard_draft(self, refs: dict) -> None:
+        """``discard`` for a draft that failed while it was made: best
+        effort, never raises, so the error that stopped the draft is the
+        one reported."""
+        try:
+            await self.discard(refs)
+        except Exception as exc:
+            logger.warning(
+                "verification draft cleanup failed: %s (%s)",
+                type(self).__name__,
+                type(exc).__name__,
+            )
 
     def subject_name(
         self,
@@ -411,6 +558,16 @@ class SmsRegistrationProvider(VerificationProvider):
     purpose = "sms"
 
     @abstractmethod
+    async def status(
+        self, refs: dict, *, may_file_campaign: bool = True
+    ) -> ProviderStatus:
+        """``VerificationProvider.status``. With ``may_file_campaign`` False
+        (the credit does not cover the campaign fee) every other step still
+        runs: brand reads, rejections, code resends, adopting a campaign
+        already filed. Only the paid campaign filing is skipped, and the
+        row stays 'pending'. The API always passes it."""
+
+    @abstractmethod
     async def attach_number(
         self, refs: dict, *, provider_resource_id: str, e164: str
     ) -> None:
@@ -422,9 +579,11 @@ class SmsRegistrationProvider(VerificationProvider):
         self, refs: dict, *, provider_resource_id: str, e164: str
     ) -> bool:
         """Take a number off the campaign (before a release, or when the
-        registration is cancelled). Best effort; never raises. True when the
-        number also left its messaging service, so the caller clears
-        ``messaging_service_sid`` and may set the number up again."""
+        registration is cancelled). Not linked (a 404) counts as done. Raises
+        the carrier's error when the link stays; a cancel counts it as a
+        ``discard`` error (``escaped_discard_error``), a release logs it.
+        True when the number also left its messaging service, so the caller
+        clears ``messaging_service_sid`` and may set the number up again."""
         return False
 
     async def confirm(self, refs: dict, code: str) -> list[Problem]:
@@ -460,6 +619,48 @@ class SmsRegistrationProvider(VerificationProvider):
     # Carrier maximums, in characters, for fields of the shared US form
     # (``sms_form``), by field name.
     field_limits: Mapping[str, int] = MappingProxyType({})
+    # Some carriers require the actual subscription confirmation on every filing.
+    opt_in_message_required: bool = False
+    # True when the carrier can vet a low-volume company brand it could not
+    # verify (the form's ``faster_lane_ok`` box). Only then does the form
+    # ask for it; otherwise the API ignores the answer.
+    faster_lane: bool = False
+
+    def validate_application(
+        self, fields: dict[str, str], address: Address | None, subject_type: SubjectType
+    ) -> list[Problem]:
+        """Local preflight shared by review previews and paid submissions."""
+        from hailhq.core.providers.verification.sms_form import field_problems
+        from hailhq.core.providers.verification.sms_review import sender_problems
+
+        problems = field_problems(self, fields, subject_type)
+        problems.extend(sender_problems(fields, address, subject_type))
+        if address is None:
+            problems.append(Problem(field="address", message="An address is required."))
+        return problems
+
+    async def application_identity(
+        self, refs: dict, subject_type: SubjectType
+    ) -> dict | None:
+        """Read the original sender and address from the provider, never change it.
+
+        None means support must restore authoritative details before amendment.
+        """
+        return None
+
+    async def amend_filed_application(
+        self, refs, fields, address, subject_type
+    ) -> None:
+        """Resubmit a free per-number verification when the carrier permits it."""
+        raise VerificationProviderError(
+            "This registration does not accept changes. Contact support."
+        )
+
+    async def recover_campaign(self, refs: dict) -> bool:
+        """Read-only discovery of a previously filed campaign; never create one."""
+        raise VerificationProviderError(
+            "Campaign discovery is unavailable; contact support."
+        )
 
     def extra_fields(self, subject_type: SubjectType) -> tuple[FieldSpec, ...]:
         """Fields this carrier asks for on top of the shared US form. They
@@ -486,6 +687,8 @@ class SmsRegistrationProvider(VerificationProvider):
         """Where a filing still in progress is: 'confirm_identity' while the
         person must act on a text already sent, 'carrier_review' while the
         carriers review it, else 'filing'."""
+        if refs.get("needs_information") and not self.campaign_filed(refs):
+            return "needs_information"
         if self.confirmation(refs):
             return "confirm_identity"
         return "carrier_review" if self.in_review(refs) else "filing"

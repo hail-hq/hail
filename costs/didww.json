@@ -24,16 +24,18 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AG",
@@ -55,17 +57,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AI",
@@ -87,17 +91,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AL",
@@ -119,17 +125,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AR",
@@ -143,11 +151,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AR",
@@ -163,11 +173,13 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -187,22 +199,24 @@
           "items": [
             "birth_date",
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -232,11 +246,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AT",
@@ -252,11 +268,13 @@
       "setup_usd": "20.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -274,22 +292,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -308,23 +328,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "AU",
@@ -344,22 +368,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BA",
@@ -379,23 +405,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BA",
@@ -415,22 +445,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BB",
@@ -452,17 +484,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -481,23 +515,25 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -510,11 +546,6 @@
       "mms": false,
       "verification_required": true,
       "available": true,
-      "last_verified": "2026-11-02",
-      "last_changed_at": "2026-11-04",
-      "verification_method": "carrier-sync",
-      "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
       "requirements": {
         "person": {
           "accepted": true,
@@ -533,7 +564,14 @@
             "company_name"
           ]
         }
-      }
+      },
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-04",
+      "verification_method": "carrier-sync",
+      "verified_by": "didww-api-sync",
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -564,11 +602,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BE",
@@ -602,11 +642,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BG",
@@ -626,23 +668,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BG",
@@ -662,22 +706,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BO",
@@ -692,11 +738,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BR",
@@ -711,11 +759,13 @@
       "available": true,
       "notes": "monthly price varies by area: 3.50 to 6.00 USD across 86 areas",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BR",
@@ -729,11 +779,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BR",
@@ -763,11 +815,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "BS",
@@ -789,17 +843,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CA",
@@ -812,13 +868,15 @@
       "mms": false,
       "verification_required": false,
       "available": true,
-      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 354 areas",
+      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 353 areas",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CA",
@@ -833,11 +891,13 @@
       "available": true,
       "setup_usd": "5.00",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CH",
@@ -869,11 +929,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CH",
@@ -896,18 +958,20 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -927,24 +991,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country",
+            "address_any_country",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -963,24 +1029,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country",
+            "address_any_country",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -1000,24 +1068,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country",
+            "address_any_country",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CL",
@@ -1038,24 +1108,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country",
+            "address_any_country",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CO",
@@ -1070,11 +1142,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CO",
@@ -1088,11 +1162,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CO",
@@ -1108,11 +1184,13 @@
       "setup_usd": "30.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CR",
@@ -1134,17 +1212,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CW",
@@ -1166,17 +1246,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1195,23 +1277,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1231,23 +1317,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CY",
@@ -1263,11 +1353,13 @@
       "setup_usd": "11.50",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CZ",
@@ -1285,22 +1377,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "CZ",
@@ -1316,11 +1410,13 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DE",
@@ -1352,11 +1448,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DE",
@@ -1388,11 +1486,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DE",
@@ -1425,11 +1525,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1443,11 +1545,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1466,22 +1570,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DK",
@@ -1501,22 +1607,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DM",
@@ -1538,17 +1646,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DO",
@@ -1563,11 +1673,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "DO",
@@ -1583,11 +1695,13 @@
       "setup_usd": "12.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EC",
@@ -1615,11 +1729,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EC",
@@ -1639,22 +1755,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EE",
@@ -1674,23 +1792,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EE",
@@ -1711,16 +1831,18 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "EE",
@@ -1736,11 +1858,13 @@
       "setup_usd": "55.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1774,11 +1898,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1806,11 +1932,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ES",
@@ -1830,6 +1958,7 @@
           "accepted": true,
           "items": [
             "id_document",
+            "personal_details",
             "contact_details",
             "address_in_country"
           ]
@@ -1844,11 +1973,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1878,11 +2009,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1912,11 +2045,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1941,15 +2076,18 @@
             "contact_details",
             "address_in_country",
             "company_registration",
+            "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FI",
@@ -1980,11 +2118,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "FR",
@@ -2011,11 +2151,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2030,11 +2172,13 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2049,11 +2193,13 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2068,11 +2214,13 @@
       "available": true,
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GB",
@@ -2088,11 +2236,13 @@
       "setup_usd": "5.00",
       "by_request": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GD",
@@ -2114,17 +2264,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GE",
@@ -2155,11 +2307,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GE",
@@ -2178,23 +2332,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GE",
@@ -2215,23 +2371,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GH",
@@ -2245,11 +2403,14 @@
       "verification_required": false,
       "available": true,
       "receive_only": true,
-      "last_verified": "2026-11-02",
+      "requirements": null,
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GR",
@@ -2271,17 +2432,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GR",
@@ -2304,17 +2467,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "GT",
@@ -2329,11 +2494,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HK",
@@ -2361,11 +2528,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HK",
@@ -2385,22 +2554,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HN",
@@ -2420,23 +2591,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HR",
@@ -2456,24 +2629,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "id_document",
-            "address_in_country",
+            "address_in_area",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HR",
@@ -2507,11 +2682,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2543,11 +2720,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2578,11 +2757,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "HU",
@@ -2598,11 +2779,13 @@
       "setup_usd": "18.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ID",
@@ -2634,11 +2817,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ID",
@@ -2652,7 +2837,7 @@
       "verification_required": true,
       "available": false,
       "setup_usd": "35.00",
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
@@ -2686,11 +2871,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IE",
@@ -2719,11 +2906,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IE",
@@ -2753,11 +2942,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2771,11 +2962,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2789,11 +2982,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2807,11 +3002,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IL",
@@ -2827,11 +3024,13 @@
       "setup_usd": "20.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IN",
@@ -2851,24 +3050,28 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IN",
@@ -2888,22 +3091,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IS",
@@ -2917,11 +3122,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IS",
@@ -2941,22 +3148,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IT",
@@ -2990,11 +3199,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "IT",
@@ -3016,7 +3227,8 @@
             "id_document",
             "personal_details",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
@@ -3024,17 +3236,20 @@
           "items": [
             "personal_details",
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "JM",
@@ -3056,17 +3271,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "JP",
@@ -3089,17 +3306,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KE",
@@ -3113,11 +3332,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KE",
@@ -3133,11 +3354,13 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KR",
@@ -3153,11 +3376,13 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "KY",
@@ -3179,17 +3404,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3218,11 +3445,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3241,23 +3470,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3271,11 +3502,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LT",
@@ -3290,11 +3523,13 @@
       "available": true,
       "setup_usd": "50.00",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LU",
@@ -3326,11 +3561,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LU",
@@ -3363,11 +3600,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LV",
@@ -3394,11 +3633,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "LV",
@@ -3426,11 +3667,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MC",
@@ -3446,11 +3689,13 @@
       "setup_usd": "45.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MD",
@@ -3470,22 +3715,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MF",
@@ -3507,16 +3754,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
+            "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MT",
@@ -3548,11 +3798,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3566,11 +3818,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3601,11 +3855,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MX",
@@ -3620,11 +3876,14 @@
       "available": true,
       "setup_usd": "8.00",
       "receive_only": true,
-      "last_verified": "2026-11-02",
+      "requirements": null,
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MY",
@@ -3652,11 +3911,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "MY",
@@ -3677,23 +3938,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NG",
@@ -3712,22 +3975,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NI",
@@ -3740,11 +4005,14 @@
       "mms": false,
       "verification_required": false,
       "available": true,
-      "last_verified": "2026-11-02",
-      "last_changed_at": "2026-10-05",
+      "requirements": null,
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3762,22 +4030,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3791,11 +4061,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3824,11 +4096,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NL",
@@ -3851,17 +4125,20 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "contact_details",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NO",
@@ -3873,7 +4150,7 @@
       "sms": false,
       "mms": false,
       "verification_required": true,
-      "available": true,
+      "available": false,
       "requirements": {
         "person": {
           "accepted": true,
@@ -3894,11 +4171,12 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "notes": "not offered by the carrier as of 2026-11-30; kept so held numbers stay billable"
     },
     {
       "country_code": "NO",
@@ -3910,7 +4188,7 @@
       "sms": false,
       "mms": false,
       "verification_required": true,
-      "available": true,
+      "available": false,
       "setup_usd": "55.00",
       "receive_only": true,
       "requirements": {
@@ -3933,11 +4211,12 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-30",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "notes": "not offered by the carrier as of 2026-11-30; kept so held numbers stay billable"
     },
     {
       "country_code": "NZ",
@@ -3955,22 +4234,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "NZ",
@@ -3986,11 +4267,13 @@
       "setup_usd": "38.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PA",
@@ -4004,11 +4287,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PA",
@@ -4028,22 +4313,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PE",
@@ -4071,11 +4358,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PE",
@@ -4090,11 +4379,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PE",
@@ -4123,11 +4414,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PH",
@@ -4159,11 +4452,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4182,23 +4477,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_in_area"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4217,23 +4514,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PL",
@@ -4254,23 +4553,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PR",
@@ -4284,11 +4585,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PT",
@@ -4315,11 +4618,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PT",
@@ -4342,16 +4647,18 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "PY",
@@ -4363,9 +4670,11 @@
       "sms": false,
       "mms": false,
       "verification_required": false,
-      "available": true,
-      "last_verified": "2026-10-07",
-      "last_changed_at": "2026-10-05",
+      "available": false,
+      "requirements": null,
+      "notes": "not offered by the carrier as of 2026-11-23; kept so held numbers stay billable",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-23",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
       "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
@@ -4390,16 +4699,18 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RO",
@@ -4418,22 +4729,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RO",
@@ -4453,22 +4766,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "RS",
@@ -4483,11 +4798,14 @@
       "available": true,
       "setup_usd": "38.00",
       "receive_only": true,
-      "last_verified": "2026-10-19",
+      "requirements": null,
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SA",
@@ -4511,17 +4829,20 @@
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4552,11 +4873,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4587,11 +4910,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4622,11 +4947,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SE",
@@ -4658,11 +4985,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SG",
@@ -4682,24 +5011,26 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_id",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SG",
@@ -4719,22 +5050,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SI",
@@ -4755,16 +5088,18 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_in_area",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SI",
@@ -4780,11 +5115,14 @@
       "setup_usd": "5.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "notes": "carrier lists this type but had no numbers in stock at the last check",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SK",
@@ -4816,11 +5154,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SK",
@@ -4853,11 +5193,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SK",
@@ -4891,11 +5233,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "SV",
@@ -4910,11 +5254,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TH",
@@ -4943,11 +5289,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TH",
@@ -4976,11 +5324,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TH",
@@ -5009,11 +5359,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TH",
@@ -5033,22 +5385,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TT",
@@ -5070,17 +5424,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "TW",
@@ -5100,22 +5456,24 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5135,23 +5493,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5171,23 +5531,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UA",
@@ -5203,11 +5565,13 @@
       "setup_usd": "43.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UG",
@@ -5239,11 +5603,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UG",
@@ -5259,11 +5625,13 @@
       "setup_usd": "50.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "US",
@@ -5276,13 +5644,15 @@
       "mms": false,
       "verification_required": false,
       "available": true,
-      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 2169 areas",
+      "notes": "monthly price varies by area: 1.20 to 20.00 USD across 2172 areas",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "US",
@@ -5297,11 +5667,13 @@
       "available": true,
       "setup_usd": "5.00",
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-09-26",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "UY",
@@ -5321,22 +5693,26 @@
           "accepted": true,
           "items": [
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VG",
@@ -5358,17 +5734,19 @@
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VN",
@@ -5383,11 +5761,13 @@
       "available": true,
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "VN",
@@ -5403,11 +5783,13 @@
       "setup_usd": "38.00",
       "receive_only": true,
       "requirements": null,
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-10-07",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5438,11 +5820,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-04",
+      "last_verified": "2026-12-03",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5461,23 +5845,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5496,23 +5884,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZA",
@@ -5533,23 +5925,27 @@
           "items": [
             "id_document",
             "contact_details",
-            "proof_of_address"
+            "proof_of_address",
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
             "proof_of_address",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     },
     {
       "country_code": "ZW",
@@ -5569,23 +5965,25 @@
           "items": [
             "id_document",
             "contact_details",
-            "address_in_country"
+            "address_any_country"
           ]
         },
         "business": {
           "accepted": true,
           "items": [
-            "address_in_country",
+            "address_any_country",
             "company_registration",
             "company_name"
           ]
         }
       },
-      "last_verified": "2026-11-04",
-      "last_changed_at": "2026-11-04",
+      "last_verified": "2026-12-03",
+      "last_changed_at": "2026-11-10",
       "verification_method": "carrier-sync",
       "verified_by": "didww-api-sync",
-      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html"
+      "source_url": "https://doc.didww.com/api3/2026-04-16/coverage-resources/did-group/get-did-groups.html",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-03"
     }
   ],
   "regulatory": {

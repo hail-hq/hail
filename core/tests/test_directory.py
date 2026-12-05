@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import uuid
 from datetime import datetime, timezone
 
+import pytest
+from hailhq.core import directory
 from hailhq.core.directory import (
+    entry_email,
     find_by_phone,
     list_directory,
+    resolve_contact_emails,
     resolve_member_emails,
 )
 from hailhq.core.models import Contact, OrganizationMember, User
-from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 
 
 async def _add_member(session, org_id, name, email, phone_number=None):
@@ -74,37 +80,11 @@ async def test_list_directory_member_with_phone_number(async_session):
     assert entries[0].source == "member"
 
 
-async def test_list_directory_includes_manual_contacts(async_session):
-    org_a, org_b = uuid.uuid4(), uuid.uuid4()
-    await _add_member(async_session, org_a, "Alice", "alice@a.test")
-    await _add_contact(async_session, org_a, "Vendor Co", email="billing@vendor.test")
-    await _add_contact(async_session, org_a, "Maya", phone_e164="+15559876543")
-    await _add_contact(async_session, org_b, "Other Org Contact", email="x@b.test")
-
-    entries = await list_directory(async_session, org_a)
-    assert [e.name for e in entries] == ["Alice", "Maya", "Vendor Co"]
-
-    maya = next(e for e in entries if e.name == "Maya")
-    assert maya.source == "contact"
-    assert maya.has_email is False
-    assert maya.has_phone is True
-
-    vendor = next(e for e in entries if e.name == "Vendor Co")
-    assert vendor.source == "contact"
-    assert vendor.has_email is True
-    assert vendor.has_phone is False
-
-
-async def test_list_directory_tolerates_missing_contacts_table(async_session):
-    """Self-host posture: no `contacts` table -> members-only, not a 500.
-
-    Drops the real table (rather than mocking) so this exercises the
-    actual asyncpg ``UndefinedTable`` -> ``ProgrammingError`` path.
-    """
+async def test_list_directory_lists_members_only(async_session):
+    """Agent sends reach members only, so contacts are not listed."""
     org = uuid.uuid4()
     await _add_member(async_session, org, "Alice", "alice@a.test")
-    await async_session.execute(text("DROP TABLE contacts CASCADE"))
-    await async_session.commit()
+    await _add_contact(async_session, org, "Vendor Co", email="billing@vendor.test")
 
     entries = await list_directory(async_session, org)
     assert [e.name for e in entries] == ["Alice"]
@@ -170,3 +150,85 @@ async def test_find_by_phone_names_nobody_for_a_shared_number(async_session):
     )
 
     assert await find_by_phone(async_session, org, "+15550001111") is None
+
+
+async def test_resolve_contact_emails_by_name_in_org_only(async_session):
+    org, other = uuid.uuid4(), uuid.uuid4()
+    await _add_contact(async_session, org, "Sam Lee", email="sam@example.com")
+    await _add_contact(async_session, org, "Sam Lee", phone_e164="+14155550142")
+    await _add_contact(async_session, other, "Sam Lee", email="sam@other.example")
+    # The contact with no email is left out; the other org's never shows.
+    assert await resolve_contact_emails(async_session, org, "  sam lee ") == [
+        "sam@example.com"
+    ]
+    assert await resolve_contact_emails(async_session, org, "Nobody") == []
+
+
+class _SqlError(Exception):
+    def __init__(self, sqlstate):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+class _FailingSession:
+    """Every query fails with ``sqlstate``; 42P01 is a self-host with no
+    website-owned member tables."""
+
+    def __init__(self, sqlstate):
+        self.sqlstate = sqlstate
+
+    def begin_nested(self):
+        return contextlib.nullcontext()
+
+    async def execute(self, _stmt):
+        raise ProgrammingError("SELECT", {}, _SqlError(self.sqlstate))
+
+
+async def test_member_lookup_is_empty_without_member_tables():
+    session = _FailingSession("42P01")
+    assert await resolve_member_emails(session, uuid.uuid4(), "Sam Lee") == []
+
+
+async def test_member_lookup_raises_other_sql_errors():
+    with pytest.raises(ProgrammingError):
+        await resolve_member_emails(_FailingSession("42703"), uuid.uuid4(), "Sam")
+
+
+async def _email_for_number(session, org, phone):
+    return await entry_email(
+        session, org, phone, await find_by_phone(session, org, phone)
+    )
+
+
+async def test_entry_email_goes_by_number_members_first(async_session):
+    org = uuid.uuid4()
+    await _add_member(async_session, org, "Sam Lee", "sam@team.test", "+15550001111")
+    await _add_contact(
+        async_session,
+        org,
+        "Sam Lee",
+        email="sam@northgate.test",
+        phone_e164="+15550002222",
+    )
+    await _add_contact(async_session, org, "Alex Kim", phone_e164="+15550003333")
+
+    assert (
+        await _email_for_number(async_session, org, "+15550001111") == "sam@team.test"
+    )
+    assert (
+        await _email_for_number(async_session, org, "+15550002222")
+        == "sam@northgate.test"
+    )
+    # A saved number with no email, or no saved number, gives nothing.
+    assert await _email_for_number(async_session, org, "+15550003333") is None
+    assert await _email_for_number(async_session, org, "+15550009999") is None
+    assert await _email_for_number(async_session, uuid.uuid4(), "+15550002222") is None
+
+
+async def test_missing_member_tables_warn_once_per_process(caplog, monkeypatch):
+    monkeypatch.setattr(directory, "_warned_no_member_tables", False)
+    with caplog.at_level(logging.DEBUG, logger="hailhq.core.directory"):
+        for _ in range(3):
+            await resolve_member_emails(_FailingSession("42P01"), uuid.uuid4(), "Sam")
+    levels = [r.levelno for r in caplog.records]
+    assert levels == [logging.WARNING, logging.DEBUG, logging.DEBUG]

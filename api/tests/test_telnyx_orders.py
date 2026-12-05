@@ -5,14 +5,16 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import HTTPException
+from hailhq.api.deps import Principal
 from hailhq.api.number_orders import (
     CONSUMED_QUOTE_RETENTION,
     QUOTE_RETENTION,
     acquire_offer,
+    purchase_number,
     purge_expired_quotes,
     reconcile_order,
 )
-from hailhq.core import telephony_catalog
+from hailhq.core import telephony_catalog, verification_hold
 from hailhq.core.billing import get_balance_cents, monthly_fee_ref
 from hailhq.core.carrier_routing import carrier
 from hailhq.core.models import (
@@ -23,6 +25,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.number_offers import CarrierOffer
 from hailhq.core.providers.voice import CarrierRequestError
+from hailhq.core.schemas import NumberAcquireRequest, PhoneNumberResponse
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -185,6 +188,109 @@ async def test_failed_order_refunds_once(async_session, org_and_key, monkeypatch
     await buy(async_session, org, row)
     assert await get_balance_cents(async_session, org) == 100000
     assert wire.await_count == 2
+
+
+async def test_account_rejection_is_diagnosable_refunded_and_safe_for_customer(
+    async_session, org_and_key, monkeypatch, caplog
+):
+    org, key, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.discover_offers",
+        AsyncMock(return_value=([offer], [])),
+    )
+    monkeypatch.setattr("hailhq.core.config.settings.telnyx_api_key", "test")
+    attempts = []
+    request_id = "83cfaf11-a778-432a-872b-c6cf42ba2372"
+
+    def handler(request):
+        attempts.append(request)
+        return httpx.Response(
+            400,
+            headers={"x-request-id": request_id},
+            json={
+                "errors": [
+                    {
+                        "code": "20003",
+                        "title": "API Key forbidden",
+                        "detail": "private applicant information",
+                    }
+                ]
+            },
+        )
+
+    principal = Principal(
+        auth_kind="apikey",
+        api_key_id=key.id,
+        user_id=None,
+        organization_id=org,
+        scopes=[],
+    )
+    body = NumberAcquireRequest(quote_id=row.id, country_code="PT", number_type="local")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        monkeypatch.setattr(
+            "hailhq.core.providers.telnyx.get_http_client", lambda: client
+        )
+        for _ in range(2):
+            with pytest.raises(HTTPException) as caught:
+                await purchase_number(async_session, principal, body)
+            assert caught.value.status_code == 409
+            assert "hi@hail.so" in caught.value.detail
+            assert "credits" in caught.value.detail.lower()
+            assert "restricted" not in caught.value.detail.lower()
+            assert "private applicant information" not in caught.value.detail
+        await async_session.refresh(row)
+        number = await async_session.get(PhoneNumber, row.number_id)
+        await async_session.refresh(number)
+    assert number.provisioning_state == "failed"
+    assert number.provisioning_metadata["failure_code"] == "carrier_account_restricted"
+    assert number.provisioning_metadata["carrier_error"] == {
+        "status": 400,
+        "codes": ["20003"],
+        "request_id": request_id,
+    }
+    assert len(attempts) == 1
+    assert await get_balance_cents(async_session, org) == 100000
+    assert "20003" in caplog.text and request_id in caplog.text
+    assert "private applicant information" not in caplog.text
+    assert (
+        "carrier_error" not in PhoneNumberResponse.model_validate(number).model_dump()
+    )
+
+
+@pytest.mark.parametrize("status", [408, 409, 500])
+async def test_ambiguous_rejection_keeps_hold_and_safe_diagnostics(
+    async_session, org_and_key, monkeypatch, status
+):
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.discover_offers",
+        AsyncMock(return_value=([offer], [])),
+    )
+    monkeypatch.setattr("hailhq.core.config.settings.telnyx_api_key", "test")
+    request_id = "83cfaf11-a778-432a-872b-c6cf42ba2372"
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                status,
+                headers={"x-request-id": request_id},
+                json={"errors": [{"code": "50001"}]},
+            )
+        )
+    ) as client:
+        monkeypatch.setattr(
+            "hailhq.core.providers.telnyx.get_http_client", lambda: client
+        )
+        number = await buy(async_session, org, row)
+    assert number.provisioning_state == "pending"
+    assert await get_balance_cents(async_session, org) == 99850
+    assert number.provisioning_metadata["carrier_error"] == {
+        "status": status,
+        "codes": ["50001"],
+        "request_id": request_id,
+    }
+    assert "failure_code" not in number.provisioning_metadata
 
 
 async def test_quote_is_org_bound_and_expiring(async_session, org_and_key, monkeypatch):
@@ -845,6 +951,7 @@ async def test_quote_route_shows_the_live_verification(
         "state": "submitted",
         "subject_type": "business",
         "subject_name": None,
+        "held_cents": 0,
     }
     assert by_carrier["telnyx"]["verifications"] == [
         by_carrier["telnyx"]["verification"]
@@ -856,6 +963,25 @@ async def test_quote_route_shows_the_live_verification(
     row = await async_session.get(NumberOffer, UUID(by_carrier["telnyx"]["quote_id"]))
     stored = CarrierOffer.model_validate(row.offer)
     assert (stored.provider, stored.e164) == ("telnyx", offer.e164)
+
+
+async def test_quote_held_cents(client, async_session, org_and_key, monkeypatch):
+    org, _, key = org_and_key
+    _, offer = await seed_quote(async_session, org, readiness="verification_required")
+    offer = offer.model_copy(update={"subject_types": ["business"]})
+    held = _verification(org, "submitted", subject_name="Acme")
+    plain = _verification(org, "submitted", subject_name="Other Co")
+    async_session.add_all([held, plain])
+    await async_session.commit()
+    await verification_hold.place_hold(
+        async_session, org, held.id, 150, channel="voice"
+    )
+    await async_session.commit()
+
+    result = await _quote(client, key, monkeypatch, [offer])
+    (shown,) = result["offers"]
+    by_id = {v["id"]: v["held_cents"] for v in shown["verifications"]}
+    assert by_id == {str(held.id): 150, str(plain.id): 0}
 
 
 async def test_quote_route_lists_every_live_verification(
@@ -1298,3 +1424,251 @@ async def test_sms_price_breakdown_reserved_once_and_persisted(
     again = await buy(async_session, org, row)
     assert again.id == number.id
     assert await get_balance_cents(async_session, org) == 99590
+
+
+# Unchecked connected-number claims give way to a purchase.
+
+
+async def _claim(db, org, e164, state="unverified"):
+    from hailhq.core.models import SipConnection
+
+    conn = SipConnection(
+        organization_id=org,
+        label="Office",
+        inbound_username=f"hail-{uuid4().hex}",
+        encrypted_inbound_password="x",
+        default_region="PT",
+        livekit_inbound_trunk_id="ST_claim",
+    )
+    db.add(conn)
+    await db.flush()
+    number = PhoneNumber(
+        organization_id=org,
+        e164=e164,
+        country_code="PT",
+        number_type="local",
+        capabilities=["voice"],
+        provider="pbx",
+        sip_connection_id=conn.id,
+        provisioning_state=state,
+    )
+    db.add(number)
+    await db.commit()
+    return number.id
+
+
+async def _state(db, number_id):
+    return await db.scalar(
+        select(PhoneNumber.provisioning_state)
+        .where(PhoneNumber.id == number_id)
+        .execution_options(populate_existing=True)
+    )
+
+
+def _pending_wire(monkeypatch, offer):
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.discover_offers",
+        AsyncMock(return_value=([offer], [])),
+    )
+    monkeypatch.setattr("hailhq.core.config.settings.telnyx_api_key", "test")
+    wire = AsyncMock(return_value={"data": {"id": str(uuid4()), "status": "pending"}})
+    monkeypatch.setattr("hailhq.core.providers.telnyx.TelnyxClient.request", wire)
+    return wire
+
+
+@pytest.mark.parametrize("claim_org", ["rival", "self"])
+async def test_purchase_takes_over_unverified_claim(
+    async_session, org_and_key, monkeypatch, claim_org
+):
+    import asyncio
+
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    owner = (
+        org
+        if claim_org == "self"
+        else (await insert_org_and_key(async_session, org_slug="rival"))[0]
+    )
+    claim_id = await _claim(async_session, owner, offer.e164)
+    _pending_wire(monkeypatch, offer)
+    lk = AsyncMock()
+    number = await asyncio.wait_for(
+        acquire_offer(
+            async_session, org, row.id, country="PT", kind="local", billed=True, lk=lk
+        ),
+        10,
+    )
+    assert number.provisioning_state == "pending"
+    assert await _state(async_session, claim_id) == "released"
+    lk.remove_inbound_number.assert_awaited_once_with("ST_claim", offer.e164)
+
+
+async def test_purchase_blocked_by_running_check(
+    async_session, org_and_key, monkeypatch
+):
+    from hailhq.core.models import Call
+    from hailhq.core.sip_connections import CHECK_CALL_META
+
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    rival = (await insert_org_and_key(async_session, org_slug="rival"))[0]
+    claim_id = await _claim(async_session, rival, offer.e164)
+    pool = PhoneNumber(
+        organization_id=None,
+        e164="+14155550199",
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="twilio",
+        provider_resource_id="PN_pool",
+        provisioning_state="active",
+        is_pool=True,
+    )
+    async_session.add(pool)
+    await async_session.flush()
+    async_session.add(
+        Call(
+            organization_id=rival,
+            from_number_id=pool.id,
+            from_e164=pool.e164,
+            to_e164=offer.e164,
+            provider="twilio",
+            direction="outbound",
+            status="ringing",
+            voice_config={},
+            max_duration_seconds=90,
+            requested_at=datetime.now(timezone.utc),
+            metadata_={CHECK_CALL_META: str(claim_id)},
+        )
+    )
+    await async_session.commit()
+    wire = _pending_wire(monkeypatch, offer)
+    lk = AsyncMock()
+    with pytest.raises(HTTPException) as exc:
+        await acquire_offer(
+            async_session, org, row.id, country="PT", kind="local", billed=True, lk=lk
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "This number is being checked. Try again in 2 minutes."
+    wire.assert_not_awaited()
+    lk.remove_inbound_number.assert_not_awaited()
+    assert await _state(async_session, claim_id) == "unverified"
+    assert await get_balance_cents(async_session, org) == 100000
+
+
+@pytest.mark.parametrize("problem", ["expired", "consumed", "by_request"])
+async def test_failing_purchase_keeps_the_claim(
+    async_session, org_and_key, monkeypatch, problem
+):
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    rival = (await insert_org_and_key(async_session, org_slug="rival"))[0]
+    claim_id = await _claim(async_session, rival, offer.e164)
+    if problem == "expired":
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    elif problem == "consumed":
+        row.number_id = claim_id
+    else:
+        row.offer = {**row.offer, "by_request": True}
+    await async_session.commit()
+    _pending_wire(monkeypatch, offer)
+    lk = AsyncMock()
+    try:
+        await acquire_offer(
+            async_session, org, row.id, country="PT", kind="local", billed=True, lk=lk
+        )
+    except HTTPException:
+        assert problem != "consumed"  # a consumed quote replays, no error
+    lk.remove_inbound_number.assert_not_awaited()
+    assert await _state(async_session, claim_id) == "unverified"
+
+
+async def _seed_running_check(db, org, e164):
+    from hailhq.core.models import Call
+    from hailhq.core.sip_connections import CHECK_CALL_META
+
+    claim_id = await _claim(db, org, e164)
+    pool = PhoneNumber(
+        organization_id=None,
+        e164="+14155550198",
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="twilio",
+        provider_resource_id="PN_pool2",
+        provisioning_state="active",
+        is_pool=True,
+    )
+    db.add(pool)
+    await db.flush()
+    db.add(
+        Call(
+            organization_id=org,
+            from_number_id=pool.id,
+            from_e164=pool.e164,
+            to_e164=e164,
+            provider="twilio",
+            direction="outbound",
+            status="ringing",
+            voice_config={},
+            max_duration_seconds=90,
+            requested_at=datetime.now(timezone.utc),
+            metadata_={CHECK_CALL_META: str(claim_id)},
+        )
+    )
+    await db.commit()
+    return claim_id
+
+
+async def test_running_check_409_is_not_kept_under_the_idempotency_key(
+    client, async_session, org_and_key, monkeypatch, livekit_mock
+):
+    org, _, key = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    rival = (await insert_org_and_key(async_session, org_slug="rival"))[0]
+    await _seed_running_check(async_session, rival, offer.e164)
+    _pending_wire(monkeypatch, offer)
+    headers = {"Authorization": f"Bearer {key}", "Idempotency-Key": "busy-1"}
+    for _ in range(2):
+        resp = await client.post(
+            "/numbers",
+            json={"country_code": "PT", "quote_id": str(row.id)},
+            headers=headers,
+        )
+        assert resp.status_code == 409
+        assert (
+            resp.json()["detail"]
+            == "This number is being checked. Try again in 2 minutes."
+        )
+        # Not a replay: once the check ends, the same key can buy.
+        assert "Idempotency-Replay" not in resp.headers
+
+
+@pytest.mark.parametrize("problem", ["expected_total", "no_funds"])
+async def test_purchase_that_fails_its_checks_keeps_the_claim(
+    async_session, org_and_key, monkeypatch, problem
+):
+    org, _, _ = org_and_key
+    row, offer = await seed_quote(async_session, org)
+    rival = (await insert_org_and_key(async_session, org_slug="rival"))[0]
+    claim_id = await _claim(async_session, rival, offer.e164)
+    _pending_wire(monkeypatch, offer)
+    if problem == "no_funds":
+        await async_session.execute(
+            text("DELETE FROM account_credits WHERE organization_id = :o"), {"o": org}
+        )
+        await async_session.commit()
+    lk = AsyncMock()
+    with pytest.raises(HTTPException):
+        await acquire_offer(
+            async_session,
+            org,
+            row.id,
+            country="PT",
+            kind="local",
+            billed=True,
+            lk=lk,
+            expected_total_cents=1 if problem == "expected_total" else None,
+        )
+    lk.remove_inbound_number.assert_not_awaited()
+    assert await _state(async_session, claim_id) == "unverified"

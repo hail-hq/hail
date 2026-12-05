@@ -16,6 +16,7 @@ service only persists. The caller (the API endpoint) layers on top.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,8 @@ from email import message_from_bytes
 from typing import Any
 from uuid import UUID, uuid4
 
+from hailhq.core.billing import INSUFFICIENT_FUNDS, FundsCheck
+from hailhq.core.email_agent import proves_sender, queue_decision, with_skip_reason
 from hailhq.core.email_forwarding import LoopDetected, build_forwarded, detect_loop
 from hailhq.core.email_mime import ParsedAttachment, ParsedMime, parse_mime
 from hailhq.core.email_routing import classify_hail_mail_recipient
@@ -40,7 +43,7 @@ from hailhq.core.system_email import noreply_address
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.urls import join_url
-from hailhq.core.webhook_fanout import build_event_data
+from hailhq.core.webhook_fanout import build_event_data, build_suppressed_event_data
 from sqlalchemy import cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
@@ -48,10 +51,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = ["FanoutFn", "ForwardEnqueue", "FundsCheck", "IngestResult", "ingest_inbound"]
 
+logger = logging.getLogger("hailhq.core.email_ingest")
+
 
 ForwardEnqueue = Callable[..., Awaitable[None]]
 FanoutFn = Callable[..., Awaitable[int]]
-FundsCheck = Callable[[AsyncSession, UUID], Awaitable[bool]]
 
 # Inbound dedup indexes whose unique violation is a benign concurrent-delivery
 # race (absorbed, not raised). Mirrors the four partial indexes defined in
@@ -90,8 +94,8 @@ async def _retired_by_other_org(
     """Did another org retire exactly this address? Its mail is not for this org."""
     stmt = (
         select(RetiredHailMailAddress.organization_id)
-        .where(RetiredHailMailAddress.local_prefix_user == head)
-        .where(RetiredHailMailAddress.local_prefix_org == tail)
+        .where(RetiredHailMailAddress.local_prefix_workspace == head)
+        .where(RetiredHailMailAddress.local_prefix_name == tail)
         .where(RetiredHailMailAddress.organization_id != organization_id)
         .limit(1)
     )
@@ -106,7 +110,7 @@ async def _find_domain_for_recipient(
         stmt = (
             select(EmailDomain)
             .where(EmailDomain.kind == "hail_mail")
-            .where(EmailDomain.local_prefix_user == classified.user_prefix)
+            .where(EmailDomain.local_prefix_workspace == classified.workspace_prefix)
             .limit(1)
         )
         row = (await db.execute(stmt)).scalar_one_or_none()
@@ -115,9 +119,9 @@ async def _find_domain_for_recipient(
             tail = classified.tail
             if (
                 tail
-                and tail != row.local_prefix_org
+                and tail != row.local_prefix_name
                 and await _retired_by_other_org(
-                    db, classified.user_prefix, tail, row.organization_id
+                    db, classified.workspace_prefix, tail, row.organization_id
                 )
             ):
                 return None
@@ -264,6 +268,7 @@ async def _persist_one(
         spf_verdict=message.spf_verdict,
         dkim_verdict=message.dkim_verdict,
         dmarc_verdict=message.dmarc_verdict,
+        from_verified=proves_sender(parsed, message.dmarc_verdict),
         provider_received_at=message.received_at,
         metadata_=metadata,
     )
@@ -347,7 +352,7 @@ async def _enqueue_forwards(
         return ["forward_rate_limit"]
 
     forwarder_address = noreply_address(
-        domain.organization_id, domain.local_prefix_org, hail_mail_base_domain
+        domain.organization_id, domain.local_prefix_name, hail_mail_base_domain
     )
     # Only addresses that proved they want the mail receive it. A pending
     # (confirm link not clicked) or stopped (spam complaint) target is skipped
@@ -534,7 +539,46 @@ async def ingest_inbound(
             elif domain.forward_to:
                 # Out of credit: keep and store, with no charge, and don't spend
                 # on SES forwards. Only flag when targets were actually configured.
-                row_reasons.append("insufficient_funds")
+                row_reasons.append(INSUFFICIENT_FUNDS)
+
+        if created:
+            # Queuing an agent reply is secondary to storing the mail. A failure
+            # here rolls back to the savepoint and the mail is kept without a reply.
+            decision = None
+            try:
+                async with db.begin_nested():
+                    decision = await queue_decision(
+                        db,
+                        domain,
+                        parsed=parsed,
+                        envelope_from=message.envelope_from,
+                        dmarc_verdict=message.dmarc_verdict,
+                        suppress=suppress,
+                        over_cap=over_cap,
+                        funded=funded,
+                        base_domain=hail_mail_base_domain,
+                    )
+                    if decision is not None:
+                        values: dict[str, Any] = {
+                            "agent_id": decision.agent.id,
+                            "agent_reply_state": decision.state,
+                        }
+                        if decision.reason is not None:
+                            values["metadata_"] = with_skip_reason(decision.reason)
+                        await db.execute(
+                            update(Email).where(Email.id == email_id).values(**values)
+                        )
+            except Exception:
+                logger.warning(
+                    "email_id=%s agent reply was not queued", email_id, exc_info=True
+                )
+                decision = None
+            if (
+                decision is not None
+                and decision.reason == "insufficient_funds"
+                and decision.reason not in row_reasons
+            ):
+                row_reasons.append(decision.reason)
 
         for reason in row_reasons:
             if reason not in result.suppressed_reasons:
@@ -598,17 +642,16 @@ async def ingest_inbound(
                     email_domain_id=domain.id,
                     event_type="email.received.suppressed",
                     event_id=email_id,
-                    data={
-                        "id": str(email_id),
-                        "direction": "inbound",
-                        "email_domain": domain.domain,
-                        "from_address": parsed.from_address,
-                        "to_addresses": parsed.to_addresses
+                    data=build_suppressed_event_data(
+                        email_id=str(email_id),
+                        email_domain=domain.domain,
+                        from_address=parsed.from_address,
+                        to_addresses=parsed.to_addresses
                         or list(message.envelope_recipients),
-                        "subject": parsed.subject or "",
-                        "message_id": parsed.message_id,
-                        "reason": reason,
-                    },
+                        subject=parsed.subject or "",
+                        message_id=parsed.message_id,
+                        reason=reason,
+                    ),
                 )
 
     await db.commit()

@@ -7,7 +7,18 @@ import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from hailhq.core import schemas
 from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools.send_email import (
+    EMAIL_RUN_SPEC,
+    MAX_ORG_NAME_CHARS,
+    MAX_SUBJECT_CHARS,
+    SELF_RECIPIENT,
+    caller_email_body,
+    caller_email_subject,
+    is_self_recipient,
+)
 from hailhq.core.agent_tools.spec import ToolContext
 from hailhq.core.config import settings
 from hailhq.core.models import (
@@ -43,6 +54,7 @@ def test_registry_names_and_tiers():
         "list_contacts",
         "send_sms",
         "send_email",
+        "read_email",
         "thread_history",
         "transfer_call",
     }
@@ -51,6 +63,7 @@ def test_registry_names_and_tiers():
     assert tools["list_contacts"].risk_tier == "read_only"
     assert tools["send_sms"].risk_tier == "outbound_send"
     assert tools["send_email"].risk_tier == "outbound_send"
+    assert tools["read_email"].risk_tier == "read_only"
     assert tools["thread_history"].risk_tier == "read_only"
     assert tools["transfer_call"].risk_tier == "session_control"
 
@@ -184,7 +197,7 @@ async def test_send_email_available_only_with_verified_domain(
 async def test_send_email_available_via_hail_mail_mint_fallback(
     async_session, monkeypatch
 ):
-    """No verified domain, but HAIL_MAIL_BASE_DOMAIN + a user prefix are
+    """No verified domain, but HAIL_MAIL_BASE_DOMAIN + a workspace prefix are
     configured: resolve_sender's auto-mint path would succeed on first
     send, so the tool must report available (mirrors routes/emails.py)."""
     monkeypatch.setattr(settings, "hail_internal_secret", "s3cret")
@@ -230,8 +243,8 @@ async def test_send_email_unavailable_when_another_org_retired_the_head(
     other = uuid.uuid4()
     async_session.add(
         RetiredHailMailAddress(
-            local_prefix_user="team",
-            local_prefix_org="shared",
+            local_prefix_workspace="team",
+            local_prefix_name="shared",
             organization_id=other,
         )
     )
@@ -267,6 +280,44 @@ async def test_send_email_posts_recipient_name_not_address():
     assert path == "/internal/agent/send-email"
     assert payload["recipient_name"] == "Sarah Chen"
     assert "@" not in str(payload.get("recipient_name"))
+
+
+def test_send_email_self_recipient_is_a_reserved_word_only():
+    for name in ("me", " ME ", "caller", "sender", "you"):
+        assert is_self_recipient(name)
+    for name in ("Sam Lee", "my email", "", "meg"):
+        assert not is_self_recipient(name)
+    # On a call "you" may mean the business: it is a name there.
+    assert is_self_recipient("Caller", on_call=True)
+    for name in ("you", "sender"):
+        assert not is_self_recipient(name, on_call=True)
+    # Both tool descriptions tell the model which word to use.
+    tools = {t.name: t for t in all_tools()}
+    for spec in (tools["send_email"], EMAIL_RUN_SPEC):
+        assert f'recipient_name to "{SELF_RECIPIENT}"' in spec.description
+
+
+def test_caller_email_body_has_fixed_lines_and_a_clean_org_name():
+    body = caller_email_body("  Your booking is at 3 pm. ", "North\u202egate\nDental")
+    assert body == (
+        "This email was sent because of a phone call with Northgate Dental.\n\n"
+        "Your booking is at 3 pm.\n\n"
+        "-- \n"
+        "You got this email because someone asked for it during a phone call"
+        " with Northgate Dental, on the phone number saved with this email"
+        " address. If that was not you, you can ignore it."
+    )
+    long = caller_email_body("Hi.", "N" * 300)
+    assert f"with {'N' * MAX_ORG_NAME_CHARS}." in long
+    assert caller_email_body("Hi.", None).startswith(
+        "This email was sent because of a phone call.\n"
+    )
+    assert (
+        caller_email_subject("Your\nbooking\u200b", "Northgate Dental")
+        == "From a phone call with Northgate Dental: Your booking"
+    )
+    assert caller_email_subject(" \n", None) == "From a phone call"
+    assert len(caller_email_subject("S" * 200, "N" * 300)) == MAX_SUBJECT_CHARS
 
 
 async def test_send_sms_empty_body_gets_tailored_error_and_never_posts():
@@ -492,6 +543,67 @@ async def test_thread_history_pages_with_ids(async_session):
     assert not set(older_ids) & set(ids)
 
 
+@pytest.mark.parametrize("source", ["sms", "voice", "all"])
+@pytest.mark.parametrize("lookup", ["query", "before"])
+async def test_thread_history_tool_retrieves_old_conversations(
+    async_session, source, lookup
+):
+    org, call = await _thread_call(async_session)
+    old_at = datetime.now(timezone.utc) - timedelta(days=40)
+    old_call = Call(
+        organization_id=org,
+        agent_id=call.agent_id,
+        to_number_id=call.to_number_id,
+        from_e164=call.from_e164,
+        to_e164=call.to_e164,
+        direction="inbound",
+        status="completed",
+        end_reason="normal_hangup",
+        provider="twilio",
+        voice_config={},
+        created_at=old_at,
+    )
+    async_session.add(old_call)
+    await async_session.flush()
+    async_session.add(
+        CallEvent(
+            call_id=old_call.id,
+            kind="user_turn",
+            payload={"text": "Receipt OLD-RECEIPT spoken on a prior call"},
+            occurred_at=old_at,
+        )
+    )
+    for sender, body in (
+        (call.from_e164, "Receipt OLD-RECEIPT sent in an earlier text"),
+        ("+14155550199", "OLD-RECEIPT private to another caller"),
+    ):
+        async_session.add(
+            Sms(
+                organization_id=org,
+                agent_id=call.agent_id,
+                provider="twilio",
+                from_e164=sender,
+                to_e164=call.to_e164,
+                direction="inbound",
+                status="received",
+                body=body,
+                requested_at=old_at,
+            )
+        )
+    await async_session.commit()
+    tool = {t.name: t for t in all_tools()}["thread_history"]
+    ctx = _ctx(call_id=call.id, organization_id=org)
+    recent = await tool.execute(ctx, {})
+    assert "OLD-RECEIPT" not in recent
+    argument = "OLD-RECEIPT" if lookup == "query" else _ids(recent)[0]
+
+    result = await tool.execute(ctx, {"source": source, lookup: argument})
+
+    assert ("sent in an earlier text" in result) == (source in ("sms", "all"))
+    assert ("spoken on a prior call" in result) == (source in ("voice", "all"))
+    assert "private to another caller" not in result
+
+
 async def test_thread_history_withheld_caller(async_session):
     org, call = await _thread_call(async_session)
     call.from_e164 = "anonymous"
@@ -681,3 +793,15 @@ async def test_thread_history_withheld_scope_reads_nothing(async_session):
         assert await tool.execute(ctx, {"source": source}) == (
             "There is nothing earlier."
         )
+
+
+@pytest.mark.parametrize(
+    "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
+)
+def test_tools_field_names_every_call_tool(model):
+    """The API `tools` text names each tool every call keeps (on_every_call),
+    so it cannot drift from the flag."""
+    text = model.model_fields["tools"].description
+    for spec in all_tools():
+        if spec.on_every_call:
+            assert spec.name in text, (model.__name__, spec.name)

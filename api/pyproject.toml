@@ -6,11 +6,11 @@ license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
-    "hailhq-core",
+    "hailhq-core[knowledge]",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "pydantic>=2.9",
-    "sqlalchemy[asyncio]>=2.0",
+    "sqlalchemy[asyncio]>=2.1.5",
     "asyncpg>=0.30",
     "greenlet>=3.0",
     "psycopg[binary]>=3.2",
@@ -22,7 +22,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "slowapi>=0.1.10",
     "limits>=3",
-    "logfire[fastapi]>=5.3.0",
+    "logfire[fastapi]>=5.6.0",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +32,7 @@ dev = [
     "ruff",
     "mypy",
     "testcontainers[postgres]>=4",
+    "pyyaml>=6",
 ]
 
 [build-system]
@@ -47,4 +48,5 @@ dev-mode-dirs = ["."]
 hailhq-core = { workspace = true }
 
 [tool.pytest.ini_options]
+markers = ["recreate_schema: rebuild the database schema before and after schema-changing tests"]
 asyncio_mode = "auto"

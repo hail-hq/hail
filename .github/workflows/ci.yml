@@ -1,9 +1,31 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    # A PR that changes only these files runs nothing here: no job lints,
+    # tests or builds them. core/tests/test_deploy_paths.py fails if this
+    # list covers Python, TOML or lock files, costs/, cli/, openapi/, or any
+    # file an image copies.
+    # A skipped run reports no checks, so a required check on main would
+    # block these PRs forever: drop this list before requiring a CI job.
+    paths-ignore:
+      - "**/*.md"
+      - "**/*.tf"
+      - "**/*.hcl"
+      - "docs-site/**"
+      - "web/**"
+      - "shared/**"
+      - "postman/**"
+      - "scripts/postman/**"
+      - ".agents/**"
+      - ".cursor-plugin/**"
+  # The deployment workflow runs these checks for its exact main commit.
+  workflow_call:
+
+# Only superseded PR runs are cancelled; main pushes keep their own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -19,11 +41,18 @@ jobs:
       - run: uvx ruff==0.16.10 check .
       - run: uvx black==26.10.0 --check .
 
-  test:
+  python-tests:
+    name: Python tests (${{ matrix.package }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [core, api, voicebot, sdk, mcp]
     services:
       postgres:
-        image: postgres:16-alpine
+        # pgvector for the knowledge base; same image as docker-compose.local.yml.
+        image: pgvector/pgvector:0.8.0-pg16
         env:
           POSTGRES_USER: hail
           POSTGRES_PASSWORD: hail
@@ -39,28 +68,28 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - run: uv sync --all-packages --all-extras
-      - name: core tests
-        working-directory: core
-        run: uv run pytest tests -v
+      - run: uv sync --frozen --all-packages --all-extras
+      - name: Run tests
+        working-directory: ${{ matrix.package }}
+        run: uv run --frozen pytest tests -v --durations=20
         env:
           DATABASE_URL: postgresql+psycopg://hail:hail@localhost:5432/hail
-      - name: api tests
-        working-directory: api
-        run: uv run pytest tests -v
+      # Operator scripts (scripts/ops) import hailhq.core, so they run with core.
+      - name: Run ops script tests
+        if: matrix.package == 'core'
+        run: uv run --frozen pytest scripts/ops -v
+
+  # One check that sums up every Python suite (none is required on main today).
+  test:
+    if: ${{ always() }}
+    needs: python-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Python suite to pass
         env:
-          DATABASE_URL: postgresql+psycopg://hail:hail@localhost:5432/hail
-      - name: voicebot tests
-        working-directory: voicebot
-        run: uv run --frozen pytest tests -v
-        env:
-          DATABASE_URL: postgresql+psycopg://hail:hail@localhost:5432/hail
-      - name: sdk tests
-        working-directory: sdk
-        run: uv run pytest tests -v
-      - name: mcp tests
-        working-directory: mcp
-        run: uv run pytest tests -v
+          RESULT: ${{ needs.python-tests.result }}
+        run: test "$RESULT" = success
 
   go:
     runs-on: ubuntu-latest
@@ -77,7 +106,44 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: hail-ci
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - run: docker compose build api voicebot mcp
+      - name: Start MCP with production dependencies
+        run: |
+          docker run --rm --network none -i \
+            -e HAIL_API_KEY=hl_live_test hail-ci-mcp python - <<'PY'
+          from hailhq.mcp.server import app
+          from starlette.testclient import TestClient
+
+          with TestClient(app) as client:
+              response = client.get("/healthz")
+              assert response.status_code == 200, response.text
+          PY
+      - name: Verify packaged MCP discovery in OAuth mode
+        run: |
+          docker run --rm --network none -i \
+            -e HAIL_AUTH_URL=https://hail.so/api/auth \
+            -e HAIL_BASE_URL=https://hail.so \
+            -e MCP_RESOURCE_URL=https://mcp.hail.so hail-ci-mcp python - <<'PY'
+          from hailhq.mcp.server import app
+          from starlette.testclient import TestClient
+
+          with TestClient(app) as client:
+              manifest = client.get("/.well-known/mcp.json")
+              assert manifest.status_code == 200, manifest.text
+              assert manifest.headers["content-type"] == "application/json"
+              assert any(
+                  remote["url"] in {"https://mcp.hail.so", "https://mcp.hail.so/"}
+                  for remote in manifest.json()["remotes"]
+              )
+              setup = client.get("/", headers={"Accept": "text/html, text/event-stream;q=0"})
+              assert setup.status_code == 200, setup.text
+              assert setup.headers["content-type"].startswith("text/html")
+              stream = client.get("/", headers={"Accept": "text/event-stream"})
+              assert stream.status_code == 401, stream.text
+              assert "resource_metadata=" in stream.headers["www-authenticate"]
+          PY

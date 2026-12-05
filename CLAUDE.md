@@ -4,7 +4,7 @@ Notes for Claude (and other AI assistants) working in this repo.
 
 ## What Hail is
 
-Give your AI agent a voice, a real phone number, and an inbox. Calls in and out, SMS in and out, email in and out. Saved agents answer calls and texts on numbers (docs/public/agents.md). Self-hostable via Docker Compose. Consumed via OpenAPI, CLI (`hail`), and an MCP server. AGPLv3.
+Give your AI agent a voice, a real phone number, and an email inbox. Calls in and out, SMS in and out, email in and out. Saved agents answer calls and texts on numbers (docs/public/agents.md). Self-hostable via Docker Compose. Consumed via OpenAPI, CLI (`hail`), and an MCP server. AGPLv3.
 
 ## Repo layout
 
@@ -39,7 +39,9 @@ Go CLI module path is `github.com/hail-hq/hail/cli`. npm packages are published 
 ## Invariants
 
 - **OpenAPI is source of truth for the CLI.** After any API route change, regenerate `openapi/openapi.yaml` in the same PR.
+- **MCP docs ship with MCP changes.** Follow the [MCP documentation checklist](docs/public/contributing.md#updating-mcp-documentation) when changing the server or its tools.
 - **Secrets live only in `.env` / `.env.local`.** Only `.env.example` is committed. Adding a new env var? Update `.env.example` in the same commit, under the right provider section.
+- **The repo is public: no live security gaps in it.** Never write the current state of a weakness in production in any committed file, PR body or commit message: which path is unlocked, which check is off or not enforced, a security test result against production, a known bypass, real hostnames, trunk ids, account ids or phone numbers. Docs say how a protection works, how to set it up, how to test it, and what a result would mean. The current state of a gap goes to the owner in chat or a private note, never into a doc, runbook, plan or spec.
 - **`.env` mirrors `.env.example` line for line.** Same keys, same order, same comments; only the values differ. A branch that adds keys writes them, with real values, into the main checkout `.env` so it is deployment-ready at merge. Never add a key or comment to `.env` that its `.env.example` does not have.
 - **Provider adapters go in `core/hailhq/core/providers/<channel>/<name>.py`.** `api/` and `voicebot/` must not import provider SDKs directly; they go through `core`.
 - **Webhook events have one registry.** Add event names, labels, and channels in `core/hailhq/core/webhook_events.py`. The public `/v1/webhooks/event-types` catalog and subscription validation use this registry. Do not add a console event allowlist.
@@ -77,17 +79,76 @@ known footguns), see [docs/public/self-host/operations.md](docs/public/self-host
 picking up this codebase: read it before making any infra-shaped change.**
 
 Internal runbooks (not published) live in `docs/operations/`:
-[carrier-verification.md](docs/operations/carrier-verification.md) (verification states, background pass, cancel rules),
+[number-order-failures.md](docs/operations/number-order-failures.md) (carrier error references, account restrictions, safe reconciliation, and the number ready and top-up reminder emails),
+[carrier-verification.md](docs/operations/carrier-verification.md) (verification states, background pass, cancel rules; [Document check (AI read)](docs/operations/carrier-verification.md#document-check-ai-read): model setting, 30 reads/day cap, open pricing decision),
 [number-catalog-sync.md](docs/operations/number-catalog-sync.md) (the `costs/<carrier>.json` files, weekly sync, secrets, purchase gate),
+[voice-rate-sync.md](docs/operations/voice-rate-sync.md) (carrier call rates in `costs/voice.json`, weekly sync),
+[call-leg-costs.md](docs/operations/call-leg-costs.md) (what each carrier charged per call leg, the `call_legs` table),
 [refresh-costs.md](docs/operations/refresh-costs.md) (weekly LLM/STT/TTS price refresh),
-[didww-by-request.md](docs/operations/didww-by-request.md) (ordering a DIDWW number a customer asked support for),
-[voice-llm.md](docs/operations/voice-llm.md) (the house LLM chain, Bedrock access and model ids).
+[didww-by-request.md](docs/operations/didww-by-request.md) (ordering a DIDWW number a customer asked support for; routing a number by hand),
+[first-number-call-test.md](docs/operations/first-number-call-test.md) (one test call to the first number of a new carrier, country or type),
+[call-record-deletion.md](docs/operations/call-record-deletion.md) (deleting one call, its recording and its charges from a workspace),
+[voice-llm.md](docs/operations/voice-llm.md) (the house LLM chain, Bedrock access and model ids),
+[voice-call-quality.md](docs/operations/voice-call-quality.md) (where a reply's time goes, the reply models compared, the parked call fixes and why),
+[inbound-trunk-lockdown.md](docs/operations/inbound-trunk-lockdown.md) (one LiveKit inbound trunk per carrier, locked by IP or password, plus the Twilio secret header; cutover, negative test, weekly IP check),
+[sms-trial-numbers.md](docs/operations/sms-trial-numbers.md) (the pool numbers that send US trial texts: mark, unmark, move, readiness),
+[connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
+[3cx-field-notes.md](docs/operations/3cx-field-notes.md) (what a 3CX V20 admin enters to send calls to Hail, and how to read its failures),
+[knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, the hosted embedding model and changing it, the size alert),
+[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand).
+
+## Order of work
+
+Some changes only work when they ship in a fixed order. Follow these every time.
+
+1. **Monday cost jobs.** They run in a fixed order, each writing its own files. The table and rules are in [costs/README.md](costs/README.md#weekly-jobs-in-order).
+2. **hail before hail-website.** A change that spans both repos merges and deploys in hail first: migrations, API fields, endpoints, `costs/*.json` (hail-website reads them from `main`). Merge the hail-website PR only after the hail deploy finishes. The hail-website code must never call something hail does not serve yet.
+   - Exception: hail code that calls a new hail-website route merges after that route is deployed. Example: the call price quote (`POST /api/internal/voice-rates/quote`) ships in hail-website first, then the hail call balance cap that calls it. In the other order, every billed call and handover falls back to the default limit until the route is live.
+   - Exception: a hail-website change that only reads new optional API fields, and prices exactly as today while they are absent, merges first. Example: the low-volume texting brand. The website rater must charge low-volume prices before the API files low-volume brands. In the other order, low-volume companies are charged the vetted prices between the two deploys.
+3. **Per-destination call pricing.** The PRs merge in this order, each after the one before is deployed:
+   1. hail: carrier call rates in `costs/voice.json` and the weekly sync.
+   2. hail: the real carrier cost of each call leg.
+   3. hail-website: the rater that charges from those costs.
+   4. Plain call forwarding (no agent): ships as call flows, in the order of step 4 below.
+   5. hail-website: the pricing copy ("from" a price per minute).
+
+   The copy (step 5) never ships before the rater (step 3) is live. Otherwise the site shows prices Hail does not charge.
+   Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
+
+4. **Call flows (an agent, a phone, or both).** Details in the call routing design spec. Each PR merges after the one before it is deployed:
+   1. hail-website: the rater and the price quote count a `forward` leg like a `handover` leg. Nothing changes while no `forward` leg exists, so it ships first.
+   2. hail: flow tables, API and phone checks. The API refuses `ring` nodes.
+   3. hail-website: every page that reads a number's `voice_agent_id` reads the call flow instead.
+   4. hail: the voicebot runs the flow and the API allows `ring` nodes.
+   5. hail: docs, MCP, CLI and SDK.
+   6. hail-website: the flow editor, then onboarding. Needs step 4 deployed.
+
+   Neither the API nor the site offers "ring my phone" before the voicebot can run it.
+
+## Public structured data
+
+Before changing costs or docs schema, read
+[docs/operations/structured-data.md](docs/operations/structured-data.md).
+Use `shared/JsonLd.tsx` and the builders in `shared/structured-data.ts`.
+Model comparisons use `web/lib/model-schema.ts` with the checked cost rows.
+Keep schema in route templates so new docs, API operations, and pairs inherit it.
+Run `pnpm run check:structured-data` for the automatic build-and-render check.
+Never invent prices, stock, reviews, images, or publication dates to clear an audit.
+
+## Agent prompt maintenance
+
+Shared runtime instructions live in `core/hailhq/core/prompts.py`. Keep them out of customer APIs and the console.
+Customer-authored instructions remain editable. Do not restore the retired prompt-template endpoint or full-prompt preview.
+When changing call or agent settings, update `VOICE_CONFIGURATION_HELP`, its tests, and the matching console labels together.
+Follow [docs/operations/agent-prompts.md](docs/operations/agent-prompts.md) for the privacy boundary and conversational checks.
+Agents talk in many languages. Never hardcode a sentence that the voicebot speaks word for word: add it to the voicebot's translated spoken lines, in every supported language.
+A tool result is text for the model, not for the caller: the model says it in the call's language. Keep it short and plain so it translates well.
 
 ## Style
 
 - **Python**: ruff (lint, `--fix`) + black (format); ruff, black and pytest run in CI. FastAPI async handlers. Type-hinted. Pydantic v2 models.
 - **Go**: `gofmt`, stdlib first. Cobra for subcommands if/when the CLI grows them.
-- **Docker**: multi-stage (builder → runtime), runs as non-root `hail` user, runtime image carries no build tools. Deps installed into `/app/.venv` with `uv sync --frozen`, so images install exactly `uv.lock`; only the venv is copied to the runtime stage. Newer releases arrive by upgrading `uv.lock` in a PR.
+- **Docker**: multi-stage (builder → runtime), runs as non-root `hail` user, runtime image carries no build tools. Third-party deps install into `/app/.venv` in a `deps` stage that copies only `uv.lock` and the workspace `pyproject.toml` files (`uv sync --frozen --no-install-workspace`), so a code change reuses that layer; the builder stage adds our `hailhq` packages, and the runtime copies the deps venv plus only those packages. Newer releases arrive by upgrading `uv.lock` in a PR.
 - **Pre-commit**: husky + lint-staged run `ruff`/`black`/`gofmt`/`prettier` on staged files. Install with `pnpm install` at repo root; hooks activate automatically via the `prepare` script. pnpm is the Node package manager for this repo (pinned via `packageManager` in `package.json`).
 - **Commits**: Conventional Commits.
 
@@ -96,6 +157,6 @@ Internal runbooks (not published) live in `docs/operations/`:
 - Commit `.env` or `.env.local`.
 - Introduce a dashboard / web UI in v1.
 - Add a dependency without checking license compatibility with AGPLv3.
-- Add env vars without updating `.env.example` in the same commit.
+- Add env vars without updating `.env.example` in the same commit. Exception: a setting with a working code default stays out of `.env` files; document it next to the code and in the ops doc.
 - Duplicate schemas across services (use `core/`).
 - Run destructive git operations unprompted.

@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from hailhq.core import carrier_routing
+from hailhq.core import carrier_routing, voice_catalog
 from hailhq.core.config import settings
-from hailhq.core.models import PhoneNumber
+from hailhq.core.models import AuditLog, EmailDomain, PhoneNumber
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -299,6 +300,40 @@ async def test_delete_agent_detaches_numbers(
     assert row.inbound_registered_at is None
 
 
+async def test_delete_agent_records_the_email_route(
+    client: httpx.AsyncClient,
+    org,
+    async_session: AsyncSession,
+) -> None:
+    org_id, headers = org
+    agent = await _create_agent(client, headers)
+    domain = EmailDomain(
+        organization_id=org_id,
+        kind="hail_mail",
+        domain="amber-heron-42+acme@mail.hail.so",
+        local_prefix_workspace="amber-heron-42",
+        local_prefix_name="acme",
+        provider="ses",
+        email_agent_id=uuid.UUID(agent["id"]),
+    )
+    async_session.add(domain)
+    await async_session.commit()
+
+    r = await client.delete(f"/agents/{agent['id']}", headers=headers)
+    assert r.status_code == 204
+    log = (
+        await async_session.execute(
+            select(AuditLog).where(
+                AuditLog.organization_id == org_id,
+                AuditLog.action == "agent.delete",
+            )
+        )
+    ).scalar_one()
+    assert log.payload["email_routes_detached"] == 1
+    await async_session.refresh(domain)
+    assert domain.email_agent_id is None
+
+
 async def test_release_unregisters_first(
     client: httpx.AsyncClient,
     org,
@@ -361,6 +396,61 @@ async def test_patch_null_voice_config_is_ignored(
     assert r.json()["status"] == "paused"
     listed = await client.get("/agents", headers=headers)
     assert listed.status_code == 200
+
+
+async def test_patch_new_voice_does_not_keep_the_old_provider(
+    client: httpx.AsyncClient, org
+) -> None:
+    """A client that edits the saved voice_config sends the old provider back
+    with a new voice; the API finds the new voice's provider instead."""
+    _org_id, headers = org
+    created = await _create_agent(client, headers)
+    r = await client.patch(
+        f"/agents/{created['id']}",
+        json={"voice_config": {"voice_id": "ara"}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] == "xai"
+    edited = {**r.json()["voice_config"], "voice_id": "voice-no-list-knows"}
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"voice_config": edited}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] is None
+    cleared = {**r.json()["voice_config"], "voice_provider": "xai"}
+    cleared.pop("voice_id")
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"voice_config": cleared}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_config"]["voice_provider"] is None
+
+
+async def test_a_voice_outside_hails_voices_needs_the_workspaces_own_key(
+    client: httpx.AsyncClient, org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _org_id, headers = org
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    picker = {"voices": [{"provider": "cartesia", "id": "picked"}], "partial": False}
+    monkeypatch.setattr(
+        voice_catalog, "voice_catalogue", AsyncMock(return_value=picker)
+    )
+    created = await _create_agent(client, headers)
+
+    r = await client.patch(
+        f"/agents/{created['id']}",
+        json={"voice_config": {"voice_id": "cloned-voice"}},
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert "own key" in r.json()["detail"]
+    r = await client.patch(
+        f"/agents/{created['id']}",
+        json={"voice_config": {"voice_id": "picked"}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
 
 
 async def test_release_works_without_livekit_settings(
@@ -576,19 +666,19 @@ async def test_background_sync_finishes_failed_sms_setup_and_refreshes_services(
     assert sms_mock.ensure_messaging_service.await_count == calls
 
 
-async def test_prompt_templates_show_the_full_prompt_per_channel(client, org) -> None:
+async def test_private_prompt_templates_are_not_exposed(client, org) -> None:
+    from hailhq.api.main import app
+    from hailhq.core import prompts
+
     _, headers = org
     r = await client.get("/agents/prompt-templates", headers=headers)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    marker = body["instructions_placeholder"]
-    for channel in ("calls_in", "calls_out", "texts"):
-        assert body[channel].count(marker) == 1
-    assert "answering the call" in body["calls_in"]
-    assert "placing the call" in body["calls_out"]
-    assert "SMS" in body["texts"]
-    # The agent's own text follows Hail's framing, never leads it.
-    assert body["calls_in"].index(marker) > body["calls_in"].index("# Guardrails")
+    assert r.status_code == 410, r.text
+    assert r.json() == {"detail": "Prompt templates are no longer available."}
+    for private in (prompts.VOICE_PREAMBLE, prompts.TEXT_PREAMBLE):
+        assert private not in r.text
+    schema = app.openapi()
+    assert "/v1/agents/prompt-templates" not in schema["paths"]
+    assert "AgentPromptTemplates" not in schema["components"]["schemas"]
 
 
 async def _contact(client, headers, name="Sam", phone="+14155550111") -> str:
@@ -1004,3 +1094,23 @@ async def test_agent_handover_team_member_rejected(
         headers=headers,
     )
     assert r.status_code == 422, r.text
+
+
+async def test_email_enabled_defaults_on_and_can_be_changed(client, org) -> None:
+    _, headers = org
+    r = await client.post(
+        "/agents", json={"name": "Inbox", "system_prompt": "Help."}, headers=headers
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["email_enabled"] is True
+    agent_id = r.json()["id"]
+    r = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": False}, headers=headers
+    )
+    assert r.json()["email_enabled"] is False
+    # Null means leave it: the column is not nullable.
+    r = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["email_enabled"] is False

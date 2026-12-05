@@ -6,10 +6,11 @@ with a default (and misleading) hint set.
 
 from __future__ import annotations
 
-import importlib
+import re
+import unicodedata
 
 import pytest
-from mcp.types import Tool
+from hailhq.core.agent_tools.registry import all_tools
 
 # Read-only tools: never change anything.
 _READ_ONLY = {
@@ -37,9 +38,18 @@ _READ_ONLY = {
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
+    "get_sms_application",
+    "preview_sms_application",
+    "check_verification",
+    "list_knowledge_documents",
+    "get_knowledge_document",
+    "search_knowledge",
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
+    "check_verification",
+    "get_sms_application",
+    "preview_sms_application",
     "quote_numbers",
     "get_verification_requirements",
     "list_verifications",
@@ -49,37 +59,39 @@ _READ_ONLY_OPEN_WORLD = {
 # Destructive tools. acquire_number spends money, so clients ask a human.
 # submit_verification cannot be undone; cancel_verification discards a draft.
 _DESTRUCTIVE = {
+    # Replace active settings or routing and can stop subsequent replies.
+    "route_number",
+    "route_email_domain",
+    "update_agent",
     "release_number",
+    "delete_knowledge_document",
     "delete_agent",
     "acquire_number",
     "submit_verification",
+    "resubmit_verification",
+    "amend_sms_application",
     "cancel_verification",
 }
 
 # Tools that reach people or carriers outside Hail.
 _OPEN_WORLD_WRITES = {
+    # Registers or unregisters inbound routing with the carrier and LiveKit.
+    "route_number",
     "place_call",
     "send_sms",
     "send_email",
     "release_number",
     "acquire_number",
     "submit_verification",
+    "resubmit_verification",
+    "amend_sms_application",
     "cancel_verification",
     "confirm_verification",
+    # Uses the workspace's daily document reads, which cost money.
+    "check_verification_documents",
 }
 
-_EXPECTED_COUNT = 38
-
-
-@pytest.fixture()
-async def tools_by_name(monkeypatch) -> dict[str, Tool]:
-    monkeypatch.setattr("hailhq.core.config.settings.hail_auth_url", "")
-    monkeypatch.setattr("hailhq.core.config.settings.hail_api_key", "hl_live_test")
-    import hailhq.mcp.server as srv
-
-    srv = importlib.reload(srv)
-    listed = await srv.mcp_app.list_tools()
-    return {t.name: t for t in listed}
+_EXPECTED_COUNT = 51
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -90,55 +102,132 @@ async def test_every_tool_has_explicit_hints_and_title(tools_by_name) -> None:
     for name, tool in tools_by_name.items():
         a = tool.annotations
         assert a is not None, name
+        wire = a.model_dump(by_alias=True)
         for hint in (
             "readOnlyHint",
             "destructiveHint",
             "idempotentHint",
             "openWorldHint",
         ):
-            assert getattr(a, hint) is not None, f"{name}.{hint} not set"
+            assert wire[hint] is not None, f"{name}.{hint} not set"
         assert tool.title, f"{name} has no title"
         # Directory listings read annotations.title, hosts read Tool.title.
         assert a.title == tool.title, f"{name} annotations.title differs"
 
 
+def _schema_descriptions(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "description" and isinstance(item, str):
+                yield item
+            else:
+                yield from _schema_descriptions(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _schema_descriptions(item)
+
+
+async def test_public_descriptions_state_contracts_without_model_instructions(
+    tools_by_name,
+):
+    """Directory descriptions document tools, rather than direct the model."""
+    instructions = re.compile(
+        r"\b(?:you|your|never|prefer|ask the user|ask the person|tell the user|"
+        r"show the user|do not|don't|call this|use this|then call|first call|"
+        r"before calling|poll every|should|ask|pass|make sure|remember|always|"
+        r"avoid|prefer to|be sure)\b|\bloop:",
+        re.IGNORECASE,
+    )
+    cross_tool_call = re.compile(
+        r"\b(?:call|use|run|invoke|read)\s+`*(?:"
+        + "|".join(re.escape(name) for name in tools_by_name)
+        + r")\b",
+        re.IGNORECASE,
+    )
+    for name, tool in tools_by_name.items():
+        assert tool.description and tool.description.strip(), name
+        for text in [tool.description, *_schema_descriptions(tool.input_schema)]:
+            assert not instructions.search(text), (name, instructions.search(text))
+            assert not cross_tool_call.search(text), (
+                name,
+                cross_tool_call.search(text),
+            )
+            assert all(
+                c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf"} for c in text
+            ), name
+
+
 async def test_submit_verification_params_have_schema_types(tools_by_name) -> None:
-    props = tools_by_name["submit_verification"].inputSchema["properties"]
+    props = tools_by_name["submit_verification"].input_schema["properties"]
     assert props["fields"]["type"] == "object"
     assert props["documents"]["type"] == "object"
     assert props["files"]["type"] == "array"
-    assert props["files"]["items"] == {"type": "object"}
-    assert props["address"]["anyOf"] == [{"type": "object"}, {"type": "null"}]
+    assert props["files"]["maxItems"] == 20
+    upload, inline = props["files"]["items"]["anyOf"]
+    assert upload["required"] == ["slot", "upload_id"]
+    assert inline["properties"]["content_type"]["enum"] == [
+        "image/jpeg",
+        "image/png",
+        "application/pdf",
+    ]
+    address, null = props["address"]["anyOf"]
+    assert null == {"type": "null"}
+    assert address["type"] == "object"
+    assert set(address["required"]) == {
+        "customer_name",
+        "street",
+        "city",
+        "region",
+        "postal_code",
+        "country_code",
+    }
 
 
 async def test_read_only_set_is_exact(tools_by_name) -> None:
-    got = {n for n, t in tools_by_name.items() if t.annotations.readOnlyHint is True}
+    got = {n for n, t in tools_by_name.items() if t.annotations.read_only_hint is True}
     assert got == _READ_ONLY
 
 
 async def test_read_only_tools_are_idempotent_not_destructive(tools_by_name) -> None:
     for name in _READ_ONLY:
         a = tools_by_name[name].annotations
-        assert a.destructiveHint is False, name
-        assert a.idempotentHint is True, name
-        assert a.openWorldHint is (name in _READ_ONLY_OPEN_WORLD), name
+        assert a.destructive_hint is False, name
+        assert a.idempotent_hint is True, name
+        assert a.open_world_hint is (name in _READ_ONLY_OPEN_WORLD), name
 
 
 async def test_destructive_set_is_exact(tools_by_name) -> None:
-    got = {n for n, t in tools_by_name.items() if t.annotations.destructiveHint is True}
+    got = {
+        n for n, t in tools_by_name.items() if t.annotations.destructive_hint is True
+    }
     assert got == _DESTRUCTIVE
     # Not idempotent: a repeat submits again or fails.
-    not_idempotent = {"submit_verification", "cancel_verification"}
+    not_idempotent = {
+        "submit_verification",
+        "resubmit_verification",
+        "cancel_verification",
+    }
     for name in _DESTRUCTIVE:
         a = tools_by_name[name].annotations
-        assert a.idempotentHint is (name not in not_idempotent), name
-        assert a.readOnlyHint is False, name
+        assert a.idempotent_hint is (name not in not_idempotent), name
+        assert a.read_only_hint is False, name
 
 
 async def test_open_world_writes(tools_by_name) -> None:
     got = {
         n
         for n, t in tools_by_name.items()
-        if t.annotations.openWorldHint is True and t.annotations.readOnlyHint is False
+        if t.annotations.open_world_hint is True
+        and t.annotations.read_only_hint is False
     }
     assert got == _OPEN_WORLD_WRITES
+
+
+@pytest.mark.parametrize("tool", ["place_call", "create_agent", "update_agent"])
+async def test_tools_param_names_every_call_tool(tools_by_name, tool) -> None:
+    """The `tools` text names each tool every call keeps (on_every_call), so
+    it cannot drift from the flag."""
+    text = tools_by_name[tool].input_schema["properties"]["tools"]["description"]
+    for spec in all_tools():
+        if spec.on_every_call:
+            assert spec.name in text, (tool, spec.name)

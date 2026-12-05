@@ -12,7 +12,9 @@
 [![CLI release](https://img.shields.io/github/v/release/hail-hq/hail?label=hail%20CLI)](https://github.com/hail-hq/hail/releases)
 [![Docs](https://img.shields.io/badge/docs-hail.so%2Fdocs-blue)](https://hail.so/docs)
 [![Brand assets](https://img.shields.io/badge/brand-hail.so%2Fbrand-5284ff)](https://hail.so/brand)
-[![Run in Postman](https://run.pstmn.io/button.svg)](https://app.getpostman.com/run-collection/59134891-d34d3c4a-00eb-43f8-853d-8fc7859696b2?action=collection%2Ffork&source=rip_markdown&collection-url=entityId%3D59134891-d34d3c4a-00eb-43f8-853d-8fc7859696b2%26entityType%3Dcollection%26workspaceId%3Daeb5d784-d1b6-4e09-a7ad-0d2e5b442d08)
+
+[![Run in Postman](https://img.shields.io/badge/Postman-Run_collection-FF6C37?logo=postman&logoColor=white)](https://app.getpostman.com/run-collection/59134891-d34d3c4a-00eb-43f8-853d-8fc7859696b2?action=collection%2Ffork&source=rip_markdown&collection-url=entityId%3D59134891-d34d3c4a-00eb-43f8-853d-8fc7859696b2%26entityType%3Dcollection%26workspaceId%3Daeb5d784-d1b6-4e09-a7ad-0d2e5b442d08)
+[![Hail skill review on Tessl](https://img.shields.io/endpoint?url=https%3A%2F%2Fapi.tessl.io%2Fv1%2Fbadges%2Fhail-hq%2Fhail)](https://tessl.io/registry/hail-hq/hail)
 
 Your agent needs to call a person to move an appointment. Hail connects to the telephone carrier and runs the voice pipeline — STT, TTS, turn detection. Your agent is the brain: point Hail at any OpenAI-compatible endpoint ([bring your own LLM](docs/public/byo-llm.md)), or let Hail's fallback chain (Anthropic → OpenAI → Gemini) do the talking. SMS and email work the same way — one MCP endpoint, one API key, one invoice.
 
@@ -20,6 +22,12 @@ Self-hostable with Docker Compose; LiveKit Cloud and the communication
 providers remain external. Open source under AGPLv3.
 
 ![Animated terminal demo of hail tail streaming live call events](docs/assets/gifs/hail-tail-live-stream.gif)
+
+## Vercel Chat SDK
+
+Connect a bot to Hail SMS with [`@hail-hq/chat-sdk-adapter`](https://www.npmjs.com/package/@hail-hq/chat-sdk-adapter). Receive signed webhooks and reply from your Hail number with `thread.post()`. The adapter currently supports SMS; Hail email and phone calls remain available through the Hail APIs.
+
+See the [setup guide](https://hail.so/docs/webhooks#chat-sdk), [adapter source](https://github.com/hail-hq/chat-sdk-adapter), and [release announcement](https://github.com/hail-hq/chat-sdk-adapter/releases/tag/v0.1.0).
 
 ## Self-host quick start
 
@@ -73,13 +81,13 @@ Full setup guides: [self-hosting](docs/public/self-host/README.md) · [Webhooks]
 
 ## Cursor plugin
 
-Give your AI assistant a phone number and an email inbox.
+Give your AI a real phone number and an email inbox.
 
 Let your assistant handle calls, texts, and email. Building an app? Add AI
 calls, email and SMS with one API.
 
-Make and take calls, send and receive messages, and check conversation
-history from Cursor. Get phone numbers in 120+ countries, with help for
+Handle calls, texts, and email from Cursor, and check conversation
+history. Get phone numbers in 120+ countries, with help for
 local rules and required documents, including US A2P 10DLC registration.
 Choose a built-in voice or bring your own. Build with the API, CLI, or
 Python SDK. Open-source or cloud priced on usage.
@@ -238,6 +246,7 @@ A checked box is a released feature. Per-artifact changelogs (GitHub Releases fo
   - [x] Twilio
   - [x] Telnyx
   - [x] DIDWW
+- [x] [Your own phone system (PBX)](docs/public/connect-phone-system.md): answer, call out, hand over to extensions
 
 ### SMS
 

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from hailhq.core import text_agent, threads
-from hailhq.core.models import Agent, Call, PhoneNumber, Sms
+from hailhq.core.models import AccountCredit, Agent, Call, PhoneNumber, Sms
 from hailhq.core.reconcile import sweep_stale_calls
 from sqlalchemy import update
 
@@ -20,6 +20,16 @@ def _now():
 
 async def _seed(session, *, direction="outbound", ring_seconds=45, status="ringing"):
     org = uuid.uuid4()
+    session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="credit",
+            channel="credit",
+            amount_cents=10_000,
+            source="test",
+            ref="test",
+        )
+    )
     agent = Agent(
         organization_id=org,
         name="a",
@@ -212,5 +222,13 @@ def test_is_e164_keeps_the_seven_digit_minimum():
     assert threads.is_e164("+33612345678")
     assert threads.is_e164("+1234567")
     assert not threads.is_e164("+123456")  # E164 allows it; not a real caller
-    for bad in ("", None, "anonymous", "0612345678", "+0123456789", "+" + "1" * 16):
+    for bad in (
+        "",
+        None,
+        "anonymous",
+        "0612345678",
+        "+0123456789",
+        "+" + "1" * 16,
+        "+14155550142\n",
+    ):
         assert not threads.is_e164(bad)

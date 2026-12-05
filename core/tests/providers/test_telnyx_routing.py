@@ -8,7 +8,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hailhq.core.carrier_offer import Approval
-from hailhq.core.carrier_routing import carrier, sms_route, voice_route
+from hailhq.core.carrier_routing import carrier, sms_route
 from hailhq.core.config import settings
 from hailhq.core.number_offers import CarrierOffer, rank_offers
 from hailhq.core.providers.sms.status_map import map_telnyx_message_status
@@ -41,13 +41,16 @@ def test_voice_route_never_uses_twilio_trunk_for_telnyx(monkeypatch):
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_twilio")
     monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
     monkeypatch.setattr(settings, "telnyx_sip_username", "hail-sip")
-    assert voice_route("telnyx") == ("ST_telnyx", {"X-Telnyx-Username": "hail-sip"})
-    assert voice_route("twilio") == ("ST_twilio", {})
+    assert carrier("telnyx").voice_route() == (
+        "ST_telnyx",
+        {"X-Telnyx-Username": "hail-sip"},
+    )
+    assert carrier("twilio").voice_route() == ("ST_twilio", {})
     monkeypatch.setattr(settings, "telnyx_sip_username", "")
     with pytest.raises(ValueError):
-        voice_route("telnyx")
+        carrier("telnyx").voice_route()
     with pytest.raises(ValueError):
-        voice_route("unknown")
+        carrier("unknown").voice_route()
 
 
 def offer(provider="telnyx", monthly=100, setup=0, readiness="ready"):
@@ -743,3 +746,257 @@ async def test_telnyx_quote_prices_selected_sms_separately(
     assert result[0].base_monthly_cents == 100
     assert result[0].capability_monthly_cents == monthly - 100
     assert result[0].monthly_price_version == 2
+
+
+def _gb_national_transport(org, group_ids, rules):
+    """Telnyx answers for one GB national number, the org's approved groups
+    ``group_ids`` and the rules left (``rules``)."""
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": "+443301234567",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "1.00",
+                    },
+                }
+            ]
+        elif request.url.path.endswith("requirement_groups"):
+            data = [
+                {
+                    "id": gid,
+                    "country_code": "GB",
+                    "phone_number_type": "national",
+                    "action": "ordering",
+                    "status": "approved",
+                    "customer_reference": f"hail-{org}",
+                }
+                for gid in group_ids
+            ]
+        else:
+            data = [
+                {
+                    "country_code": "GB",
+                    "phone_number_type": "national",
+                    "action": "ordering",
+                    "regulatory_requirements": rules,
+                }
+            ]
+        return httpx.Response(200, json={"data": data})
+
+    return httpx.MockTransport(respond)
+
+
+def _telnyx_settings(monkeypatch):
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+
+
+async def test_gb_national_offer_is_for_companies_only(monkeypatch):
+    # Telnyx declines private individuals for UK numbers, even when its
+    # rules list nothing a person cannot give.
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    rules = [{"name": "Proof of address", "field_type": "document"}]
+    async with httpx.AsyncClient(
+        transport=_gb_national_transport(org, [], rules)
+    ) as http:
+        (result,) = await telnyx_offers(org, "GB", "national", ["voice"], http)
+    assert result.subject_types == ["business"]
+    assert result.readiness == "verification_required"
+
+
+async def test_gb_national_person_approval_does_not_make_offer_ready(monkeypatch):
+    # An approved person group (from before this rule) must not let a
+    # purchase go out without a company verification.
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    person_group = str(uuid4())
+    person = Approval(
+        row_id=uuid4(), subject_type="person", verification_id=person_group
+    )
+    rules = [{"name": "Proof of address", "field_type": "document"}]
+    async with httpx.AsyncClient(
+        transport=_gb_national_transport(org, [person_group], rules)
+    ) as http:
+        (result,) = await telnyx_offers(
+            org, "GB", "national", ["voice"], http, approvals=[person]
+        )
+    assert result.subject_types == ["business"]
+    assert result.readiness == "verification_required"
+    assert result.approvals == []
+
+
+async def test_gb_national_business_approval_makes_offer_ready(monkeypatch):
+    # With an approved group passed, Telnyx lists no rules left: the offer is
+    # still for companies only.
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    group = str(uuid4())
+    business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    async with httpx.AsyncClient(
+        transport=_gb_national_transport(org, [group], [])
+    ) as http:
+        (result,) = await telnyx_offers(
+            org, "GB", "national", ["voice"], http, approvals=[business]
+        )
+    assert result.subject_types == ["business"]
+    assert result.readiness == "ready"
+    assert result.approvals == [business]
+
+
+async def test_gb_national_without_rules_or_group_is_not_offered(monkeypatch):
+    # No rules and no approved group would sell a company-only number to
+    # anyone: the result is skipped.
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    async with httpx.AsyncClient(transport=_gb_national_transport(org, [], [])) as http:
+        assert await telnyx_offers(org, "GB", "national", ["voice"], http) == []
+
+
+async def test_telnyx_offers_ask_for_more_and_check_rules_for_count_only(monkeypatch):
+    """A digit search asks for a bigger page (some numbers are dropped) and
+    looks up rules only for the numbers it returns."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    limits, rule_lookups = [], []
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            limits.append(request.url.params["filter[limit]"])
+            data = [
+                {
+                    "phone_number": f"+3512112{i}2026",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "1.00",
+                    },
+                }
+                for i in range(5)
+            ]
+        else:
+            rule_lookups.append(request.url.params["filter[phone_number]"])
+            data = []
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        result = await telnyx_offers(
+            uuid4(), "PT", "local", ["voice"], http, ends_with="2026", count=2
+        )
+    assert limits == ["30"]
+    assert [o.e164 for o in result] == ["+351211202026", "+351211212026"]
+    assert sorted(rule_lookups) == ["+351211202026", "+351211212026"]
+
+
+async def test_twilio_digit_search_patterns(monkeypatch):
+    api = MagicMock()
+    listing = api.available_phone_numbers.return_value.local.list
+    listing.return_value = []
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.twilio.TwilioClient", lambda *a, **kw: api
+    )
+    await twilio_offers(uuid4(), "US", "local", ["voice"], ends_with="2026")
+    assert listing.call_args.kwargs["contains"] == "2026$"
+    assert listing.call_args.kwargs["limit"] == 30
+    assert "area_code" not in listing.call_args.kwargs
+    await twilio_offers(uuid4(), "US", "local", ["voice"], contains="777")
+    assert listing.call_args.kwargs["contains"] == "%777%"
+    # US/CA: the area code has its own filter, so the digits keep the pattern.
+    await twilio_offers(
+        uuid4(), "US", "local", ["voice"], area_code="415", ends_with="2026"
+    )
+    assert listing.call_args.kwargs["contains"] == "2026$"
+    assert listing.call_args.kwargs["area_code"] == "415"
+    # Elsewhere the area code is checked on the results.
+    api.available_phone_numbers.return_value.local.list.reset_mock()
+    await twilio_offers(
+        uuid4(), "GB", "local", ["voice"], area_code="20", contains="777"
+    )
+    assert listing.call_args.kwargs["contains"] == "%777%"
+    assert "area_code" not in listing.call_args.kwargs
+
+
+async def test_twilio_digit_search_keeps_real_matches_up_to_count(monkeypatch):
+    api = MagicMock()
+
+    def number(e164):
+        return SimpleNamespace(
+            phone_number=e164,
+            capabilities={"voice": True, "SMS": True},
+            address_requirements="none",
+            locality=None,
+            region=None,
+        )
+
+    api.available_phone_numbers.return_value.local.list.return_value = [
+        # "1212" spans the country code: not in the national digits.
+        number("+12125550100"),
+        number("+14151212001"),
+        number("+14151212002"),
+        number("+14151212003"),
+    ]
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = (
+        SimpleNamespace(
+            price_unit="USD",
+            phone_number_prices=[{"number_type": "local", "current_price": "1.15"}],
+        )
+    )
+    api.numbers.v2.regulatory_compliance.regulations.list.return_value = []
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.twilio.TwilioClient", lambda *a, **kw: api
+    )
+    offers = await twilio_offers(
+        uuid4(), "US", "local", ["voice"], contains="1212", count=2
+    )
+    assert [o.e164 for o in offers] == ["+14151212001", "+14151212002"]
+
+
+async def test_telnyx_plain_look_keeps_one_offer_and_falls_to_the_next(monkeypatch):
+    """No count: one offer, rules looked up one number at a time, and a
+    number with rules for another country falls to the next."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    rule_lookups = []
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            assert request.url.params["filter[limit]"] == "3"
+            data = [
+                {
+                    "phone_number": f"+35121120000{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "1.00",
+                    },
+                }
+                for i in range(3)
+            ]
+        else:
+            number = request.url.params["filter[phone_number]"]
+            rule_lookups.append(number)
+            other = {"country_code": "ES", "phone_number_type": "local"}
+            data = [other] if number.endswith("0") else []
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        result = await telnyx_offers(uuid4(), "PT", "local", ["voice"], http)
+    assert [o.e164 for o in result] == ["+351211200001"]
+    assert rule_lookups == ["+351211200000", "+351211200001"]

@@ -60,7 +60,7 @@ This is operator setup, done once per deployment. Hail does not configure SES fo
 
 > This MAIL FROM subdomain — `bounces.mail.hail.so` on the **operator parent** — is operator-managed: you configure it once, manually, in the steps above. **Custom tenant domains are different**: Hail configures their MAIL FROM automatically. `POST /email-domains` (kind=`custom`) calls `PutEmailIdentityMailFromAttributes` for `send.<domain>` and returns the MX + SPF records to publish together with the DKIM CNAMEs. `POST /email-domains/{id}/verify` then re-polls both the DKIM status and the MAIL FROM status. Refer to §7.
 
-## 5. DMARC alignment (required for inbox delivery)
+## 5. DMARC alignment (required for email inbox delivery)
 
 Without an aligned MAIL FROM, SES uses `<random>@amazonses.com` as the Return-Path. SPF then authenticates against `amazonses.com`, not against your domain. This breaks DMARC alignment, and the DMARC policies of recipients push your mail to spam.
 
@@ -68,7 +68,7 @@ With `bounces.mail.hail.so` as MAIL FROM:
 
 - **SPF** authenticates against `bounces.mail.hail.so` → aligns with the From-domain `mail.hail.so`.
 - **DKIM** signs with `mail.hail.so` → aligns.
-- Both aligned → DMARC `pass` → inbox.
+- Both aligned → DMARC `pass` → email inbox.
 
 Publish a DMARC record. Start at `p=none` (monitor-only). Increase the policy after some weeks of clean reports:
 
@@ -78,7 +78,7 @@ _dmarc.mail.hail.so  TXT  "v=DMARC1; p=none; rua=mailto:dmarc-reports@hail.so; a
 
 Field summary: `p=none` reports but does not block (start here). `quarantine` moves unaligned mail to spam. `reject` drops it. `adkim=s` and `aspf=s` require strict alignment between the DKIM/SPF authentication domain and the From domain.
 
-> **TODO(dmarc-ratchet):** Hail's public `mail.hail.so` is currently at `p=none`. After 30 or more days of clean DMARC aggregate reports (no unauthenticated mail in `rua=` feeds), step the policy to `p=quarantine`. Monitor for 30 more days, then move to `p=reject`. Self-hosters must follow the same staged rollout on their own subdomain.
+> **DMARC rollout:** start at `p=none`. After 30 or more days of clean DMARC aggregate reports (no unauthenticated mail in `rua=` feeds), step the policy to `p=quarantine`. Monitor for 30 more days, then move to `p=reject`. Use the same staged rollout on your own subdomain.
 
 ## 6. Configure Hail
 
@@ -88,23 +88,25 @@ HAIL_MAIL_BASE_DOMAIN=mail.hail.so
 # Single-variable form (self-hosters running a SINGLE org):
 HAIL_MAIL_FROM=hi+selfhost@mail.hail.so
 
-# Multi-tenant: leave HAIL_MAIL_FROM unset. The org prefix is derived
-# per-org from the organization id; set only the default user prefix:
+# Multi-tenant: leave HAIL_MAIL_FROM unset. The name prefix is derived
+# per-org from the organization id; set only the default workspace prefix:
 # HAIL_MAIL_DEFAULT_USER_PREFIX=admin
 
 AWS_REGION=us-east-1
 ```
 
-Hail-mail addresses always have the shape `<user>+<org>@<HAIL_MAIL_BASE_DOMAIN>` — for example `alice+acme@mail.hail.so`. Hail validates both `<user>` and `<org>` against `^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$` (1–20 characters, lowercase alphanumeric plus hyphens, no leading or trailing hyphen).
+Hail-mail addresses always have the shape `<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>`, for example `acme+amber@mail.hail.so`. The API fields are `local_prefix_workspace` and `local_prefix_name`. Hail validates both `<workspace>` and `<name>` against `^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$` (1–20 characters, lowercase alphanumeric plus hyphens, no leading or trailing hyphen).
 
-`<user>` is the mailbox. One organization only may hold it. A taken `<user>` returns 409. `<org>` is an alias, so `alice@mail.hail.so` and `alice+anything@mail.hail.so` reach the same organization. Role names, such as `admin` and `postmaster`, stay with the operator: no organization can register one as `<user>`, and Hail never routes a bare `admin@mail.hail.so` to an organization. The full list is `ROLE_MAILBOXES` in [`core/hailhq/core/hail_mail.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/hail_mail.py).
+`<workspace>` names the workspace and is the mailbox. One organization only may hold it. A taken `<workspace>` returns 409. `<name>` is a free name inside the workspace (an alias), so `acme@mail.hail.so` and `acme+anything@mail.hail.so` reach the same organization. Role names, such as `admin` and `postmaster`, stay with the operator: no organization can register one as `<workspace>`, and Hail never routes a bare `admin@mail.hail.so` to an organization. The full list is `ROLE_MAILBOXES` in [`core/hailhq/core/hail_mail.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/hail_mail.py).
 
-An organization keeps every `<user>` it gives up: no other organization can take it, so mail sent to the old address never reaches a stranger. A custom domain, once verified, is the default sender over the hail-mail address.
+An organization keeps every `<workspace>` it gives up: no other organization can take it, so mail sent to the old address never reaches a stranger. A custom domain, once verified, is the default sender over the hail-mail address.
 
 Precedence at send time (highest wins):
 
-- **User prefix:** explicit `local_prefix_user` → `HAIL_MAIL_FROM` (user part) → `HAIL_MAIL_DEFAULT_USER_PREFIX` plus a per-organization token (for example `admin-j3bv6cw2`).
-- **Org prefix:** explicit `local_prefix_org` → `HAIL_MAIL_FROM` (org part, single-tenant) → derived per-org from the organization id. The org prefix is never a deploy-wide constant — that constant would make every org collide on one address.
+- **Workspace prefix:** explicit `local_prefix_workspace` → `HAIL_MAIL_FROM` (part before the `+`) → `HAIL_MAIL_DEFAULT_USER_PREFIX` plus a per-organization token (for example `admin-j3bv6cw2`).
+- **Name prefix:** explicit `local_prefix_name` → `HAIL_MAIL_FROM` (part after the `+`, single-tenant) → derived per-org from the organization id. The name prefix is never a deploy-wide constant: that constant would make every org collide on one address.
+
+`local_prefix_user` and `local_prefix_org` are the old, deprecated names of `local_prefix_workspace` and `local_prefix_name`. Requests still accept them and responses still include them, with the same values.
 
 ### Self-host vs managed
 
@@ -164,13 +166,15 @@ curl -X POST $HAIL_API_URL/v1/emails \
 
 The `from` field is optional. Resolution order:
 
-1. Explicit `from` — must match a `verified` email_domain row owned by the caller's org.
+1. Explicit `from` — must match a `verified` email_domain row owned by the caller's org. A custom domain switched off for sending (`PATCH /email-domains/{id}` with `sends_enabled: false`) is refused with `422`.
 2. The org's single verified custom domain, which wins over the hail-mail address. Own two or more and there is no default — the call returns `422` listing them, so `from` must be explicit.
 3. The org's hail-mail address. Hail mints it on the first send if the org has none and `HAIL_MAIL_BASE_DOMAIN` and the prefixes are configured.
 
 If none of these resolve, the call returns `503` with instructions to register a domain.
 
 To see which address a `from`-less send would use, read `default_from` on `GET /email-domains` (`hail email domain list`). It is `null` when the org owns several verified custom domains.
+
+A `custom` row can be blocked from sending with `PATCH /email-domains/{id}` (`sends_enabled: false`): it is skipped by the pick above and refuses an explicit `from`. Inbound mail on the domain is unaffected. Hail-mail rows cannot be blocked — they are the fallback a `from`-less send resolves to.
 
 The optional `from_name` field sets a display name on the `From:` header (`"Acme Billing" <billing@acme.com>`). Non-ASCII names are RFC-2047-encoded automatically; control characters are rejected with `422`.
 
@@ -225,7 +229,7 @@ Skip these until later milestones. This list names them so that you do not use S
 
 ## 10. Inbound email
 
-To receive mail at `<user>+<org>@<HAIL_MAIL_BASE_DOMAIN>`, you need four things:
+To receive mail at `<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>`, you need four things:
 
 1. An MX record on `mail.hail.so` that points at SES inbound.
 2. An S3 bucket that SES can write raw MIME into.
@@ -236,6 +240,16 @@ A Terragrunt wrapper at `infra/terragrunt.hcl` automates provisioning
 around the bare Terraform module in `infra/terraform/`. The wrapper
 configures an S3-backed remote state with a DynamoDB lock table. It
 pulls every input from the repo's `.env` — no parallel `tfvars` file.
+
+The same bucket stores email attachments, verification documents and SMS
+consent screenshots. If you
+write the API's bucket policy by hand instead of with the module, copy the
+statements in [`infra/terraform/iam.tf`](https://github.com/hail-hq/hail/blob/main/infra/terraform/iam.tf).
+Copy all of them. Besides the inbound mail folders, the API gets, puts and
+deletes objects under `outbound-attachments/*`, `verification-uploads/*`,
+`verification-kept/*` and `sms-evidence/*`, and lists those four folders. `s3:ListBucket` is granted
+on the bucket ARN itself (not on an object path), with a `StringLike`
+condition on `s3:prefix`, as in that file.
 
 ### 10.1 Terragrunt apply
 
@@ -411,7 +425,7 @@ the SES side in [`infra/terraform/ses_events.tf`](https://github.com/hail-hq/hai
 Tenants configure routing per `email_domains` row:
 
 ```bash
-# Forward every inbound on the org's hail-mail address to a real inbox
+# Forward every inbound on the org's hail-mail address to a real email inbox
 curl -X PATCH $HAIL_API_URL/v1/email-domains/$DOMAIN_ID \
   -H "Authorization: Bearer $HAIL_API_KEY" \
   -H "Content-Type: application/json" \

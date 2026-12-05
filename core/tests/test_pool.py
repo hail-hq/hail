@@ -13,6 +13,7 @@ from hailhq.core.pool import (
     sweep_pool_reservations,
 )
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 
 
 async def _make_number(
@@ -413,3 +414,129 @@ async def test_sweeper_releases_answered_handover_after_backstop(async_session):
     assert pn.id in released
     await async_session.refresh(pn)
     assert pn.reserved_call_id is None
+
+
+@pytest.mark.asyncio
+async def test_browser_sms_leaves_last_voice_number_for_phone_calls(async_session):
+    only = await _make_pool_number(async_session)
+    assert (
+        await claim_pool_number(
+            async_session, capability="sms", preserve_voice_capacity=True
+        )
+        is None
+    )
+    assert (await claim_pool_number(async_session)).id == only.id
+
+
+@pytest.mark.asyncio
+async def test_browser_sms_can_lease_without_consuming_remaining_voice_capacity(
+    async_session,
+):
+    first = await _make_pool_number(async_session, e164="+14155550101")
+    second = await _make_pool_number(async_session, e164="+14155550102")
+    claimed = await claim_pool_number(
+        async_session, capability="sms", preserve_voice_capacity=True
+    )
+    assert claimed is not None
+    call = await _make_call(async_session, from_number_id=claimed.id)
+    claimed.reserved_call_id = call.id
+    await async_session.commit()
+    assert (
+        await claim_pool_number(
+            async_session, capability="sms", preserve_voice_capacity=True
+        )
+        is None
+    )
+    voice = await claim_pool_number(async_session)
+    assert voice.id in {first.id, second.id} and voice.id != claimed.id
+
+
+@pytest.mark.asyncio
+async def test_sms_only_pool_number_does_not_require_a_voice_spare(async_session):
+    number = await _make_pool_number(async_session)
+    number.capabilities = ["sms"]
+    await async_session.commit()
+    assert (
+        await claim_pool_number(
+            async_session, capability="sms", preserve_voice_capacity=True
+        )
+    ).id == number.id
+
+
+@pytest.mark.asyncio
+async def test_browser_sms_checks_other_candidates_when_first_has_no_voice_spare(
+    async_session, monkeypatch
+):
+    from hailhq.core import pool
+
+    voice = await _make_pool_number(async_session, e164="+14155550101")
+    sms = await _make_pool_number(async_session, e164="+14155550102")
+    sms.capabilities = ["sms"]
+    await async_session.commit()
+    # Force the dual-capability number first instead of relying on random order.
+    monkeypatch.setattr(pool.func, "random", lambda: PhoneNumber.e164)
+    claimed = await claim_pool_number(
+        async_session, capability="sms", preserve_voice_capacity=True
+    )
+    assert claimed.id == sms.id
+    assert (await claim_pool_number(async_session, capability="voice")).id == voice.id
+
+
+# ---------------------------------------------------------------------------
+# Trial texting numbers (pool_purpose = 'sms_trial') are never claimed
+# ---------------------------------------------------------------------------
+
+
+async def _make_trial_number(session, *, e164: str = "+18005550199") -> PhoneNumber:
+    pn = PhoneNumber(
+        organization_id=None,
+        e164=e164,
+        country_code="US",
+        number_type="toll_free",
+        capabilities=["voice", "sms"],
+        provider="twilio",
+        provider_resource_id=f"PN-{e164}",
+        provisioning_state="active",
+        is_pool=True,
+        pool_purpose="sms_trial",
+    )
+    session.add(pn)
+    await session.commit()
+    return pn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capability", [None, "voice", "sms"])
+async def test_claim_pool_never_returns_a_trial_number(async_session, capability):
+    await _make_trial_number(async_session)
+    assert await claim_pool_number(async_session, capability=capability) is None
+    voice = await _make_pool_number(async_session)
+    claimed = await claim_pool_number(async_session, capability=capability)
+    assert claimed is not None and claimed.id == voice.id
+
+
+@pytest.mark.asyncio
+async def test_trial_number_is_not_the_voice_spare(async_session):
+    """A browser SMS claim keeps a voice number free for calls; a trial
+    number does not count as that spare."""
+    await _make_trial_number(async_session)
+    await _make_pool_number(async_session)
+    assert (
+        await claim_pool_number(
+            async_session, capability="sms", preserve_voice_capacity=True
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_number_cannot_be_marked(async_session):
+    number = await _make_trial_number(async_session)
+    number.pool_purpose = None
+    await async_session.commit()
+    call = await _make_call(async_session, from_number_id=number.id)
+    number.reserved_call_id = call.id
+    await async_session.commit()
+    number.pool_purpose = "sms_trial"
+    with pytest.raises(IntegrityError):
+        await async_session.commit()

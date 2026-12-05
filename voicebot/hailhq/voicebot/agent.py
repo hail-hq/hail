@@ -28,7 +28,8 @@ import logging
 import math
 import re
 import time
-from collections.abc import Awaitable, Callable
+import unicodedata
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -38,10 +39,11 @@ from google.protobuf.duration_pb2 import Duration
 from hailhq.core import threads
 from hailhq.core.agent_tools import transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
-from hailhq.core.agent_tools.send_dtmf import DTMF_CODES
+from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
+from hailhq.core.call_legs import record_call_legs
 from hailhq.core.call_limits import (
     HANDOVER_RING_SECONDS,
     HANDOVER_SETTLE_SECONDS,
@@ -53,21 +55,40 @@ from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone
 from hailhq.core.disclosure import after_greeting_text, disclosure_text
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
-from hailhq.core.inbound_calls import Rejected, SipAttributes, open_inbound_call
+from hailhq.core.inbound_calls import (
+    SIP_SECRET_ATTRIBUTE,
+    CheckArrived,
+    Rejected,
+    SipAttributes,
+    finish_check,
+    open_inbound_call,
+)
 from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
 from hailhq.core.models import Call, CallEvent, UsageEvent
-from hailhq.core.pool import release_pool_reservation
+from hailhq.core.pool import CALL_META_FROM_POOL, release_pool_reservation
 from hailhq.core.prompts import (
     VOICE_PREAMBLE,
     VOICE_PREAMBLE_INBOUND,
     build_voice_instructions,
+    greeting_fit_instructions,
     other_party_section,
+    safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sip_connections import (
+    CHECK_ARRIVAL_WAIT_SECONDS,
+    CHECK_CODE_DIGITS,
+    CHECK_CODE_SECONDS,
+    CHECK_RING_SECONDS,
+    CHECK_SEND_DELAY_SECONDS,
+    PBX_CHECK_LINE_SECONDS,
+    carrier_caller,
+    check_outcomes,
+)
 from hailhq.core.telemetry import (
     configure_telemetry,
     flush_telemetry,
@@ -82,7 +103,7 @@ from hailhq.core.telemetry_identity import (
     tag_context,
 )
 from hailhq.core.url_guard import assert_public_https_url
-from hailhq.core.webhook_fanout import fanout_call_event
+from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
 from hailhq.voicebot import text_watch
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
@@ -94,22 +115,29 @@ from hailhq.voicebot.amd import (
     run_amd,
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
+from hailhq.voicebot.browser import run_browser_session
+from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ivr import PhoneMenu
+from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
+from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
+    build_llm,
     build_session,
+    build_tts,
     decrypt_llm_metadata,
     resolve_org_configs,
     stt_takes_keyterms,
 )
 from hailhq.voicebot.recording import start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
+from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
-from hailhq.voicebot.tools import SpeechTracker, build_agent_tools
+from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_tools
 from livekit import rtc
-from livekit.agents import Agent, JobContext, JobProcess, StopResponse
+from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError
 from livekit.agents.voice import AgentSession, ConversationItemAddedEvent
 from livekit.agents.voice.amd import AMDCategory
@@ -224,11 +252,19 @@ class SpeechSanitizingAgent(Agent):
     documented ``Agent.default.tts_node`` delegation pattern.
     """
 
-    def __init__(self, *, opening_pending: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        opening_pending: bool = False,
+        knowledge: CallKnowledge | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self._opening_pending = opening_pending
+        self.knowledge = knowledge
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
+        self.speech_length = SpeechLength()
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -295,10 +331,29 @@ class SpeechSanitizingAgent(Agent):
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None
             chat_ctx = chat_ctx.copy()
+            names = [t.info.name for t in tools or [] if hasattr(t, "info")]
             chat_ctx.add_message(
-                role="system", content=ivr_navigation_instructions(None)
+                role="system", content=ivr_navigation_instructions(None, names)
             )
+        elif self.knowledge is not None:
+            # This model call only (a copy): pieces never stay in the history.
+            section = await self.knowledge.context_for(last_user_text(chat_ctx))
+            if section:
+                chat_ctx = chat_ctx.copy()
+                chat_ctx.add_message(role="system", content=section)
         return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+
+    async def stt_node(self, audio: Any, model_settings: Any) -> Any:
+        # A short sound said over the agent does not stop it (short_speech.py).
+        events = Agent.default.stt_node(self, audio, model_settings)
+        async for event in drop_short_speech(events, self._short_speech_verdict):
+            yield event
+
+    def _short_speech_verdict(self) -> Verdict:
+        # A phone menu is not a person: everything it says is kept.
+        if self.phone_menu is not None and self.phone_menu.active:
+            return "pass"
+        return self.speech_length.verdict(time.monotonic())
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
@@ -306,23 +361,59 @@ class SpeechSanitizingAgent(Agent):
         return Agent.default.tts_node(self, _sanitize_tts_stream(text), model_settings)
 
 
+def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
+    """Start loading the call's knowledge base in the background, when the
+    dispatch names an agent and its organization. Whether the agent and the
+    workspace use it is checked in the database by the load itself."""
+    try:
+        org_id = UUID(str(metadata["organization_id"]))
+        agent_id = UUID(str(metadata["agent_id"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    knowledge = CallKnowledge(org_id, agent_id)
+    knowledge.start()
+    return knowledge
+
+
 def build_instructions(
     system_prompt: str | None,
     direction: str | None = None,
     *,
-    thread_tool: bool = False,
     language: str | None = None,
     other_party: str | None = None,
+    clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> str:
-    """The call's instructions (see :func:`hailhq.core.prompts.build_voice_instructions`)."""
-    instructions = build_voice_instructions(
-        system_prompt, direction, thread_tool=thread_tool, other_party=other_party
+    """The call's instructions (see :func:`hailhq.core.prompts.build_voice_instructions`).
+    ``tool_names`` are the call's tools; None means every tool. The prompt
+    never names a tool the call lacks: the model would write its name as
+    text, and the voice would read it aloud."""
+    # The language line goes before the privacy reminder, which stays last.
+    spoken = (
+        f"Speak in {SUPPORTED_LANGUAGES[language].name} for this call."
+        if language in SUPPORTED_LANGUAGES
+        else None
     )
-    if language in SUPPORTED_LANGUAGES:
-        instructions += (
-            f"\n\nSpeak in {SUPPORTED_LANGUAGES[language].name} for this call."
-        )
-    return instructions
+    tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
+    return build_voice_instructions(
+        system_prompt, direction, other_party=tail, tool_names=tool_names
+    )
+
+
+def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
+    """The date and time section for this call (see
+    :func:`hailhq.core.prompts.clock_section`). The business's number is the
+    one dialed on an inbound call and the caller ID on an outbound one. A
+    failure leaves the section out instead of failing the call."""
+    caller, dialed = metadata.get("from_e164"), metadata.get("to_e164")
+    if not inbound and metadata.get(CALL_META_FROM_POOL):
+        caller = None  # a shared pool number, not the business's own
+    return safe_clock_section(
+        started_at=datetime.now(timezone.utc),
+        inbound=inbound,
+        business_number=dialed if inbound else caller,
+        other_number=caller if inbound else dialed,
+    )
 
 
 # The other-party lookup runs before the session starts, so a slow DB must
@@ -360,12 +451,6 @@ async def other_party(call_id: UUID) -> DirectoryEntry | None:
         logger.warning("call_id=%s other-party lookup failed", call_id, exc_info=True)
         return None
     return entry
-
-
-def has_thread_tool(tools: list[Any]) -> bool:
-    """Whether ``thread_history`` is among the tools actually built for this
-    call (dispatch allow-list, availability checks and build failures applied)."""
-    return any(getattr(t.info, "name", None) == "thread_history" for t in tools)
 
 
 # Proactive AI disclosure, spoken by default as the first thing on every
@@ -519,6 +604,30 @@ async def _remove_handover_leg(ctx: JobContext, identity: str, call_id: UUID) ->
         except Exception:
             logger.exception("call_id=%s could not drop the handover leg", call_id)
     return False
+
+
+def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
+    """Mute or unmute the agent's published audio for everyone in the room.
+
+    Turning the session's audio output off silences new speech only: in
+    livekit-agents 1.8.8 a sentence already playing goes on. Muting the
+    track silences it within a fraction of a second, while that speech,
+    and any tool it runs, finish unheard (its audio source still drains in
+    real time).
+    """
+    for pub in ctx.room.local_participant.track_publications.values():
+        track = pub.track
+        if pub.kind != rtc.TrackKind.KIND_AUDIO or track is None:
+            continue
+        try:
+            if muted:
+                track.mute()
+            else:
+                track.unmute()
+        except Exception:
+            logger.exception(
+                "call_id=%s could not set the agent track muted=%s", call_id, muted
+            )
 
 
 def _sip_outcome(code: int | None) -> str:
@@ -676,11 +785,19 @@ def make_agent_bridge(
         # listening and speaking; every outcome short of connected undoes it.
         bridge_state["picked_up"] = True
         session.input.set_audio_enabled(False)
+        # A sentence for the caller may be playing (they spoke while it
+        # rang). The track mute silences it for the contact; the output
+        # toggle alone does not. Not muted: the reply to a caller who asked
+        # to stop (they get the call back below) and a soft cap announcing
+        # to both people.
+        if not bridge_state.get("cancelled") and not bridge_state.get("soft_cap_fired"):
+            set_agent_track_muted(ctx, call_id, True)
         session.output.set_audio_enabled(False)
 
         def _unmute() -> None:
             session.input.set_audio_enabled(True)
             session.output.set_audio_enabled(True)
+            set_agent_track_muted(ctx, call_id, False)
 
         async def _give_back(outcome: str) -> BridgeOutcome:
             stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
@@ -747,13 +864,21 @@ def make_agent_bridge(
             if soft_cap is not None and not soft_cap.done():
                 soft_cap.cancel()
                 await asyncio.gather(soft_cap, return_exceptions=True)
-            if handover_seconds > 0:
+            # Armed even when the call had no cap of its own: the balance
+            # cap (route.max_seconds) must always apply.
+            limit = handover_seconds
+            if route.max_seconds:
+                # The balance pays for no more than this.
+                limit = (
+                    min(limit, route.max_seconds) if limit > 0 else route.max_seconds
+                )
+            if limit > 0:
                 bridge_state["soft_cap_task"] = asyncio.create_task(
                     soft_cap_announce_and_hangup(
                         ctx,
                         session,
                         call_id,
-                        handover_seconds,
+                        limit,
                         on_fire=on_cap_fired,
                         bridge_state=bridge_state,
                         language=language,
@@ -869,12 +994,13 @@ async def build_tools_safely(
     cancel_bridge: Callable[[], Awaitable[bool]] | None = None,
     prompt: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
-    """Build this call's agent tools, degrading to none on any failure.
+    """Build this call's agent tools, degrading to the tools every call
+    keeps on any failure.
 
     A tool-layer startup failure (e.g. a DB rollback on a dead connection
-    inside ``build_agent_tools``) must never kill the call, degrade to no
-    tools rather than let the exception escape ``entrypoint()`` and abort
-    the session.
+    inside ``build_agent_tools``) must never kill the call: it degrades
+    rather than let the exception escape ``entrypoint()`` and abort the
+    session. The every-call tools stay, so the call can still hang up.
     """
     try:
         return await build_agent_tools(
@@ -889,10 +1015,22 @@ async def build_tools_safely(
         )
     except Exception:
         logger.exception(
-            "call_id=%s build_agent_tools failed; continuing without agent tools",
+            "call_id=%s build_agent_tools failed; continuing with every-call tools",
             call_id,
         )
-        return [], None
+        # Every-call tools need no database or API.
+        try:
+            tools = every_call_tools(
+                metadata,
+                call_id=call_id,
+                hangup=hangup,
+                send_dtmf=send_dtmf,
+                spoke_since=spoke_since,
+            )
+        except Exception:
+            logger.exception("call_id=%s every-call tools fallback failed", call_id)
+            tools = []
+        return tools, None
 
 
 # Spoken opening when the caller supplied no ``first_message``. A real LLM
@@ -928,6 +1066,99 @@ def opening_instructions(
             "respond to that naturally."
         )
     return f"{base} They have not said anything yet."
+
+
+# The whole model call that fits the greeting to the AI notice. The greeting
+# never waits for it: it is used only when it is ready at pickup. Shorter
+# than one model's own time limit in the house chain, so only the first
+# model that answers counts: a later one would be too late for the pickup.
+GREETING_FIT_SECONDS = 6.0
+# The most the fit may leave out of the line: one short clause ("Hi there, ",
+# "Good morning, ", "你好，"). A longer cut would drop words the person must
+# hear, such as who is calling.
+GREETING_MAX_WORDS = 3
+GREETING_MAX_CHARS = 24
+# Marks that end a clause. The removed greeting may end with them, never
+# hold one inside it.
+_CLAUSE_MARKS = re.compile(r"[,;:.!?،؛؟।\u037e，、；：。！？]")
+
+
+async def _no_tools(call: Any) -> tuple[str, bool]:
+    return "", False
+
+
+async def fit_first_message(
+    first_message: str, disclosure: str, built_in: bool, call_id: Any = None
+) -> str | None:
+    """The ``first_message`` as it is said right after the AI ``disclosure``,
+    so the call opens with one greeting (see ``greeting_fit_instructions``).
+    Hail's own model writes it, never a customer's: the line would go to a
+    model they did not choose. None when the model fails, is slow, or
+    returns anything but the line with a short greeting left out of its
+    start (see :func:`is_greeting_cut`): the line is then said as written. Both texts go in as JSON strings, and the model has no
+    tools."""
+    try:
+        text = await asyncio.wait_for(
+            run_chat(
+                build_llm(None, None),
+                [
+                    {"role": "system", "content": greeting_fit_instructions(built_in)},
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {"introduction": disclosure, "opening_line": first_message},
+                            ensure_ascii=False,
+                        ),
+                    },
+                ],
+                [],
+                _no_tools,
+                max_rounds=1,
+                log_label=f"call_id={call_id} greeting fit",
+            ),
+            timeout=GREETING_FIT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s greeting fit failed, saying the line as written: %s: %s",
+            call_id,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    text = text.strip()
+    if not is_greeting_cut(first_message.strip(), text):
+        logger.info("call_id=%s greeting fit rejected: not a greeting cut", call_id)
+        return None
+    return text
+
+
+def is_greeting_cut(line: str, text: str) -> bool:
+    """Whether ``text`` is ``line`` with at most a short greeting left out of
+    its start. The rest must be the line as written (its first letter may
+    change case), so no word is added, changed or cut off at the end. The
+    cut falls between words and leaves out one clause of at most
+    ``GREETING_MAX_WORDS`` words."""
+    cut = len(line) - len(text)
+    if not text or cut < 0:
+        return False
+    rest = line[cut:]
+    if rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
+        return False
+    if cut == 0:
+        return True
+    if not (line[cut - 1].isspace() or unicodedata.category(line[cut - 1])[0] == "P"):
+        return False
+    # The greeting without the marks and spaces after it.
+    core = line[:cut]
+    while core and not core[-1].isalnum():
+        core = core[:-1]
+    return (
+        bool(core)
+        and not _CLAUSE_MARKS.search(core)
+        and len(core.split()) <= GREETING_MAX_WORDS
+        and len(core) <= GREETING_MAX_CHARS
+    )
 
 
 # A sentence end followed by the next sentence. Chinese and Japanese marks
@@ -992,6 +1223,55 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     return f"{head} {ai_line} {tail}"
 
 
+def _heard_so_far(session: Any) -> str | None:
+    """The words of the turn in progress, before it is cleared.
+
+    Private in livekit-agents 1.8.8; test_opening_order.py fails if it moves.
+    """
+    recognition = getattr(
+        getattr(session, "_activity", None), "_audio_recognition", None
+    )
+    text = getattr(recognition, "_current_transcript", None)
+    return text.strip() or None if isinstance(text, str) else None
+
+
+def _opening_lines(
+    metadata: dict[str, Any], language: str | None
+) -> tuple[str | None, bool]:
+    """The AI disclosure to speak (None when opted out) and whether it is the
+    built-in line. A custom line that cannot be spoken falls back to the
+    built-in one."""
+    if not metadata.get("ai_disclosure", True):
+        return None, False
+    disclosure = disclosure_line(
+        metadata.get("org_name"),
+        metadata.get("direction"),
+        metadata.get("ai_disclosure_line"),
+        language,
+    )
+    built_in = disclosure == disclosure_line(
+        metadata.get("org_name"), metadata.get("direction"), None, language
+    )
+    return disclosure, built_in
+
+
+def blends_greeting(
+    metadata: dict[str, Any], language: str | None = None, house_model: bool = True
+) -> bool:
+    """Whether the ``first_message`` is fitted to the AI disclosure before it
+    is said (see :func:`fit_first_message`). Not on an inbound call with the
+    built-in line: there the short AI line goes inside the greeting. Not on
+    a customer's own model (``house_model`` False)."""
+    disclosure, built_in = _opening_lines(metadata, language)
+    inbound = metadata.get("direction") == "inbound"
+    return bool(
+        house_model
+        and metadata.get("first_message")
+        and disclosure
+        and not (inbound and built_in)
+    )
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -1000,8 +1280,11 @@ async def speak_greeting(
     generate_opening: bool = True,
     on_opened: Callable[[], str | None] | None = None,
     language: str | None = None,
+    fitted: Callable[[], str | None] | None = None,
 ) -> None:
     """Open the call: disclosure (unless opted out), then the first message.
+    ``fitted`` returns the first message as fitted to the disclosure, when
+    that is ready (see :func:`fit_first_message`).
 
     The disclosure leads by default and can only be skipped, never
     customized or reordered: its template is not reachable via
@@ -1012,10 +1295,14 @@ async def speak_greeting(
     ``ai_disclosure`` default is ``True`` so a dispatch that predates the
     field (rolling deploy) keeps the disclosure.
 
-    A caller ``first_message`` is spoken verbatim, concatenated onto the
-    disclosure as a single ``session.say()`` call, one spoken turn, not
-    two back-to-back utterances that sound like the agent introducing
-    itself twice. An inbound agent with no custom line goes further: the
+    A ``first_message`` is joined onto the disclosure as a single
+    ``session.say()`` call, one spoken turn. When both greet, the caller
+    would hear two hellos ("Hi, this is an AI assistant… Hi, this is…"), so
+    Hail's model fits the line to the disclosure while the phone rings
+    (:func:`fit_first_message`) and the fitted line is said instead when it
+    is ready. That holds in both directions, with the built-in or a custom
+    AI line, and on the phone-menu path. An inbound agent with the
+    built-in line keeps its own form: the
     short line goes inside its greeting (:func:`greeting_with_ai_line`),
     because "Hi, this is an AI assistant… Hey, this is Joker!" still
     greets the caller twice. Without a ``first_message``, the LLM generates the
@@ -1033,24 +1320,15 @@ async def speak_greeting(
     premise would be false. A greeting after the bounded wait has no such
     turn, so it keeps the generated opening.
     """
-    disclosure = (
-        disclosure_line(
-            metadata.get("org_name"),
-            metadata.get("direction"),
-            metadata.get("ai_disclosure_line"),
-            language,
-        )
-        if metadata.get("ai_disclosure", True)
-        else None
-    )
+    disclosure, built_in_line = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
     if generate_opening and not inbound:
-        # The turn detector can wait up to max_delay (2.5 s) on a bare pickup
+        # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
-        # generated opening only through pickup_transcript (AMD's transcript
-        # at the verdict). A first_message opening does not answer them. Not
+        # generated opening only through pickup_transcript (AMD's transcript,
+        # or after a one-word pickup the words the session heard so far). A first_message opening does not answer them. Not
         # when a person just spoke on the menu path (generate_opening=False):
         # there the turn loop answers them.
         try:
@@ -1079,7 +1357,7 @@ async def speak_greeting(
             interruptible = True
             if not disclosure:
                 greeting = first_message
-            elif inbound and not (metadata.get("ai_disclosure_line") or "").strip():
+            elif inbound and built_in_line:
                 greeting = greeting_with_ai_line(
                     first_message,
                     after_greeting_text(metadata.get("org_name"), language),
@@ -1088,7 +1366,11 @@ async def speak_greeting(
                 # speaks over the greeting must still hear it.
                 interruptible = False
             else:
-                greeting = f"{disclosure} {first_message}"
+                # One turn, as written, except that the line comes without a
+                # greeting the notice already gave when that fit is ready
+                # (see fit_first_message). Never waited for.
+                line = (fitted() if fitted is not None else None) or first_message
+                greeting = f"{disclosure} {line}"
             await session.say(greeting, allow_interruptions=interruptible)
             return
         if disclosure:
@@ -1123,6 +1405,7 @@ def arm_deferred_greeting(
     on_machine: Callable[[AMDCategory], Awaitable[None]],
     classifier: LLM | None,
     language: str | None = None,
+    fitted: Callable[[], str | None] | None = None,
 ) -> None:
     """Release the greeting once completed speech is not a recorded menu.
 
@@ -1154,6 +1437,7 @@ def arm_deferred_greeting(
                 generate_opening=not text,
                 on_opened=agent.release_opening,
                 language=language,
+                fitted=fitted,
             )
         except Exception:
             # The session can close while the greeting plays.
@@ -1568,22 +1852,15 @@ def parse_metadata(raw: str | None) -> dict[str, Any]:
 INBOUND_PARTICIPANT_TIMEOUT_SECONDS = 15.0
 
 
-def _e164(number: str) -> str:
-    """``351300509184`` → ``+351300509184``. Carriers differ on the leading
-    ``+`` (Telnyx and Twilio send it, DIDWW may not); ``phone_numbers.e164``
-    always has it."""
-    number = (number or "").strip()
-    if number and number[0] != "+" and number.isdigit():
-        return "+" + number
-    return number
-
-
-async def open_inbound_from_room(ctx: JobContext) -> dict[str, Any] | None:
+async def open_inbound_from_room(
+    ctx: JobContext, on_caller: Callable[[rtc.Participant], None] | None = None
+) -> dict[str, Any] | None:
     """Turn an inbound room into a ``Call`` row and dispatch-shaped metadata.
 
     Reads the SIP participant's attributes (``sip.trunkPhoneNumber`` is the
     org number, ``sip.phoneNumber`` the caller, ``sip.trunkID`` the LiveKit
-    inbound trunk) and asks core who answers. On a refusal the room is
+    inbound trunk, ``hail.sip_secret`` the Twilio shared secret) and asks
+    core who answers. On a refusal the room is
     deleted, which hangs up on the caller, and ``None`` is returned so the
     entrypoint exits without starting a session.
     """
@@ -1596,15 +1873,20 @@ async def open_inbound_from_room(ctx: JobContext) -> dict[str, Any] | None:
         logger.warning("inbound room %s: no SIP participant; leaving", ctx.room.name)
         ctx.shutdown(reason="no_sip_participant")
         return None
+    if on_caller is not None:
+        on_caller(participant)
     attrs = participant.attributes
     sip = SipAttributes(
-        dialed=_e164(attrs.get("sip.trunkPhoneNumber", "")),
-        caller=_e164(attrs.get("sip.phoneNumber", "")),
+        dialed=carrier_caller(attrs.get("sip.trunkPhoneNumber", "")),
+        # Raw: core normalizes it by number type (a PBX extension stays as is).
+        caller=(attrs.get("sip.phoneNumber") or "").strip(),
         trunk_id=attrs.get("sip.trunkID", ""),
         room_name=ctx.room.name,
         provider_call_sid=attrs.get("sip.callIDFull")
         or attrs.get("sip.callID")
         or None,
+        # The X-Hail-Secret header, mapped by the LiveKit Twilio trunk.
+        sip_secret=attrs.get(SIP_SECRET_ATTRIBUTE, ""),
     )
     try:
         async with session_scope() as db:
@@ -1612,6 +1894,9 @@ async def open_inbound_from_room(ctx: JobContext) -> dict[str, Any] | None:
     except Exception:
         logger.exception("inbound room %s: could not open the call", ctx.room.name)
         outcome = Rejected("error")
+    if isinstance(outcome, CheckArrived):
+        await run_check_leg(ctx, outcome)
+        return None
     if isinstance(outcome, Rejected):
         try:
             await ctx.delete_room()
@@ -1620,6 +1905,159 @@ async def open_inbound_from_room(ctx: JobContext) -> dict[str, Any] | None:
         ctx.shutdown(reason=outcome.reason)
         return None
     return outcome.metadata
+
+
+async def collect_check_digits(
+    room: rtc.Room, seconds: float = CHECK_CODE_SECONDS
+) -> str:
+    """The key presses the check leg receives: returns at the
+    ``CHECK_CODE_DIGITS``-th digit (only the first ones count), or after
+    ``seconds`` with the digits it has."""
+    digits: list[str] = []
+    full = asyncio.Event()
+
+    def on_dtmf(event: rtc.SipDTMF) -> None:
+        if len(digits) < CHECK_CODE_DIGITS and len(event.digit or "") == 1:
+            digits.append(event.digit)
+        if len(digits) >= CHECK_CODE_DIGITS:
+            full.set()
+
+    room.on("sip_dtmf_received", on_dtmf)
+    try:
+        await asyncio.wait_for(full.wait(), timeout=seconds)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        room.off("sip_dtmf_received", on_dtmf)
+    return "".join(digits)
+
+
+async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
+    """Say the ownership check line in ``language`` (English when unknown) in
+    Hail's house voice (no STT or LLM). Best effort, at most
+    ``PBX_CHECK_LINE_SECONDS``; errors are logged."""
+    session: AgentSession | None = None
+    try:
+        async with asyncio.timeout(PBX_CHECK_LINE_SECONDS):
+            session = AgentSession(tts=build_tts(language=language))
+            await session.start(
+                agent=Agent(instructions=""),
+                room=ctx.room,
+                record=False,
+                room_options=room_io.RoomOptions(audio_input=False, text_input=False),
+                session_host=False,
+            )
+            await session.say(
+                spoken_lines(language).pbx_check, allow_interruptions=False
+            )
+    except Exception:
+        logger.warning("check line not played in room %s", ctx.room.name, exc_info=True)
+    finally:
+        if session is not None:
+            try:
+                await asyncio.wait_for(session.aclose(), timeout=2)
+            except Exception:
+                logger.warning("check line session did not close", exc_info=True)
+
+
+async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
+    """The inbound leg of an ownership check: receive the code, record the
+    result, play the line on a pass, then hang up. Always deletes the room."""
+    try:
+        digits = await collect_check_digits(ctx.room)
+        async with session_scope() as db:
+            passed = await finish_check(db, arrived, digits)
+        if passed:
+            await play_check_line(ctx)
+    except Exception:
+        logger.exception("ownership check leg failed in room %s", ctx.room.name)
+    finally:
+        try:
+            await ctx.delete_room()
+        except Exception:
+            logger.exception("delete_room failed after an ownership check")
+        ctx.shutdown(reason="pbx_check")
+
+
+# Ownership check, outbound leg: it only sends the code as key presses, once.
+# Only the first 6 key presses count and a check call has one result, so a
+# second send could never help. It waits CHECK_ARRIVAL_WAIT_SECONDS for
+# "arrived", then CHECK_SEND_DELAY_SECONDS (both in core: the API derives
+# its result wait from them).
+# How long the dialed leg may take to answer.
+CHECK_ANSWER_WAIT_SECONDS = CHECK_RING_SECONDS + 5
+# How often to look for "arrived".
+CHECK_ARRIVAL_POLL_SECONDS = 0.25
+
+
+async def check_arrival(
+    call_id: UUID, seconds: float = CHECK_ARRIVAL_WAIT_SECONDS
+) -> bool:
+    """True once the inbound side wrote ``arrived`` for check call
+    ``call_id``; False after ``seconds``, or once the check has a final
+    result. A wrong-trunk INVITE (``not_authenticated``) is not final: the
+    right trunk can still arrive."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while True:
+        async with session_scope() as db:
+            outcomes = await check_outcomes(db, call_id)
+        if "arrived" in outcomes:
+            return True
+        if outcomes - {"not_authenticated"} or loop.time() >= deadline:
+            return False
+        await asyncio.sleep(CHECK_ARRIVAL_POLL_SECONDS)
+
+
+async def _check_leg_answered(room: rtc.Room, seconds: float) -> bool:
+    """True once a SIP participant in ``room`` is ``active`` (answered)."""
+    answered = asyncio.Event()
+
+    def _look(*_args: Any) -> None:
+        if any(is_sip_answer_signal(p) for p in room.remote_participants.values()):
+            answered.set()
+
+    room.on("participant_attributes_changed", _look)
+    room.on("participant_connected", _look)
+    try:
+        _look()
+        await asyncio.wait_for(answered.wait(), timeout=seconds)
+        return True
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        room.off("participant_attributes_changed", _look)
+        room.off("participant_connected", _look)
+
+
+async def send_check_code(ctx: JobContext, call_id: UUID, code: str) -> None:
+    """Send the ownership check code as key presses on the outbound leg:
+    after the answer and the inbound side's ``arrived``, plus
+    ``CHECK_SEND_DELAY_SECONDS``, once. Never logs the code, never raises.
+    The API deletes the room when it has the result."""
+    try:
+        if not await _check_leg_answered(ctx.room, CHECK_ANSWER_WAIT_SECONDS):
+            logger.info("ownership check call %s: not answered", call_id)
+            return
+        if not await check_arrival(call_id):
+            logger.info("ownership check call %s: no arrival; code not sent", call_id)
+            return
+        await asyncio.sleep(CHECK_SEND_DELAY_SECONDS)
+        for i, key in enumerate(code):
+            if i:
+                await asyncio.sleep(DIGIT_DELAY_SECONDS)
+            # Not make_agent_send_dtmf: it logs each key.
+            await ctx.room.local_participant.publish_dtmf(
+                code=DTMF_CODES[key], digit=key
+            )
+        logger.info("ownership check call %s: code sent", call_id)
+    except Exception as exc:
+        # The type only: an error text may hold a key.
+        logger.warning(
+            "ownership check call %s: code not sent (%s)",
+            call_id,
+            type(exc).__name__,
+        )
 
 
 async def write_call_event(call_id: UUID, kind: str, payload: dict[str, Any]) -> None:
@@ -1700,6 +2138,7 @@ async def soft_cap_announce_and_hangup(
                 bridge_state.get("connected") or bridge_state.get("human")
             ):
                 session.output.set_audio_enabled(True)
+                set_agent_track_muted(ctx, call_id, False)
             handle = session.say(
                 spoken_lines(language).soft_cap, allow_interruptions=False
             )
@@ -1868,12 +2307,13 @@ async def mark_call_answered(call_id: UUID) -> bool:
                 Call.from_e164,
                 Call.to_e164,
                 Call.agent_id,
+                Call.metadata_,
             )
         )
         row = result.one_or_none()
         transitioned = row is not None
         if transitioned:
-            organization_id, direction, from_e164, to_e164, agent_id = row
+            organization_id, direction, from_e164, to_e164, agent_id, meta = row
             # Outbound calls are `dialing` here (we never write `ringing` for
             # them); inbound rows are written `ringing` by `open_inbound_call`.
             session.add(
@@ -1898,6 +2338,7 @@ async def mark_call_answered(call_id: UUID) -> bool:
                     "from": from_e164,
                     "to": to_e164,
                     "agent_id": str(agent_id) if agent_id else None,
+                    **caller_hidden_data(direction, meta),
                 },
             )
         await session.commit()
@@ -2082,6 +2523,7 @@ async def on_call_end(
                         "to": to_e164,
                         "agent_id": str(agent_id) if agent_id else None,
                         "end_reason": final_end_reason,
+                        **caller_hidden_data(direction, call_metadata),
                         **(
                             {"failure_message": failure_message}
                             if failure_message
@@ -2116,11 +2558,8 @@ async def on_call_end(
                 organization_id=organization_id,
                 channel="voice",
                 units=duration_ms,
-                ref=(
-                    f"{call_id}:recording-v1"
-                    if (call_metadata or {}).get("recording_enabled")
-                    else str(call_id)
-                ),
+                # Recording is included in the call price.
+                ref=str(call_id),
             )
             session.add(usage)
             await session.flush()
@@ -2343,11 +2782,26 @@ async def _run_call(
     """The function ``WorkerOptions.entrypoint_fnc`` points at."""
     metadata = parse_metadata(ctx.job.metadata)
 
+    if metadata.get("transport") == "browser":
+        await run_browser_session(
+            ctx, metadata["call_id"], attach_handlers=attach_event_handlers
+        )
+        return
+
     await ctx.connect()
 
+    if metadata.get("pbx_check_send"):
+        # Ownership check call: only the code sender. The API finalizes the
+        # call (status, usage, pool line); no session, no webhook.
+        await send_check_code(ctx, metadata["call_id"], metadata["pbx_check_send"])
+        return
+
     inbound = metadata.get("direction") == "inbound"
+    # The caller's SIP leg as first seen: it may leave before the leg
+    # tracker exists, and the carrier bills it anyway.
+    callers: list[rtc.Participant] = []
     if inbound and "call_id" not in metadata:
-        opened = await open_inbound_from_room(ctx)
+        opened = await open_inbound_from_room(ctx, callers.append)
         if opened is None:
             return
         metadata = opened
@@ -2385,8 +2839,12 @@ async def _run_call(
     # connected, and whether it answered. Written by the bridge handle.
     bridge_state: dict[str, Any] = {"human": None, "connected": False}
 
+    # Every SIP leg of the call, for its carrier cost (hailhq.core.call_legs).
+    legs = LegTracker(inbound, lambda identity: is_handover_leg(identity, call_id))
+
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
+        legs.left(participant)
         handle_sip_disconnect(ctx, participant, captured, bridge_state, call_id)
 
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
@@ -2422,16 +2880,19 @@ async def _run_call(
 
     @ctx.room.on("participant_connected")
     def _on_participant_connected(participant: rtc.RemoteParticipant) -> None:
+        legs.seen(participant)
         _maybe_mark_answered(participant)
 
     @ctx.room.on("participant_attributes_changed")
     def _on_participant_attributes_changed(
         _changed: Any, participant: rtc.Participant
     ) -> None:
+        legs.seen(participant)
         _maybe_mark_answered(participant)
 
     # The SIP leg may already be present/active by the time handlers register.
-    for _participant in ctx.room.remote_participants.values():
+    for _participant in [*callers, *ctx.room.remote_participants.values()]:
+        legs.seen(_participant)
         _maybe_mark_answered(_participant)
 
     if inbound and not any(
@@ -2449,6 +2910,7 @@ async def _run_call(
             status_override="canceled",
             end_reason_override=CallEndReason.NORMAL_HANGUP.value,
         )
+        await record_call_legs(call_id, legs.records())
         ctx.shutdown(reason="caller_left")
         return
 
@@ -2498,6 +2960,8 @@ async def _run_call(
                 org_cfgs=org_cfgs,
                 voice_id_override=voice_id_override,
                 language=language,
+                voice_id_explicit=metadata.get("voice_id_explicit") is True,
+                voice_provider=voice_cfg.get("voice_provider"),
             )
         except ProviderKeyError:
             raise
@@ -2527,6 +2991,7 @@ async def _run_call(
             status_override=captured["status"],
             end_reason_override=captured["end_reason"],
         )
+        await record_call_legs(call_id, legs.records())
         ctx.shutdown(reason="provider_key_error")
         return
 
@@ -2557,8 +3022,40 @@ async def _run_call(
     @session.on("user_state_changed")
     def _on_speech_state(ev: Any) -> None:
         speech.on_state(getattr(ev, "new_state", None), time.monotonic())
+        agent.speech_length.on_state(
+            getattr(ev, "new_state", None),
+            time.monotonic(),
+            agent_speaking=session.agent_state == "speaking",
+        )
 
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev: Any) -> None:
+        if getattr(ev, "old_state", None) == "speaking":
+            agent.speech_length.on_agent_stopped(time.monotonic())
+
+    knowledge = call_knowledge(metadata)
     other_party_task = asyncio.create_task(other_party(call_id))
+    # Hail's own model fits the greeting to the AI notice while the phone
+    # rings (see fit_first_message). Not on a customer's own model: their
+    # greeting would go to a model they did not choose.
+    own_model = llm_cfg is not None or org_cfgs.get("llm") is not None
+    fit_task: asyncio.Task[str | None] | None = None
+    if blends_greeting(metadata, language, not own_model):
+        notice, built_in = _opening_lines(metadata, language)
+        fit_task = asyncio.create_task(
+            fit_first_message(metadata["first_message"], notice, built_in, call_id)
+        )
+
+    def fitted_line() -> str | None:
+        """The fitted greeting if it is ready now. A fit still running is
+        cancelled: the greeting never waits for it."""
+        if fit_task is None:
+            return None
+        if not fit_task.done():
+            fit_task.cancel()
+            return None
+        return None if fit_task.cancelled() else fit_task.result()
+
     agent_tools, agent_api = await build_tools_safely(
         metadata,
         call_id,
@@ -2579,12 +3076,9 @@ async def _run_call(
         cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
         prompt=lambda text: _prompt_agent(session, bridge_state, text),
     )
+    tool_names = [t.info.name for t in agent_tools]
     if agent_tools:
-        logger.info(
-            "call_id=%s agent tools enabled: %s",
-            call_id,
-            [t.info.name for t in agent_tools],
-        )
+        logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
 
     known = await other_party_task
     if known is not None and stt_takes_keyterms(session.stt):
@@ -2592,21 +3086,23 @@ async def _run_call(
         # off: a wrong detected term degrades recognition for the whole call.
         session.update_options(keyterms=[known.name])
 
-    thread_tool = has_thread_tool(agent_tools)
-    logger.info("call_id=%s thread_history tool=%s", call_id, thread_tool)
     agent = SpeechSanitizingAgent(
         opening_pending=not inbound,
+        knowledge=knowledge,
         instructions=build_instructions(
             metadata.get("system_prompt"),
             metadata.get("direction"),
-            thread_tool=thread_tool,
             language=language,
-            # send_email reaches members only, so a contact's email is no use.
+            # send_email reaches members and contacts that have an email.
             other_party=(
-                other_party_section(known.name, can_email=known.source == "member")
+                other_party_section(
+                    known.name, can_email=known.has_email, tool_names=tool_names
+                )
                 if known is not None
                 else None
             ),
+            clock=_call_clock(metadata, inbound),
+            tool_names=tool_names,
         ),
         tools=agent_tools,
     )
@@ -2717,7 +3213,6 @@ async def _run_call(
         ),
         call_id=call_id,
     )
-
     # AMD's clients. Its classifier also backs the phone menu check, so it
     # closes only at shutdown, after AMD and the last check end.
     amd_models: AMDModels | None = None
@@ -2725,6 +3220,9 @@ async def _run_call(
     async def _shutdown_body() -> None:
         nonlocal shutting_down
         shutting_down = True
+        if fit_task is not None:
+            fit_task.cancel()
+        legs_recorded = False
         try:
             await recovery.aclose()
             # Never close the classifier under a running check: let the
@@ -2741,6 +3239,10 @@ async def _run_call(
             # Worker shutdown, BYO-LLM give-up or any other end while a
             # contact leg is up: drop both legs, not just the job.
             await drop_handover_leg(ctx, bridge_state, call_id)
+            # Every leg has ended: write them before the slow steps below, so
+            # a shutdown timeout cannot lose them.
+            await record_call_legs(call_id, legs.records())
+            legs_recorded = True
             await finish_answer_post(bridge_state, call_id)
             # The background handover dial, result and notice posts use
             # agent_api: give them a moment before it closes.
@@ -2767,6 +3269,9 @@ async def _run_call(
                 failure_code=captured.get("failure_code"),
             )
         finally:
+            # Also when a step above raised: the carrier still billed the legs.
+            if not legs_recorded:
+                await record_call_legs(call_id, legs.records())
             if telemetry_span is not None:
                 telemetry_span.set_attribute(
                     "call.status", captured["status"] or "completed"
@@ -2831,6 +3336,18 @@ async def _run_call(
         amd_result = await run_amd(
             session, call_id, models=models, on_ready=signal_ready, room=ctx.room
         )
+    # A one-word pickup settles before AMD has a transcript. Take the words
+    # the session heard, for the opening and for the record. Only on that
+    # verdict: after a menu or a timeout the unfinished turn can be a
+    # recording. Known limit: the session's transcription is pinned to the
+    # call language, and words played before the answer can be in the turn.
+    pickup_words = amd_result.transcript if amd_result else None
+    if (
+        amd_result is not None
+        and amd_result.reason == "short_greeting"
+        and not pickup_words
+    ):
+        pickup_words = _heard_so_far(session)
     if not inbound:
         await write_call_event(
             call_id,
@@ -2840,9 +3357,7 @@ async def _run_call(
                 # Truncated like the `error` payload above: an IVR menu or a
                 # rambling voicemail greeting can run to multiple KB, and this
                 # row is written on every single call.
-                "transcript": (
-                    (amd_result.transcript or "")[:500] if amd_result else None
-                ),
+                "transcript": ((pickup_words or "")[:500] if amd_result else None),
                 "reason": amd_result.reason if amd_result else "detection_failed",
                 "delay": amd_result.delay if amd_result else None,
             },
@@ -2875,7 +3390,8 @@ async def _run_call(
         # turn in which to press a key, observed in production as the agent
         # reciting its disclosure into a "press one / press two" menu while
         # the tree timed out. `generate_reply` is a real LLM turn with
-        # `send_dtmf` attached, which is what actually navigates the menu.
+        # `send_dtmf` attached when the call has it, which is what actually
+        # navigates the menu; without it the no-keys menu prompt is used.
         # The disclosure is deferred, not dropped: `arm_deferred_greeting`
         # speaks it once speech is classified as a person, or after a bounded
         # wait when speech cannot be classified.
@@ -2892,9 +3408,10 @@ async def _run_call(
             # AMD's classifier, built once per call (see build_amd_models).
             classifier=models.llm,
             language=language,
+            fitted=fitted_line,
         )
         session.generate_reply(
-            instructions=ivr_navigation_instructions(amd_result.transcript)
+            instructions=ivr_navigation_instructions(amd_result.transcript, tool_names)
         )
     else:
         # AMD holds the greeting for up to its detection window, and the
@@ -2906,9 +3423,10 @@ async def _run_call(
             await speak_greeting(
                 session,
                 metadata,
-                pickup_transcript=amd_result.transcript if amd_result else None,
+                pickup_transcript=pickup_words,
                 on_opened=agent.release_opening,
                 language=language,
+                fitted=fitted_line,
             )
             recovery.start()
         except Exception:
@@ -2925,6 +3443,7 @@ async def _run_call(
 __all__ = [
     "AI_DISCLOSURE_LINE",
     "BYO_LLM_FAILURE_END_REASON",
+    "CHECK_SEND_DELAY_SECONDS",
     "DTMF_TOOL_NAME",
     "MAX_CONSECUTIVE_LLM_ERRORS",
     "SIP_CALL_STATUS_ACTIVE",
@@ -2938,6 +3457,8 @@ __all__ = [
     "attach_event_handlers",
     "build_instructions",
     "build_tools_safely",
+    "check_arrival",
+    "collect_check_digits",
     "disclosure_line",
     "disconnect_reason_to_status",
     "entrypoint",
@@ -2949,7 +3470,9 @@ __all__ = [
     "open_inbound_from_room",
     "opening_instructions",
     "parse_metadata",
+    "play_check_line",
     "prewarm",
+    "send_check_code",
     "soft_cap_announce_and_hangup",
     "speak_greeting",
     "speech_text",

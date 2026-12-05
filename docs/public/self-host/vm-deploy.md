@@ -54,7 +54,7 @@ git clone https://github.com/hail-hq/hail /opt/hail
 cd /opt/hail
 ```
 
-If your fork is private, clone via SSH (`git@github.com:<owner>/hail.git`) and authorize a deploy key on the VM. The CI deploy step runs `git fetch origin` on every push and gets a 403 error otherwise.
+If your fork is private, clone via SSH (`git@github.com:<owner>/hail.git`) and authorize a deploy key on the VM. The CI deploy step runs `git fetch origin` on every deploy and gets a 403 error otherwise.
 
 > **UFW + Docker caveat:** Docker writes its own iptables rules that _bypass_ UFW. The compose file binds the api/mcp ports to `127.0.0.1`. Thus external traffic cannot reach them, even if UFW permits it locally. If you add a new published port, keep the `127.0.0.1:` prefix, unless you intend the port to be public.
 
@@ -142,7 +142,7 @@ The GHCR push uses the workflow's `GITHUB_TOKEN` (already scoped `packages: writ
 
 ## 6. Trigger the first deploy
 
-Push any commit to `main`, or run **Actions → Deploy → Run workflow** in the GitHub UI. The workflow:
+Push a commit to `main` that changes service code, or run **Actions → Deploy → Run workflow** in the GitHub UI. A push that changes only docs, the web sites, the CLI or other files the services never read does not deploy (`paths-ignore` in `.github/workflows/deploy.yml`). The workflow:
 
 1. Builds `api`, `voicebot`, `mcp` images in parallel and pushes both `sha-<commit>` and `latest` to ghcr.io/hail-hq/hail-\*.
 2. Connects to the VM with SSH, fetches the new commit, and runs `alembic upgrade head`. Then `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d` rolls every service except the voicebot onto the newly pulled `:latest`.
@@ -165,7 +165,7 @@ Push any commit to `main`, or run **Actions → Deploy → Run workflow** in the
   Repeat for each service. The cleanest rollback is to revert the commit on `main` and let CI deploy again.
 
 - **Update Caddy config**: edit `/opt/hail/Caddyfile`, then `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec caddy caddy reload --config /etc/caddy/Caddyfile`.
-- **Reclaim disk**: deploys remove unused Hail images older than 48 hours before pulling and after rollout, preserving all container-referenced images. A pull requires at least 20 GiB free. To recover manually: `docker image prune -af --filter "until=48h" --filter "label=org.opencontainers.image.source=https://github.com/hail-hq/hail"`. A dangling-only prune misses tagged `sha-<commit>` images. Older rollback tags remain in GHCR.
+- **Reclaim disk**: deploys keep the 2 newest builds of each Hail service, before pulling and after rollout, and never remove an image a container uses. A pull requires at least 20 GiB free. To recover manually: `docker builder prune -af`, then `docker image prune -af --filter "until=24h" --filter "label=org.opencontainers.image.source=https://github.com/hail-hq/hail"`. This can also remove the kept rollback build. Older rollback tags remain in GHCR.
 - **Bound logs**: the production overlay rotates each service’s Docker JSON logs at 10 MB with three files. The limit takes effect when containers are recreated.
 
 ## Footguns

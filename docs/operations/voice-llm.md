@@ -4,9 +4,10 @@ The house chain (`voicebot/hailhq/voicebot/pipeline.py`, `_house_llms`) is
 `ANTHROPIC_MODEL`, then `ANTHROPIC_BACKUP_MODEL`, then `OPENAI_MODEL`, then
 `GOOGLE_MODEL` (Gemini) as the last backup. A model without its model id or
 key is skipped (Anthropic needs `ANTHROPIC_BEDROCK_REGION` or
-`ANTHROPIC_API_KEY`). Every Anthropic request runs with thinking off and
-effort `low`, so the first word comes fast. Calls and texts use the same
-chain.
+`ANTHROPIC_API_KEY`). Every Anthropic request runs at effort `low` with
+thinking off, so the first word comes fast. One exception: on a live call on
+Bedrock, Sonnet 5.5 gets no thinking value (see First word below). Calls and
+texts use the same chain of models.
 
 Each model in the chain gets one try per run, with no retry (`max_retry_per_llm=0`
 in `_fallback_chain`, used by `_house_llm` and by `build_llm` for an org LLM
@@ -51,6 +52,8 @@ tool.
 `ANTHROPIC_MODEL` as the classifier works only when that model accepts a
 forced tool (Haiku 5.5 does, Sonnet 5.5 does not, see Forced tools). With
 Sonnet 5.5 there and no other classifier, every check fails with HTTP 400.
+
+`ANTHROPIC_BACKUP_MODEL` also reads verification documents before submit, unless `DOCUMENT_READER_MODEL` names another model (see [carrier-verification.md](carrier-verification.md#document-check-ai-read)). When another model may help (`_next_model_may_help` in [`document_reader.py`](../../core/hailhq/core/providers/llm/document_reader.py)), the reader tries the next model of the same request: `DOCUMENT_READER_MODEL` (or `ANTHROPIC_BACKUP_MODEL`), then `ANTHROPIC_BACKUP_MODEL`, then `ANTHROPIC_MODEL`, each id once. Every model must read images and PDFs with structured output (effort `low`). Each model gets its own thinking-off value from `THINKING_OFF` (Sonnet 5.5 refuses `disabled` with HTTP 400; Opus 5.5 gets none). Probed on 2026-11-16, Bedrock eu-central-1: `eu.anthropic.claude-haiku-5-5` read a PNG and a PDF with `disabled`; `eu.anthropic.claude-sonnet-5-5` read both with `between_tools`. A model that refuses the request costs nothing: that try fails and the read fails open.
 
 Each classifier gets one try of at most 3 s
 (`CLASSIFIER_ATTEMPT_TIMEOUT_SECONDS` in `amd.py`), then the next one runs.
@@ -108,15 +111,61 @@ GOOGLE_MODEL=gemini-3.5-flash-lite
 Before you set a new id, list the provider's models and send one real request
 with the deploy's own keys. A wrong id fails every call over to the next model.
 
+- OpenAI's own API (`https` on `api.openai.com` or a regional host such as
+  `eu.api.openai.com`) gets the Responses API, for house, workspace and
+  per-call models (`is_openai_api` in
+  [`openai_api.py`](../../core/hailhq/core/providers/llm/openai_api.py)).
+  Responses takes function tools on every OpenAI model; some reasoning
+  models refuse them in Chat Completions. Hail sends no per-model value and
+  `store=false`, so OpenAI does not keep the conversation. It uses HTTP, not
+  the plugin's WebSocket, which needs a LiveKit job context that texts and
+  emails do not have.
+- Every other OpenAI-compatible endpoint (gateways, proxies such as
+  Helicone, other providers) stays on Chat Completions with nothing added.
+- Before you set a new OpenAI model, send one tool-enabled request through
+  the Responses API. The model list only confirms access.
+  [LiveKit API modes](https://docs.livekit.io/agents/models/llm/openai/)
+- `OPENAI_API_BASE_URL` in [`.env.example`](../../.env.example) is the base
+  URL of the house OpenAI chat model and the pickup transcription. Blank
+  means OpenAI's default endpoint. Hail passes it to each client, so the
+  SDK's own `OPENAI_BASE_URL` variable has no effect. Workspace and
+  per-call model URLs are in [Bring your own LLM](../public/byo-llm.md).
 - Thinking off: Sonnet 5.5 takes `between_tools`, Haiku 5.5 takes `disabled`
-  (`_THINKING_OFF` in `pipeline.py`). Opus 5.5 cannot turn it off, so it runs
-  with thinking on and answers slower.
+  (`THINKING_OFF` in
+  [`thinking.py`](../../core/hailhq/core/providers/llm/thinking.py)). Texts,
+  emails, call summaries and the document reader send these values. Opus 5.5
+  cannot turn it off, so it runs with thinking on and answers slower.
+- First word: on a live call on Bedrock, Sonnet 5.5 gets no thinking value,
+  only effort `low` (`CALL_THINKING` in the same file). Measured on
+  2026-12-03, Bedrock eu-central-1, six hard call turns with tools, 96 turns
+  per setting, the two settings in turns:
+
+  | Setting           | Median | 90th   | 95th   | Slowest | Right answers |
+  | ----------------- | ------ | ------ | ------ | ------- | ------------- |
+  | no thinking value | 0.64 s | 0.71 s | 0.73 s | 1.49 s  | 89 of 96      |
+  | `between_tools`   | 0.88 s | 1.01 s | 1.03 s | 1.92 s  | 86 of 96      |
+
+  Two earlier runs of 24 turns per setting gave the same medians and a
+  mixed 90th percentile (1.55 and 2.50 s against 2.16 and 1.43 s). Every
+  measured turn gave text or a tool call.
+  - Sonnet 5.5 then thinks before some replies, for about 50 tokens.
+    Thinking counts against the output limit, so a call's client allows 2048
+    tokens (`CALL_MAX_TOKENS`). A reply that used the whole limit on
+    thinking would come out empty or cut. This was not seen.
+  - A tool call whose thinking block is left out of the history was
+    accepted 6 of 6 times.
+  - A file the agent reads during a call (an email attachment) is read by
+    the call's client, so with the same setting.
+  - Not measured on Anthropic's own API, so a call there keeps
+    `between_tools`.
+
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
-- A model missing from `_THINKING_OFF` runs with thinking `disabled` and logs
+- A model missing from `THINKING_OFF` runs with thinking `disabled` and logs
   one warning. Add the first-party id there; the region prefix, `anthropic.`
   and `-v1:0` are stripped before the lookup.
-- Sonnet 5.5 can still think between tool calls. The LiveKit plugin drops
+- Sonnet 5.5 can still think: between tool calls, and on a live call before
+  a reply. The LiveKit plugin drops
   those thinking blocks when it sends the history back. Anthropic accepts
   this: a tool result after an assistant turn without its thinking block
   returned 200 on Bedrock (2026-10-22).

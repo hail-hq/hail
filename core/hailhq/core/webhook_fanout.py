@@ -10,21 +10,47 @@ subscription.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.call_failures import call_failure_message
 from hailhq.core.models import Call, WebhookDelivery, WebhookSubscription
+from hailhq.core.schemas import caller_hidden_reason
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "build_event_data",
+    "build_suppressed_event_data",
     "call_event_data",
     "fanout_call_event",
     "fanout_email_event",
     "fanout_sms_event",
 ]
+
+
+def build_suppressed_event_data(
+    *,
+    email_id: str,
+    email_domain: str | None,
+    from_address: str,
+    to_addresses: list[str],
+    subject: str,
+    message_id: str | None,
+    reason: str,
+) -> dict[str, Any]:
+    """``data`` for an ``email.received.suppressed`` event (one per reason)."""
+    return {
+        "id": email_id,
+        "direction": "inbound",
+        "email_domain": email_domain,
+        "from_address": from_address,
+        "to_addresses": to_addresses,
+        "subject": subject,
+        "message_id": message_id,
+        "reason": reason,
+    }
 
 
 def build_event_data(
@@ -72,22 +98,20 @@ async def fanout_email_event(
     event_type: str,
     event_id: UUID,
     data: dict[str, Any],
+    changed_before: datetime | None = None,
 ) -> int:
-    """Insert delivery rows. Returns the number inserted."""
+    """Insert delivery rows. Returns the number inserted. With
+    ``changed_before``, only subscriptions created or last changed at or
+    before that time get one."""
     inserted = 0
 
-    subs = (
-        (
-            await db.execute(
-                select(WebhookSubscription).where(
-                    WebhookSubscription.organization_id == organization_id,
-                    WebhookSubscription.status == "active",
-                )
-            )
-        )
-        .scalars()
-        .all()
+    stmt = select(WebhookSubscription).where(
+        WebhookSubscription.organization_id == organization_id,
+        WebhookSubscription.status == "active",
     )
+    if changed_before is not None:
+        stmt = stmt.where(WebhookSubscription.updated_at <= changed_before)
+    subs = (await db.execute(stmt)).scalars().all()
     for sub in subs:
         if event_type not in (sub.event_types or []):
             continue
@@ -129,10 +153,18 @@ async def fanout_sms_event(
     )
 
 
+def caller_hidden_data(direction: str, metadata: dict | None) -> dict[str, str]:
+    """The ``caller_hidden_reason`` entry of a ``call.*`` event's ``data``:
+    empty unless Hail hid the caller. For events built without a ``Call``."""
+    reason = caller_hidden_reason(direction, metadata)
+    return {} if reason is None else {"caller_hidden_reason": reason}
+
+
 def call_event_data(call: Call, **extra: Any) -> dict[str, Any]:
     """The ``data`` object of every ``call.*`` event: id and status, plus the
     fields that tell an inbound call from an outbound one. ``end_reason`` is
-    included only once the call is terminal."""
+    included only once the call is terminal, ``caller_hidden_reason`` only
+    when Hail hid the caller."""
     data: dict[str, Any] = {
         "id": str(call.id),
         "status": call.status,
@@ -143,6 +175,7 @@ def call_event_data(call: Call, **extra: Any) -> dict[str, Any]:
     }
     if call.end_reason is not None:
         data["end_reason"] = call.end_reason
+    data.update(caller_hidden_data(call.direction, call.metadata_))
     data.update(extra)
     if data["status"] == "failed":
         data["failure_message"] = call_failure_message(
@@ -158,6 +191,7 @@ async def fanout_call_event(
     event_type: str,
     event_id: UUID,
     data: dict[str, Any],
+    changed_before: datetime | None = None,
 ) -> int:
     """Insert one WebhookDelivery row per active subscription whose
     event_types includes event_type. Thin call-shaped wrapper around the
@@ -170,6 +204,7 @@ async def fanout_call_event(
         event_type=event_type,
         event_id=event_id,
         data=data,
+        changed_before=changed_before,
     )
 
 

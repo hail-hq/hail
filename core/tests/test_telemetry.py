@@ -4,9 +4,54 @@ import logging
 
 import pytest
 from hailhq.core import telemetry
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import SpanContext, TraceFlags
+from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlags
+
+
+@pytest.mark.parametrize("resource_override", [False, True])
+def test_mcp_export_excludes_content_from_attributes_events_and_links(
+    resource_override,
+):
+    """MCP input/output content is unnecessary for operational diagnostics."""
+    context = SpanContext(123, 456, False, TraceFlags(1))
+    content = {
+        "gen_ai.system_instructions": "PRIVATE-MCP-CONTENT",
+        "gen_ai.input.messages": "PRIVATE-MCP-CONTENT",
+        "gen_ai.output.messages": "PRIVATE-MCP-CONTENT",
+        "gen_ai.tool.call.arguments": "PRIVATE-MCP-CONTENT",
+        "gen_ai.tool.call.result": "PRIVATE-MCP-CONTENT",
+        "lk.pii.user_transcript": "PRIVATE-MCP-CONTENT",
+    }
+    original = ReadableSpan(
+        "MCP server handle request: tools/call",
+        context=context,
+        resource=Resource({"service.name": "hail-mcp"}),
+        attributes={
+            **content,
+            "mcp.tool.name": "send_email",
+            "gen_ai.usage.input_tokens": 42,
+        },
+        events=[Event("tool_result", {**content, "exception.type": "ValueError"}, 1)],
+        links=[Link(context, {**content, "call_id": "call-123"})],
+        status=Status(StatusCode.ERROR, "ValueError: input_value=PRIVATE-MCP-CONTENT"),
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    override = {"service.name": "hail-mcp"} if resource_override else None
+    telemetry.PrivateSpanExporter(memory, override).export([original])
+    exported = memory.get_finished_spans()[0]
+    assert exported.attributes == {
+        "mcp.tool.name": "send_email",
+        "gen_ai.usage.input_tokens": 42,
+    }
+    assert exported.events[0].attributes == {"exception.type": "ValueError"}
+    assert exported.links[0].attributes == {"call_id": "call-123"}
+    assert exported.status.status_code == StatusCode.ERROR
+    assert exported.status.description is None
+    assert original.attributes["gen_ai.tool.call.arguments"] == "PRIVATE-MCP-CONTENT"
 
 
 def test_export_removes_content_but_preserves_trace_and_usage():
@@ -130,8 +175,7 @@ spans = memory.get_finished_spans()
 assert any(s.name == "test.operation" for s in spans)
 assert any(s.attributes.get("logfire.msg") == "Setup INFO log" for s in spans)
 assert all(s.resource.attributes["service.name"] == "hail-api" for s in spans)
-# instrument_sqlalchemy refuses the locked SQLAlchemy; the warning logs before identity_scope.
-assert any("SQLAlchemy tracing is off" in str(s.attributes.get("logfire.msg", "")) for s in spans)
+assert not any("SQLAlchemy tracing is off" in str(s.attributes.get("logfire.msg", "")) for s in spans)
 inside = [s for s in spans if s.name == "test.operation" or s.attributes.get("logfire.msg") == "Setup INFO log"]
 assert len(inside) == 2
 assert all(s.attributes.get("user_email") == "secret.member@example.org" for s in inside)
@@ -269,3 +313,156 @@ def test_instrument_raises_a_mistake_in_our_own_call():
 
     with pytest.raises(TypeError):
         instrument("Example", setup, engin=None)
+
+
+def test_upload_link_token_never_reaches_the_export():
+    """PUT /v1/uploads/{id}?token=... : the token is the upload credential."""
+    token = "UPLOADTOKENabc123-_xyz"
+    url = f"https://api.example.org/v1/uploads/0b7c?token={token}"
+    original = ReadableSpan(
+        "PUT /v1/uploads/{upload_id}",
+        context=SpanContext(123, 456, False, TraceFlags(1)),
+        attributes={
+            "url.full": url,
+            "http.url": url,
+            "http.target": f"/v1/uploads/0b7c?token={token}",
+            "url.query": f"token={token}",
+            "http.route": "/v1/uploads/{upload_id}",
+            "logfire.msg": f"PUT /v1/uploads/0b7c?token={token}",
+        },
+        events=[Event("note", {"http.url": url}, 1)],
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    telemetry.PrivateSpanExporter(memory).export([original])
+    exported = memory.get_finished_spans()[0]
+    assert token not in str(exported.attributes)
+    assert token not in str(exported.events[0].attributes)
+    assert token not in exported.name
+    assert exported.attributes["url.full"] == "https://api.example.org/v1/uploads/0b7c"
+    assert exported.attributes["http.route"] == "/v1/uploads/{upload_id}"
+
+
+@pytest.mark.parametrize("sql_key", ["db.statement", "db.query.text"])
+def test_sql_export_keeps_operation_and_timing_without_display_or_error_content(
+    sql_key,
+):
+    original = ReadableSpan(
+        "SELECT PRIVATE-SQL-NAME",
+        attributes={
+            sql_key: "SELECT 'PRIVATE-SQL-LITERAL'",
+            "db.query.summary": "PRIVATE-SQL-SUMMARY",
+            "db.query.parameter.value": "PRIVATE-SQL-PARAMETER",
+            "db.statement.parameters": "PRIVATE-SQL-PARAMETER",
+            "db.operation": "SELECT PRIVATE-SQL-NAME",
+            "logfire.msg": "SELECT 'PRIVATE-SQL-LITERAL'",
+            "logfire.msg_template": "SELECT 'PRIVATE-SQL-LITERAL'",
+            "db.system": "postgresql",
+        },
+        status=Status(StatusCode.ERROR, "invalid input: PRIVATE-SQL-PARAMETER"),
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    telemetry.PrivateSpanExporter(memory).export([original])
+    exported = memory.get_finished_spans()[0]
+    assert exported.name == "SELECT"
+    assert exported.attributes == {
+        "db.operation": "SELECT",
+        "db.system": "postgresql",
+        "logfire.msg": "SELECT",
+        "logfire.msg_template": "SELECT",
+    }
+    assert exported.status.status_code == StatusCode.ERROR
+    assert exported.status.description is None
+    assert (exported.start_time, exported.end_time) == (1, 2)
+    assert original.attributes[sql_key] == "SELECT 'PRIVATE-SQL-LITERAL'"
+
+
+def test_non_sql_spans_keep_their_db_operation():
+    original = ReadableSpan(
+        "redis GET",
+        attributes={"db.system": "redis", "db.operation": "GET"},
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    telemetry.PrivateSpanExporter(memory).export([original])
+    exported = memory.get_finished_spans()[0]
+    assert exported.attributes["db.operation"] == "GET"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "failed: (sqlalchemy.exc.X) [SQL: SELECT 1] PRIVATE-SQL-PARAMETER",
+        "boom [parameters: ('PRIVATE-SQL-PARAMETER',)]",
+    ],
+)
+def test_reraised_sql_error_text_is_dropped_from_parent_status(description):
+    original = ReadableSpan(
+        "POST /v1/things",
+        status=Status(StatusCode.ERROR, description),
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    telemetry.PrivateSpanExporter(memory).export([original])
+    assert memory.get_finished_spans()[0].status.description is None
+
+
+def test_escaping_sql_exception_keeps_parent_status_without_query_content():
+    import os
+    import subprocess
+    import sys
+
+    script = """
+from hailhq.core import db, telemetry
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+import sqlalchemy
+memory = InMemorySpanExporter()
+telemetry.OTLPSpanExporter = lambda **kwargs: memory
+telemetry.OTLPMetricExporter = lambda **kwargs: None
+telemetry.PeriodicExportingMetricReader = lambda *args, **kwargs: InMemoryMetricReader()
+assert telemetry.configure_telemetry("hail-api")
+db._instrument_sqlalchemy()
+engine = sqlalchemy.create_engine("sqlite://")
+try:
+    with telemetry.operation("test.failed-parent"):
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 'PRIVATE-SQL-LITERAL', :value FROM missing"), {"value": "PRIVATE-SQL-PARAMETER"})
+except DBAPIError:
+    pass
+else:
+    raise AssertionError("missing table must fail")
+finally:
+    engine.dispose()
+telemetry.flush_telemetry()
+spans = memory.get_finished_spans()
+parent = next(s for s in spans if s.name == "test.failed-parent")
+assert parent.status.status_code == StatusCode.ERROR
+assert parent.status.description is None
+assert parent.events[0].attributes["exception.type"] == "sqlalchemy.exc.OperationalError"
+for span in spans:
+    assert "PRIVATE-SQL" not in str((span.name, span.attributes, span.events, span.status.description))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            **os.environ,
+            "HAIL_LOGFIRE_ENABLED": "true",
+            "HAIL_LOGFIRE_SAMPLE_RATE": "1",
+            "LOGFIRE_TOKEN": "test-only-placeholder",
+            "LOGFIRE_BASE_URL": "https://logfire.example.test",
+        },
+        text=True,
+        check=False,
+        capture_output=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

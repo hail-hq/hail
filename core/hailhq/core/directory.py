@@ -12,15 +12,16 @@ so ``has_phone`` reflects the real column instead of a hardcoded False.
 Cross-org isolation rule (load-bearing): every query starts from the
 call's ``organization_id`` — a user/contact is reachable only via
 membership in (or ownership by) that org. Raw addresses leave this
-module only through ``resolve_member_emails``, which only the API
+module only through ``resolve_member_emails`` and
+``resolve_contact_emails``, which only the API
 service calls; the voicebot sees names and channel presence, never
 addresses.
 
-Follow-up (not done here): ``resolve_member_emails`` still resolves
-member emails only — extending agent-SEND resolution to manual contacts
-or phone numbers is a separate workstream. The voicebot's directory
-*browse* (``list_contacts``) already surfaces contacts via
-``list_directory``; agent-initiated sends to a contact are future work.
+Agent emails reach members and manual contacts with an email address
+(``resolve_contact_emails``); agent texts reach members only.
+``list_directory`` (what the agent reads in ``list_contacts``) lists
+members only, so the agent never reads the customer list to an outsider.
+Manual contacts also name the other party on a call (``find_by_phone``).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from hailhq.core.models import Contact, OrganizationMember, User
 from sqlalchemy import func, select
@@ -48,50 +50,22 @@ class DirectoryEntry:
 async def list_directory(
     session: AsyncSession, organization_id: uuid.UUID
 ) -> list[DirectoryEntry]:
-    """All directory entries for one org, name-sorted, addresses omitted."""
-    member_stmt = (
+    """The org's members, name-sorted, addresses omitted.
+
+    Members only: saved contacts are the customer list, so the agent never
+    reads them out. ``send_email`` still reaches a contact by name.
+    """
+    stmt = (
         select(User.name, User.phone_number)
         .join(OrganizationMember, OrganizationMember.user_id == User.id)
         .where(OrganizationMember.organization_id == organization_id)
     )
-    member_rows = (await session.execute(member_stmt)).all()
     entries = [
         DirectoryEntry(
             name=name, has_email=True, has_phone=phone is not None, source="member"
         )
-        for name, phone in member_rows
+        for name, phone in (await session.execute(stmt)).all()
     ]
-
-    try:
-        contact_stmt = select(Contact.name, Contact.email, Contact.phone_e164).where(
-            Contact.organization_id == organization_id
-        )
-        contact_rows = (await session.execute(contact_stmt)).all()
-    except ProgrammingError as exc:
-        # Self-host posture: a deployment that hasn't run the contacts
-        # migration (0036) has no `contacts` table at all. Its absence
-        # means "no manual contacts to show", not a server error — degrade
-        # to members-only instead of raising UndefinedTable on every call.
-        logger.warning(
-            "directory contacts lookup failed (schema missing or drifted): %s",
-            exc,
-        )
-        # Load-bearing: the failed statement leaves the session's
-        # transaction aborted; roll back so the session is safe to reuse
-        # (mirrors build_agent_tools' availability-check posture).
-        await session.rollback()
-        contact_rows = []
-
-    entries.extend(
-        DirectoryEntry(
-            name=name,
-            has_email=email is not None,
-            has_phone=phone is not None,
-            source="contact",
-        )
-        for name, email, phone in contact_rows
-    )
-
     entries.sort(key=lambda e: e.name)
     return entries
 
@@ -104,15 +78,103 @@ async def resolve_member_emails(
     Returns every match — the caller owns the 0-match and >1-match
     policies (the internal route refuses ambiguous sends).
     """
+    return await _members_named(session, organization_id, name, User.email)
+
+
+async def resolve_contact_emails(
+    session: AsyncSession, organization_id: uuid.UUID, name: str
+) -> list[str]:
+    """Emails of the org's manual contacts named ``name``, case-insensitively.
+
+    Contacts with no email are left out. Same policy as
+    :func:`resolve_member_emails`: the caller owns 0 and >1 matches.
+    """
+    stmt = select(Contact.email).where(
+        Contact.organization_id == organization_id,
+        Contact.email.is_not(None),
+        func.lower(Contact.name) == name.strip().lower(),
+    )
+    return [email for email in (await session.execute(stmt)).scalars().all() if email]
+
+
+async def resolve_member_phones(
+    session: AsyncSession, organization_id: uuid.UUID, name: str
+) -> list[str | None]:
+    """Phone numbers of members matching ``name``, for agent sends. Same
+    policy as :func:`resolve_member_emails`. A member with no phone stays in
+    the list as None, so a shared name stays ambiguous."""
+    return await _members_named(session, organization_id, name, User.phone_number)
+
+
+async def _members_named(
+    session: AsyncSession, organization_id: uuid.UUID, name: str, column: Any
+) -> list[Any]:
+    """``column`` of every member named ``name``, case-insensitively. Empty
+    when the website-owned member tables are missing (pure self-host), so
+    saved contacts can still be found."""
     stmt = (
-        select(User.email)
+        select(column)
         .join(OrganizationMember, OrganizationMember.user_id == User.id)
         .where(
             OrganizationMember.organization_id == organization_id,
             func.lower(User.name) == name.strip().lower(),
         )
     )
-    return list((await session.execute(stmt)).scalars().all())
+    try:
+        async with session.begin_nested():
+            return list((await session.execute(stmt)).scalars().all())
+    except ProgrammingError as exc:
+        _reraise_unless_no_member_tables(exc)
+        return []
+
+
+# Postgres "undefined_table": a self-host without the website-owned
+# users/members tables. Any other ProgrammingError is a real error.
+_UNDEFINED_TABLE = "42P01"
+
+
+_warned_no_member_tables = False
+
+
+def _reraise_unless_no_member_tables(exc: ProgrammingError) -> None:
+    global _warned_no_member_tables
+    if getattr(exc.orig, "sqlstate", None) != _UNDEFINED_TABLE:
+        raise exc
+    # Normal on a pure self-host, and it runs on every lookup: warn once per
+    # process, so a broken hosted schema still shows, then debug only.
+    if _warned_no_member_tables:
+        logger.debug("no users/members tables, members skipped: %s", exc)
+        return
+    _warned_no_member_tables = True
+    logger.warning("no users/members tables, members skipped: %s", exc)
+
+
+async def is_verified_member(
+    session: AsyncSession, organization_id: uuid.UUID, address: str
+) -> bool:
+    """True when ``address`` is the verified login email of an org member.
+
+    False when the website-owned tables do not exist (a pure self-host): the
+    savepoint keeps the caller's transaction usable, and no member means no
+    trust. A member whose login is unverified does not count: anyone can
+    register an address they do not own.
+    """
+    stmt = (
+        select(User.id)
+        .join(OrganizationMember, OrganizationMember.user_id == User.id)
+        .where(
+            OrganizationMember.organization_id == organization_id,
+            func.lower(User.email) == address.strip().lower(),
+            User.email_verified.is_(True),
+        )
+        .limit(1)
+    )
+    try:
+        async with session.begin_nested():
+            return (await session.execute(stmt)).first() is not None
+    except ProgrammingError as exc:
+        logger.warning("member lookup failed (schema missing or drifted): %s", exc)
+        return False
 
 
 async def find_by_phone(
@@ -131,7 +193,12 @@ async def find_by_phone(
         )
         .limit(2)
     )
-    names = (await session.execute(member_stmt)).scalars().all()
+    try:
+        async with session.begin_nested():
+            names = (await session.execute(member_stmt)).scalars().all()
+    except ProgrammingError as exc:
+        _reraise_unless_no_member_tables(exc)
+        names = []
     if len(names) > 1:
         return None
     if names and names[0]:
@@ -147,13 +214,48 @@ async def find_by_phone(
         return None
     name, email = row
     return DirectoryEntry(
-        name=name, has_email=email is not None, has_phone=True, source="contact"
+        name=name, has_email=bool(email), has_phone=True, source="contact"
     )
+
+
+async def entry_email(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    phone_e164: str,
+    entry: DirectoryEntry | None,
+) -> str | None:
+    """The one email saved for the person on a call: ``entry`` is the
+    :func:`find_by_phone` result for their number (members first). Only for
+    an explicit "email me", never to pick an address for a name. None when
+    the number names nobody or that entry has no single email."""
+    if entry is None:
+        return None
+    if entry.source == "member":
+        stmt: Any = (
+            select(User.email)
+            .join(OrganizationMember, OrganizationMember.user_id == User.id)
+            .where(
+                OrganizationMember.organization_id == organization_id,
+                User.phone_number == phone_e164,
+            )
+            .limit(2)
+        )
+    else:
+        stmt = select(Contact.email).where(
+            Contact.organization_id == organization_id,
+            Contact.phone_e164 == phone_e164,
+        )
+    emails = [e for e in (await session.execute(stmt)).scalars().all() if e]
+    return emails[0] if len(emails) == 1 else None
 
 
 __all__ = [
     "DirectoryEntry",
+    "entry_email",
     "find_by_phone",
+    "is_verified_member",
     "list_directory",
+    "resolve_contact_emails",
     "resolve_member_emails",
+    "resolve_member_phones",
 ]

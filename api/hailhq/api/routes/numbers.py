@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import status as http_status
 from hailhq.api import sms_registration
 from hailhq.api.audit import actor_of, write_audit_log
+from hailhq.api.connected_numbers import ConnectedNumberError, remove_connected_number
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import FUNDS_RESPONSES
@@ -42,8 +43,14 @@ from hailhq.api.routes.verifications import (
     approved_handles,
     refresh_number_verifications,
 )
-from hailhq.core import inbound_routing, sms_setup, telephony_catalog
+from hailhq.core import (
+    inbound_routing,
+    sms_setup,
+    telephony_catalog,
+    verification_hold,
+)
 from hailhq.core.carrier_offer import (
+    SEARCH_OFFERS_PER_CARRIER,
     CarrierOffer,
     NumberOptionsResponse,
     NumberQuotesResponse,
@@ -134,8 +141,9 @@ async def _get_org_number_or_404(
         402: {
             "description": (
                 FUNDS_RESPONSES[402]["description"]
-                + ". Also returned when the balance doesn't cover this "
-                "number's full monthly price."
+                + ". Also returned when the balance, plus the credit the "
+                "verification you buy with set aside, doesn't cover this "
+                "number's setup and the first month."
             ),
         },
         409: {
@@ -144,7 +152,9 @@ async def _get_org_number_or_404(
                 "expected_total_cents differs from the quoted total, or the "
                 "carrier rejected or failed the order. In the last case the credit "
                 "hold is refunded and the detail gives the reason. Also returned "
-                "when the quote's number was released since it was bought."
+                "when the quote's number was released since it was bought, "
+                "and while another workspace runs the ownership check on that "
+                "number as a connected number."
             ),
         },
         503: {
@@ -161,6 +171,7 @@ async def acquire_number(
     request: Request,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
     idem: Annotated[IdempotencyContext | None, Depends(idempotency_dep)] = None,
 ) -> PhoneNumberResponse:
     """Buy a dedicated phone number for the caller's organization.
@@ -182,7 +193,7 @@ async def acquire_number(
         return PhoneNumberResponse.model_validate(cached)
 
     try:
-        number = await purchase_number(db, principal, body)
+        number = await purchase_number(db, principal, body, lk)
     except RetryableError:
         # Transient (no charge was made): release the in-flight sentinel
         # instead of caching, so a same-key retry can succeed once the carrier
@@ -209,6 +220,11 @@ def _reject_if_released(number: PhoneNumber) -> None:
     """422 on a released row. A released row is a tombstone: its PN is
     deleted at Twilio, so any provisioning call against it would 404 into
     an opaque 500."""
+    if number.provisioning_state == "unverified":
+        raise unprocessable(
+            "this number is not checked yet; run the ownership check first",
+            loc=["path", "number_id"],
+        )
     if number.provisioning_state != "active":
         raise unprocessable(
             f"this number is {number.provisioning_state}; wait for provisioning or acquire a new number",
@@ -218,8 +234,8 @@ def _reject_if_released(number: PhoneNumber) -> None:
 
 async def _unlink_from_sms_registration(db: AsyncSession, number: PhoneNumber) -> None:
     """Take a number being released off its US SMS registration (Telnyx keeps
-    a released number linked to its campaign). Best effort: the plug-in
-    logs failures."""
+    a released number linked to its campaign). Best effort: a failure is
+    logged, and the release goes on."""
     if number.sms_registration_id is None:
         return
     row = await db.get(CarrierVerification, number.sms_registration_id)
@@ -227,7 +243,15 @@ async def _unlink_from_sms_registration(db: AsyncSession, number: PhoneNumber) -
     if row is None or not isinstance(plugin, SmsRegistrationProvider):
         number.sms_registration_id = None
         return
-    await sms_registration.detach_number(row, plugin, number)
+    try:
+        await sms_registration.detach_number(row, plugin, number)
+    except Exception as exc:
+        logger.warning(
+            "number %s: SMS registration unlink failed before release (%s)",
+            number.id,
+            type(exc).__name__,
+        )
+        number.sms_registration_id = None
 
 
 async def release_org_number(
@@ -269,6 +293,19 @@ async def release_org_number(
             status_code=409,
             detail="Number order is still pending; refresh its status before releasing",
         )
+    if number.provider == "pbx":
+        if lk is None:
+            raise HTTPException(
+                status_code=503,
+                detail="inbound calls are not configured on this server",
+            )
+        try:
+            return await remove_connected_number(db, lk, number)
+        except ConnectedNumberError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="could not take the number off the phone system trunk",
+            ) from exc
     if number.provider not in CARRIERS:
         logger.warning(
             "number %s (org %s): release refused, carrier %s is not supported",
@@ -349,7 +386,18 @@ async def release_org_number(
                 "with 204 and no carrier call."
             ),
         },
-        503: {"description": "The number's carrier is not configured on this server."},
+        502: {
+            "description": (
+                "A connected phone system's number could not be taken off its "
+                "inbound trunk; the number stays as it was."
+            ),
+        },
+        503: {
+            "description": (
+                "The number's carrier is not configured on this server, or, "
+                "for a connected phone system's number, inbound calls are not."
+            ),
+        },
     },
 )
 async def release_number(
@@ -584,12 +632,14 @@ async def get_number_options(
         Query(
             max_length=2,
             description=(
-                "Optional. Keep only options that do all these jobs. Without "
-                "it, each number type shows its best option in this order: "
-                "ready now, then buy now before order by hand, then options "
+                "Optional. Keep only options that do all these jobs, priced "
+                "and listed for these jobs only, the same as /numbers/quotes. "
+                "Without it, options are priced for every job they do, and "
+                "each number type shows its best option in this order: "
+                "buy now before order by hand, then ready now, then options "
                 "that do every job the type offers (even when a number that "
-                "does fewer jobs costs less), then fewer papers, then lower "
-                "price."
+                "does fewer jobs costs less), then lower price, then fewer "
+                "papers."
             ),
         ),
     ] = None,
@@ -766,13 +816,25 @@ async def quote_numbers(
     Recommends a ready offer with the lowest monthly rent, then setup cost.
     Blocked offers sort by verification effort. SMS capability does not waive
     messaging registration requirements. `provider` is ignored: Hail compares
-    every carrier.
+    every carrier. A US or Canada `toll_free` search that asks for `sms`
+    returns only carriers whose toll-free numbers Hail can register for
+    texting.
 
     A number support orders by hand comes back as an offer with
     `by_request: true` and no `e164`, after the offers you can buy. It is never
     recommended and POST /numbers refuses it: ask support. Its `quote_id`
-    works for GET /verifications/requirements and POST /verifications. Without
-    `area_code` or `city` only.
+    works for GET /verifications/requirements and POST /verifications. Only
+    without `area_code`, `city`, `contains`, `ends_with` and `e164`.
+
+    Search by digits with `contains` (such as 777) or `ends_with` (such as
+    2026): every offer has those digits after the country code. A search
+    (digits, `area_code`, `city` or one `number_type`) returns a longer list
+    than a plain look. No match is an empty `offers` list, not an error.
+
+    Send `e164` to quote one exact number again, for example after its quote
+    expired, with the same `capabilities` and `number_type` as before. The
+    answer holds its offer while it is still free, or no offers once it is no
+    longer available.
 
     Each offer lists `subject_types` (who may verify for it: a person, a
     business, or both) and the `verifications` you can buy it with, each
@@ -789,10 +851,11 @@ async def quote_numbers(
     """
 
     # Numbers support orders by hand: catalog offers, not live stock, so a
-    # place search (area code or city) leaves them out. Only carriers Hail
+    # place or digit search (area code, city, digits, one exact number)
+    # leaves them out. Only carriers Hail
     # can file a verification with.
     def asked_by_request(kind: str) -> list[CarrierOffer]:
-        if body.area_code or body.city:
+        if body.area_code or body.city or body.contains or body.ends_with or body.e164:
             return []
         return by_request_offers(
             body.country_code,
@@ -847,6 +910,14 @@ async def quote_numbers(
         for kind in kinds
     }
     verifications = await _offer_verifications(db, principal.organization_id)
+    # A search shows a longer list to pick from; a plain look, or one exact
+    # number, keeps each carrier's usual few (limits and stored rows:
+    # carrier_offer.py).
+    searched = body.number_type is not None or any(
+        v is not None
+        for v in (body.area_code, body.city, body.contains, body.ends_with)
+    )
+    count = SEARCH_OFFERS_PER_CARRIER if searched and body.e164 is None else None
     # Carrier discovery takes seconds. End the transaction the auth lookup
     # opened so this request does not hold a pooled connection while it waits.
     await db.commit()
@@ -866,10 +937,14 @@ async def quote_numbers(
                     if telephony_catalog.capabilities(body.country_code, kind, p)
                     is not None
                 ],
+                e164=body.e164,
                 area_code=body.area_code,
                 city=body.city,
                 region=body.region,
                 approvals=approvals[kind],
+                contains=body.contains,
+                ends_with=body.ends_with,
+                count=count,
             )
             for kind in kinds
         )
@@ -1031,16 +1106,21 @@ async def _offer_verifications(
     """The org's number verifications per carrier, country and number type,
     leaving out cancelled and rejected ones, newest first."""
     rows = (
-        await db.execute(
-            select(CarrierVerification)
-            .where(
-                CarrierVerification.organization_id == organization_id,
-                CarrierVerification.purpose == "number",
-                CarrierVerification.state.not_in(("cancelled", "rejected")),
+        (
+            await db.execute(
+                select(CarrierVerification)
+                .where(
+                    CarrierVerification.organization_id == organization_id,
+                    CarrierVerification.purpose == "number",
+                    CarrierVerification.state.not_in(("cancelled", "rejected")),
+                )
+                .order_by(CarrierVerification.created_at.desc(), CarrierVerification.id)
             )
-            .order_by(CarrierVerification.created_at.desc(), CarrierVerification.id)
         )
-    ).scalars()
+        .scalars()
+        .all()
+    )
+    held = await verification_hold.open_holds(db, organization_id, [r.id for r in rows])
     out: dict[tuple[str, str, str], list[OfferVerification]] = {}
     for r in rows:
         out.setdefault((r.provider, r.country_code, r.number_type), []).append(
@@ -1049,6 +1129,7 @@ async def _offer_verifications(
                 state=r.state,
                 subject_type=r.subject_type,
                 subject_name=r.subject_name,
+                held_cents=held[r.id],
             )
         )
     return out

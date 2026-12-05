@@ -9,7 +9,7 @@ Hail exposes MCP as a **remote server**. Hail Cloud uses OAuth. Paste the URL in
 - **Hail Cloud**: `https://mcp.hail.so`
 - **Self-hosted**: `http://<your-host>:8081` — refer to [Self-host](#self-host) below.
 
-The Streamable HTTP transport serves the MCP root path. There is no `/mcp` suffix and no SSE.
+Use the root URL for Streamable HTTP. The server also supports `/mcp` for clients that expect that path.
 
 > For web-based clients (Claude.ai, ChatGPT), the URL must be reachable from the client's servers — public DNS + TLS. If you want web clients to reach a self-hosted instance, tunnel it via cloudflared / tailscale funnel.
 
@@ -21,56 +21,94 @@ Example. Ask your agent: "Find me a US number that can call and text." It calls 
 { "country_code": "US", "capabilities": ["voice", "sms"] }
 ```
 
-The server exposes 36 tools. Schemas (args, validation, return shapes) are the source of truth — refer to [`mcp/hailhq/mcp/tools.py`](https://github.com/hail-hq/hail/blob/main/mcp/hailhq/mcp/tools.py).
+Use `tools/list` for the current tool descriptions and schemas. The source definitions live in [`tools.py`](https://github.com/hail-hq/hail/blob/main/mcp/hailhq/mcp/tools.py) and [`output_schemas.py`](https://github.com/hail-hq/hail/blob/main/mcp/hailhq/mcp/output_schemas.py).
 
-Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`, so clients can ask for approval before a write. `release_number`, `delete_agent`, `acquire_number`, `submit_verification` and `cancel_verification` are marked destructive. The first three also need a confirmation argument (`confirm_e164`, `confirm_name`, `confirm_total_cents`). `submit_verification` needs `attest_authorized: true`.
+Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`, so clients can ask for approval before a write. `release_number`, `delete_agent`, `delete_knowledge_document`, `acquire_number`, `submit_verification`, `resubmit_verification`, `cancel_verification` and `amend_sms_application` are marked destructive. The first four also need a confirmation argument (`confirm_e164`, `confirm_name`, `confirm_name`, `confirm_total_cents`). `submit_verification`, `resubmit_verification` and `amend_sms_application` need `attest_authorized: true`.
+
+`route_number`, `route_email_domain` and `update_agent` are also marked destructive because they replace active routing or agent settings and can stop replies. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and LiveKit routing.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
-| Tool                            | Does                                                                                               |
-| ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `place_call`                    | Originate an outbound phone call.                                                                  |
-| `get_call`                      | Fetch the current state of one call.                                                               |
-| `list_calls`                    | List recent calls (cursor-paginated).                                                              |
-| `send_sms`                      | Send an outbound SMS (recipient consent is required).                                              |
-| `get_sms`                       | Fetch the current state of one SMS.                                                                |
-| `list_sms`                      | List recent SMS messages (cursor-paginated).                                                       |
-| `send_email`                    | Send an outbound email (supports `attachment_ids`).                                                |
-| `upload_email_attachment`       | Upload a file, get back a reusable id.                                                             |
-| `get_email`                     | Fetch one email's full record (body + inbound headers).                                            |
-| `list_emails`                   | List emails (`direction="inbound"` for replies).                                                   |
-| `get_email_raw`                 | Presigned URL for an inbound email's raw MIME.                                                     |
-| `get_email_attachment`          | Presigned URL for one inbound attachment.                                                          |
-| `get_email_events`              | Page through one email's event history.                                                            |
-| `get_email_stats`               | Aggregate email counts for a time window.                                                          |
-| `get_events`                    | Page through the event stream.                                                                     |
-| `list_email_domains`            | List sending identities + the default `from` address.                                              |
-| `whoami`                        | Identify the human behind the session (for `reply_to`).                                            |
-| `list_contacts`                 | List the org's contacts (members + manual contacts).                                               |
-| `lookup_contact`                | Find one contact by name, email, or phone fragment.                                                |
-| `create_contact`                | Add a manual contact.                                                                              |
-| `list_agents`                   | List saved agents.                                                                                 |
-| `get_agent`                     | Fetch one saved agent.                                                                             |
-| `create_agent`                  | Save an agent that answers calls and texts.                                                        |
-| `update_agent`                  | Change an agent. `clear_fields` removes optional values.                                           |
-| `delete_agent`                  | Delete an agent. Destructive. Needs `confirm_name`.                                                |
-| `route_number`                  | Choose which agent answers a number.                                                               |
-| `quote_numbers`                 | Compare live carrier offers for a new number (read-only).                                          |
-| `list_number_regions`           | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                 |
-| `acquire_number`                | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                    |
-| `list_numbers`                  | List the org's numbers (cursor-paginated).                                                         |
-| `get_number`                    | Fetch one number.                                                                                  |
-| `release_number`                | Release a number. Destructive and permanent. Needs `confirm_e164`.                                 |
-| `get_verification_requirements` | Read what a carrier needs to verify the org for a number type (read-only).                         |
-| `submit_verification`           | Send details and documents to the carrier. Irreversible. Needs `attest_authorized`.                |
-| `list_verifications`            | List the org's verifications and their states (read-only).                                         |
-| `get_verification`              | Fetch one verification; poll it for `approved` (read-only).                                        |
-| `cancel_verification`           | Cancel an `awaiting_review` one, dismiss a `rejected` one, or end an approved US SMS registration. |
-| `confirm_verification`          | Enter the code the carrier texted a person (`confirmation: "code"`).                               |
+| Tool                            | Does                                                                                                                                          |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `place_call`                    | Originate an outbound phone call.                                                                                                             |
+| `get_call`                      | Fetch the current state and transcript of one call.                                                                                           |
+| `list_calls`                    | List recent calls (cursor-paginated).                                                                                                         |
+| `send_sms`                      | Send an outbound SMS (recipient consent is required).                                                                                         |
+| `get_sms`                       | Fetch the current state of one SMS.                                                                                                           |
+| `list_sms`                      | List recent SMS messages (cursor-paginated).                                                                                                  |
+| `send_email`                    | Send an outbound email (supports `attachment_ids`).                                                                                           |
+| `upload_email_attachment`       | Upload a small file (under about 50 KB) as base64, get back a reusable id.                                                                    |
+| `create_file_upload`            | A one-time link to upload a file with `curl`: an email attachment, a verification document, texting consent evidence or a knowledge document. |
+| `get_email`                     | Fetch one email's full record (body + inbound headers).                                                                                       |
+| `list_emails`                   | List emails (`direction="inbound"` for replies).                                                                                              |
+| `get_email_raw`                 | Presigned URL for an inbound email's raw MIME.                                                                                                |
+| `get_email_attachment`          | Presigned URL for one inbound attachment.                                                                                                     |
+| `get_email_events`              | Page through one email's event history.                                                                                                       |
+| `get_email_stats`               | Aggregate email counts for a time window.                                                                                                     |
+| `get_events`                    | Page through the event stream.                                                                                                                |
+| `list_email_domains`            | List sending identities + the default `from` address.                                                                                         |
+| `whoami`                        | Identify the human behind the session (for `reply_to`).                                                                                       |
+| `list_contacts`                 | List the org's contacts (members + manual contacts).                                                                                          |
+| `lookup_contact`                | Find one contact by name, email, or phone fragment.                                                                                           |
+| `create_contact`                | Add a manual contact: phone, email, or an extension on a connected phone system.                                                              |
+| `list_agents`                   | List saved agents.                                                                                                                            |
+| `get_agent`                     | Fetch one saved agent.                                                                                                                        |
+| `create_agent`                  | Save an agent that answers calls and texts.                                                                                                   |
+| `update_agent`                  | Change an agent. `clear_fields` removes optional values.                                                                                      |
+| `delete_agent`                  | Delete an agent. Destructive. Needs `confirm_name`.                                                                                           |
+| `add_knowledge_document`        | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)).                |
+| `list_knowledge_documents`      | List knowledge documents, their status and tags (read-only).                                                                                  |
+| `get_knowledge_document`        | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                                   |
+| `delete_knowledge_document`     | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                                          |
+| `search_knowledge`              | Search the knowledge base the way agents do (read-only).                                                                                      |
+| `route_number`                  | Choose which agent answers a number.                                                                                                          |
+| `route_email_domain`            | Choose which agent answers an email address, and who it answers.                                                                              |
+| `quote_numbers`                 | Compare live carrier offers for a new number (read-only).                                                                                     |
+| `list_number_regions`           | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                                            |
+| `acquire_number`                | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                               |
+| `list_numbers`                  | List the org's numbers (cursor-paginated).                                                                                                    |
+| `get_number`                    | Fetch one number.                                                                                                                             |
+| `release_number`                | Release a number. Destructive and permanent. Needs `confirm_e164`.                                                                            |
+| `get_verification_requirements` | Read what a carrier needs to verify the org for a number type (read-only).                                                                    |
+| `check_verification`            | Run every check Hail can run on a verification form. Files nothing (read-only).                                                               |
+| `check_verification_documents`  | Read the files of a verification form: values to fill it, and warnings. Uses daily document reads.                                            |
+| `submit_verification`           | Send details and documents to the carrier. Irreversible. Needs `attest_authorized`.                                                           |
+| `list_verifications`            | List the org's verifications and their states (read-only).                                                                                    |
+| `get_verification`              | Fetch one verification; poll it for `approved` (read-only).                                                                                   |
+| `get_sms_application`           | Read saved answers for an SMS application or a rejected number registration.                                                                  |
+| `preview_sms_application`       | Preview the description, consent flow and sample messages for a US texting application.                                                       |
+| `amend_sms_application`         | Correct an existing SMS application that needs more information. Requires `attest_authorized`.                                                |
+| `resubmit_verification`         | File a rejected number registration again from the kept answers and files, with fixes. Irreversible. Needs `attest_authorized`.               |
+| `cancel_verification`           | Cancel an `awaiting_review` one, dismiss a `rejected` one, or end an approved US SMS registration.                                            |
+| `confirm_verification`          | Enter the code the carrier texted a person (`confirmation: "code"`).                                                                          |
+
+### Sending a file
+
+A tool call carries text only, so a file in base64 makes the model write every character into the call. That is slow and fails for most real files. `create_file_upload` returns a one-time link instead, and the agent's shell sends the bytes:
+
+1. `create_file_upload`: `{"purpose": "email_attachment", "filename": "invoice.pdf", "content_type": "application/pdf"}`. The result has `id`, `upload_url`, `expires_at` (15 minutes) and a ready `curl` line.
+2. Replace `FILE_PATH` in the `curl` line with the file's absolute path and run it. Keep the single quotes, so a file name cannot run as a command; write any `'` in the path as `'\''`. For `/home/agent/invoice.pdf`:
+
+   ```bash
+   curl --silent --show-error --globoff --upload-file '/home/agent/invoice.pdf' \
+     'https://api.hail.so/v1/uploads/<id>?token=<token>'
+   ```
+
+   The link needs no key and works once. The response has `size_bytes` and `sha256`; compare them with the local file (`wc -c`, `shasum -a 256`).
+
+3. Use the `id`: in `send_email`'s `attachment_ids` (`email_attachment`, 25 MB at most), or as `{"slot", "upload_id"}` in the `files` of `check_verification` and `submit_verification` (`verification_document`: JPG, PNG or PDF, 10 MB at most, usable for 1 hour).
+   For `sms_evidence` (a US texting consent screenshot: JPG, PNG or PDF, 10 MB at most), the `curl` response also has `url`, a public link. Put it in the registration's `*_evidence_url` field, for example `website_evidence_url`. Carrier reviewers open it without signing in, so remove personal information first. A workspace keeps at most 100 evidence files.
+   For `knowledge_document` (PDF with text, DOCX, TXT, Markdown, CSV or XLSX, up to the link's `max_bytes`), pass the `id` to `add_knowledge_document`, then poll `get_knowledge_document` until `ready` or `failed`.
+
+This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web chat has none: there, only `upload_email_attachment` and base64 `files` work, for small files.
 
 ### Getting a number over MCP
 
 1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+
+   To pick a number by its digits, add `ends_with` or `contains` (2 to 10 digits, one of the two), alone, with `city`, or in the US and Canada with a 3-digit `area_code`: `{"country_code": "US", "number_type": "local", "area_code": "415", "ends_with": "2026"}`. A search returns a longer list. No offers means no free number has those digits now. To quote a number again after its quote expired, send its `e164` with the same `capabilities` and `number_type` as before, for example `{"country_code": "US", "number_type": "local", "capabilities": ["voice", "sms"], "e164": "+14155550123"}`. No offers means it is no longer available.
+
 2. `acquire_number`: copy `quote_id`, `country_code` and `number_type` from the offer. Set `confirm_total_cents` to `monthly_cents + setup_cents`. For an offer with `monthly_cents: 115` and `setup_cents: 50`:
 
    ```json
@@ -86,6 +124,8 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 3. `route_number`: `{"number_id": "<id>", "voice_agent_id": "<agent-id>"}`.
 
+Numbers from your own phone system show `source: "connected"` in `list_numbers` and `get_number`. Hail's team [connects phone systems](connect-phone-system.md) with you; MCP does not. Once checked, `route_number` routes it like any number, and `release_number` removes it from Hail only.
+
 > **Warning:** `acquire_number` buys a real number. It charges the setup fee and the first month now, then renews monthly. The account balance is the only spending limit. Keep the human approval prompt on for this tool.
 
 ### Buying a number that needs verification
@@ -95,8 +135,12 @@ Some numbers, for example a UK mobile, need a carrier check of the organization 
 1. `quote_numbers`: `{"country_code": "GB", "number_type": "mobile"}`. The offer has `readiness: "verification_required"`, its `quote_id`, and `subject_types`: who may verify for it (`person`, `business`, or both).
 2. Ask the user: "you or your company?". That is `subject_type` (`person` or `business`). It is required; never guess it.
 3. `get_verification_requirements`: `{"country_code": "GB", "number_type": "mobile", "quote_id": "<quote_id>", "subject_type": "person"}`. The result lists `fields`, `documents` (skip a slot whose `needs_input` is false) and `address_required`.
-4. Ask the user for every field and file. The agent must not invent or guess any value.
-5. `submit_verification`. `files[].content_base64` is the file's bytes in base64. Slot names in `files` must be keys in `documents`:
+4. Ask the user for the files first, then for every field the files do not show. The agent must not invent or guess any value.
+   The balance must cover the offer's `setup_cents` plus `monthly_cents`, or `submit_verification` returns a 402 error and sends nothing. Ask the user to add credit first. That amount is set aside while the carrier checks the papers. It pays for setup and the first month when the number is bought with this verification, and comes back if the verification is rejected or cancelled, or if no number is bought within 30 days of approval. Each entry in the offer's `verifications` shows it as `held_cents`.
+5. Upload each file with `create_file_upload` (see [Sending a file](#sending-a-file)): `{"purpose": "verification_document", "filename": "passport.jpg", "content_type": "image/jpeg"}`. Run the `curl` line it returns. The upload id works for 1 hour.
+6. `check_verification_documents` with the files and the `documents` (the `option` may wait). An AI model reads each file. It returns the values the files show, by the form's own keys, and `warnings`: an unreadable, upside-down or expired document, a file of another type than the chosen one, or a typed name that differs from the printed one. Confirm the values with the user and tell them each warning. A warning never blocks the submission. A workspace has 30 reads per day; after that a file comes back `read: false` with `skipped: "daily_limit"`. Only the first 3 pages of a PDF are read, and a PDF of more than 5 pages is not read.
+7. `check_verification` with the same arguments as `submit_verification`, minus `attest_authorized`. It runs every check Hail can run (credit, duplicates, required fields, documents, file types and sizes) and files nothing. Fix any `problems` with the user.
+8. `submit_verification`. Each `files` entry is `{"slot", "upload_id"}`, or `{"slot", "content_type", "content_base64"}` for a very small file. Slot names in `files` must be keys in `documents`:
 
    ```json
    {
@@ -115,21 +159,17 @@ Some numbers, for example a UK mobile, need a carrier check of the organization 
      },
      "documents": { "identity": { "option": "passport", "fields": {} } },
      "files": [
-       {
-         "slot": "identity",
-         "content_type": "image/jpeg",
-         "content_base64": "<base64 of the passport photo>"
-       }
+       { "slot": "identity", "upload_id": "<id from create_file_upload>" }
      ],
      "attest_authorized": true
    }
    ```
 
-   The result holds the verification `id` and `state`, never the details. If the carrier finds a problem, the result lists `problems` (`loc`, `msg`) and nothing is stored. Fix them with the user and submit again.
+   The result holds the verification `id` and `state`, never the details. If the carrier finds a problem, the result lists `problems` (`loc`, `msg`) and nothing is stored. Fix them with the user and submit again. A used upload is deleted once the verification is saved; after a failed submit it stays for the retry.
 
-6. `get_verification`: `{"verification_id": "<id>"}`. Poll every few minutes to hours, not every few seconds. Review takes business days. Hail sends no email or webhook when it ends.
-7. On `approved`: `quote_numbers` again. The offer is now `ready`. Then `acquire_number` and `route_number` as above. The organization may hold several approved verifications (several people or companies). Each entry in the offer's `verifications` has a `subject_name`: the person's or company's name from the form. When more than one is approved, show the user the names, ask which one, and pass its `id` as `verification_id` to `acquire_number`.
-8. On `rejected`: read `rejection_reason`, ask the user, call `cancel_verification` to dismiss it, and submit a new one.
+9. `get_verification`: `{"verification_id": "<id>"}`. Poll every few minutes to hours, not every few seconds. Review takes business days. Hail sends no email or webhook when it ends.
+10. On `approved`: `quote_numbers` again. The offer is now `ready`. Then `acquire_number` and `route_number` as above. The organization may hold several approved verifications (several people or companies). Each entry in the offer's `verifications` has a `subject_name`: the person's or company's name from the form. When more than one is approved, show the user the names, ask which one, and pass its `id` as `verification_id` to `acquire_number`.
+11. On `rejected`: read `rejection_reason` and ask the user what to fix. If it says the carrier suspended the registration, do not file a new one: a new filing cannot fix a suspension. Ask the user to contact support, as the reason says. For a number registration with `resubmittable: true`, `get_sms_application` shows the kept answers and file names, and `resubmit_verification` files it again with only the changes (Hail keeps them for 30 days after submit, until `kept_until`). Otherwise call `cancel_verification` to dismiss it and submit a new one.
 
 A person's US texting registration may wait on the person. `confirmation: "code"`: ask them for the code the carrier texted and call `confirm_verification` with `{"verification_id": "<id>", "code": "<code>"}`. `confirmation: "reply"`: they answer the carrier's text; nothing to call.
 
@@ -150,7 +190,9 @@ To register the organization to text US numbers from a US number, pass `purpose:
 
 Limits: JPG, PNG or PDF files, 10 MiB each, 29 MiB in total, at most 20 files and 20 fields. Compress photos to under about 7 MiB. Slot names use letters, digits, `-` and `_` (at most 64). Each file must match its type. A second submission for the same country, number type, `subject_type` and name returns 409 while one exists.
 
-> **Warning:** The user's details and documents pass through the model's context and are kept in the client's transcript. Keep the human approval prompt on for `submit_verification`, and have the user hand over each value and file in the conversation. A submitted verification cannot be cancelled, and the carrier keeps the documents. Only `awaiting_review` and `rejected` ones can be cancelled, plus an approved US SMS registration.
+A registration with `waiting_for_credit: true` files its campaign only once the credit covers the review fee. Its `credit_needed_cents` is its own share of the credit still needed, not a running total. The first waiting registration also carries any shortfall of the balance. So ask the user to add the sum of `credit_needed_cents` over the rows `list_verifications` returns with `purpose: "sms"`. One top-up of that sum lets them all go at the next check. The number follows the balance, so read it again before the user pays.
+
+> **Warning:** The user's details, and any document sent as base64, pass through the model's context and are kept in the client's transcript. A document sent with an upload link does not. Keep the human approval prompt on for `submit_verification`, and have the user hand over each value and file in the conversation. A submitted verification cannot be cancelled, and the carrier keeps the documents. Only `awaiting_review` and `rejected` ones can be cancelled, plus an approved US SMS registration.
 
 ## Claude.ai (web)
 

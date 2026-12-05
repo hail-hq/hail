@@ -177,7 +177,10 @@ Notes that follow from the capture, not from the spec:
 - **The path is `{base_url}/chat/completions`.** A `base_url` of
   `https://you.example.com/v1` becomes
   `https://you.example.com/v1/chat/completions`. A trailing slash on
-  `base_url` is safe — it does not produce a double slash.
+  `base_url` is safe — it does not produce a double slash. A `base_url` on
+  OpenAI's own API (`https://api.openai.com/v1`, or a regional host) is
+  called through OpenAI's Responses API instead, so every OpenAI model
+  gets your agent's tools.
 - **`stream` is always `true`**, and `stream_options.include_usage` is
   always sent. Ignore the latter if you do not report usage.
 - **`tools` carries Hail's agent tools** — `end_call`, `send_dtmf`,
@@ -195,6 +198,16 @@ Notes that follow from the capture, not from the spec:
   ```
 
   Restrict which tools a call may use with `--tools` / the `tools` field.
+
+- **Your model must support tool calling.** Some tools stay on every
+  call, even when it sets `tools: []`, so every request carries a `tools`
+  field. One of them is `end_call`: Hail hangs up only when the model
+  calls it. A model without tool calling
+  cannot end the call: it says goodbye, may say the tool's name aloud,
+  and the line stays open (and billed) until the other person hangs up
+  or the call hits its time limit. An endpoint that rejects requests with
+  a `tools` field fails every turn. If your model has no tool calling,
+  put it behind a proxy that does, or use Hail's built-in model.
 
 - **`tool_choice` is absent on the first turn**, and appears as
   `"auto"` on the request that follows a tool result. Treat it as optional
@@ -220,11 +233,16 @@ responsive instead of stalled.
 
 ## Rules and failure modes
 
-**URLs must be `https` and publicly resolvable.** Hail checks the scheme
-when you submit the call, then resolves the host and rejects private,
-loopback, and link-local addresses — twice: once in the API, once again in
-the voicebot at call time. A URL that resolves to a private address by the
-time the call runs ends the call with `end_reason=provider_key_error`.
+**URLs must be `https` and publicly resolvable.** Hail rejects
+`localhost` and `*.localhost` without a lookup. It then resolves the host
+and rejects hosts that do not resolve, and hosts with any non-public
+address: private, loopback, link-local, CGNAT (`100.64.0.0/10`), IPv6
+site-local, multicast, reserved, or unspecified. A per-call `llm` block is
+checked when you submit the call (a `422`) and again in the voicebot at
+call time. For an endpoint saved in the console, saving checks only the
+`https` scheme and that a host is present; validating the endpoint and every call
+run the full check. A URL that fails the call-time check ends the call with
+`end_reason=provider_key_error`.
 
 **There is no fallback.** You chose this brain deliberately, so Hail does
 not silently substitute its own models when your endpoint fails. A standing
@@ -369,6 +387,12 @@ it, and `--fallback` / `--fallback=false` (SDK: `fallback_enabled=True` /
 `False`) when you want to move the fallback flag; omit them to leave both
 as they are. What the server validates is the merged result, so a partial
 write can never leave an invalid config behind — it 422s instead.
+
+Use a Gemini API key for workspace Gemini speech. Enter it under [Call settings → Bring your own providers](https://hail.so/console/calls/settings#providers).
+In [Language and voice](https://hail.so/console/calls/settings), choose a voice
+offered for the language your agent speaks.
+
+Testing a stored key uses its saved endpoint.
 
 Config is per provider: rows are keyed by `(organization, layer, provider)`,
 so pointing a layer at a different `--provider` starts a fresh row rather

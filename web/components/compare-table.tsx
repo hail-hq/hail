@@ -1,7 +1,7 @@
 import type { LLMRow, STTRow, TTSRow } from '@/lib/types';
 import { CopyableCode } from './copyable-code';
 import { isStale, daysSince } from '@/lib/staleness';
-import { formatCloning, langs, usd } from '@/lib/format';
+import { formatCloning, langs, priceLabel, rowPrice, ttsPrice } from '@/lib/format';
 import { compareHrefRemove } from '@/lib/url';
 import { TableWrap } from './table-wrap';
 
@@ -18,7 +18,7 @@ function CompareGrid({
   rows,
   removable = true,
 }: {
-  models: { provider: string; display_name: string; model_id: string }[];
+  models: { provider: string; display_name: string; model_id: string; api_endpoint?: string }[];
   currentIds: string[];
   rows: CompareRow[];
   removable?: boolean;
@@ -34,7 +34,11 @@ function CompareGrid({
                 <div className="compare-model-head-inner">
                   <div className="compare-model-prov">{m.provider}</div>
                   <div className="compare-model-name">{m.display_name}</div>
-                  <CopyableCode value={m.model_id} />
+                  {m.api_endpoint ? (
+                    <code>{new URL(m.api_endpoint).pathname}</code>
+                  ) : (
+                    <CopyableCode value={m.model_id} />
+                  )}
                   {removable && (
                     <a
                       href={compareHrefRemove(currentIds, m.model_id)}
@@ -76,11 +80,15 @@ export function LLMCompareTable({
   removable?: boolean;
 }) {
   const rows: CompareRow[] = [
-    { label: 'Output $/MTok', cells: models.map((m) => usd(m.output_per_mtok_usd, 2)), emphasis: true },
-    { label: 'Input $/MTok', cells: models.map((m) => usd(m.input_per_mtok_usd, 2)) },
     {
-      label: 'Cached input $/MTok',
-      cells: models.map((m) => usd(m.cache_read_per_mtok_usd, 4)),
+      label: priceLabel(models, 'Output $/MTok', 'Output /MTok'),
+      cells: models.map((m) => rowPrice(m, 'output_per_mtok_usd', 2)),
+      emphasis: true,
+    },
+    { label: priceLabel(models, 'Input $/MTok', 'Input /MTok'), cells: models.map((m) => rowPrice(m, 'input_per_mtok_usd', 2)) },
+    {
+      label: priceLabel(models, 'Cached input $/MTok', 'Cached input /MTok'),
+      cells: models.map((m) => rowPrice(m, 'cache_read_per_mtok_usd', 4)),
     },
     { label: 'Context window', cells: models.map((m) => m.context_window.toLocaleString()) },
     { label: 'Output cap', cells: models.map((m) => m.max_output_tokens.toLocaleString()) },
@@ -123,10 +131,14 @@ export function STTCompareTable({
   removable?: boolean;
 }) {
   const rows: CompareRow[] = [
-    { label: '$/min', cells: models.map((m) => usd(m.price_per_minute_usd, 6)), emphasis: true },
     {
-      label: '$/min batch',
-      cells: models.map((m) => usd(m.price_per_minute_batch_usd, 6)),
+      label: priceLabel(models, '$/min', 'Price/min'),
+      cells: models.map((m) => rowPrice(m, 'price_per_minute_usd', 6)),
+      emphasis: true,
+    },
+    {
+      label: priceLabel(models, '$/min batch', 'Price/min batch'),
+      cells: models.map((m) => rowPrice(m, 'price_per_minute_batch_usd', 6)),
     },
     { label: 'Streaming', cells: models.map((m) => (m.streaming ? '✓' : '—')) },
     { label: 'Realtime', cells: models.map((m) => (m.realtime ? '✓' : '—')) },
@@ -167,7 +179,11 @@ export function TTSCompareTable({
   removable?: boolean;
 }) {
   const rows: CompareRow[] = [
-    { label: '$/1M chars', cells: models.map((m) => usd(m.price_per_1m_chars_usd, 2)), emphasis: true },
+    {
+      label: 'Price',
+      cells: models.map(ttsPrice),
+      emphasis: true,
+    },
     { label: 'Voice quality', cells: models.map((m) => m.voice_quality) },
     { label: 'Voice cloning', cells: models.map((m) => formatCloning(m.voice_cloning, '✓ included')) },
     {

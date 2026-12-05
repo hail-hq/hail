@@ -91,17 +91,21 @@ def _run_alembic(url: str, args: list[str]) -> None:
 
 
 @pytest.fixture()
-def empty_db(database_url: str) -> Iterator[str]:  # noqa: F811
+def empty_db(
+    database_url: str, database_schemas: set[str]  # noqa: F811
+) -> Iterator[str]:
     """A wiped DB yielded to the test; wiped again on teardown.
 
-    Other tests in this package use ``async_session`` which does its own
-    ``drop_all`` + ``create_all`` cycle, so they're insulated from this
-    fixture's effects either way.
+    Invalidate the shared fixture's schema so the next ordinary DB test
+    recreates the model schema after these migrations.
     """
-    _wipe_public_schema(database_url)
-    _seed_website_owned_tables(database_url)
-    yield database_url
-    _wipe_public_schema(database_url)
+    database_schemas.discard(database_url)
+    try:
+        _wipe_public_schema(database_url)
+        _seed_website_owned_tables(database_url)
+        yield database_url
+    finally:
+        _wipe_public_schema(database_url)
 
 
 def _column_data_type(conn: psycopg.Connection, table: str, column: str) -> str | None:
@@ -246,7 +250,7 @@ def test_provider_message_id_unique_is_outbound_only(empty_db: str) -> None:
 
 def test_hail_mail_head_is_globally_unique(empty_db: str) -> None:
     """After 0070 a partial unique index makes hail_mail heads global —
-    inbound routing matches local_prefix_user with no org scoping, so two
+    inbound routing matches local_prefix_workspace with no org scoping, so two
     orgs holding the same head would let one intercept the other's mail
     (even across base-domain changes)."""
     _run_alembic(empty_db, ["upgrade", "head"])
@@ -257,8 +261,351 @@ def test_hail_mail_head_is_globally_unique(empty_db: str) -> None:
         ), "partial unique index email_domains_hail_mail_head_uq missing"
         assert "UNIQUE" in indexdef
         assert "hail_mail" in indexdef
-        assert "(local_prefix_user)" in indexdef
+        # 0090 moved it from local_prefix_user to local_prefix_workspace.
+        assert "(local_prefix_workspace)" in indexdef
         assert _index_def(conn, "email_domains_hail_mail_prefix_uq") is None
+
+
+def test_call_events_summarized_marker_is_unique(empty_db: str) -> None:
+    """After 0083 a call has at most one ``summarized`` call event, so the
+    call.summarized webhook cannot be sent twice."""
+    _run_alembic(empty_db, ["upgrade", "head"])
+    with psycopg.connect(_to_libpq_url(to_sync_url(empty_db))) as conn:
+        indexdef = _index_def(conn, "call_events_summarized_uniq")
+        assert indexdef is not None, "call_events_summarized_uniq missing"
+        assert "UNIQUE" in indexdef
+        assert "(call_id)" in indexdef
+        assert "'summarized'" in indexdef
+        assert _index_def(conn, "call_events_analyzed_uniq") is None
+
+
+def test_0083_renames_call_analyzed(empty_db: str) -> None:
+    """0083 moves the old marker and claim rows and the subscriptions that
+    list call.analyzed (or call.transcribed, its name before merge) to the
+    call.summarized names, and the call.analyzed ones back on downgrade."""
+    _run_alembic(empty_db, ["upgrade", "0082"])
+    org = "11111111-1111-1111-1111-111111111111"
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url, autocommit=True) as conn:
+        call_id = conn.execute(
+            "INSERT INTO calls (organization_id, transport, voice_config)"
+            " VALUES (%s, 'browser', '{}'::jsonb) RETURNING id",
+            (org,),
+        ).fetchone()[0]
+        for kind in ("analyzing", "analyzed", "user_turn"):
+            conn.execute(
+                "INSERT INTO call_events (call_id, kind, payload)"
+                " VALUES (%s, %s, '{}'::jsonb)",
+                (call_id, kind),
+            )
+        sub_id = conn.execute(
+            "INSERT INTO webhook_subscriptions"
+            " (organization_id, target_url, secret_encrypted, event_types)"
+            " VALUES (%s, 'https://example.com/h', 'x',"
+            " ARRAY['call.completed', 'call.analyzed']) RETURNING id",
+            (org,),
+        ).fetchone()[0]
+        early_id = conn.execute(
+            "INSERT INTO webhook_subscriptions"
+            " (organization_id, target_url, secret_encrypted, event_types)"
+            " VALUES (%s, 'https://example.com/h', 'x',"
+            " ARRAY['call.analyzed', 'call.transcribed']) RETURNING id",
+            (org,),
+        ).fetchone()[0]
+
+    def state() -> tuple[list[str], list[str]]:
+        with psycopg.connect(url) as conn:
+            kinds = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT kind FROM call_events WHERE call_id = %s ORDER BY kind",
+                    (call_id,),
+                )
+            ]
+            types = conn.execute(
+                "SELECT event_types FROM webhook_subscriptions WHERE id = %s",
+                (sub_id,),
+            ).fetchone()[0]
+        return kinds, types
+
+    _run_alembic(empty_db, ["upgrade", "0083"])
+    assert state() == (
+        ["summarized", "summarizing", "user_turn"],
+        ["call.completed", "call.summarized"],
+    )
+    with psycopg.connect(url) as conn:
+        early = conn.execute(
+            "SELECT event_types FROM webhook_subscriptions WHERE id = %s",
+            (early_id,),
+        ).fetchone()[0]
+    assert early == ["call.summarized"]
+    _run_alembic(empty_db, ["downgrade", "0082"])
+    assert state() == (
+        ["analyzed", "analyzing", "user_turn"],
+        ["call.completed", "call.analyzed"],
+    )
+
+
+def test_0088_copies_and_syncs_the_hail_mail_prefixes(empty_db: str) -> None:
+    """0088 adds local_prefix_workspace/local_prefix_name, copies the old
+    columns into them, and keeps both pairs equal for old and new writers.
+    The 0070 guard, which reads the old columns, still sees every head."""
+    _run_alembic(empty_db, ["upgrade", "0087"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    other = "22222222-2222-2222-2222-222222222222"
+    third = "33333333-3333-3333-3333-333333333333"
+    pairs = (
+        "local_prefix_user, local_prefix_org, "
+        "local_prefix_workspace, local_prefix_name"
+    )
+    insert = (
+        "INSERT INTO email_domains (organization_id, kind, domain, "
+        "verification_status, {cols}) VALUES (%s, 'hail_mail', %s, "
+        "'verified', %s, %s) RETURNING id"
+    )
+    with psycopg.connect(url, autocommit=True) as conn:
+        before = conn.execute(
+            insert.format(cols="local_prefix_user, local_prefix_org"),
+            (org, "acme+amber@mail.example.com", "acme", "amber"),
+        ).fetchone()[0]
+        stamped = conn.execute(
+            "SELECT updated_at FROM email_domains WHERE id = %s", (before,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO retired_hail_mail_addresses "
+            "(local_prefix_user, local_prefix_org, organization_id) "
+            "VALUES ('globex', 'heron', %s)",
+            (other,),
+        )
+
+    _run_alembic(empty_db, ["upgrade", "0088"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        row = conn.execute(
+            f"SELECT {pairs} FROM email_domains WHERE id = %s", (before,)
+        ).fetchone()
+        assert row == ("acme", "amber", "acme", "amber")
+        # The copy is not an edit, and the updated_at trigger is back on.
+        assert (
+            conn.execute(
+                "SELECT updated_at FROM email_domains WHERE id = %s", (before,)
+            ).fetchone()[0]
+            == stamped
+        )
+        trigger_enabled = conn.execute(
+            "SELECT tgenabled FROM pg_trigger WHERE tgname = 'email_domains_updated_at'"
+        ).fetchone()[0]
+        assert trigger_enabled == "O"
+        for index in (
+            "email_domains_hail_mail_workspace_idx",
+            "retired_hail_mail_addresses_workspace_idx",
+        ):
+            assert _index_def(conn, index) is not None, index
+        retired = conn.execute(
+            f"SELECT {pairs} FROM retired_hail_mail_addresses"
+        ).fetchone()
+        assert retired == ("globex", "heron", "globex", "heron")
+
+        # An old writer (the website) sets only the old pair.
+        conn.execute(
+            "UPDATE email_domains SET local_prefix_org = 'heron' WHERE id = %s",
+            (before,),
+        )
+        # A new writer sets only the new pair; the guard still refuses a
+        # role name and a head another org retired.
+        for head in ("admin", "globex"):
+            with pytest.raises(psycopg.errors.IntegrityError):
+                conn.execute(
+                    insert.format(cols="local_prefix_workspace, local_prefix_name"),
+                    (third, f"{head}+x@mail.example.com", head, "x"),
+                )
+        after = conn.execute(
+            insert.format(cols="local_prefix_workspace, local_prefix_name"),
+            (
+                other,
+                "initech+amber-heron-42@mail.example.com",
+                "initech",
+                "amber-heron-42",
+            ),
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT {pairs} FROM email_domains WHERE id IN (%s, %s) ORDER BY 1",
+            (before, after),
+        ).fetchall()
+        assert rows == [
+            ("acme", "heron", "acme", "heron"),
+            ("initech", "amber-heron-42", "initech", "amber-heron-42"),
+        ]
+
+    _run_alembic(empty_db, ["downgrade", "0087"])
+    with psycopg.connect(url) as conn:
+        assert _column_data_type(conn, "email_domains", "local_prefix_name") is None
+        assert (
+            _column_data_type(
+                conn, "retired_hail_mail_addresses", "local_prefix_workspace"
+            )
+            is None
+        )
+        assert conn.execute(
+            "SELECT local_prefix_user, local_prefix_org FROM email_domains "
+            "WHERE id = %s",
+            (before,),
+        ).fetchone() == ("acme", "heron")
+    _run_alembic(empty_db, ["upgrade", "head"])
+
+
+def test_0090_drops_the_old_hail_mail_prefix_columns(empty_db: str) -> None:
+    """0090 moves every hail-mail rule to local_prefix_workspace and
+    local_prefix_name, drops the old pair, and downgrade brings it back."""
+    _run_alembic(empty_db, ["upgrade", "0089"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    other = "22222222-2222-2222-2222-222222222222"
+    third = "33333333-3333-3333-3333-333333333333"
+    insert = (
+        "INSERT INTO email_domains (organization_id, kind, domain, "
+        "verification_status, local_prefix_workspace, local_prefix_name) "
+        "VALUES (%s, 'hail_mail', %s, 'verified', %s, %s) RETURNING id"
+    )
+    with psycopg.connect(url, autocommit=True) as conn:
+        kept = conn.execute(
+            insert, (org, "acme+amber@mail.example.com", "acme", "amber")
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO retired_hail_mail_addresses "
+            "(local_prefix_workspace, local_prefix_name, organization_id) "
+            "VALUES ('globex', 'heron', %s)",
+            (other,),
+        )
+
+    # The upgrade stops when either part of either pair differs on a row.
+    # All user triggers are off while a row is broken, so nothing else moves.
+    for table, column, good, key, value in (
+        ("email_domains", "local_prefix_user", "acme", "id", kept),
+        ("email_domains", "local_prefix_org", "amber", "id", kept),
+        (
+            "retired_hail_mail_addresses",
+            "local_prefix_user",
+            "globex",
+            "organization_id",
+            other,
+        ),
+        (
+            "retired_hail_mail_addresses",
+            "local_prefix_org",
+            "heron",
+            "organization_id",
+            other,
+        ),
+    ):
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(f"ALTER TABLE {table} DISABLE TRIGGER USER")
+            conn.execute(
+                f"UPDATE {table} SET {column} = 'other' WHERE {key} = %s", (value,)
+            )
+        with pytest.raises(RuntimeError, match="prefix columns differ"):
+            _run_alembic(empty_db, ["upgrade", "0090"])
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(
+                f"UPDATE {table} SET {column} = %s WHERE {key} = %s", (good, value)
+            )
+            conn.execute(f"ALTER TABLE {table} ENABLE TRIGGER USER")
+
+    _run_alembic(empty_db, ["upgrade", "0090"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        for table in ("email_domains", "retired_hail_mail_addresses"):
+            for column in ("local_prefix_user", "local_prefix_org"):
+                assert _column_data_type(conn, table, column) is None, (table, column)
+        assert "local_prefix_workspace" in _index_def(
+            conn, "email_domains_hail_mail_head_uq"
+        )
+        assert _index_def(conn, "email_domains_hail_mail_workspace_idx") is None
+        assert _index_def(conn, "retired_hail_mail_addresses_workspace_idx") is None
+        assert "local_prefix_workspace" in _constraint_src(
+            conn, "retired_hail_mail_addresses_pkey"
+        )
+        assert "local_prefix_workspace" in _constraint_src(
+            conn, "email_domains_prefix_kind_consistency"
+        )
+        reserved = _constraint_src(conn, "email_domains_workspace_prefix_not_reserved")
+        assert reserved is not None and reserved.endswith("NOT VALID")
+        assert _constraint_src(conn, "email_domains_user_prefix_not_reserved") is None
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM pg_proc "
+                "WHERE proname = 'hail_mail_sync_prefix_columns'"
+            ).fetchone()[0]
+            == 0
+        )
+
+        # The rules hold on the new columns: a taken head, a role name, Hail's
+        # own sender name and a head another org retired are all refused.
+        for head in ("acme", "admin", "noreply", "globex"):
+            with pytest.raises(psycopg.errors.IntegrityError):
+                conn.execute(insert, (third, f"{head}+x@mail.example.com", head, "x"))
+        # A head change retires the old address under the new columns.
+        conn.execute(
+            "UPDATE email_domains SET local_prefix_workspace = 'acme-new', "
+            "domain = 'acme-new+amber@mail.example.com' WHERE id = %s",
+            (kept,),
+        )
+        assert conn.execute(
+            "SELECT local_prefix_workspace, local_prefix_name "
+            "FROM retired_hail_mail_addresses WHERE organization_id = %s",
+            (org,),
+        ).fetchone() == ("acme", "amber")
+        with pytest.raises(psycopg.errors.IntegrityError) as refused:
+            conn.execute(insert, (third, "acme+x@mail.example.com", "acme", "x"))
+        assert "workspace prefix" in str(refused.value)
+        stamped_after_upgrade = conn.execute(
+            "SELECT updated_at FROM email_domains WHERE id = %s", (kept,)
+        ).fetchone()[0]
+
+    _run_alembic(empty_db, ["downgrade", "0089"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        assert conn.execute(
+            "SELECT local_prefix_user, local_prefix_org, local_prefix_workspace, "
+            "local_prefix_name FROM email_domains WHERE id = %s",
+            (kept,),
+        ).fetchone() == ("acme-new", "amber", "acme-new", "amber")
+        # The copy is not an edit, and the updated_at trigger is back on.
+        assert (
+            conn.execute(
+                "SELECT updated_at FROM email_domains WHERE id = %s", (kept,)
+            ).fetchone()[0]
+            == stamped_after_upgrade
+        )
+        assert (
+            conn.execute(
+                "SELECT tgenabled FROM pg_trigger "
+                "WHERE tgname = 'email_domains_updated_at'"
+            ).fetchone()[0]
+            == "O"
+        )
+        retired = conn.execute(
+            "SELECT local_prefix_user, local_prefix_org, local_prefix_workspace, "
+            "local_prefix_name FROM retired_hail_mail_addresses ORDER BY 1"
+        ).fetchall()
+        assert retired == [
+            ("acme", "amber", "acme", "amber"),
+            ("globex", "heron", "globex", "heron"),
+        ]
+        assert "local_prefix_user" in _index_def(
+            conn, "email_domains_hail_mail_head_uq"
+        )
+        assert _index_def(conn, "email_domains_hail_mail_workspace_idx") is not None
+        assert "local_prefix_user" in _constraint_src(
+            conn, "retired_hail_mail_addresses_pkey"
+        )
+        # The sync trigger is back: an old writer fills the new pair.
+        conn.execute(
+            "UPDATE email_domains SET local_prefix_org = 'heron' WHERE id = %s",
+            (kept,),
+        )
+        assert conn.execute(
+            "SELECT local_prefix_name FROM email_domains WHERE id = %s", (kept,)
+        ).fetchone() == ("heron",)
+    _run_alembic(empty_db, ["upgrade", "head"])
 
 
 def test_forward_queue_poll_index_exists(empty_db: str) -> None:
@@ -757,3 +1104,225 @@ def test_0054_handover_members(empty_db: str) -> None:
         assert rows == [(agent, contact)]
         assert _column_data_type(conn, "agent_handover_contacts", "user_id") is None
         assert _constraint_exists(conn, "agent_handover_contacts_pkey")
+
+
+def test_0094_knowledge_tables(empty_db: str) -> None:
+    """0094 installs pgvector and the knowledge tables, and widens the
+    upload purposes."""
+    _run_alembic(empty_db, ["upgrade", "head"])
+    with psycopg.connect(_to_libpq_url(to_sync_url(empty_db))) as conn:
+        assert _table_exists(conn, "knowledge_documents")
+        assert _table_exists(conn, "knowledge_pieces")
+        assert _table_exists(conn, "organization_knowledge")
+        embedding = conn.execute(
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+            "WHERE attrelid = 'knowledge_pieces'::regclass AND attname = 'embedding'"
+        ).fetchone()
+        assert embedding is not None and embedding[0] == "halfvec(1536)"
+        method = conn.execute(
+            "SELECT am.amname FROM pg_class c JOIN pg_am am ON am.oid = c.relam "
+            "WHERE c.relname = 'knowledge_pieces_embedding_idx'"
+        ).fetchone()
+        assert method == ("hnsw",)
+        assert _constraint_exists(conn, "knowledge_pieces_embedding_check")
+        assert "knowledge_document" in (
+            _constraint_src(conn, "file_uploads_purpose_check") or ""
+        )
+    with psycopg.connect(_to_libpq_url(to_sync_url(empty_db)), autocommit=True) as conn:
+        # An unused texting evidence link must survive the downgrade.
+        conn.execute(
+            "INSERT INTO file_uploads (organization_id, purpose, filename, "
+            "content_type, s3_key) VALUES (gen_random_uuid(), 'sms_evidence', "
+            "'consent.png', 'image/png', 'sms-evidence/x')"
+        )
+    _run_alembic(empty_db, ["downgrade", "0093"])
+    with psycopg.connect(_to_libpq_url(to_sync_url(empty_db))) as conn:
+        assert not _table_exists(conn, "knowledge_pieces")
+        assert "sms_evidence" in (
+            _constraint_src(conn, "file_uploads_purpose_check") or ""
+        )
+        kept = conn.execute(
+            "SELECT count(*) FROM file_uploads WHERE purpose = 'sms_evidence'"
+        ).fetchone()
+        assert kept == (1,)
+        assert "knowledge_document" not in (
+            _constraint_src(conn, "file_uploads_purpose_check") or ""
+        )
+
+
+def test_0094_uses_an_extensions_schema(empty_db: str) -> None:
+    """Supabase keeps extensions in an ``extensions`` schema on the search
+    path: 0094 installs pgvector there and its tables still work."""
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP EXTENSION IF EXISTS vector CASCADE")
+        conn.execute("CREATE SCHEMA extensions")
+        database = conn.execute("SELECT current_database()").fetchone()[0]
+        conn.execute(
+            f'ALTER DATABASE "{database}" SET search_path = "$user", public, extensions'
+        )
+    try:
+        _run_alembic(empty_db, ["upgrade", "head"])
+        with psycopg.connect(url) as conn:
+            schema = conn.execute(
+                "SELECT extnamespace::regnamespace::text FROM pg_extension "
+                "WHERE extname = 'vector'"
+            ).fetchone()
+            assert schema == ("extensions",)
+            conn.execute("SELECT '[1,2]'::halfvec <=> '[2,1]'::halfvec").fetchone()
+            method = conn.execute(
+                "SELECT am.amname FROM pg_class c JOIN pg_am am ON am.oid = c.relam "
+                "WHERE c.relname = 'knowledge_pieces_embedding_idx'"
+            ).fetchone()
+            assert method == ("hnsw",)
+    finally:
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(f'ALTER DATABASE "{database}" RESET search_path')
+            conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+            conn.execute("CREATE SCHEMA public")
+            conn.execute("GRANT ALL ON SCHEMA public TO public")
+            conn.execute("DROP EXTENSION IF EXISTS vector CASCADE")
+            conn.execute("DROP SCHEMA IF EXISTS extensions CASCADE")
+
+
+def test_0102_lets_a_document_hold_several_values_of_one_tag_type(
+    empty_db: str,
+) -> None:
+    """0102 keys document tags on a new id: existing value and cleared rows
+    stay, a type can hold several values (each once), and at most one
+    cleared row. Downgrade keeps one row per type."""
+    _run_alembic(empty_db, ["upgrade", "0101"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    with psycopg.connect(url, autocommit=True) as conn:
+        upload = conn.execute(
+            "INSERT INTO file_uploads (organization_id, purpose, filename, "
+            "content_type, s3_key) VALUES (%s, 'knowledge_document', 'a.md', "
+            "'text/markdown', 'k') RETURNING id",
+            (org,),
+        ).fetchone()[0]
+        doc = conn.execute(
+            "INSERT INTO knowledge_documents (organization_id, file_upload_id, "
+            "name, content_type, size_bytes) VALUES (%s, %s, 'a.md', "
+            "'text/markdown', 1) RETURNING id",
+            (org, upload),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO knowledge_tag_values VALUES "
+            "(%s, 'brand', 'northgate solar', 'Northgate Solar')",
+            (org,),
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_tags VALUES "
+            "(%s, %s, 'brand', 'northgate solar', false), "
+            "(%s, %s, 'serial_id', NULL, true)",
+            (org, doc, org, doc),
+        )
+
+    _run_alembic(empty_db, ["upgrade", "0102"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT id IS NOT NULL, type, value_key, is_manual "
+            "FROM knowledge_document_tags ORDER BY type"
+        ).fetchall()
+        assert rows == [
+            (True, "brand", "northgate solar", False),
+            (True, "serial_id", None, True),
+        ]
+        conn.execute(
+            "INSERT INTO knowledge_tag_values VALUES (%s, 'brand', 'ardent', 'Ardent')",
+            (org,),
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_tags "
+            "(organization_id, document_id, type, value_key, is_manual) "
+            "VALUES (%s, %s, 'brand', 'ardent', false)",
+            (org, doc),
+        )
+        insert = (
+            "INSERT INTO knowledge_document_tags "
+            "(organization_id, document_id, type, value_key, is_manual) "
+            "VALUES (%s, %s, %s, %s, true)"
+        )
+        # A value once per type; one cleared row per type.
+        for tag_type, value_key in (("brand", "ardent"), ("serial_id", None)):
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(insert, (org, doc, tag_type, value_key))
+
+    _run_alembic(empty_db, ["downgrade", "0101"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT type, value_key FROM knowledge_document_tags ORDER BY type"
+        ).fetchall()
+        # Serial ID tags go: the old schema knew only brands.
+        assert rows == [("brand", "ardent")]
+        values = conn.execute("SELECT value_key FROM knowledge_tag_values").fetchall()
+        assert values == [("ardent",)]
+
+
+def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> None:
+    """A brand saved the old way with a run of spaces, or a non-breaking
+    space, gets the key the API uses now. Two spellings that now share a key
+    become one value, and every document points at it."""
+    from hailhq.core.knowledge.tags import check_tag_value, tag_key
+
+    _run_alembic(empty_db, ["upgrade", "0101"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    with psycopg.connect(url, autocommit=True) as conn:
+        docs = []
+        for name in ("a.md", "b.md", "c.md"):
+            upload = conn.execute(
+                "INSERT INTO file_uploads (organization_id, purpose, filename, "
+                "content_type, s3_key) VALUES (%s, 'knowledge_document', %s, "
+                "'text/markdown', %s) RETURNING id",
+                (org, name, name),
+            ).fetchone()[0]
+            docs.append(
+                conn.execute(
+                    "INSERT INTO knowledge_documents (organization_id, "
+                    "file_upload_id, name, content_type, size_bytes) VALUES "
+                    "(%s, %s, %s, 'text/markdown', 1) RETURNING id",
+                    (org, upload, name),
+                ).fetchone()[0]
+            )
+        for key, value in (
+            ("northgate solar", "Northgate Solar"),
+            ("northgate  solar", "Northgate  Solar"),
+            ("ardent\u00a0co", "Ardent\u00a0Co"),
+        ):
+            conn.execute(
+                "INSERT INTO knowledge_tag_values VALUES (%s, 'brand', %s, %s)",
+                (org, key, value),
+            )
+        for doc, key, manual in (
+            (docs[0], "northgate solar", True),
+            (docs[1], "northgate  solar", False),
+            (docs[2], "ardent\u00a0co", False),
+        ):
+            conn.execute(
+                "INSERT INTO knowledge_document_tags VALUES (%s, %s, 'brand', %s, %s)",
+                (org, doc, key, manual),
+            )
+
+    _run_alembic(empty_db, ["upgrade", "0102"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        values = conn.execute(
+            "SELECT value_key, value FROM knowledge_tag_values ORDER BY value_key"
+        ).fetchall()
+        assert values == [
+            ("ardent co", "Ardent Co"),
+            ("northgate solar", "Northgate Solar"),
+        ]
+        for key, value in values:
+            assert tag_key("brand", check_tag_value("brand", value)) == key
+        tags = conn.execute(
+            "SELECT document_id, value_key, is_manual FROM knowledge_document_tags"
+        ).fetchall()
+        assert sorted(tags) == sorted(
+            [
+                (docs[0], "northgate solar", True),
+                (docs[1], "northgate solar", False),
+                (docs[2], "ardent co", False),
+            ]
+        )

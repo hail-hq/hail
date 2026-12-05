@@ -57,6 +57,14 @@ cd cli      && go test ./... && go vet ./...
 
 Python tests use **testcontainers/postgres** locally (this starts a Postgres container automatically). When the `DATABASE_URL` env var is set, the tests use it instead (this is the CI path).
 
+Unit tests install the full workspace, so they can hide a service's missing
+dependency. Each production Dockerfile also imports its entry point in the final
+runtime image, without network access. MCP CI starts the app lifespan and checks
+`/healthz` in that image. These checks do not exercise external providers.
+
+The deployment workflow calls CI for its exact commit and waits for it before
+changing the VM. The VM also waits for API and MCP health checks during rollout.
+
 ### Lint + format
 
 Pre-commit runs `ruff check --fix`, `black`, `gofmt -w`, and `prettier --write` on staged files via husky + lint-staged. To run the checks manually:
@@ -99,11 +107,10 @@ Put new adapters under `core/hailhq/core/providers/<channel>/<name>.py`. Each ad
 
 - **Twilio**: account SID + auth token + a phone number with voice capability + an Elastic SIP Trunk (Origination URI → LiveKit's inbound, Termination → Twilio's PSTN).
 - **Telnyx** (optional second carrier): API key + outbound voice profile + SIP connection + LiveKit trunk + webhook public key ([Telnyx](./telnyx.md)). Quotes compare it with Twilio.
-- **LiveKit Cloud**: project + URL + API key + secret + an outbound SIP trunk (`LIVEKIT_TWILIO_SIP_OUTBOUND_TRUNK_ID`) + one inbound trunk shared by every carrier (`LIVEKIT_SIP_INBOUND_TRUNK_ID`, [LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)). Optional per-carrier trunks: `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID`, `LIVEKIT_DIDWW_SIP_OUTBOUND_TRUNK_ID` ([DIDWW](./didww.md)).
+- **LiveKit Cloud**: project + URL + API key + secret + an outbound SIP trunk (`LIVEKIT_TWILIO_SIP_OUTBOUND_TRUNK_ID`) + one inbound trunk shared by every carrier (`LIVEKIT_SIP_INBOUND_TRUNK_ID`, [LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)), or one per carrier locked to that carrier (`LIVEKIT_<CARRIER>_SIP_INBOUND_TRUNK_ID`). Optional per-carrier trunks: `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID`, `LIVEKIT_DIDWW_SIP_OUTBOUND_TRUNK_ID` ([DIDWW](./didww.md)).
 - **Deepgram** (STT): API key. Required; used for semantic turn detection and as the fallback when Speechmatics is unavailable.
 - **Speechmatics** (STT, optional): API key. Enables language-specific STT routing and end-of-utterance detection for 22 languages. Deepgram-only self-hosts keep working; if absent, calls fall back to Deepgram with VAD turn detection.
-- **Cartesia** (primary TTS): API key + a voice ID from the Cartesia voice library.
-- **ElevenLabs** (fallback TTS, optional): API key + a voice ID. If `ELEVEN_API_KEY` is set, the system uses it automatically when Cartesia fails.
+- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini (`GOOGLE_API_KEY`, or `GOOGLE_CLOUD_PROJECT` with Cloud credentials), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
 - **At least one LLM provider**: OpenAI / Gemini / Anthropic API key. The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
 
 For detailed setup walkthroughs, see [Twilio](./twilio.md),
@@ -166,6 +173,8 @@ psql "$DATABASE_URL" -c "INSERT INTO phone_numbers (organization_id, e164, count
 
 Attach the number to the same Twilio SIP trunk that you wired in [Twilio setup](./twilio.md). The trunk is chosen per carrier (`provider` column: `twilio` or `didww`, see [DIDWW](./didww.md)), not per number. To grow the pool, repeat the INSERT with a different `e164` / `PN_SID`. To quarantine a bad pool number without deletion, run `UPDATE phone_numbers SET provisioning_state='failed' WHERE e164=...`. The claim query skips non-`active` rows.
 
+A pool number with `pool_purpose = 'sms_trial'` sends only US trial texts and is never claimed for a call ([Twilio setup](./twilio.md)). Leave `pool_purpose` NULL for call pool numbers.
+
 Callers cannot address a pool number explicitly with the `from` field of `POST /calls`. The number is shared, so a caller that names one would cross tenants. The fallback fires only when an org has zero active numbers of its own.
 
 #### Managed cloud
@@ -176,14 +185,25 @@ Run `hail login`. The CLI opens `/device` on the website. You approve, and the C
 
 The MCP service (`hail/mcp`) picks one of two modes at boot from env:
 
-| Mode           | Env                                                            | Behaviour                                                                                                                                                                                  |
-| -------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **oauth-rs**   | `HAIL_AUTH_URL` + `MCP_RESOURCE_URL` set, `HAIL_API_KEY` empty | FastMCP rejects unauth requests with `401 WWW-Authenticate: Bearer resource_metadata=…`; tools forward each request's JWT to the API; `.well-known/oauth-protected-resource` is published. |
-| **static-key** | `HAIL_API_KEY` set, `HAIL_AUTH_URL` empty                      | No inbound auth; tools use the singleton `HailClient(api_key=HAIL_API_KEY)`; no protected-resource route.                                                                                  |
+| Mode           | Env                                                            | Behaviour                                                                                                                                                                                    |
+| -------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **oauth-rs**   | `HAIL_AUTH_URL` + `MCP_RESOURCE_URL` set, `HAIL_API_KEY` empty | MCPServer rejects unauth requests with `401 WWW-Authenticate: Bearer resource_metadata=…`; tools forward each request's JWT to the API; `.well-known/oauth-protected-resource` is published. |
+| **static-key** | `HAIL_API_KEY` set, `HAIL_AUTH_URL` empty                      | No inbound auth; tools use the singleton `HailClient(api_key=HAIL_API_KEY)`; no protected-resource route.                                                                                    |
 
 If both are set, boot fails with `ambiguous MCP auth config`. If neither is set, boot fails with `MCP auth not configured`. The service decides the mode once; a restart is necessary to change it.
 
 The MCP service does not validate JWT signatures. `hail/api` is the single source of JWT-validation truth (`HAIL_AUTH_URL`, `HAIL_AUTH_AUDIENCES`). MCP forwards the bearer on the outbound call. The API validates the token and resolves the org.
+
+### MCP analytics
+
+Optional. The HTTP MCP server reuses `NEXT_PUBLIC_POSTHOG_KEY`, the PostHog project key of the costs site. When it is set, restart the `mcp` service. The HTTP MCP server sends one `$mcp_tool_call` event per tool call, plus `$mcp_initialize` and `$mcp_tools_list` ([`mcp/hailhq/mcp/analytics.py`](https://github.com/hail-hq/hail/blob/main/mcp/hailhq/mcp/analytics.py)).
+
+- Sent: tool name, argument names (not values), duration, success or error type and status, MCP client name, version and User-Agent, the calling model (`$mcp_llm_model`), protocol version, the tool name list on `tools/list`, `$mcp_server_build` (from `LOGFIRE_SERVICE_VERSION`), and in oauth-rs mode the caller's user id, organization id, email and name. `_KEPT_PROPERTIES` is the full allowlist.
+- Never sent: argument values (except the optional `llm_model`, kept only when it looks like a model ID), tool results, error messages.
+- In oauth-rs mode, the caller's user id (the OAuth user or the API key owner) is the `distinct_id`, and the organization id is the `organization` group. The website identifies the same user id, so MCP events join that person. The person profile gets only the user's email and name. All of this comes from the actor cache that tool calls fill: one `whoami` call per bearer token (2 second limit), cached 5 minutes (30 seconds after a failed call), shared with Logfire. Without a cached user id (static-key mode, a shared key with no owner, or a caller's first `initialize` and `tools/list` before any tool call), events use the session id and create no person. Clients on protocol 2026-07-28 send no session id, so their sessionless events share one session id per process.
+- Each tool gets one optional input, `llm_model`, where the agent can name its model. The server removes it before the tool runs. Tool results are unchanged. The stdio entry point sends nothing.
+- `NEXT_PUBLIC_POSTHOG_HOST` sets the ingestion host for both. Empty means PostHog US Cloud.
+- Check it: call a read-only tool such as `list_number_regions`, then open the project's MCP analytics activity page and filter on `$mcp_server_build`.
 
 ## Database migrations
 
@@ -206,7 +226,7 @@ For v1, write migrations as raw SQL by hand (`env.py` has no SQLAlchemy `target_
 
 ### Migration discipline
 
-**The deploy workflow runs `alembic upgrade head` against prod on every push to `main`.** There is no human review gate between the merge of a migration and its execution. Three rules keep this safe. The workflow enforces one; the other two depend on you:
+**The deploy workflow runs `alembic upgrade head` against prod on every push to `main` that deploys.** A push that changes only docs, the web sites, the CLI or other files the services never read deploys nothing (`paths-ignore` in `.github/workflows/deploy.yml`); run the workflow by hand to deploy anyway. There is no human review gate between the merge of a migration and its execution. Three rules keep this safe. The workflow enforces one; the other two depend on you:
 
 1. **`api/migrations/env.py` caps statement runtime at 120s and lock-acquisition at 5s** via `SET LOCAL statement_timeout` / `SET LOCAL lock_timeout`. It issues them inside the migration transaction, so they apply to every statement that the migration runs. The choice of `SET LOCAL` (not `PGOPTIONS` or session-level `SET`) is deliberate. Neon's `-pooler` endpoint and other PgBouncer transaction-pooled connections reject the libpq startup option and reset session state between transactions. The per-transaction form is the only one that works on all of pooled / unpooled / direct.
 
@@ -275,7 +295,10 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml run --rm api al
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
 ```
 
-**Managed Postgres (Neon / Supabase / RDS / …)** — use only the base file:
+**Managed Postgres (Neon / Supabase / RDS / …)** — use only the base file.
+The database needs the `pgvector` extension (0.5 or newer; the knowledge base
+migration runs `CREATE EXTENSION vector`, into an `extensions` schema when one
+exists, as on Supabase). The bundled container is `pgvector/pgvector`.
 
 ```bash
 # 1. Provision the DB; grab the postgres URL (sslmode=require for most hosted providers)
@@ -293,6 +316,37 @@ docker compose up -d
 
 The migration `0001_initial.py` issues `CREATE EXTENSION IF NOT EXISTS pgcrypto;`. If a hosted provider gates extensions, allow `pgcrypto` on it.
 
+### Database connection budget
+
+The defaults are below. Set either key in `.env` to change it:
+
+```dotenv
+DATABASE_POOL_SIZE=5
+DATABASE_MAX_OVERFLOW=0
+```
+
+Each API process and voice job owns a pool. The text worker also uses a pool.
+Each pool can open `DATABASE_POOL_SIZE + DATABASE_MAX_OVERFLOW` connections.
+At the limit, work waits for a returned connection. The wait times out after 30 seconds.
+Idle pools keep up to `DATABASE_POOL_SIZE` connections until disposal.
+
+The API's background jobs (webhook delivery, email forwarding, carrier syncs) use a second pool of the same size.
+A job that waits on a slow outside call then cannot take the connections that requests need.
+
+Audit, usage, and idempotency writes share a separate pool with two connections per process.
+They must commit independently while request transactions remain open.
+Their reserved slots prevent request traffic from starving those commits.
+With the defaults, an API process can use twelve connections: five for requests, five for background jobs, and two for independent writes.
+Other processes open only the pools they use.
+
+Count every process when budgeting a shared session pooler.
+Leave room for the website, migrations, operator tools, and overlapping deployments.
+A session pooler accepts only as many clients as its pool size, so the sum must stay below it.
+The default reduces that risk. It does not enforce a global connection limit.
+Keep `DATABASE_POOL_SIZE` at 2 or more and `DATABASE_MAX_OVERFLOW` nonnegative.
+SQLAlchemy treats zero pool size and negative overflow as unlimited, so Hail rejects them.
+Inbound call setup holds two sessions at once, so Hail also rejects a pool size of 1.
+
 ## Releases
 
 Tag conventions:
@@ -309,7 +363,7 @@ collides with the CLI's release namespace — it did once (2026-08-13), and the 
 release then published its binaries onto a page whose tag pointed at older code.
 `release-cli.yml` now fails loudly if that tag already exists somewhere else.
 
-Hail does **not** release the service images (`hail-api`, `hail-voicebot`, `hail-mcp`) as versioned artifacts. The deploy workflow (`.github/workflows/deploy.yml`) pushes `latest` and `sha-<commit>` tags to GHCR on each push to `main` — the production VM pulls these. Self-hosters build from source via `docker compose up`. Versioned image releases are on the v1.x list.
+Hail does **not** release the service images (`hail-api`, `hail-voicebot`, `hail-mcp`) as versioned artifacts. The deploy workflow (`.github/workflows/deploy.yml`) pushes `latest` and `sha-<commit>` tags to GHCR on each push to `main` that deploys — the production VM pulls these. Self-hosters build from source via `docker compose up`. Versioned image releases are on the v1.x list.
 
 The images install exactly the versions in `uv.lock` (`uv sync --frozen`), never newer ones at build time. To move to newer releases, run `uv lock --upgrade` in a PR; CI tests the new lock before it reaches an image.
 
@@ -376,24 +430,24 @@ edit its body after GoReleaser publishes.
   - External SDK: `hail` — published as `hail-sdk` on PyPI, imports as `import hail`. Standalone — does **not** depend on any `hailhq.*` package.
 - **Provider model IDs**: live only in `.env.example`; `Settings` fields default to empty strings. Do not set `Settings.<provider>_model = "literal"` — that is wrong.
 - **Tag prefix grammar**: `<package>-v<semver>` for component releases (`sdk-v…`, `cli-v…`). Bare `v<semver>` is not a tag anyone creates by hand — GoReleaser mints it from `cli-v<semver>`.
-- **No Opero references** in any committed file.
+- **No references to the operating company** in any committed file.
 
 ## Footguns (every one of these has bitten us)
 
-| symptom                                                                                                     | root cause + fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deploy dies mid-pull with `no space left on device`                                                         | Each deploy pulls `:latest` **and** `sha-<commit>` for three services; the `sha-` tags are tagged images, so a dangling-only prune never reclaims them. `deploy.yml` prunes unused Hail images older than 48 hours before pulling and after rollout, and requires 20 GiB free before a pull. Two weeks of retained builds filled the 150 GB VM on 2026-10-19; voice workers could not create `/tmp/pymp-*` startup files. Recover with `docker image prune -af --filter "until=48h" --filter "label=org.opencontainers.image.source=https://github.com/hail-hq/hail"`, then check free space and worker initialization. Running images are preserved; older rollback tags can be pulled from GHCR. |
-| Handovers stop being recorded after rolling back only the `api` image                                       | The voicebot posts handover results and the contact notices to the API's internal routes, and an older API may refuse fields a newer voicebot sends. Roll back `api` and `voicebot` to the same `sha-<commit>` together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `voicebot` container exits showing the typer help menu                                                      | The CMD lacks the `start` subcommand. The Dockerfile fixes this; if you fork it, keep `["python", "-m", "hailhq.voicebot.main", "start"]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `ModuleNotFoundError: No module named 'hailhq'` after a Docker build                                        | Hatchling wheel config used `packages = ["hailhq/<service>"]` — strips the `hailhq/` prefix. Must be `packages = ["hailhq"]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `exec /opt/venv/bin/uvicorn: no such file or directory`                                                     | Renaming `/app/.venv` → `/opt/venv` between builder and runtime breaks shebangs. Keep the same path in both stages (we use `/app/.venv`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `RuntimeError: no running event loop` from `aiohttp.ClientSession()`                                        | A FastAPI dep that constructs LiveKit/aiohttp must be `async def`. Sync deps run in a threadpool worker thread with no loop.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `google.auth.exceptions.DefaultCredentialsError: File  was not found.`                                      | `GOOGLE_GENAI_USE_VERTEXAI=true` with empty `GOOGLE_APPLICATION_CREDENTIALS`. Default is `false`; opt into Vertex by flipping it AND providing creds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `failed to parse tag 'cli-v0.1.0' as semver` from GoReleaser                                                | OSS GoReleaser does not handle tag prefixes. The workflow's `Compute GoReleaser current/previous tags` step + `--skip=validate` flag handle it; do not remove either.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `hailhq-core` references a workspace member, but is not one                                                 | The Docker build is missing the repo-root `pyproject.toml`, `uv.lock` or a workspace member's `pyproject.toml`. Each Dockerfile copies all of them, then runs `uv sync --frozen`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `pytest` from repo root fails with `ImportPathMismatchError`                                                | Run each suite from its own directory. CI does this; replicate locally.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| First `pip install hail-sdk` from a venv with `hailhq.*` already installed shadows imports                  | The SDK is standalone by design. If you mix it with internal packages in the same venv, the `hail` package wins for `import hail` (intended); do not co-install for production.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Deploy fails at `alembic upgrade head` with `Can't locate revision 'NNNN'` or `relation "…" already exists` | A branch reshuffle / history rewrite renumbered or removed a migration that prod already applied, so prod's `alembic_version` diverges from the code (refer to Migration discipline rule 3). Recover by hand: apply only the migrations that never ran on prod, then `UPDATE alembic_version SET version_num='<head>'` (or `alembic stamp <head>`) once the schema matches — do **not** re-run `upgrade head`, it re-hits the collision.                                                                                                                                                                                                                                                           |
+| symptom                                                                                                     | root cause + fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deploy dies mid-pull with `no space left on device`                                                         | Every release adds three tagged images (`sha-<commit>` for api, mcp and voicebot), and a time-based prune kept every release of a busy day. `deploy.yml` now keeps only the 2 newest builds of each service (normally the running one and one rollback), before the pull and after the rollout, and requires 20 GiB free before a pull. The Dockerfiles install third-party packages (and the voicebot's model weights) in a `deps` stage that reads only `uv.lock` and the workspace manifests, so a code-only release adds a few MB of new layers instead of a full copy of every package. A change to `uv.lock` or the base image still ships the package layer again. Recover a full disk with `docker builder prune -af` and `docker image prune -af --filter "until=24h" --filter "label=org.opencontainers.image.source=https://github.com/hail-hq/hail"` (this can also remove the kept rollback build), then check free space and worker initialization. Running images are preserved; older rollback tags can be pulled from GHCR. |
+| Handovers stop being recorded after rolling back only the `api` image                                       | The voicebot posts handover results and the contact notices to the API's internal routes, and an older API may refuse fields a newer voicebot sends. Roll back `api` and `voicebot` to the same `sha-<commit>` together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `voicebot` container exits showing the typer help menu                                                      | The CMD lacks the `start` subcommand. The Dockerfile fixes this; if you fork it, keep `["python", "-m", "hailhq.voicebot.main", "start"]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ModuleNotFoundError: No module named 'hailhq'` after a Docker build                                        | Hatchling wheel config used `packages = ["hailhq/<service>"]` — strips the `hailhq/` prefix. Must be `packages = ["hailhq"]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `exec /opt/venv/bin/uvicorn: no such file or directory`                                                     | Renaming `/app/.venv` → `/opt/venv` between builder and runtime breaks shebangs. Keep the same path in both stages (we use `/app/.venv`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `RuntimeError: no running event loop` from `aiohttp.ClientSession()`                                        | A FastAPI dep that constructs LiveKit/aiohttp must be `async def`. Sync deps run in a threadpool worker thread with no loop.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `google.auth.exceptions.DefaultCredentialsError: File  was not found.`                                      | `GOOGLE_GENAI_USE_VERTEXAI=true` with empty `GOOGLE_APPLICATION_CREDENTIALS`. Default is `false`; opt into Vertex by flipping it AND providing creds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `failed to parse tag 'cli-v0.1.0' as semver` from GoReleaser                                                | OSS GoReleaser does not handle tag prefixes. The workflow's `Compute GoReleaser current/previous tags` step + `--skip=validate` flag handle it; do not remove either.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `hailhq-core` references a workspace member, but is not one                                                 | The Docker build is missing the repo-root `pyproject.toml`, `uv.lock` or a workspace member's `pyproject.toml`. Each Dockerfile copies all of them, then runs `uv sync --frozen`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `pytest` from repo root fails with `ImportPathMismatchError`                                                | Run each suite from its own directory. CI does this; replicate locally.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| First `pip install hail-sdk` from a venv with `hailhq.*` already installed shadows imports                  | The SDK is standalone by design. If you mix it with internal packages in the same venv, the `hail` package wins for `import hail` (intended); do not co-install for production.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Deploy fails at `alembic upgrade head` with `Can't locate revision 'NNNN'` or `relation "…" already exists` | A branch reshuffle / history rewrite renumbered or removed a migration that prod already applied, so prod's `alembic_version` diverges from the code (refer to Migration discipline rule 3). Recover by hand: apply only the migrations that never ran on prod, then `UPDATE alembic_version SET version_num='<head>'` (or `alembic stamp <head>`) once the schema matches — do **not** re-run `upgrade head`, it re-hits the collision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## Inbound email rollout
 
@@ -672,7 +726,7 @@ After stage 5, in order:
 
 5. **Forwarding** (only if `forward_to` is configured on the domain):
    the forward target must receive a copy from
-   `noreply+<org>@mail.hail.so` with the original sender in
+   `noreply+<name>@mail.hail.so` with the original sender in
    `Reply-To:`. Check `hail email list --direction outbound`. A
    row with `metadata.forwarded_from = <inbound id>` must show
    `status=sent`.
@@ -706,9 +760,13 @@ describe-active-receipt-rule-set` again.
 - **SES sandbox.** New SES accounts accept mail only from verified
   addresses. During sandbox, the mail's `From:` must be on a verified
   SES identity.
-- **Private webhook target rejected.** `httpx_post` blocks RFC-1918
-  addresses by default. Self-hosters with internal webhook targets
-  set `HAIL_WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`.
+- **Private webhook target rejected.** By default, webhooks refuse a
+  host that does not resolve, or that resolves to any non-public
+  address: private (RFC 1918, IPv6 `fc00::/7`), loopback, link-local
+  (incl. `169.254.169.254`), CGNAT `100.64.0.0/10` (used by
+  Tailscale), IPv6 site-local `fec0::/10`, multicast, reserved and
+  unspecified. Self-hosters with internal webhook targets set
+  `HAIL_WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`.
 - **Lambda → API connection refused.** Check the Lambda's
   CloudWatch logs (`/aws/lambda/hail-inbound-prod-ingest`). The
   POST URL must be reachable from AWS over the public internet.
@@ -748,6 +806,40 @@ burst of legitimate STOPs, not abuse). Otherwise, the next hourly tick
 suspends the org again. There is no cooldown/backoff yet, so a
 persistently-abusive org trips again on the next run. If you see false
 positives, tune `HAIL_SMS_ABUSE_MAX_OPT_OUT_RATE` up.
+
+## Knowledge base
+
+Off for every workspace until you add its limits row. The defaults (10
+documents, 20 MB per file, 1,000 pieces) apply; pass columns to change them:
+
+```bash
+# Turn it on for one workspace
+psql "$DATABASE_URL" -c \
+  "INSERT INTO organization_knowledge (organization_id) VALUES ('<org-uuid>');"
+
+# Turn it off (documents stay; agents stop using them; adding and search
+# answer 403; listing, reading and deleting still work)
+psql "$DATABASE_URL" -c \
+  "DELETE FROM organization_knowledge WHERE organization_id = '<org-uuid>';"
+```
+
+- The API reads uploaded files in its ingest worker (needs `HAIL_MAIL_BUCKET`:
+  files live under `knowledge-documents/` in the mail bucket; the Terraform
+  module grants it).
+- Embeddings come from a hosted, OpenAI-compatible `/embeddings` API. The
+  default is Gemini's (`gemini-embedding-001`, 1536 dimensions) with
+  `GOOGLE_API_KEY`. Another provider: set `HAIL_EMBEDDING_BASE_URL`,
+  `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and
+  `HAIL_EMBEDDING_MIN_SIMILARITY`; the ingest worker re-embeds every piece,
+  and keyword search works meanwhile. With no key, the knowledge base
+  searches by keywords only.
+- The database needs pgvector 0.8.0 or later (`halfvec` and iterative
+  index scans).
+- All knowledge data together is capped at 300 MB of live data (each
+  piece's text and search words plus about 6 KB for its vector and row;
+  new uploads answer 409 past it).
+  The abuse monitor also emails `HAIL_SUPPORT_EMAIL` once a day while the
+  whole database is over 200 MB (needs `HAIL_MAIL_BASE_DOMAIN`).
 
 ## Carry-forwards / open work
 

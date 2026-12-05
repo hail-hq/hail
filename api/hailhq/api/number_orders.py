@@ -11,15 +11,21 @@ import httpx
 from fastapi import HTTPException
 from hailhq.api import sms_registration
 from hailhq.api.audit import write_audit_log
+from hailhq.api.connected_numbers import ConnectedNumberError, give_way_unchecked_claim
 from hailhq.api.deps import Principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.routes.verifications import approved_handles
-from hailhq.core import sms_setup, telephony_catalog
+from hailhq.core import sms_setup, telephony_catalog, verification_hold
 from hailhq.core.billing import get_balance_cents, monthly_fee_ref
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.carrier_routing import Outcome, carrier
 from hailhq.core.db import org_lock, session_scope
+from hailhq.core.internal_webhook import (
+    notify_number_ready,
+    notify_number_top_up_reminder,
+)
+from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AccountCredit,
     CarrierVerification,
@@ -27,13 +33,21 @@ from hailhq.core.models import (
     PhoneNumber,
 )
 from hailhq.core.number_offers import CarrierOffer, discover_offers
+from hailhq.core.plans import (
+    OVER_PLAN_REF_SUFFIX,
+    PLAN_NUMBER_SOURCE,
+    plan_number_cents,
+)
 from hailhq.core.providers.verification import get_verification_provider
+from hailhq.core.providers.verification.rejections import customer_reason
 from hailhq.core.providers.voice import (
     CarrierPreOrderError,
     CarrierRequestError,
 )
+from hailhq.core.retention import org_closed, org_is_closed
 from hailhq.core.schemas import NumberAcquireRequest
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, case, cast, delete, or_, select, update
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +57,11 @@ logger = logging.getLogger(__name__)
 # long. Longer than the slowest carrier check (4 calls of up to 40 s each),
 # so two runs never both file a registration for one number.
 ORDER_CHECK_LEASE = timedelta(minutes=5)
+# A pending order is checked on every reconciler pass (about once a minute)
+# this long after it was placed, until the carrier holds the number; after
+# that, every ``slow_poll_interval`` if the carrier has one
+# (hailhq.core.carrier_routing).
+FAST_POLL_WINDOW = timedelta(hours=1)
 
 # Quotes that expired unused are deleted after this long. Verification reads
 # the carrier from a quote, and collecting documents can take hours.
@@ -50,16 +69,32 @@ QUOTE_RETENTION = timedelta(hours=24)
 # Consumed quotes answer replays of the purchase that used them (idempotency
 # keys live 24h) and are deleted after this long.
 CONSUMED_QUOTE_RETENTION = timedelta(days=7)
+# A Buy click short of credits gets a reminder this long after, if the
+# organization has bought no number since.
+TOP_UP_REMINDER_DELAY = timedelta(hours=1)
+# One organization gets at most one top-up reminder this often. The reminded
+# quote is kept this long, so the purge does not forget it.
+TOP_UP_REMINDER_GAP = timedelta(days=7)
+# Text Postgres reads as a uuid: 32 hex digits, optional hyphens between
+# groups of 4, in braces or not (both braces or neither).
+_UUID_HEX = r"[0-9a-f]{4}(-?[0-9a-f]{4}){7}"
+_UUID_TEXT = rf"^(\{{{_UUID_HEX}\}}|{_UUID_HEX})$"
 
 NUMBER_TAKEN_DETAIL = "This number is already held or has a pending order"
+NUMBER_SETUP_HELP_DETAIL = (
+    "This number needs a little extra setup. "
+    "Your credits are back in your balance. "
+    "Email hi@hail.so and we will help you finish."
+)
 
 
 class RetryableError(HTTPException):
-    """A 503 raised before any charge. The route does not cache it under the
-    idempotency key, so a same-key retry can succeed."""
+    """A refusal raised before any charge (503 unless said otherwise). The
+    route does not cache it under the idempotency key, so a same-key retry
+    can succeed."""
 
-    def __init__(self, detail: str) -> None:
-        super().__init__(status_code=503, detail=detail)
+    def __init__(self, detail: str, status_code: int = 503) -> None:
+        super().__init__(status_code=status_code, detail=detail)
 
 
 def catalog_capabilities(
@@ -76,11 +111,30 @@ def catalog_capabilities(
     return caps
 
 
+def _channel(number: PhoneNumber) -> str:
+    return "voice" if "voice" in number.capabilities else "sms"
+
+
+def plan_paid(number: PhoneNumber, ref: str) -> AccountCredit:
+    """The ledger row of a monthly fee the plan pays (hailhq.core.plans):
+    0 cents, one included number, the month's own fee ref."""
+    return AccountCredit(
+        organization_id=number.organization_id,
+        kind="plan",
+        channel=_channel(number),
+        amount_cents=0,
+        plan_units=1,
+        qty=1,
+        ref=ref,
+        source=PLAN_NUMBER_SOURCE,
+    )
+
+
 def credit(number: PhoneNumber, amount: int, ref: str, source: str) -> AccountCredit:
     return AccountCredit(
         organization_id=number.organization_id,
         kind="credit" if amount > 0 else "debit",
-        channel="voice" if "voice" in number.capabilities else "sms",
+        channel=_channel(number),
         amount_cents=amount,
         qty=1,
         ref=ref,
@@ -101,7 +155,8 @@ async def finish_order(
 
     ``reason`` is stored for a failed order and shown to the buyer; it is
     Hail's own wording, never the carrier's text (``rejected_registration``
-    keeps that as ``carrier_reason`` in the metadata).
+    keeps that as ``carrier_reason`` in the metadata and on the
+    verification).
     ``keep_setup`` charges the setup fee even on failure:
     the carrier already billed it and does not refund (the number was
     bought, then its registration was rejected or never cleared)."""
@@ -111,23 +166,48 @@ async def finish_order(
     offer = CarrierOffer.model_validate(meta["offer"])
     now = datetime.now(timezone.utc)
     if meta["billed"]:
-        db.add(
-            credit(
-                number,
-                offer.monthly_cents + offer.setup_cents,
-                f"number_reservation_return:{number.id}",
-                "number_reservation",
-            )
+        # The order reserved the total less what an included plan number
+        # paid toward the first month then (hailhq.core.plans). What the plan
+        # pays is decided again now: the order may finish later, after the
+        # plan stopped, older numbers took the included ones, or the plan
+        # paid another number this month (the balance can then dip by at
+        # most the per-number cap).
+        reserved = (
+            offer.monthly_cents + offer.setup_cents - int(meta.get("plan_cents") or 0)
         )
-        if not failed:
+        if reserved > 0:
             db.add(
                 credit(
                     number,
-                    -offer.monthly_cents,
-                    monthly_fee_ref(number.organization_id, number.id, now),
-                    "monthly_fee",
+                    reserved,
+                    f"number_reservation_return:{number.id}",
+                    "number_reservation",
                 )
             )
+        fee_ref = monthly_fee_ref(number.organization_id, number.id, now)
+        plan_cents = (
+            0
+            if failed
+            else await plan_number_cents(
+                db, number.organization_id, offer.monthly_cents, number.id, now=now
+            )
+        )
+        # What the plan paid in the end; "plan_cents" stays what the
+        # reservation left out.
+        meta["plan_cents_paid"] = plan_cents
+        if plan_cents:
+            db.add(plan_paid(number, fee_ref))
+            if offer.monthly_cents > plan_cents:
+                db.add(
+                    credit(
+                        number,
+                        plan_cents - offer.monthly_cents,
+                        f"{fee_ref}{OVER_PLAN_REF_SUFFIX}",
+                        "monthly_fee",
+                    )
+                )
+        elif not failed:
+            db.add(credit(number, -offer.monthly_cents, fee_ref, "monthly_fee"))
         if offer.setup_cents and (not failed or keep_setup):
             db.add(
                 credit(
@@ -146,7 +226,16 @@ async def finish_order(
         meta["failure_reason"] = reason or "the carrier did not complete the order"
     number.provisioning_metadata = meta
     await db.commit()
-    if not failed and "sms" in number.capabilities:
+    if not failed and not await org_is_closed(db, number.organization_id):
+        # The website emails the owners that the number is theirs. A closed
+        # org's number is released by the close step: no email.
+        notify_number_ready(str(number.id))
+    if (
+        not failed
+        and "sms" in number.capabilities
+        # A closed org's number is released by the close step, not set up.
+        and not await org_is_closed(db, number.organization_id)
+    ):
         # The number is bought and billed; SMS setup is a separate, retried
         # step (assigning a texts agent or POST /enable-sms runs it again).
         # The commit above released the transaction-scoped org lock. Take it
@@ -168,7 +257,7 @@ async def finish_order(
 
 
 # Shown to the buyer when the carrier refuses the end-user registration of a
-# bought number. Hail's own wording, never the carrier's.
+# bought number and gives no reason.
 REGISTRATION_REJECTED = (
     "the carrier rejected the end-user registration; "
     "start a new verification with corrected details"
@@ -200,11 +289,13 @@ async def rejected_registration(
 ) -> str:
     """The carrier refused the end-user registration of a bought number.
     Releases the number, takes the approval back and marks the Hail
-    verification rejected. Returns the reason shown to the buyer: Hail's own
-    wording. The carrier's text is kept in the DB only (the audit row's
-    ``carrier_reason`` and the number's
-    ``provisioning_metadata['carrier_reason']``): never logged, never shown.
-    The log line names the carrier and the org, number and verification ids.
+    verification rejected. The verification's ``rejection_reason`` quotes
+    the carrier's text, if any, so the customer knows what to fix. The
+    returned order reason is Hail's own wording only: it reaches the 409
+    (which Logfire records) and the number's metadata. The carrier's text
+    is also kept in the audit row's ``carrier_reason`` and the number's
+    ``provisioning_metadata['carrier_reason']``. It is never logged: the log
+    line names only the carrier and the org, number and verification ids.
 
     Caller holds the org lock and fails the order. The carrier calls run
     under that lock on purpose: two concurrent reconciles must never both
@@ -227,7 +318,14 @@ async def rejected_registration(
                 "approval back by hand: number=%s",
                 number.id,
             )
-    reason = REGISTRATION_REJECTED
+    # DIDWW's reasons come from a fixed list plus a reviewer's note; Hail
+    # has no fixes for them, so the customer reads the carrier's words.
+    reason = customer_reason(
+        [],
+        [raw or ""],
+        fallback=REGISTRATION_REJECTED,
+        next_step="start a new verification",
+    )
     verification = await _purchase_verification(db, number)
     # Not the carrier's text: a reviewer's note can quote the customer's
     # papers, and logs leave this server. It is kept in the DB below.
@@ -246,8 +344,8 @@ async def rejected_registration(
         }
     if verification is not None:
         verification.state = "rejected"
-        # Hail's wording for the customer; the carrier's text is in the
-        # audit row below.
+        # Hail's wording plus the carrier's text; the carrier's text alone
+        # is in the audit row below.
         verification.rejection_reason = reason
         verification.updated_at = datetime.now(timezone.utc)
         # Same audit trail as every other system-driven rejection
@@ -262,7 +360,12 @@ async def rejected_registration(
             actor_user_id=None,
             actor_kind="system",
         )
-    return reason
+        if raw and raw.strip():
+            # The order's failure_reason reaches the 409 (which Logfire
+            # records) and the number's metadata: Hail's wording only. The
+            # carrier's text stays on the verification.
+            return f"{REGISTRATION_REJECTED}; the verification's rejection_reason says what to fix"
+    return REGISTRATION_REJECTED
 
 
 async def _purchase_verification(
@@ -316,6 +419,23 @@ async def carrier_outcome(number: PhoneNumber) -> Outcome:
     )
 
 
+def _poll_interval(number: PhoneNumber, now: datetime) -> timedelta:
+    """Wait between two checks of a pending order. Short at first, so an
+    order the carrier finishes within minutes turns active on the next
+    reconciler pass. The carrier's slow interval, if it has one, once the
+    carrier holds the number (only a person's review of the registration is
+    left; each check may file that registration) or after
+    ``FAST_POLL_WINDOW`` (the order is stuck, and checking it every minute
+    for days only loads the carrier and the logs)."""
+    c = carrier(number.provider)
+    if c.slow_poll_interval and (
+        number.provisioning_metadata.get("carrier_holds_number")
+        or now - number.created_at > FAST_POLL_WINDOW
+    ):
+        return c.slow_poll_interval
+    return c.poll_interval
+
+
 async def reconcile_order(
     db: AsyncSession, number: PhoneNumber, *, force: bool = False
 ):
@@ -323,7 +443,6 @@ async def reconcile_order(
         return
     org = number.organization_id
     timeout = carrier(number.provider).pending_timeout
-    poll_interval = carrier(number.provider).poll_interval
     # Claim a poll under the org lock, then release it before carrier I/O.
     await org_lock(db, org)
     await db.refresh(number)
@@ -331,6 +450,7 @@ async def reconcile_order(
         await db.commit()
         return
     now = datetime.now(timezone.utc)
+    poll_interval = _poll_interval(number, now)
     last_check = number.provisioning_metadata.get("last_checked_at")
     running = number.provisioning_metadata.get("check_started_at")
     if not force and (
@@ -370,6 +490,12 @@ async def reconcile_order(
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "order_id": order_id,
+        }
+    if state == "pending" and resource_id:
+        # The carrier holds the number: from now on the slow interval.
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "carrier_holds_number": True,
         }
     unfound = (
         state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout
@@ -457,6 +583,15 @@ async def reconcile_order(
     await db.commit()
 
 
+async def _note_short_of_funds(db: AsyncSession, row: NumberOffer) -> None:
+    """Keep the first Buy click that was short of credits on the quote, for
+    the top-up reminder (``remind_short_of_funds``). Commits: the 402 that
+    follows ends the request."""
+    if row.short_of_funds_at is None:
+        row.short_of_funds_at = datetime.now(timezone.utc)
+    await db.commit()
+
+
 async def load_quote(db: AsyncSession, org: UUID, quote_id: UUID) -> NumberOffer:
     """Caller holds org lock. Locks the quote row and re-reads it from the DB."""
     row = (
@@ -472,6 +607,38 @@ async def load_quote(db: AsyncSession, org: UUID, quote_id: UUID) -> NumberOffer
     return row
 
 
+async def _free_unchecked_claim(
+    db: AsyncSession, org: UUID, quote_id: UUID, lk: LiveKitClient | None
+) -> None:
+    """Let an unchecked connected-number claim on the quoted number give way.
+    Runs before the buyer's org lock: it may take the claim's org lock."""
+    quote = await db.scalar(
+        select(NumberOffer).where(
+            NumberOffer.id == quote_id, NumberOffer.organization_id == org
+        )
+    )
+    # Only a quote that can still buy frees a claim. The checks under the
+    # org lock run again; these are the ones a failing request would fail.
+    if (
+        quote is None
+        or quote.number_id is not None
+        or quote.expires_at <= datetime.now(timezone.utc)
+        or (quote.offer or {}).get("by_request")
+        or not (quote.offer or {}).get("e164")
+    ):
+        return
+    e164 = quote.offer["e164"]
+    try:
+        await give_way_unchecked_claim(db, lk, e164)
+    except ConnectedNumberError as exc:
+        if exc.code == "check_in_progress":
+            # Temporary: the same idempotency key must work once the check ends.
+            raise RetryableError(str(exc), status_code=409) from exc
+        raise RetryableError(
+            "The number could not be freed for this purchase; try again shortly"
+        ) from exc
+
+
 async def acquire_offer(
     db: AsyncSession,
     org: UUID,
@@ -483,11 +650,14 @@ async def acquire_offer(
     expected_total_cents: int | None = None,
     subject_type: str | None = None,
     verification_id: UUID | None = None,
+    lk: LiveKitClient | None = None,
 ) -> PhoneNumber:
     """Buy the quoted number. ``kind`` is the number type the client sent, or
     None to take it from the quote; a different explicit type is a 422.
     ``verification_id`` and ``subject_type`` pick the approved verification
-    to buy with (``pick_approval``)."""
+    to buy with (``pick_approval``). ``lk`` lets an unchecked connected-number
+    claim on the quoted number give way first (without it, the claim keeps
+    the number and the purchase is a 409)."""
     await org_lock(db, org)
     row = await load_quote(db, org, quote_id)
     offer = CarrierOffer.model_validate(row.offer)
@@ -524,6 +694,14 @@ async def acquire_offer(
                 "request a new quote"
             ),
         )
+    # A quote made before Hail stopped selling this kind of number at this
+    # carrier (telephony_catalog.not_sold): another carrier may still sell it,
+    # so this says refresh, not "we don't offer".
+    if telephony_catalog.not_sold(offer.provider, country, kind):
+        raise HTTPException(
+            status_code=409,
+            detail="This offer is no longer available; refresh number offers",
+        )
     catalog_capabilities(country, kind, offer.provider)
     if row.expires_at <= datetime.now(timezone.utc):
         raise HTTPException(
@@ -540,13 +718,30 @@ async def acquire_offer(
         )
     approval = pick_approval(offer, subject_type, verification_id)
     total = offer.monthly_cents + offer.setup_cents
-    no_funds = HTTPException(
-        status_code=402,
-        detail=f"insufficient credits; setup and the first month cost ${total / 100:.2f}; top up at {BILLING_URL}",
-    )
+
+    async def short_of_funds() -> HTTPException | None:
+        """A 402 when the balance plus the credit the chosen verification
+        set aside (it pays for this purchase) is below what credits pay: the
+        total, less what an included plan number pays toward the first
+        month (hailhq.core.plans)."""
+        held = (
+            await verification_hold.open_hold_cents(db, org, approval.row_id)
+            if approval is not None
+            else 0
+        )
+        need = total - await plan_number_cents(db, org, offer.monthly_cents)
+        short = need - (await get_balance_cents(db, org) + held)
+        if short <= 0:
+            return None
+        return HTTPException(
+            status_code=402,
+            detail=f"insufficient credits; add at least ${short / 100:.2f} (setup and the first month cost ${need / 100:.2f} from credits); top up at {BILLING_URL}",
+        )
+
     # Cheap check first so an empty balance never costs a carrier round-trip.
     # Re-checked under the lock below, after the slow discovery.
-    if billed and await get_balance_cents(db, org) < total:
+    if billed and (no_funds := await short_of_funds()):
+        await _note_short_of_funds(db, row)
         raise no_funds
     # Hail's rows decide which approvals exist now; the carrier re-check
     # below only confirms they are still valid.
@@ -597,12 +792,18 @@ async def acquire_offer(
     offer.verification_row_id = approval.row_id if approval else None
     offer.verification_id = approval.verification_id if approval else None
     offer.address_id = approval.address_id if approval else None
+    # Every check before the order has passed (quote, price, readiness,
+    # funds): only now may an unchecked connected-number claim give way. The
+    # carrier can still refuse the order after this; the claim stays released.
+    # No transaction is open here, and this runs before the buyer's org lock.
+    await _free_unchecked_claim(db, org, quote_id, lk)
     await org_lock(db, org)
     row = await load_quote(db, org, quote_id)
     if row.number_id:
         # A concurrent request consumed this quote while we were checking.
         return await db.get(PhoneNumber, row.number_id)
-    if billed and await get_balance_cents(db, org) < total:
+    if billed and (no_funds := await short_of_funds()):
+        await _note_short_of_funds(db, row)
         raise no_funds
     existing = (
         await db.execute(
@@ -616,6 +817,12 @@ async def acquire_offer(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL)
+    if approval is not None:
+        # The verification's hold goes back in the same commit as the
+        # order's own hold below: the order now holds the money. If the
+        # order fails, its refund goes to the balance; this hold is not made
+        # again. Before the number is added: this read flushes the session.
+        await verification_hold.release_hold(db, org, approval.row_id)
     number = PhoneNumber(
         id=uuid4(),
         organization_id=org,
@@ -637,12 +844,23 @@ async def acquire_offer(
             "order_state": "submitting",
         },
     )
+    if billed and (plan_cents := await plan_number_cents(db, org, offer.monthly_cents)):
+        # An included plan number: the plan pays (part of) its first month,
+        # so the order reserves only the rest (hailhq.core.plans).
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "plan_cents": plan_cents,
+        }
     db.add(number)
     row.number_id = number.id
-    if billed:
+    reserved = total - int(number.provisioning_metadata.get("plan_cents") or 0)
+    if billed and reserved > 0:
         db.add(
             credit(
-                number, -total, f"number_reservation:{number.id}", "number_reservation"
+                number,
+                -reserved,
+                f"number_reservation:{number.id}",
+                "number_reservation",
             )
         )
     # Persist BEFORE the non-transactional carrier operation. A retry sees this
@@ -689,19 +907,56 @@ async def acquire_offer(
             if isinstance(exc, httpx.HTTPStatusError)
             else exc.status
         )
+        codes = list(exc.codes) if isinstance(exc, CarrierRequestError) else []
+        request_id = exc.request_id if isinstance(exc, CarrierRequestError) else None
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "carrier_error": {
+                "status": status,
+                "codes": codes,
+                "request_id": request_id,
+            },
+        }
         if 400 <= status < 500 and status not in (408, 409):
+            restricted = number.provider == "telnyx" and "20003" in codes
+            number.provisioning_metadata = {
+                **number.provisioning_metadata,
+                "failure_code": (
+                    "carrier_account_restricted"
+                    if restricted
+                    else "carrier_order_rejected"
+                ),
+            }
+            logger.warning(
+                "Carrier rejected number order: provider=%s organization=%s number=%s "
+                "status=%s codes=%s request_id=%s",
+                number.provider,
+                org,
+                number.id,
+                status,
+                codes,
+                request_id,
+            )
             await finish_order(
                 db,
                 number,
                 resource_id=None,
                 failed=True,
-                reason=f"the carrier rejected the order (HTTP {status})",
+                reason=(
+                    NUMBER_SETUP_HELP_DETAIL
+                    if restricted
+                    else f"the carrier rejected the order (HTTP {status})"
+                ),
             )
         else:
             # Unknown outcome: keep the reservation for reconciliation.
             await db.commit()
             logger.warning(
-                "Carrier order outcome unknown: number=%s status=%s", number.id, status
+                "Carrier order outcome unknown: number=%s status=%s codes=%s request_id=%s",
+                number.id,
+                status,
+                codes,
+                request_id,
             )
     except Exception:
         # Do not expose provider payloads or retry this order on another carrier.
@@ -823,7 +1078,10 @@ def pick_approval(
 
 
 async def purchase_number(
-    db: AsyncSession, principal: Principal, body: NumberAcquireRequest
+    db: AsyncSession,
+    principal: Principal,
+    body: NumberAcquireRequest,
+    lk: LiveKitClient | None = None,
 ) -> PhoneNumber:
     """The one purchase entry point for POST /numbers: it buys a quote.
 
@@ -841,6 +1099,7 @@ async def purchase_number(
         expected_total_cents=body.expected_total_cents,
         subject_type=body.subject_type,
         verification_id=body.verification_id,
+        lk=lk,
     )
     if number.provisioning_state == "failed":
         # The hold was refunded; nothing is owed. Say so instead of a 201.
@@ -849,7 +1108,12 @@ async def purchase_number(
         )
         raise HTTPException(
             status_code=409,
-            detail=f"Number order failed and credits were refunded: {reason}",
+            detail=(
+                NUMBER_SETUP_HELP_DETAIL
+                if number.provisioning_metadata.get("failure_code")
+                == "carrier_account_restricted"
+                else f"Number order failed and credits were refunded: {reason}"
+            ),
         )
     if number.provisioning_state == "released":
         # A replayed quote whose number was released since. It is not a new purchase.
@@ -957,25 +1221,160 @@ async def retry_unreleased_numbers():
 
 async def purge_expired_quotes() -> int:
     """Delete stale quotes: unused ones after QUOTE_RETENTION, consumed ones
-    after CONSUMED_QUOTE_RETENTION. Returns how many."""
+    after CONSUMED_QUOTE_RETENTION. Returns how many. A quote a number
+    registration kept for a resubmit stays while its answers are kept (30
+    days after submit at most): the resubmit and the console's form read the
+    carrier and the credit to set aside from it."""
     now = datetime.now(timezone.utc)
     async with session_scope() as db:
+        # One uncorrelated subquery: Postgres reads the kept quotes once,
+        # and the ids compare as uuids (any spelling Postgres reads as one).
+        # A value that is not a UUID is skipped, never fails the purge.
+        quote_id = CarrierVerification.provider_refs["application"]["quote_id"].astext
+        is_uuid = quote_id.op("~*")(_UUID_TEXT)
+        kept = select(cast(case((is_uuid, quote_id)), PG_UUID(as_uuid=True))).where(
+            CarrierVerification.purpose == "number", is_uuid
+        )
         result = await db.execute(
             delete(NumberOffer).where(
+                NumberOffer.id.notin_(kept),
                 or_(
                     and_(
                         NumberOffer.number_id.is_(None),
                         NumberOffer.expires_at < now - QUOTE_RETENTION,
+                        # A reminded quote is what limits the org to one
+                        # top-up reminder per TOP_UP_REMINDER_GAP.
+                        or_(
+                            NumberOffer.reminded_at.is_(None),
+                            NumberOffer.reminded_at < now - TOP_UP_REMINDER_GAP,
+                        ),
                     ),
                     and_(
                         NumberOffer.number_id.is_not(None),
                         NumberOffer.expires_at < now - CONSUMED_QUOTE_RETENTION,
                     ),
-                )
+                ),
             )
         )
         await db.commit()
         return result.rowcount or 0
+
+
+async def remind_short_of_funds() -> None:
+    """Send the top-up reminders that are due. A quote is due when a Buy
+    click on it was short of credits at least ``TOP_UP_REMINDER_DELAY`` ago
+    and it was not bought. Per organization, only its latest such quote is
+    reminded, and only when the org bought no number since that click and
+    got no reminder in the last ``TOP_UP_REMINDER_GAP``; its other waiting
+    quotes are dropped. ``reminded_at`` is committed before the website is
+    asked, so a reminder is sent at most once. Fresh session per org."""
+    now = datetime.now(timezone.utc)
+    async with session_scope() as db:
+        orgs = (
+            (
+                await db.execute(
+                    select(NumberOffer.organization_id)
+                    .where(
+                        NumberOffer.short_of_funds_at.is_not(None),
+                        NumberOffer.reminded_at.is_(None),
+                        NumberOffer.short_of_funds_at <= now - TOP_UP_REMINDER_DELAY,
+                    )
+                    .distinct()
+                    .limit(100)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for org in orgs:
+        try:
+            async with session_scope() as db:
+                await _remind_org(db, org, now)
+        except Exception:
+            logger.warning(
+                "Top-up reminder failed: organization=%s; will retry",
+                org,
+                exc_info=True,
+            )
+
+
+async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
+    await org_lock(db, org)
+    waiting = (
+        (
+            await db.execute(
+                select(NumberOffer)
+                .where(
+                    NumberOffer.organization_id == org,
+                    NumberOffer.short_of_funds_at.is_not(None),
+                    NumberOffer.reminded_at.is_(None),
+                )
+                .order_by(NumberOffer.short_of_funds_at.desc())
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    due = [q for q in waiting if q.short_of_funds_at <= now - TOP_UP_REMINDER_DELAY]
+    if not due:
+        await db.commit()
+        return
+    latest = due[0]
+    bought = (
+        await db.execute(
+            select(PhoneNumber.id)
+            .where(
+                PhoneNumber.organization_id == org,
+                PhoneNumber.created_at >= latest.short_of_funds_at,
+                PhoneNumber.provisioning_state != "failed",
+                # Bought numbers only: a connected phone-system number is
+                # not the purchase the reminder is about.
+                PhoneNumber.provisioning_metadata.has_key("offer"),
+            )
+            .limit(1)
+        )
+    ).first()
+    recent = (
+        await db.execute(
+            select(NumberOffer.id)
+            .where(
+                NumberOffer.organization_id == org,
+                NumberOffer.reminded_at > now - TOP_UP_REMINDER_GAP,
+            )
+            .limit(1)
+        )
+    ).first()
+    send = (
+        latest.number_id is None
+        and not bought
+        and not recent
+        and not await org_is_closed(db, org)
+    )
+    # Every due quote is settled now: the latest one is reminded or dropped,
+    # the older ones are dropped. Quotes not yet due keep waiting.
+    for q in due:
+        if send and q is latest:
+            q.reminded_at = now
+        else:
+            q.short_of_funds_at = None
+    shortfall = 0
+    if send:
+        offer = CarrierOffer.model_validate(latest.offer)
+        need = offer.monthly_cents + offer.setup_cents
+        need -= await plan_number_cents(db, org, offer.monthly_cents)
+        # As in acquire_offer's 402: a verification's open hold pays toward
+        # the purchase. With several approvals the buyer picks one; the
+        # largest hold never asks for more than the purchase needs.
+        approvals = [
+            a.row_id for a in offer.approvals if a.subject_type in offer.subject_types
+        ]
+        holds = await verification_hold.open_holds(db, org, approvals)
+        held = max(holds.values(), default=0)
+        shortfall = max(0, need - (await get_balance_cents(db, org) + held))
+    await db.commit()
+    if send:
+        notify_number_top_up_reminder(str(latest.id), int(shortfall))
 
 
 _sms_services_refreshed = False
@@ -998,6 +1397,10 @@ async def sync_sms_setup() -> None:
                         PhoneNumber.provisioning_state == "active",
                         PhoneNumber.messaging_service_sid.is_(None),
                         PhoneNumber.capabilities.any("sms"),
+                        # Never set up a closed org's number: it is released.
+                        ~org_closed(
+                            PhoneNumber.organization_id, datetime.now(timezone.utc)
+                        ),
                     )
                     .limit(50)
                 )

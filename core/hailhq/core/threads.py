@@ -40,7 +40,9 @@ def is_e164(value: str | None) -> bool:
     """Withheld callers arrive as "", "anonymous", "restricted" and the like.
     Only a real E.164 number identifies a thread; anything else has none."""
     return (
-        bool(value) and len(value) >= _MIN_E164_LENGTH and E164.match(value) is not None
+        bool(value)
+        and len(value) >= _MIN_E164_LENGTH
+        and E164.fullmatch(value) is not None
     )
 
 
@@ -60,6 +62,7 @@ __all__ = [
     "call_thread_key",
     "render_thread",
     "requeue_skipped_for_call",
+    "spoken_text",
     "thread_item",
     "thread_items",
 ]
@@ -163,11 +166,21 @@ def _sms_item(row: Sms) -> ThreadItem:
     )
 
 
-def _event_item(ev: CallEvent) -> ThreadItem | None:
-    text = str((ev.payload or {}).get("text", ""))
+def spoken_text(ev: CallEvent) -> str | None:
+    """The words of a ``user_turn`` or ``agent_turn`` row, or None for a
+    blank turn or a text the caller sent during the call (an SMS row
+    already). One rule for threads and call transcripts."""
+    text = str((ev.payload or {}).get("text") or "")
     if ev.kind == "user_turn" and text.startswith(TEXT_MARKER):
         return None
     if not text.strip():
+        return None
+    return text
+
+
+def _event_item(ev: CallEvent) -> ThreadItem | None:
+    text = spoken_text(ev)
+    if text is None:
         return None
     return ThreadItem(
         id=f"event:{ev.id}",
@@ -198,7 +211,8 @@ async def thread_items(
     until: datetime | None = None,
     unassigned_pair: tuple[str, str] | None = None,
     source: Source = "all",
-    window: timedelta = THREAD_WINDOW,
+    window: timedelta | None = THREAD_WINDOW,
+    query: str | None = None,
 ) -> list[ThreadItem]:
     """The last ``limit`` items of the thread inside ``window`` (default
     ``THREAD_WINDOW``), oldest first. ``source`` keeps only texts (``"sms"``)
@@ -209,7 +223,7 @@ async def thread_items(
     between those two numbers, either direction. Only the text agent asks."""
     if not is_e164(caller_e164):
         return []
-    since = datetime.now(timezone.utc) - window
+    since = datetime.now(timezone.utc) - window if window is not None else None
     anchor = None
     if before is not None:
         anchor = await thread_item(
@@ -224,7 +238,7 @@ async def thread_items(
             return []
 
     sms_where = _sms_where(organization_id, agent_id, caller_e164, unassigned_pair)
-    sms_stmt = select(Sms).where(sms_where).where(Sms.requested_at >= since)
+    sms_stmt = select(Sms).where(sms_where)
     # Injected-text turns and blank turns are excluded in SQL, so ``limit``
     # counts only items that can be returned.
     text = func.coalesce(CallEvent.payload["text"].astext, "")
@@ -233,7 +247,6 @@ async def thread_items(
         .join(Call, Call.id == CallEvent.call_id)
         .where(*_call_filter(organization_id, agent_id, caller_e164))
         .where(CallEvent.kind.in_(("user_turn", "agent_turn")))
-        .where(CallEvent.occurred_at >= since)
         .where(func.btrim(text) != "")
         .where(
             ~and_(
@@ -242,6 +255,12 @@ async def thread_items(
             )
         )
     )
+    if since is not None:
+        sms_stmt = sms_stmt.where(Sms.requested_at >= since)
+        ev_stmt = ev_stmt.where(CallEvent.occurred_at >= since)
+    if query:
+        sms_stmt = sms_stmt.where(Sms.body.icontains(query, autoescape=True))
+        ev_stmt = ev_stmt.where(text.icontains(query, autoescape=True))
     # Cut at the anchor by (time, id), the same key the result is sorted by.
     # Ties on time are broken by the id prefix, then by the uuid.
     if anchor is not None:

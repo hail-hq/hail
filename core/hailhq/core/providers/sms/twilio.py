@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from datetime import datetime, timezone
 from uuid import UUID
 
 from hailhq.core.config import settings
@@ -27,6 +29,12 @@ logger = logging.getLogger(__name__)
 _NUMBER_IN_ANOTHER_SERVICE = 21712
 # Twilio error 21710: the number is already in this messaging service.
 _NUMBER_ALREADY_IN_SERVICE = 21710
+
+# A "yes" from the toll-free approval check is kept this long per process, so
+# a bulk send does not ask Twilio before every text. A "no" is never kept.
+_TOLLFREE_APPROVED_TTL_SECONDS = 600
+# (account SID, number SID, E.164) -> monotonic time the "yes" expires.
+_tollfree_approved_until: dict[tuple[str, str, str], float] = {}
 
 
 class TwilioSmsProvider(SmsProvider):
@@ -50,6 +58,69 @@ class TwilioSmsProvider(SmsProvider):
                 )
             client = TwilioClient(self.account_sid, token)
         self._client = client
+
+    async def tollfree_approved(
+        self, *, provider_resource_id: str, e164: str, fresh: bool = False
+    ) -> bool | None:
+        """Preserve existing manual approvals without importing identity or filing.
+
+        The current owned phone and every TFV record read must match this
+        account and exact SID, and the newest record must be approved. An old
+        approval for another/released number never authorizes this sender.
+        A "yes" is cached for ``_TOLLFREE_APPROVED_TTL_SECONDS``. None when
+        the lookup failed (timeout, carrier error): no answer either way. A
+        number Twilio no longer holds (404) or an account it refuses (401,
+        403) is False. ``fresh`` skips the cached yes.
+        """
+        key = (self.account_sid or "", provider_resource_id, e164)
+        if not fresh and _tollfree_approved_until.get(key, 0.0) > time.monotonic():
+            return True
+
+        def read():
+            phone = self._client.incoming_phone_numbers(provider_resource_id).fetch()
+            if (
+                phone.sid != provider_resource_id
+                or phone.phone_number != e164
+                or phone.account_sid != self.account_sid
+            ):
+                return False
+            records = self._client.messaging.v1.tollfree_verifications.list(
+                # Every page: the list order is not documented, and the
+                # newest record decides.
+                tollfree_phone_number_sid=provider_resource_id,
+                # The toll-free verification endpoint accepts up to 50 per page.
+                page_size=50,
+            )
+            if not records or any(
+                r.tollfree_phone_number_sid != provider_resource_id
+                or r.account_sid != self.account_sid
+                for r in records
+            ):
+                return False
+            oldest = datetime.min.replace(tzinfo=timezone.utc)
+            newest = max(records, key=lambda r: r.date_created or oldest)
+            return newest.status == "TWILIO_APPROVED"
+
+        try:
+            approved = await asyncio.wait_for(asyncio.to_thread(read), timeout=5)
+        except Exception as exc:
+            status = exc.status if isinstance(exc, TwilioRestException) else None
+            logger.warning(
+                "Toll-free approval lookup failed: exception=%s status=%s code=%s",
+                type(exc).__name__,
+                status,
+                exc.code if isinstance(exc, TwilioRestException) else None,
+            )
+            return False if status in (401, 403, 404) else None
+        if approved:
+            now = time.monotonic()
+            # Drop expired entries so numbers no longer texted do not pile up.
+            for stale in [k for k, t in _tollfree_approved_until.items() if t <= now]:
+                del _tollfree_approved_until[stale]
+            _tollfree_approved_until[key] = now + _TOLLFREE_APPROVED_TTL_SECONDS
+        else:
+            _tollfree_approved_until.pop(key, None)
+        return approved
 
     async def send_sms(
         self,
@@ -238,6 +309,13 @@ class LazyTwilioSmsProvider(SmsProvider):
         if self._inner is None:
             self._inner = TwilioSmsProvider()
         return self._inner
+
+    async def tollfree_approved(
+        self, *, provider_resource_id: str, e164: str, fresh: bool = False
+    ) -> bool | None:
+        return await self._provider().tollfree_approved(
+            provider_resource_id=provider_resource_id, e164=e164, fresh=fresh
+        )
 
     async def send_sms(
         self,

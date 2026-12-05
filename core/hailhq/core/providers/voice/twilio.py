@@ -12,18 +12,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
+from decimal import Decimal
 from uuid import UUID
 
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents, number_prefix
+from hailhq.core.carrier_offer import (
+    FILTERED_FETCH,
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+    number_prefix,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.twilio import _TWILIO_TO_SUBJECT
 from hailhq.core.providers.voice.base import (
     CarrierNotConfigured,
     CarrierRequestError,
+    LegCost,
+    LegRef,
     NumberType,
     OrderState,
     ProviderCallStatus,
     VoiceProvider,
+    gather_leg_costs,
 )
 from twilio.base.exceptions import TwilioException, TwilioRestException
 from twilio.http.http_client import TwilioHttpClient
@@ -180,6 +192,10 @@ def _place_name(name: str | None) -> str | None:
     return name.title() if name.isupper() else name
 
 
+# Offers in a plain look, when the caller asks for no count.
+_USUAL_OFFERS = 3
+
+
 async def twilio_offers(
     org: UUID,
     country: str,
@@ -190,6 +206,9 @@ async def twilio_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     """Live Twilio inventory. ``approvals`` are the org's approved Hail
     verifications; one counts while its bundle is still approved at Twilio
@@ -199,6 +218,22 @@ async def twilio_offers(
     approvals = approvals or []
 
     prefix = number_prefix(country, area_code) if area_code else None
+    # One "contains" pattern per search: "+..." anchors the start, "...$" the
+    # end and "%...%" matches anywhere; no wildcard may sit between digits,
+    # so a start and an end never fit in one pattern. A digit search wins
+    # the pattern; the area code then goes in AreaCode (US/CA only) or is
+    # checked below.
+    pattern = e164 or (
+        f"{ends_with}$" if ends_with else f"%{contains}%" if contains else prefix
+    )
+    nanp_area = (
+        {"area_code": area_code[:3]}
+        if (contains or ends_with)
+        and area_code
+        and len(area_code) >= 3
+        and country in ("US", "CA")
+        else {}
+    )
 
     def discover():
         api = _order_client()
@@ -207,11 +242,17 @@ async def twilio_offers(
             return []
         try:
             inventory = inventory_api.list(
-                # "contains" may also match mid-number; a bigger page leaves
-                # enough numbers that start with the prefix (DIDWW does the same).
-                limit=30 if prefix else 3,
+                # A pattern may also match where it should not (mid-number,
+                # or across the country code); a bigger page leaves enough
+                # numbers after the checks below (DIDWW does the same).
+                limit=(
+                    FILTERED_FETCH
+                    if prefix or contains or ends_with
+                    else count or _USUAL_OFFERS
+                ),
                 **{f"{c}_enabled": True for c in capabilities},
-                **({"contains": e164 or prefix} if e164 or prefix else {}),
+                **({"contains": pattern} if pattern else {}),
+                **nanp_area,
                 **({"in_locality": city} if city else {}),
                 **({"in_region": region} if region else {}),
             )
@@ -234,6 +275,11 @@ async def twilio_offers(
         if prefix:
             # "contains" may also match mid-number.
             inventory = [n for n in inventory if n.phone_number.startswith(prefix)]
+        inventory = [
+            n for n in inventory if has_digits(n.phone_number, contains, ends_with)
+        ]
+        if count:
+            inventory = inventory[:count]
         if not inventory:
             return []
         pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
@@ -386,6 +432,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await twilio_offers(
         org,
@@ -397,6 +446,9 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
     )
 
 
@@ -468,3 +520,83 @@ async def detach_inbound_number(resource_id: str | None, e164: str) -> None:
         await asyncio.to_thread(detach)
     except TwilioRestException as exc:
         raise CarrierRequestError(exc.status) from exc
+
+
+# --- origination URLs: where the Elastic SIP trunk sends calls (LiveKit).
+# Only the operator script reads or changes them (scripts/ops/sip_trunks.py).
+
+
+@dataclass(frozen=True)
+class OriginationUrl:
+    sid: str
+    sip_url: str
+    priority: int | None
+    weight: int | None
+    enabled: bool | None
+
+
+async def origination_urls() -> list[OriginationUrl]:
+    """The trunk's origination URLs, as Twilio lists them."""
+    trunk_sid = _trunk_sid()
+
+    def read() -> list[OriginationUrl]:
+        return [
+            OriginationUrl(u.sid, u.sip_url, u.priority, u.weight, u.enabled)
+            for u in _order_client()
+            .trunking.v1.trunks(trunk_sid)
+            .origination_urls.list()
+        ]
+
+    try:
+        return await asyncio.to_thread(read)
+    except TwilioRestException as exc:
+        raise CarrierRequestError(exc.status) from exc
+
+
+async def set_origination_sip_url(sid: str, sip_url: str) -> None:
+    """Change only the SIP URL: priority, weight and enabled stay as they are."""
+    trunk_sid = _trunk_sid()
+
+    def update() -> None:
+        _order_client().trunking.v1.trunks(trunk_sid).origination_urls(sid).update(
+            sip_url=sip_url
+        )
+
+    try:
+        await asyncio.to_thread(update)
+    except TwilioRestException as exc:
+        raise CarrierRequestError(exc.status) from exc
+
+
+# --- call costs: the price on each leg's Call resource. Twilio fills it in
+# a few minutes after the call ends; until then it is null.
+
+
+def _leg_cost(client: TwilioClient, sid: str) -> LegCost | None:
+    try:
+        call = client.calls(sid).fetch()
+    except TwilioRestException as exc:
+        if exc.status == 404:
+            return None
+        raise CarrierRequestError(exc.status) from exc
+    if call.price is None:
+        return None
+    if (call.price_unit or "").upper() != "USD":
+        logger.warning("twilio call %s is priced in %s, not USD", sid, call.price_unit)
+        return None
+    # Twilio reports a charge as a negative number. Its ``duration`` is talk
+    # time, not the billed time, so billed_seconds stays unknown.
+    return LegCost(abs(Decimal(call.price)))
+
+
+async def leg_costs(legs: list[LegRef]) -> dict[UUID, LegCost]:
+    """Twilio finds a leg by its CallSid only; a leg without one is skipped."""
+    if not (settings.twilio_account_sid and settings.twilio_auth_token):
+        raise CarrierNotConfigured("Twilio is not configured")
+    client = _order_client()
+
+    return await gather_leg_costs(
+        "twilio",
+        [leg for leg in legs if leg.carrier_call_id],
+        lambda leg: asyncio.to_thread(_leg_cost, client, leg.carrier_call_id),
+    )

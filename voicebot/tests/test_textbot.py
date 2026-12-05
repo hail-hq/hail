@@ -10,8 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.core import db as core_db
 from hailhq.core import text_agent
-from hailhq.core.models import Agent, PhoneNumber, Sms
+from hailhq.core.agent_tools import http_tool
+from hailhq.core.config import settings
+from hailhq.core.models import AccountCredit, Agent, AgentHttpTool, PhoneNumber, Sms
+from hailhq.core.secret_cipher import SecretCipher, generate_key
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.voicebot import textbot
 from hailhq.voicebot.pipeline import ProviderKeyError
@@ -23,8 +27,19 @@ ORG_NUMBER = "+14155550100"
 PERSON = "+33612345678"
 
 
-async def _seed(session):
+async def _seed(session, *, credits=10_000):
     org = uuid.uuid4()
+    if credits:
+        session.add(
+            AccountCredit(
+                organization_id=org,
+                kind="credit",
+                channel="credit",
+                amount_cents=credits,
+                source="test",
+                ref="test",
+            )
+        )
     agent = Agent(
         organization_id=org, name="Front desk", system_prompt="Book appointments."
     )
@@ -99,7 +114,33 @@ async def test_skipped_and_failed_states_are_recorded(async_session, fake_llm) -
     )
     await textbot.reply_once(api)
     async_session.expire_all()
-    assert (await async_session.get(Sms, sms_id)).agent_reply_state == "skipped"
+    row = await async_session.get(Sms, sms_id)
+    assert row.agent_reply_state == "skipped"
+    # The reason is saved for the console.
+    assert row.metadata_["skipped_reason"] == "thread_cap"
+
+
+async def test_unfunded_org_reply_skipped_before_llm(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A $0 org's text is skipped before the model runs: no LLM spend for a
+    reply that POST /internal/agent/reply-sms would refuse anyway."""
+    sms_id = await _seed(async_session, credits=0)
+
+    def no_llm(*_a, **_kw):
+        raise AssertionError("the LLM must not be built for an unfunded org")
+
+    monkeypatch.setattr(textbot, "build_llm", no_llm)
+    api = SimpleNamespace(post=AsyncMock())
+
+    assert await textbot.reply_once(api) is False  # nothing left to answer
+
+    api.post.assert_not_awaited()
+    async_session.expire_all()
+    row = await async_session.get(Sms, sms_id)
+    assert row.agent_reply_state == "skipped"
+    assert row.agent_reply_attempts == 0
+    assert row.metadata_["skipped_reason"] == "insufficient_funds"
 
 
 async def test_provider_error_marks_failed_without_posting(
@@ -115,7 +156,9 @@ async def test_provider_error_marks_failed_without_posting(
     await textbot.reply_once(api)
     api.post.assert_not_awaited()
     async_session.expire_all()
-    assert (await async_session.get(Sms, sms_id)).agent_reply_state == "failed"
+    row = await async_session.get(Sms, sms_id)
+    assert row.agent_reply_state == "failed"
+    assert row.metadata_["skipped_reason"] == text_agent.REPLY_FAILED_SKIP
 
 
 async def test_generate_reply_builds_chat_from_thread(
@@ -149,7 +192,12 @@ async def test_generate_reply_builds_chat_from_thread(
 
 def _claimed(org=None, agent_id=None):
     return SimpleNamespace(
-        agent=SimpleNamespace(organization_id=org or uuid.uuid4(), id=agent_id),
+        agent=SimpleNamespace(
+            organization_id=org or uuid.uuid4(),
+            id=agent_id,
+            tools=None,
+            integration_tools=[],
+        ),
         sms=SimpleNamespace(id=uuid.uuid4(), from_e164=PERSON, to_e164=ORG_NUMBER),
     )
 
@@ -246,6 +294,58 @@ async def test_tool_loop_reads_the_thread_then_answers(
     assert "order 4411" in second[-1].output
     assert second[-1].call_id == second[-2].call_id
     assert llm.aclosed
+
+
+async def test_text_agent_calls_an_http_tool(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's HTTP tools reach the text model, bound to this text."""
+    key = generate_key()
+    monkeypatch.setattr(settings, "hail_provider_secret_key", key)
+    sms_id = await _seed(async_session)
+    sms = await async_session.get(Sms, sms_id)
+    agent = await async_session.get(Agent, sms.agent_id)
+    agent.http_tool_secret_encrypted = SecretCipher(key).encrypt("hts_x")
+    async_session.add(
+        AgentHttpTool(
+            agent_id=agent.id,
+            position=0,
+            name="lookup_order",
+            description="Find an order.",
+            url="https://api.example.com/orders",
+            parameters={"type": "object", "properties": {}},
+            timeout_seconds=5,
+        )
+    )
+    await async_session.commit()
+    seen: dict = {}
+
+    async def fake_call(tool, conv, args):
+        seen.update(tool=tool.name, conv=conv, args=args)
+        return '{"status":"shipped"}'
+
+    monkeypatch.setattr(http_tool, "call_http_tool", fake_call)
+    llm = ScriptedLLM(
+        [
+            ("tool", "lookup_order", '{"order_number": "4411"}'),
+            ("text", "It has shipped."),
+        ]
+    )
+    _use(monkeypatch, llm)
+
+    text = await textbot.generate_reply(
+        _claimed(sms.organization_id, sms.agent_id), _MESSAGES  # type: ignore[arg-type]
+    )
+
+    assert text == "It has shipped."
+    assert [t.info.name for t in llm.calls[0]["tools"]] == [
+        "thread_history",
+        "lookup_order",
+    ]
+    assert seen["args"] == {"order_number": "4411"}
+    assert seen["conv"].channel == "sms"
+    assert seen["conv"].agent_id == sms.agent_id
+    assert '"shipped"' in llm.calls[1]["items"][-1].output
 
 
 async def test_tool_scope_comes_from_the_text_not_the_model(
@@ -411,6 +511,7 @@ async def test_transient_errors_fail_after_the_attempt_limit(
     async_session.expire_all()
     row = await async_session.get(Sms, sms_id)
     assert row.agent_reply_state == "failed"
+    assert row.metadata_["skipped_reason"] == text_agent.REPLY_FAILED_SKIP
     assert api.post.await_count == text_agent.MAX_ATTEMPTS
 
 
@@ -451,10 +552,22 @@ async def test_no_row_lock_is_held_while_the_model_runs(
 
 
 async def test_run_forever_answers_several_texts_at_once(
-    async_session, fake_llm, monkeypatch: pytest.MonkeyPatch
+    async_session, fake_llm, database_url, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Six pollers share the production pool limit and still answer texts
+    side by side."""
     from hailhq.core.config import settings
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+    capped = create_async_engine(
+        core_db.to_async_url(database_url),
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
+    )
+    monkeypatch.setattr(
+        core_db, "_sessionmaker", async_sessionmaker(capped, expire_on_commit=False)
+    )
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", tmp_path / "hail-draining")
     monkeypatch.setattr(settings, "hail_text_reply_concurrency", 3)
     monkeypatch.setattr(settings, "hail_api_url", "http://api")
     monkeypatch.setattr(settings, "hail_internal_secret", "s")
@@ -487,10 +600,13 @@ async def test_run_forever_answers_several_texts_at_once(
         "AgentApiClient",
         lambda *a, **k: SimpleNamespace(post=slow_post, aclose=AsyncMock()),
     )
-    task = asyncio.create_task(textbot.run_forever(stop))
-    await asyncio.sleep(1.5)
-    stop.set()
-    await asyncio.wait_for(task, 10)
+    try:
+        task = asyncio.create_task(textbot.run_forever(stop))
+        await asyncio.sleep(1.5)
+        stop.set()
+        await asyncio.wait_for(task, 10)
+    finally:
+        await capped.dispose()
     assert peak >= 2
 
 
@@ -507,3 +623,135 @@ async def test_poll_loop_stops_when_the_voicebot_drains(monkeypatch, tmp_path) -
     monkeypatch.setattr(textbot, "reply_once", reply_once)
     await asyncio.wait_for(textbot._poll_loop(object(), None), timeout=1)
     assert calls == [1]
+
+
+async def test_a_slow_email_does_not_delay_texts(monkeypatch, tmp_path) -> None:
+    """The two polls are separate tasks."""
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", tmp_path / "drain")
+    stop = threading.Event()
+    texts = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_email(_api):
+        await release.wait()
+        return False
+
+    async def text(_api):
+        texts.set()
+        return False
+
+    monkeypatch.setattr(textbot.emailbot, "reply_once", slow_email)
+    monkeypatch.setattr(textbot, "reply_once", text)
+    monkeypatch.setattr(textbot, "POLL_SECONDS", 0)
+    email_task = asyncio.create_task(textbot._email_poll_loop(object(), stop))
+    text_task = asyncio.create_task(textbot._poll_loop(object(), stop))
+    await asyncio.wait_for(texts.wait(), timeout=1)
+    stop.set()
+    release.set()
+    await asyncio.wait_for(asyncio.gather(email_task, text_task), timeout=1)
+
+
+def _no_api(monkeypatch, aclose=None) -> None:
+    monkeypatch.setattr(
+        textbot,
+        "AgentApiClient",
+        lambda *a, **k: SimpleNamespace(aclose=aclose or AsyncMock()),
+    )
+
+
+async def test_run_forever_frees_the_pool_when_draining(
+    fresh_db_pools, monkeypatch, tmp_path
+) -> None:
+    """The old voicebot keeps running for its live calls after a deploy, so
+    its text worker must give its database connections back when it drains."""
+    flag = tmp_path / "hail-draining"
+    flag.touch()
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", flag)
+    core_db._ensure_initialized()
+    _no_api(monkeypatch)
+    await asyncio.wait_for(textbot.run_forever(), timeout=2)
+    assert core_db._engine is None
+    assert core_db._sessionmaker is None
+
+
+async def test_run_forever_keeps_the_pool_when_stopped_without_draining(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", tmp_path / "hail-draining")
+    disposed = AsyncMock()
+    monkeypatch.setattr(textbot, "dispose_engine", disposed)
+    _no_api(monkeypatch)
+    stop = threading.Event()
+    stop.set()
+    await asyncio.wait_for(textbot.run_forever(stop), timeout=2)
+    disposed.assert_not_awaited()
+
+
+async def test_run_forever_frees_the_pool_even_if_the_api_client_fails_to_close(
+    monkeypatch, tmp_path
+) -> None:
+    flag = tmp_path / "hail-draining"
+    flag.touch()
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", flag)
+    disposed = AsyncMock()
+    monkeypatch.setattr(textbot, "dispose_engine", disposed)
+    _no_api(monkeypatch, AsyncMock(side_effect=OSError))
+    with pytest.raises(OSError):
+        await asyncio.wait_for(textbot.run_forever(), timeout=2)
+    disposed.assert_awaited_once()
+
+
+async def test_skip_detail_is_saved(async_session, fake_llm) -> None:
+    sms_id = await _seed(async_session)
+    detail = "US texting from this number needs SMS registration."
+    api = SimpleNamespace(
+        post=AsyncMock(
+            return_value={
+                "ok": False,
+                "state": "skipped",
+                "reason": "sms_registration",
+                "detail": detail,
+            }
+        )
+    )
+    await textbot.reply_once(api)
+    async_session.expire_all()
+    row = await async_session.get(Sms, sms_id)
+    assert row.metadata_["skipped_reason"] == "sms_registration"
+    assert row.metadata_["skipped_detail"] == detail
+
+
+async def test_sentence_reason_from_an_older_api_is_not_stored(
+    async_session, fake_llm
+) -> None:
+    sms_id = await _seed(async_session)
+    api = SimpleNamespace(
+        post=AsyncMock(
+            return_value={
+                "ok": False,
+                "state": "skipped",
+                "reason": "recipient '+15550100123' is suppressed (STOP)",
+            }
+        )
+    )
+    await textbot.reply_once(api)
+    async_session.expire_all()
+    row = await async_session.get(Sms, sms_id)
+    assert row.agent_reply_state == "skipped"
+    assert "skipped_reason" not in (row.metadata_ or {})
+
+
+async def test_failed_reply_without_a_code_records_reply_failed(
+    async_session, fake_llm
+) -> None:
+    """An older API sends the carrier's own code ("30007"): not stored, but the
+    failed text still says why."""
+    sms_id = await _seed(async_session)
+    api = SimpleNamespace(
+        post=AsyncMock(return_value={"ok": False, "state": "failed", "reason": "30007"})
+    )
+    await textbot.reply_once(api)
+    async_session.expire_all()
+    row = await async_session.get(Sms, sms_id)
+    assert row.agent_reply_state == "failed"
+    assert row.metadata_["skipped_reason"] == text_agent.REPLY_FAILED_SKIP

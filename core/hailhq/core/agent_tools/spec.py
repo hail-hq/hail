@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from hailhq.core.agent_tools.client import AgentApiClient
+from hailhq.core.prompts import fit_to_tools
 from hailhq.core.threads import ThreadScope
 from sqlalchemy.ext.asyncio import AsyncSession
 
-RiskTier = Literal["read_only", "session_control", "outbound_send"]
+RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
 
 # Shared spoken fallback when the internal route's response carries no
 # ``spoken`` text (defensive: the route always sets one today). Both send
@@ -36,6 +37,9 @@ class BridgeRoute:
     trunk_id: str
     headers: dict[str, str] | None
     name: str
+    # The most seconds the balance pays for once the contact answers (the
+    # API's cap); None when no cap applies.
+    max_seconds: int | None = None
     # Called with ring_ms the moment the contact picks up. Returns the post
     # that records the answer; the bridge runs it in the background so a slow
     # API never delays the connect.
@@ -64,11 +68,15 @@ class ToolContext:
 
     ``call_id`` is None outside a call (the text agent); tools that act on
     a call refuse then. ``thread`` is the one thread ``thread_history`` may
-    read, set by the server when the run starts.
+    read, set by the server when the run starts. ``inbound_email_id`` is the
+    email an agent is answering (an email run); send tools then post to the
+    email-run routes.
     """
 
     call_id: uuid.UUID | None
-    organization_id: uuid.UUID
+    # None only for the every-call tools of a call whose dispatch has no
+    # valid organization: those tools never read it.
+    organization_id: uuid.UUID | None
     api: AgentApiClient | None
     hangup: Callable[[], Awaitable[None]] | None
     send_dtmf: Callable[[str], Awaitable[None]] | None
@@ -82,6 +90,7 @@ class ToolContext:
     # Make the agent speak about something that happened after its tool
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
+    inbound_email_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,31 @@ class ToolSpec:
     # True when the caller talking over the agent's sentence must not cancel
     # the tool: transfer_call would never start the dial.
     uninterruptible: bool = False
+    # Said on a call while the tool runs (customer HTTP tools). The voicebot
+    # speaks it without waiting for it to finish.
+    wait_message: str | None = None
+    # True for a tool every call keeps, whatever its `tools` list says (a
+    # call must always be able to hang up). Such a tool needs no database
+    # or API: the voicebot skips its availability check and still adds it
+    # when building the other tools fails.
+    on_every_call: bool = False
+
+
+def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
+    """``specs`` with each Hail-written description fitted to the tools in
+    ``specs`` (see :func:`hailhq.core.prompts.fit_to_tools`): a description
+    that names a tool the run lacks makes the model write that name as text.
+    A customer's HTTP tool (``customer_api``) keeps its description as
+    written."""
+    names = [s.name for s in specs]
+    return [
+        (
+            s
+            if s.risk_tier == "customer_api"
+            else replace(s, description=fit_to_tools(s.description, names))
+        )
+        for s in specs
+    ]
 
 
 __all__ = [
@@ -111,4 +145,5 @@ __all__ = [
     "RiskTier",
     "ToolContext",
     "ToolSpec",
+    "fit_descriptions",
 ]

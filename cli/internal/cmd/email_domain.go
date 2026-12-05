@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/google/uuid"
@@ -17,7 +21,7 @@ import (
 //
 // Self-hosters don't have the managed-cloud web console, so the CLI is
 // the only way for them to register a hail-mail row or a custom domain.
-// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete.
+// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete, route.
 func newEmailDomainCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
@@ -37,6 +41,7 @@ Two flavors of identity (POST body 'kind' field):
 	cmd.AddCommand(newEmailDomainVerifyCmd(opts))
 	cmd.AddCommand(newEmailDomainDnsCheckCmd(opts))
 	cmd.AddCommand(newEmailDomainDeleteCmd(opts))
+	cmd.AddCommand(newEmailDomainRouteCmd(opts))
 	return cmd
 }
 
@@ -45,11 +50,14 @@ Two flavors of identity (POST body 'kind' field):
 // --------------------------------------------------------------------------- //
 
 type emailDomainRegisterFlags struct {
-	kind       string
-	domain     string
-	userPrefix string
-	orgPrefix  string
-	idemKey    string
+	kind            string
+	domain          string
+	workspacePrefix string
+	namePrefix      string
+	// Values of the deprecated --local-prefix-user / --local-prefix-org.
+	oldWorkspacePrefix string
+	oldNamePrefix      string
+	idemKey            string
 }
 
 func newEmailDomainRegisterCmd(opts *Options) *cobra.Command {
@@ -63,9 +71,9 @@ Examples:
   # Hail-mail using server env defaults (HAIL_MAIL_DEFAULT_USER_PREFIX):
   hail email domain register --kind hail_mail
 
-  # Hail-mail with explicit prefixes:
+  # Hail-mail with explicit prefixes (acme+amber@<base>):
   hail email domain register --kind hail_mail \
-      --local-prefix-user alice --local-prefix-org acme
+      --local-prefix-workspace acme --local-prefix-name amber
 
   # Custom domain (returns DKIM CNAMEs to publish):
   hail email domain register --kind custom --domain acme.com`,
@@ -77,8 +85,13 @@ Examples:
 	}
 	cmd.Flags().StringVar(&f.kind, "kind", "", "Identity kind: hail_mail or custom")
 	cmd.Flags().StringVar(&f.domain, "domain", "", "DNS domain — required if --kind=custom; omit for --kind=hail_mail")
-	cmd.Flags().StringVar(&f.userPrefix, "local-prefix-user", "", "User-side local part for kind=hail_mail, held by one organization only (falls back to HAIL_MAIL_DEFAULT_USER_PREFIX plus a per-organization token)")
-	cmd.Flags().StringVar(&f.orgPrefix, "local-prefix-org", "", "Org-side local part for kind=hail_mail (falls back to a value derived from the organization id)")
+	cmd.Flags().StringVar(&f.workspacePrefix, "local-prefix-workspace", "", "Part before the '+' for kind=hail_mail. It names the workspace, held by one workspace only (falls back to HAIL_MAIL_DEFAULT_USER_PREFIX plus a per-organization token)")
+	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "Part after the '+' for kind=hail_mail, a free name inside the workspace (falls back to a value derived from the organization id)")
+	// Old names of the two flags above, kept so existing scripts still work.
+	cmd.Flags().StringVar(&f.oldWorkspacePrefix, "local-prefix-user", "", "Deprecated: use --local-prefix-workspace")
+	_ = cmd.Flags().MarkDeprecated("local-prefix-user", "use --local-prefix-workspace")
+	cmd.Flags().StringVar(&f.oldNamePrefix, "local-prefix-org", "", "Deprecated: use --local-prefix-name")
+	_ = cmd.Flags().MarkDeprecated("local-prefix-org", "use --local-prefix-name")
 	cmd.Flags().StringVar(&f.idemKey, "idempotency-key", "", "Defaults to a fresh UUID")
 	cmd.MarkFlagRequired("kind")
 	return cmd
@@ -96,15 +109,46 @@ func runEmailDomainRegister(
 	if f.kind == "custom" && f.domain == "" {
 		return requireInputs(cmd, "--domain (required when --kind=custom)")
 	}
-	if f.kind == "custom" && (f.userPrefix != "" || f.orgPrefix != "") {
-		return helpAndFail(cmd, "--local-prefix-user/--local-prefix-org are not allowed with --kind=custom")
+	if err := checkPrefixFlags(f.workspacePrefix, f.oldWorkspacePrefix, "--local-prefix-workspace", "--local-prefix-user"); err != nil {
+		return helpAndFail(cmd, err.Error())
+	}
+	if err := checkPrefixFlags(f.namePrefix, f.oldNamePrefix, "--local-prefix-name", "--local-prefix-org"); err != nil {
+		return helpAndFail(cmd, err.Error())
+	}
+	if f.kind == "custom" {
+		var set []string
+		for _, p := range []struct{ flag, value string }{
+			{"--local-prefix-workspace", f.workspacePrefix},
+			{"--local-prefix-user", f.oldWorkspacePrefix},
+			{"--local-prefix-name", f.namePrefix},
+			{"--local-prefix-org", f.oldNamePrefix},
+		} {
+			if p.value != "" {
+				set = append(set, p.flag)
+			}
+		}
+		if len(set) > 0 {
+			verb := "are"
+			if len(set) == 1 {
+				verb = "is"
+			}
+			return helpAndFail(cmd, fmt.Sprintf("%s %s not allowed with --kind=custom", strings.Join(set, "/"), verb))
+		}
 	}
 
 	body := client.EmailDomainCreate{
-		Kind:            client.EmailDomainCreateKind(f.kind),
-		Domain:          strPtr(f.domain),
-		LocalPrefixUser: strPtr(f.userPrefix),
-		LocalPrefixOrg:  strPtr(f.orgPrefix),
+		Kind:                 client.EmailDomainCreateKind(f.kind),
+		Domain:               strPtr(f.domain),
+		LocalPrefixWorkspace: strPtr(f.workspacePrefix),
+		LocalPrefixName:      strPtr(f.namePrefix),
+	}
+	// A deprecated flag used alone is sent under its old key, so a server
+	// from before the rename still accepts it.
+	if f.workspacePrefix == "" {
+		body.LocalPrefixUser = strPtr(f.oldWorkspacePrefix)
+	}
+	if f.namePrefix == "" {
+		body.LocalPrefixOrg = strPtr(f.oldNamePrefix)
 	}
 
 	apiClient, err := opts.newClientWithIdempotency(f.idemKey)
@@ -351,6 +395,84 @@ func runEmailDomainDelete(ctx context.Context, opts *Options, id uuid.UUID) erro
 }
 
 // --------------------------------------------------------------------------- //
+// route
+// --------------------------------------------------------------------------- //
+
+type emailDomainRouteFlags struct {
+	agent string
+	scope string
+	clear bool
+}
+
+func newEmailDomainRouteCmd(opts *Options) *cobra.Command {
+	var f emailDomainRouteFlags
+	cmd := &cobra.Command{
+		Use:   "route <id>",
+		Short: "Choose which agent answers mail to this address, and who it answers",
+		Long: `hail email domain route: make an agent answer inbound mail.
+
+A new agent starts at members unless the same call passes --scope.
+--scope members (default): verified members of the organization whose mail
+passes DMARC. --scope anyone: every sender whose mail passes DMARC and the spam
+checks. With anyone, a stranger can make the agent use its tools. Mail without
+a DMARC pass gets no reply. A custom domain must be verified with inbound and
+sending on.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := uuid.Parse(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid email domain id %q: %w", args[0], err)
+			}
+			if f.clear && f.agent != "" {
+				return errors.New("use --agent or --clear, not both")
+			}
+			body := map[string]any{}
+			if f.clear {
+				body["email_agent_id"] = nil
+			} else if f.agent != "" {
+				body["email_agent_id"] = f.agent
+			}
+			if f.scope != "" {
+				body["email_agent_scope"] = f.scope
+			}
+			if len(body) == 0 {
+				return errors.New("pass --agent, --clear, or --scope")
+			}
+			return runEmailDomainRoute(cmd.Context(), opts, id, body)
+		},
+	}
+	cmd.Flags().StringVar(&f.agent, "agent", "", "Agent id that answers mail to this address")
+	cmd.Flags().StringVar(&f.scope, "scope", "", "Who the agent answers: members or anyone")
+	cmd.Flags().BoolVar(&f.clear, "clear", false, "Stop agent replies on this address")
+	return cmd
+}
+
+func runEmailDomainRoute(ctx context.Context, opts *Options, id uuid.UUID, body map[string]any) error {
+	apiClient, err := opts.newClient()
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	resp, err := apiClient.PatchEmailDomainV1EmailDomainsDomainIdPatchWithBodyWithResponse(
+		ctx,
+		openapi_types.UUID(id),
+		&client.PatchEmailDomainV1EmailDomainsDomainIdPatchParams{},
+		"application/json",
+		bytes.NewReader(payload),
+	)
+	if err != nil {
+		return fmt.Errorf("email-domain API: %w", err)
+	}
+	if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
+		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+	}
+	return printEmailDomain(opts, resp.JSON200)
+}
+
+// --------------------------------------------------------------------------- //
 // printers
 // --------------------------------------------------------------------------- //
 
@@ -360,13 +482,20 @@ func printEmailDomain(opts *Options, sd *client.EmailDomainResponse) error {
 	}
 	fmt.Fprintf(opts.Stdout, "✓ Email domain %s: %s\n", string(sd.Kind), sd.Id.String())
 	fmt.Fprintf(opts.Stdout, "  Domain:       %s\n", sd.Domain)
-	if sd.LocalPrefixUser != nil && *sd.LocalPrefixUser != "" {
-		fmt.Fprintf(opts.Stdout, "  User prefix:  %s\n", *sd.LocalPrefixUser)
+	// A server from before the rename sends only the old names.
+	if p := firstNonEmpty(sd.LocalPrefixWorkspace, sd.LocalPrefixUser); p != "" {
+		fmt.Fprintf(opts.Stdout, "  Workspace:    %s\n", p)
 	}
-	if sd.LocalPrefixOrg != nil && *sd.LocalPrefixOrg != "" {
-		fmt.Fprintf(opts.Stdout, "  Org prefix:   %s\n", *sd.LocalPrefixOrg)
+	if p := firstNonEmpty(sd.LocalPrefixName, sd.LocalPrefixOrg); p != "" {
+		fmt.Fprintf(opts.Stdout, "  Name:         %s\n", p)
 	}
 	fmt.Fprintf(opts.Stdout, "  Verification: %s\n", string(sd.VerificationStatus))
+	if sd.EmailAgentId != nil {
+		fmt.Fprintf(opts.Stdout, "  Agent:        %s\n", sd.EmailAgentId.String())
+		if sd.EmailAgentScope != nil {
+			fmt.Fprintf(opts.Stdout, "  Answers:      %s\n", string(*sd.EmailAgentScope))
+		}
+	}
 	if len(sd.DnsRecords) > 0 {
 		fmt.Fprintln(opts.Stdout, "  Publish these CNAMEs at your DNS provider:")
 		w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
@@ -482,6 +611,26 @@ func printEmailDomainList(opts *Options, body *client.EmailDomainListResponse) e
 	}
 	if body.NextCursor != nil && *body.NextCursor != "" {
 		fmt.Fprintf(opts.Stdout, "\nMore: --cursor %s\n", *body.NextCursor)
+	}
+	return nil
+}
+
+// firstNonEmpty returns the first set, non-empty value.
+func firstNonEmpty(values ...*string) string {
+	for _, v := range values {
+		if v != nil && *v != "" {
+			return *v
+		}
+	}
+	return ""
+}
+
+// checkPrefixFlags refuses a prefix flag and its deprecated name with
+// different values. One value under both names is fine; the server folds
+// case and spaces the same way.
+func checkPrefixFlags(value, oldValue, flag, oldFlag string) error {
+	if value != "" && oldValue != "" && !strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(oldValue)) {
+		return fmt.Errorf("%s is the deprecated name of %s; pass only %s", oldFlag, flag, flag)
 	}
 	return nil
 }

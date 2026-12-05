@@ -1,7 +1,7 @@
 """Optional EU Logfire telemetry shared by every backend process.
 
-A filtering OTLP exporter keeps conversation/tool content out of native LiveKit
-spans too. Agents 1.8 has set_tracer_provider(..., allow_pii=); Hail does not
+A filtering OTLP exporter applies the same metadata and explicit GenAI content
+policy to application and native LiveKit spans. Agents 1.8 has set_tracer_provider(..., allow_pii=); Hail does not
 use it and relies on this exporter for every span instead. No exporter is
 created unless explicitly enabled. Existing console logging is preserved.
 """
@@ -15,7 +15,9 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
@@ -31,7 +33,7 @@ from hailhq.core.telemetry_identity import (
     set_identity,
 )
 from hailhq.core.urls import join_url
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.dependencies import DependencyConflictError
@@ -43,7 +45,7 @@ from opentelemetry.sdk.trace.export import (
     SpanExporter,
     SpanExportResult,
 )
-from opentelemetry.trace import Link, SpanKind, Status
+from opentelemetry.trace import Link, SpanKind, Status, StatusCode
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +75,7 @@ CONTENT_FIELDS = frozenset(
     }
 )
 _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
+_MCP_SERVICE = "hail-mcp"
 # MCP spans that only answer discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
     {
@@ -81,6 +84,8 @@ _MCP_NOISE_METHODS = frozenset(
         "prompts/list",
         "resources/list",
         "resources/templates/list",
+        "notifications/initialized",
+        "server/discover",
     }
 )
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
@@ -96,10 +101,54 @@ def _safe_text(value: str) -> str:
     )
 
 
-def _safe_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
+# Only fixed operation words can reach SQL span names and display messages.
+_SQL_OPERATIONS = frozenset(
+    [
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "WITH",
+        "EXPLAIN",
+        "CREATE",
+        "ALTER",
+        "DROP",
+        "TRUNCATE",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK",
+        "SET",
+        "SHOW",
+        "PRAGMA",
+        "CONNECT",
+    ]
+)
+
+
+# Exception types and message markers that carry SQL text or bound values.
+_DB_ERROR_PREFIXES = ("sqlalchemy.", "asyncpg.", "psycopg.")
+_SQL_ERROR_MARKERS = ("[SQL:", "[parameters:")
+
+
+def _sql_operation(value: Any) -> str:
+    words = value.split(maxsplit=1) if isinstance(value, str) else []
+    operation = words[0].upper() if words else ""
+    return operation if operation in _SQL_OPERATIONS else "SQL query"
+
+
+def _safe_attributes(
+    attributes: Mapping[str, Any] | None,
+    *,
+    include_content: bool = True,
+    sql: bool = False,
+) -> dict[str, Any]:
     result = {}
     for key, value in (attributes or {}).items():
-        if key in _KEPT_FIELDS or key in CONTENT_FIELDS:
+        if key in CONTENT_FIELDS:
+            if include_content:
+                result[key] = value
+            continue
+        if key in _KEPT_FIELDS:
             result[key] = value
             continue
         if key in {
@@ -136,9 +185,13 @@ def _safe_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
             if parts.port:
                 host = f"{host}:{parts.port}"
             value = urlunsplit((parts.scheme, host, parts.path, "", ""))
-        elif key in {"url.query", "http.target", "db.statement", "db.query.text"}:
+        elif key in {"url.query", "http.target", "db.statement"} or key.startswith(
+            ("db.query.", "db.statement.", "db.parameters")
+        ):
             # SQL can contain literals; preserve operation/timing, not query text.
             continue
+        if sql and key in {"db.operation", "db.operation.name"}:
+            value = _sql_operation(value)
         if isinstance(value, str):
             value = _safe_text(value)
         elif isinstance(value, (tuple, list)):
@@ -151,26 +204,79 @@ def private_span(
     span: ReadableSpan, resource_attributes: Mapping[str, Any] | None = None
 ) -> ReadableSpan:
     """Copy, rather than mutate, spans before the export boundary."""
+    resource = (span.resource or Resource({})).merge(
+        Resource(resource_attributes or {})
+    )
+    # MCP needs operational metadata, not a second copy of tool inputs,
+    # results, message bodies or registration documents in diagnostics.
+    include_content = resource.attributes.get("service.name") != _MCP_SERVICE
+    source_attributes = span.attributes or {}
+    sql = (
+        "db.statement" in source_attributes
+        or "db.query.text" in source_attributes
+        or (
+            span.instrumentation_scope is not None
+            and span.instrumentation_scope.name
+            == "opentelemetry.instrumentation.sqlalchemy"
+        )
+    )
+    # SQLAlchemy includes SQL and bound values in exceptions that escape to
+    # a parent HTTP/operation span, which has no database attributes itself.
+    # A handler can also re-raise it inside another exception type, so the
+    # text markers SQLAlchemy puts in its messages count too.
+    sql_error = any(
+        isinstance(error_type := (event.attributes or {}).get("exception.type"), str)
+        and error_type.startswith(_DB_ERROR_PREFIXES)
+        for event in span.events
+    ) or any(marker in (span.status.description or "") for marker in _SQL_ERROR_MARKERS)
+    attributes = _safe_attributes(
+        span.attributes, include_content=include_content, sql=sql
+    )
+    name = _safe_text(span.name)
+    if sql:
+        name = _sql_operation(
+            source_attributes.get(
+                "db.operation.name", source_attributes.get("db.operation", span.name)
+            )
+        )
+        # Logfire derives display text from SQL before our exporter runs.
+        for key in ("logfire.msg", "logfire.msg_template"):
+            if key in attributes:
+                attributes[key] = name
     return ReadableSpan(
-        name=_safe_text(span.name),
+        name=name,
         context=span.context,
         parent=span.parent,
-        resource=(span.resource or Resource({})).merge(
-            Resource(resource_attributes or {})
-        ),
-        attributes=_safe_attributes(span.attributes),
+        resource=resource,
+        attributes=attributes,
         events=[
-            Event(_safe_text(e.name), _safe_attributes(e.attributes), e.timestamp)
+            Event(
+                _safe_text(e.name),
+                _safe_attributes(e.attributes, include_content=include_content),
+                e.timestamp,
+            )
             for e in span.events
             if not e.name.startswith("gen_ai.")
         ],
         links=[
-            Link(link.context, _safe_attributes(link.attributes)) for link in span.links
+            Link(
+                link.context,
+                _safe_attributes(link.attributes, include_content=include_content),
+            )
+            for link in span.links
         ],
         kind=span.kind,
         status=Status(
             span.status.status_code,
-            _safe_text(span.status.description) if span.status.description else None,
+            # An exception message can echo tool arguments, so MCP keeps the code only.
+            (
+                _safe_text(span.status.description)
+                if include_content
+                and not sql
+                and not sql_error
+                and span.status.description
+                else None
+            ),
         ),
         start_time=span.start_time,
         end_time=span.end_time,
@@ -185,19 +291,24 @@ def _is_noise(span: ReadableSpan, *, mcp: bool) -> bool:
         return True
     if not mcp:
         return False
-    if span.name.startswith("MCP server handle request: "):
-        return span.name.rsplit(": ", 1)[1] in _MCP_NOISE_METHODS
+    # mcp 2 names its own request spans after the method and sets this.
+    method = attributes.get("mcp.method.name")
+    if isinstance(method, str):
+        return method in _MCP_NOISE_METHODS
     if isinstance(route, str) and route.startswith("/.well-known/"):
         return True
     status = attributes.get(
         "http.response.status_code", attributes.get("http.status_code")
     )
     if route == "/":
-        # GET / is the open SSE stream. A POST / is one JSON-RPC message (the
-        # tool call runs in its own trace) and DELETE / closes a session, so
-        # only their failures are kept.
+        # GET / is the open SSE stream. A POST / is one JSON-RPC message and
+        # DELETE / closes a session, so only their failures are kept. A POST
+        # that ran a tool is its trace's root (mcp 2 runs the tool in the
+        # request's context), so it stays.
         if span.name == "GET /":
             return True
+        if span.name == "POST /" and "mcp.tool.name" in attributes:
+            return False
         if span.name in {"POST /", "DELETE /"}:
             return isinstance(status, int) and status < 400
     # A 404 with no matched route: a scanner probing paths like /.env.
@@ -214,7 +325,7 @@ class PrivateSpanExporter(SpanExporter):
         self.resource_attributes = resource_attributes
 
     def export(self, spans: Sequence[ReadableSpan]):
-        mcp = (self.resource_attributes or {}).get("service.name") == "hail-mcp"
+        mcp = (self.resource_attributes or {}).get("service.name") == _MCP_SERVICE
         filtered = [
             private_span(span, self.resource_attributes)
             for span in spans
@@ -412,3 +523,51 @@ def request_span_attributes(span, scope) -> None:
         span.set_attribute(
             "request_id", format(span.get_span_context().span_id, "016x")
         )
+
+
+class _ReplyObservation:
+    def __init__(self, span):
+        self.span = span
+        self.outcome = "failed"
+
+    def finish(self, outcome: str) -> None:
+        self.outcome = (
+            outcome
+            if outcome
+            in {"done", "skipped", "failed", "retry", "superseded", "cancelled"}
+            else "failed"
+        )
+        if self.span is not None:
+            self.span.set_attribute("reply.state", self.outcome)
+            if self.outcome == "failed":
+                self.span.set_status(StatusCode.ERROR)
+
+    def error(self, exc: BaseException) -> None:
+        if self.span is not None:
+            self.span.record_exception(exc)
+            self.span.set_status(StatusCode.ERROR)
+
+
+@contextmanager
+def observe_email_reply(requested_at: datetime, span=None):
+    """Count one claimed attempt, its duration, and its age since receipt."""
+    meter = metrics.get_meter("hailhq.email")
+    attempts = meter.create_counter("hail.email.reply.attempts", unit="{attempt}")
+    duration = meter.create_histogram("hail.email.reply.duration", unit="s")
+    age = meter.create_histogram("hail.email.reply.queue_age", unit="s")
+    if requested_at.tzinfo is None:
+        requested_at = requested_at.replace(tzinfo=timezone.utc)
+    age.record(max(0.0, (datetime.now(timezone.utc) - requested_at).total_seconds()))
+    started = monotonic()
+    report = _ReplyObservation(span)
+    try:
+        yield report
+    except BaseException as exc:
+        report.error(exc)
+        report.finish("cancelled" if not isinstance(exc, Exception) else "failed")
+        raise
+    finally:
+        report.finish(report.outcome)
+        labels = {"outcome": report.outcome}
+        attempts.add(1, labels)
+        duration.record(max(0.0, monotonic() - started), labels)

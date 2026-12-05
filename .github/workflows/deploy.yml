@@ -1,7 +1,9 @@
 name: Deploy
 
 # Builds the three service images on push to main, pushes them to GHCR, and
-# SSHes the production VM to pull + roll them.
+# SSHes the production VM to pull + roll them. A push that changes only docs,
+# the web sites, the CLI or other files the services never read deploys
+# nothing (see paths-ignore below).
 #
 # Required repo secrets:
 #   DEPLOY_SSH_HOST          VM hostname or IP
@@ -27,6 +29,27 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # A push that changes only these files deploys nothing: no image copies
+    # them and the VM does not read them. Everything else deploys, including
+    # costs/ (the API image reads it), the compose files, the Caddyfile and
+    # scripts/deploy/. Run the workflow by hand to deploy anyway.
+    # core/tests/test_deploy_paths.py keeps this list away from those files.
+    paths-ignore:
+      - "**/*.md"
+      - "**/*.tf"
+      - "**/*.hcl"
+      - "docs/**"
+      - "docs-site/**"
+      - "web/**"
+      - "shared/**"
+      - "postman/**"
+      - "scripts/postman/**"
+      - "scripts/costs/**"
+      - "infra/**"
+      - "cli/**"
+      - "openapi/**"
+      - ".agents/**"
+      - ".cursor-plugin/**"
   workflow_dispatch:
 
 concurrency:
@@ -38,8 +61,14 @@ permissions:
   packages: write
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build & push ${{ matrix.service }}
+    needs: checks
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
@@ -78,7 +107,7 @@ jobs:
 
   deploy:
     name: Deploy to VM
-    needs: build
+    needs: [build, checks]
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -109,12 +138,27 @@ jobs:
             # Containers read the release SHA from the VM .env (env_file).
             sed -i "s|^LOGFIRE_SERVICE_VERSION=.*|LOGFIRE_SERVICE_VERSION=$DEPLOY_GITHUB_SHA|" .env
             COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
-            # Tagged builds accumulated faster than the old 14-day retention
-            # could reclaim them and filled the VM during the 2026-10-19 deploy.
-            # Reclaim BEFORE pulling; Docker preserves every container's image.
+            # Keep the 2 newest builds of each service: normally the one
+            # running and the one before it, for rollback. A time window (14 days, then
+            # 48 hours) kept every release of a busy day and filled the VM on
+            # 2026-10-19 and 2026-11-20. Older sha-<commit> tags stay in GHCR.
+            # Docker refuses to remove an image a container still uses (a
+            # draining voicebot, a manual rollback); that refusal is expected.
+            # Reclaim BEFORE pulling, and again after the rollout.
+            # Counted by image ID, not by tag: a cached build gives several
+            # sha-<commit> tags the same image, and those count as 1 release.
             prune_hail_images() {
-              docker image prune -af --filter "until=48h" \
-                --filter "label=org.opencontainers.image.source=https://github.com/hail-hq/hail"
+              for svc in api mcp voicebot; do
+                docker image ls "ghcr.io/hail-hq/hail-$svc" \
+                  --format '{{.CreatedAt}}|{{.ID}}|{{.Repository}}:{{.Tag}}' \
+                  | awk -F'|' '$3 ~ /:sha-/' | sort -r \
+                  | awk -F'|' '!($2 in keep) && n < 2 { keep[$2] = 1; n++ }
+                      !($2 in keep) { print $3 }' \
+                  | while read -r tag; do
+                      docker image rm "$tag" >/dev/null 2>&1 || true
+                    done || true
+              done
+              docker image prune -f >/dev/null || true
             }
             prune_hail_images
             docker_root="$(docker info --format '{{.DockerRootDir}}')"
@@ -122,6 +166,7 @@ jobs:
             if [ "$free_kib" -lt 20971520 ]; then
               echo "::error::Docker filesystem needs at least 20 GiB free before pulling a release"
               df -h "$docker_root"
+              docker system df || true
               exit 1
             fi
             $COMPOSE pull
@@ -151,7 +196,7 @@ jobs:
             # Assigned first: set -e does not see a failure inside an argument,
             # and an empty list would make `up -d` scale the voicebot back to 1.
             services="$($COMPOSE config --services | grep -vx voicebot)"
-            $COMPOSE up -d --remove-orphans $services
+            $COMPOSE up -d --wait --wait-timeout 120 --remove-orphans $services
             new_voicebot="$(scripts/deploy/roll-voicebot.sh $COMPOSE)"
 
             # Stale-image gate. `pull` + `up -d` can silently keep an old
@@ -184,13 +229,13 @@ jobs:
 
             $COMPOSE ps
 
-            # Reclaim images released by this rollout too. Keep recent builds
-            # for local rollback; older SHA tags remain available in GHCR.
+            # Reclaim the release this rollout replaced, past the newest 2.
             echo "=== disk before prune ==="
             df -h "$docker_root" || true
             prune_hail_images || true
             echo "=== disk after prune ==="
             df -h "$docker_root" || true
+            docker system df || true
 
             # Restore main so operators SSHing the VM see a normal branch
             # state. Deploy work above ran against the detached SHA; this

@@ -56,8 +56,14 @@ Portugal and the rest are voice only on their side too.
   `143.223.88.0/21`, `161.115.160.0/19`, `153.57.128.0/18`
   ([LiveKit static IPs](https://docs.livekit.io/deploy/admin/regions/endpoints/)).
   If the form rejects a range, ask DIDWW support to add it.
-- CLI settings: add the number to the allowed Caller IDs. On mismatch:
-  **Reject call**.
+- Termination → CLI settings: turn on **Allow any DID(s) for Voice OUT**, so
+  every number Hail buys can call out with no manual step. On CLI mismatch:
+  **Reject Call**, so the trunk only sends numbers on this DIDWW account
+  ([caller ID settings](https://doc.didww.com/voice/outbound-trunks/caller-id-cnam-out.html)).
+  Keep only numbers Hail manages on that account: with the toggle on, any of
+  its numbers can be the caller ID.
+  With the toggle off, each new number needs adding to **Allowed CLI(s)** by
+  hand, and its calls are rejected until then.
 - Save. Copy the SIP username and password for step 3.
 
 DIDWW uses SIP digest on INVITE (realm `out.didww.com`), no REGISTER.
@@ -138,9 +144,11 @@ Order of events for a country that needs end-user registration:
    ([`create_verification`](../../../api/hailhq/api/routes/verifications.py)).
 2. `POST /numbers` reserves setup + first month, orders the DID
    (`provisioning_state: pending`).
-3. The reconciler files the registration (`address_verifications`) once the
-   DID exists and polls it every 15 minutes. DIDWW approves in 1–3 days →
-   `active`.
+3. The reconciler checks the order about once a minute until DIDWW hands
+   over the DID, for at most an hour, then every 15 minutes. A DID that
+   needs no registration is `active` at once. Otherwise the reconciler files
+   the registration (`address_verifications`) and checks it every 15
+   minutes. DIDWW approves in 1–3 days → `active`.
 4. Rejected → `failed`, the DID is terminated, the monthly fee is refunded,
    the setup fee is charged (DIDWW billed it and does not refund).
 5. Still pending after 7 days → `failed`. DID exists: terminated, monthly fee
@@ -223,9 +231,28 @@ the DID when it routes calls to an agent; you create the trunk once.
 2. Create the LiveKit inbound trunk and dispatch rule
    ([LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)) and set
    `LIVEKIT_SIP_INBOUND_TRUNK_ID`.
+3. Give numbers call capacity. Hail buys the plan with no included
+   channels, and DIDWW rejects calls to a number with no capacity.
+   **Phone Numbers → Capacity → Standard → Create Capacity Group**: any
+   name, a number of pay-per-minute (metered) channels, for example 100.
+   Pick a pool that covers the countries you sell (Standard covers most).
+   Pay-per-minute channels have no setup or monthly fee
+   ([DIDWW capacity](https://doc.didww.com/phone-numbers/capacity/how-capacity-works.html)).
+   Hail puts each number it routes in the group with the most
+   pay-per-minute channels, unless the number is already in a group; with
+   none, routing a number fails with a setup error.
 
 `PATCH /v1/numbers/{id}` with `voice_agent_id` then assigns the DID to the
-trunk (`PATCH /v3/dids/{id}`, relationship `voice_in_trunk`) and lists the
-number on the LiveKit trunk; `null` clears both ([Agents](../agents.md)).
+trunk and the capacity group (`PATCH /v3/dids/{id}`, relationships
+`voice_in_trunk` and `shared_capacity_group`) and lists the number on the
+LiveKit trunk; `null` clears the trunk and the LiveKit entry
+([Agents](../agents.md)).
 A DID added by hand without a stored DID id is looked up by number.
+To lock calls to DIDWW, give DIDWW its own LiveKit inbound trunk with a
+digest password: set `DIDWW_SIP_INBOUND_PASSWORD`, and
+`scripts/ops/sip_trunks.py apply --carrier didww` sets it on the LiveKit
+trunk and on the voice IN trunk (**Authorization**: `auth_user`,
+`auth_password`). Then set `LIVEKIT_DIDWW_SIP_INBOUND_TRUNK_ID`
+([LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)). Keep a placeholder entry in
+the shared trunk's `numbers`, or empty `LIVEKIT_SIP_INBOUND_TRUNK_ID`.
 Reference: DIDWW [voice IN trunks](https://doc.didww.com/voice/inbound-trunks/index.html).
