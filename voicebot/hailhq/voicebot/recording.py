@@ -80,21 +80,7 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
         if given_up:
             # The stop path gave up before LiveKit answered, so nothing else
             # stops this Egress.
-            try:
-                await asyncio.wait_for(
-                    lkapi.egress.stop_egress(
-                        api.StopEgressRequest(egress_id=info.egress_id)
-                    ),
-                    timeout=5,
-                )
-            except Exception:
-                logger.warning(
-                    "late Egress stop failed for call_id=%s egress_id=%s; "
-                    "it runs until the room closes",
-                    call_id,
-                    info.egress_id,
-                    exc_info=True,
-                )
+            await _stop_late_egress(lkapi, call_id, info.egress_id)
     except Exception:
         logger.warning(
             "recording start failed for call_id=%s egress_id=%s; continuing call",
@@ -129,21 +115,24 @@ async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
             )
         if stop_late:
             # Nothing else stops this Egress: the stop path already gave up.
-            try:
-                await asyncio.wait_for(
-                    lkapi.egress.stop_egress(
-                        api.StopEgressRequest(egress_id=info.egress_id)
-                    ),
-                    timeout=5,
-                )
-            except Exception:
-                logger.warning(
-                    "late Egress stop failed for call_id=%s egress_id=%s; "
-                    "it runs until the room closes",
-                    call_id,
-                    info.egress_id,
-                    exc_info=True,
-                )
+            await _stop_late_egress(lkapi, call_id, info.egress_id)
+
+
+async def _stop_late_egress(lkapi, call_id: UUID, egress_id: str) -> None:
+    """Stop an Egress that LiveKit started after the stop path gave up."""
+    try:
+        await asyncio.wait_for(
+            lkapi.egress.stop_egress(api.StopEgressRequest(egress_id=egress_id)),
+            timeout=5,
+        )
+    except Exception:
+        logger.warning(
+            "late Egress stop failed for call_id=%s egress_id=%s; "
+            "it runs until the room closes",
+            call_id,
+            egress_id,
+            exc_info=True,
+        )
 
 
 async def _active_egress_id(room_name: str | None, lkapi) -> str | None:

@@ -390,7 +390,7 @@ async def test_failed_save_after_start_keeps_the_egress_id(
         assert call.recording_status == "unavailable"
         lk.egress.stop_egress.assert_awaited_once()
     else:
-        assert call.recording_status != "unavailable"
+        assert call.recording_status == "starting"
         lk.egress.stop_egress.assert_not_awaited()
 
 
