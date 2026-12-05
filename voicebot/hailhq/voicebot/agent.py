@@ -318,7 +318,7 @@ class SpeechSanitizingAgent(Agent):
         does not answer (``skip_reply`` in agent_activity.py): in the
         agent's history, placed by time, and in the session's history and
         transcript. Later replies answer it. Private in livekit-agents
-        1.8.8; test_ivr.py fails if it moves."""
+        1.8.10; test_ivr.py fails if it moves."""
         if message is None or self._chat_ctx.get_by_id(message.id) is not None:
             return
         self._chat_ctx.insert(message)
@@ -1325,8 +1325,9 @@ async def speak_greeting(
     It is for the deferred IVR path (:func:`arm_deferred_greeting`), where
     the greeting fires *because* a person just finished speaking: their
     words come in ``pickup_transcript``, and the agent's completed-turn hook
-    stops the turn loop's own reply, so the greeting and the opening are
-    the only answer.
+    stops the turn loop's own reply to that turn, so the greeting and the
+    opening answer it. A turn that ends while the greeting plays waits for
+    that hook and gets its own reply after the opening.
     """
     disclosure, built_in_line = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
