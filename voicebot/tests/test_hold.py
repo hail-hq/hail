@@ -818,7 +818,7 @@ async def test_a_short_hello_after_music_goes_to_the_classifier(line, monkeypatc
     await held.aclose()
 
 
-async def test_a_music_hold_sends_drowned_words_to_the_classifier(line, monkeypatch):
+async def test_any_words_end_a_music_hold(line, monkeypatch):
     """Nobody asked to wait: steady noise after a short answer is not music."""
     held, session, now, _ = line
     classify = AsyncMock(return_value=AMDCategory.HUMAN)
@@ -828,7 +828,7 @@ async def test_a_music_hold_sends_drowned_words_to_the_classifier(line, monkeypa
     burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
     assert held.drowned_words()
     assert not await held.keep_holding("Yes.")
-    classify.assert_awaited_once()
+    classify.assert_not_awaited()  # no wait for a check
     await held.aclose()
 
 
@@ -844,4 +844,19 @@ async def test_a_short_answer_with_noise_after_it_is_answered():
         ChatContext(), ChatMessage(role="user", content=["Yes."])
     )
     assert not held.active
+    await held.aclose()
+
+
+async def test_a_failed_turn_end_is_logged(line, caplog):
+    held, session, now, _ = line
+    failed = asyncio.get_running_loop().create_future()
+    session.commit_user_turn = Mock(return_value=failed)
+    await held.start()
+    burst(session, now, MUSIC_SECONDS + 1, pause=0.2)
+    await settle()
+    burst(session, now, 15, words="Hi, thanks for waiting.", words_at=12)
+    session.commit_user_turn.assert_called_once()
+    failed.set_exception(RuntimeError("closed"))
+    await asyncio.sleep(0)
+    assert "could not end the turn" in caplog.text
     await held.aclose()

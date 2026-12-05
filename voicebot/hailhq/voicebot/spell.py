@@ -117,4 +117,8 @@ async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]
     if buf:
         if dropped:
             buf = buf.replace(CLOSE, "", 1)
+        opened = buf.rfind(OPEN)
+        if opened != -1 and buf.find(CLOSE, opened) == -1:
+            # The reply ended inside a tag.
+            buf = buf[:opened] + buf[opened + len(OPEN) :]
         yield group_spelled_codes(buf)

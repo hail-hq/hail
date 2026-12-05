@@ -21,9 +21,10 @@ holding, conversation recovery is paused and nothing prompts the agent:
   hold, without the classifier. Any other words go to the classifier, so a
   person who comes back with only "Hello?" is answered.
 - Music outside a hold starts one, so the silence prompts pause and the
-  agent does not ask whether it can be heard over the music. Words end it
-  through the classifier (never the drowned-words rule: steady noise behind
-  a person is not music), and that turn gets no hold note. Not while a
+  agent does not ask whether it can be heard over the music. Any words end
+  it at once, with no classifier (steady noise behind a person is not
+  music, and the person must not wait for a check), and that turn gets no
+  hold note. Not while a
   phone menu plays or before the greeting. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
@@ -251,7 +252,11 @@ class Hold:
             return False
         self._last_audio = self._clock()
         self._pending = None
-        if not self.auto and self.drowned_words():
+        if self.auto:
+            # Nobody asked to wait: any words end a music hold.
+            self.active = False
+            return False
+        if self.drowned_words():
             logger.info("call_id=%s words in hold music kept the hold", self._call_id)
             self._music = True
             return True
@@ -302,9 +307,16 @@ class Hold:
         self._music_before_words = 0.0
         logger.info("call_id=%s words after hold music end the turn", self._call_id)
         try:
-            self._session.commit_user_turn()
+            done = self._session.commit_user_turn()
         except Exception:
             logger.exception("call_id=%s could not end the turn", self._call_id)
+            return
+        if isinstance(done, asyncio.Future):
+            done.add_done_callback(self._log_commit_failure)
+
+    def _log_commit_failure(self, done: asyncio.Future) -> None:
+        if not done.cancelled() and (error := done.exception()) is not None:
+            logger.error("call_id=%s could not end the turn: %r", self._call_id, error)
 
     def _on_words(self) -> None:
         """Any transcript, interim or final: this audio has words."""

@@ -136,3 +136,8 @@ async def test_an_open_tag_held_too_long_goes_out_without_half_tags():
 
     out = "".join([text async for text in group_spelled_stream(source())])
     assert out == f"Your code is {code} thanks."
+
+
+async def test_a_reply_that_ends_inside_a_tag_drops_the_marker():
+    out = await _collect(group_spelled_stream(_chunks("Code <spell>", "AB12")))
+    assert "".join(out) == "Code AB12"

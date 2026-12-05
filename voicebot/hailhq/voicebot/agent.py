@@ -328,7 +328,8 @@ class SpeechSanitizingAgent(Agent):
                 await self._keep_unanswered(new_message)
                 raise StopResponse()
             if not self.hold.auto:
-                # Nobody asked a music hold to wait: the usual rules apply.
+                # Only a hold they asked for gets the note; after a music
+                # hold the usual rules apply.
                 turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
 
     async def _keep_unanswered(self, message: Any) -> None:
