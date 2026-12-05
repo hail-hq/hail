@@ -208,11 +208,15 @@ def test_preferences_cannot_bypass_language_eligibility(monkeypatch):
         {
             "fr": (
                 ApprovedVoice(
-                    provider="cartesia", voice_id="current", reason="British default"
+                    provider="cartesia",
+                    voice_id="current",
+                    gender="female",
+                    reason="British default",
                 ),
                 ApprovedVoice(
                     provider="cartesia",
                     voice_id="french",
+                    gender="female",
                     reason="French listening review",
                 ),
             )
@@ -275,7 +279,16 @@ def _approve(monkeypatch, voice_id):
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"fr": (ApprovedVoice(provider="elevenlabs", voice_id=voice_id, reason="r"),)},
+        {
+            "fr": (
+                ApprovedVoice(
+                    provider="elevenlabs",
+                    voice_id=voice_id,
+                    gender="female",
+                    reason="r",
+                ),
+            )
+        },
     )
 
 
@@ -1047,7 +1060,13 @@ def test_a_language_with_approved_voices_offers_only_those(monkeypatch):
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"en": (ApprovedVoice(provider="cartesia", voice_id="woman", reason="r"),)},
+        {
+            "en": (
+                ApprovedVoice(
+                    provider="cartesia", voice_id="woman", gender="female", reason="r"
+                ),
+            )
+        },
     )
     rows = [cart_row(), cart_row("woman", gender="feminine"), cart_row("other")]
 
@@ -1060,7 +1079,13 @@ def test_elevenlabs_offers_approved_library_voices_but_no_other_saved_voice(
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"fr": (ApprovedVoice(provider="elevenlabs", voice_id="kept", reason="r"),)},
+        {
+            "fr": (
+                ApprovedVoice(
+                    provider="elevenlabs", voice_id="kept", gender="female", reason="r"
+                ),
+            )
+        },
     )
     models = [
         {
@@ -1093,7 +1118,16 @@ async def test_an_approved_voice_keeps_its_provider_in_any_language(
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
+        {
+            "es": (
+                ApprovedVoice(
+                    provider="elevenlabs",
+                    voice_id="regina",
+                    gender="female",
+                    reason="r",
+                ),
+            )
+        },
     )
     monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
     saved = {"voice_id": "picked", "voice_provider": "cartesia"}
@@ -1128,7 +1162,16 @@ async def test_an_approved_voice_is_hails_only_for_its_provider_with_hails_key(
     monkeypatch.setattr(
         approved_voices,
         "APPROVED_VOICES",
-        {"es": (ApprovedVoice(provider="elevenlabs", voice_id="regina", reason="r"),)},
+        {
+            "es": (
+                ApprovedVoice(
+                    provider="elevenlabs",
+                    voice_id="regina",
+                    gender="female",
+                    reason="r",
+                ),
+            )
+        },
     )
     monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
