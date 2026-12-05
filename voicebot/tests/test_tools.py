@@ -179,10 +179,11 @@ async def test_wrapper_records_a_run_that_worked(monkeypatch):
 
     assert await handler({}, OutcomeRunContext(session)) == "ok"
 
+    # The clock restarts when the tool is reached (the second reading).
     assert pop_tool_outcome(session, "call_1") == {
         "ok": True,
-        "started_at": 100.0,
-        "ended_at": 101.5,
+        "started_at": 101.5,
+        "ended_at": 103.0,
     }
     # Read once: the event owns it now.
     assert pop_tool_outcome(session, "call_1") is None
@@ -213,7 +214,9 @@ async def test_wrapper_records_an_exception_as_not_ok():
     )
 
     assert result == SPOKEN_TOOL_FAILURE
-    assert pop_tool_outcome(session, "call_1") == {"ok": False}
+    outcome = pop_tool_outcome(session, "call_1")
+    assert outcome["ok"] is False
+    assert outcome["ended_at"] >= outcome["started_at"]
 
 
 async def test_outcomes_stay_per_session_and_call():
@@ -384,8 +387,9 @@ async def test_end_call_keeps_the_call_when_they_talk_over_the_goodbye():
     rc = OutcomeRunContext(session)
     assert await _make_handler(end_call, talked)({}, rc) == STILL_TALKING
     assert hung_up == []
-    # The call stays open: the event says end_call did not work.
-    assert pop_tool_outcome(session, "call_1") == {"ok": False}
+    # The call stays open: the event says end_call did not work, and when.
+    outcome = pop_tool_outcome(session, "call_1")
+    assert outcome["ok"] is False and "started_at" in outcome
 
     quiet = dataclasses.replace(_tctx(), spoke_since=lambda _t: False)
     assert await _make_handler(end_call, quiet)({}, FakeRunContext()) == "Call ended."

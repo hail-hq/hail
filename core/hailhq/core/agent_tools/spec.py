@@ -40,9 +40,10 @@ NO_CALL = Refusal("I can do that only during a call.")
 
 def api_answer(resp: dict[str, Any]) -> str:
     """The sentence an internal agent route answered (``{ok, spoken}``): a
-    Refusal when the route did not do it (``ok`` false)."""
+    Refusal unless the route says it did it (``ok`` true), the same rule as
+    transfer_call's handover answer."""
     spoken = str(resp.get("spoken") or SPOKEN_FALLBACK)
-    return Refusal(spoken) if resp.get("ok") is False else spoken
+    return spoken if resp.get("ok") is True else Refusal(spoken)
 
 
 @dataclass(frozen=True)

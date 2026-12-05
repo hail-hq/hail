@@ -123,6 +123,10 @@ def pop_tool_outcome(session: Any, call_id: str | None) -> dict[str, Any] | None
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
+        # Every record carries the run's times; a run that reached the tool
+        # restarts the clock there (see below).
+        started_at = time.time()
+        recorded = False
         try:
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
@@ -144,7 +148,14 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     logger.info(
                         "call_id=%s end_call skipped: still talking", tctx.call_id
                     )
-                    _record_outcome(context, {"ok": False})
+                    _record_outcome(
+                        context,
+                        {
+                            "ok": False,
+                            "started_at": started_at,
+                            "ended_at": time.time(),
+                        },
+                    )
                     return STILL_TALKING
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
@@ -165,17 +176,24 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             ok = not isinstance(result, Refusal)
             if not ok:
                 result = str(result)
-            if spec.name in ("read_email", "read_browser_inbox"):
-                result = await inspect_tool_file(result, context.session.llm)
+            # Recorded before the email file step: the tool's own run decides
+            # ok, so a failed look at a file it fetched does not undo it.
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
+            recorded = True
+            if spec.name in ("read_email", "read_browser_inbox"):
+                result = await inspect_tool_file(result, context.session.llm)
             return result
         except Exception:
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
-            _record_outcome(context, {"ok": False})
+            if not recorded:
+                _record_outcome(
+                    context,
+                    {"ok": False, "started_at": started_at, "ended_at": time.time()},
+                )
             return SPOKEN_TOOL_FAILURE
 
     return handler

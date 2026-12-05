@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import uuid
 
-from hailhq.core.agent_tools import end_call, http_tool, send_email, send_sms
+from hailhq.core.agent_tools import end_call, http_tool, send_email, send_sms, zendesk
+from hailhq.core.agent_tools.read_email import read_inbox
 from hailhq.core.agent_tools.spec import (
     NO_CALL,
     SPOKEN_FALLBACK,
@@ -32,8 +33,8 @@ def test_api_answer_follows_the_route_ok_flag() -> None:
     assert sent == "Sent." and not isinstance(sent, Refusal)
     denied = api_answer({"ok": False, "spoken": "I can't text that number."})
     assert denied == "I can't text that number." and isinstance(denied, Refusal)
-    # An answer without the flag is taken as done, the fallback as the text.
-    assert not isinstance(api_answer({"spoken": "Sent."}), Refusal)
+    # An answer without the flag is not taken as done, the fallback as the text.
+    assert isinstance(api_answer({"spoken": "Sorry."}), Refusal)
     assert api_answer({"ok": False}) == SPOKEN_FALLBACK
 
 
@@ -58,3 +59,48 @@ async def test_end_call_refuses_without_a_hangup_handle() -> None:
 
     done = await end_call.SPEC.execute(_ctx(hangup=hangup), {})
     assert not isinstance(done, Refusal)
+
+
+def test_zendesk_lines_for_runs_that_did_nothing_are_refusals() -> None:
+    for line in (
+        zendesk.FAILED,
+        zendesk.SIGN_IN_REFUSED,
+        zendesk.SIGN_IN_REFUSED_READ,
+        zendesk.UNSURE_USER,
+        zendesk.UNSURE_USER_FIND,
+        zendesk.UNSURE_USER_NOTE,
+        zendesk.NOT_THEIRS,
+        zendesk.CLOSED,
+        zendesk.UNVERIFIED_SENDER,
+        zendesk.UNKNOWN_PERSON,
+        zendesk.REFUSED_NOTE,
+        zendesk.REFUSED_TICKET,
+    ):
+        assert isinstance(line, Refusal)
+    # Runs that may have worked, or found nothing, are not refusals.
+    for line in (
+        zendesk.MAYBE_OPENED,
+        zendesk.MAYBE_NOTED,
+        zendesk.NO_TICKETS,
+        zendesk.NO_USER,
+    ):
+        assert not isinstance(line, Refusal)
+
+
+class _Inbox:
+    def __init__(self, answer: dict) -> None:
+        self.answer = answer
+
+    async def post(self, _path: str, _payload: dict) -> dict:
+        return dict(self.answer)
+
+
+async def test_a_denied_inbox_read_is_a_refusal() -> None:
+    denied = await read_inbox(
+        _Inbox({"spoken": "This email conversation is not available."}), "/x", {}, {}
+    )
+    assert isinstance(denied, Refusal)
+    found = await read_inbox(
+        _Inbox({"emails": [], "spoken": "No emails match."}), "/x", {}, {}
+    )
+    assert not isinstance(found, Refusal)
