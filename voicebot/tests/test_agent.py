@@ -1450,6 +1450,69 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
+async def test_tool_call_event_records_how_each_call_went(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each call says whether it worked: the wrapper's record for Hail's own
+    tools (with the times it acted), the output's error flag for a
+    framework tool Hail does not wrap."""
+    recorded: list[tuple[str, dict]] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    outcomes = {
+        "c1": {"ok": False},
+        "c2": {"ok": True, "started_at": 10.0, "ended_at": 10.9},
+    }
+    monkeypatch.setattr(
+        "hailhq.voicebot.agent.pop_tool_outcome",
+        lambda s, call_id: outcomes.pop(call_id, None) if s is session else None,
+    )
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "2"}', call_id="c1"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "9#"}', call_id="c2"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["4"]}', call_id="c3"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["x"]}', call_id="c4"
+                ),
+            ],
+            function_call_outputs=[
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=True),
+            ],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0][1]["calls"] == [
+        {"name": "send_dtmf", "args": {"digits": "2"}, "ok": False},
+        {
+            "name": "send_dtmf",
+            "args": {"digits": "9#"},
+            "ok": True,
+            "started_at": 10.0,
+            "ended_at": 10.9,
+        },
+        {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
+        {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+    ]
+
+
 async def test_speak_greeting_deferred_path_skips_generated_opening() -> None:
     """``generate_opening=False`` (the deferred IVR path) fires no opening
     turn: the greeting runs because a person just spoke, and the session's

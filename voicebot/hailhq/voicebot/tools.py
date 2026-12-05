@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+import weakref
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import (
     SPOKEN_FALLBACK,
+    Refusal,
     ToolContext,
     ToolSpec,
     fit_descriptions,
@@ -77,6 +79,41 @@ class SpeechTracker:
         return self._long_ended >= since
 
 
+# How each wrapped tool run went, per session and LiveKit function call id,
+# until the session's ``tool_call`` event reads it (``pop_tool_outcome``).
+# Weak keys: a session's runs go away with it.
+_OUTCOMES: weakref.WeakKeyDictionary[Any, dict[str, dict[str, Any]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
+    session = getattr(context, "session", None)
+    call = getattr(context, "function_call", None)
+    call_id = getattr(call, "call_id", None)
+    if session is None or not call_id:
+        return
+    try:
+        _OUTCOMES.setdefault(session, {})[call_id] = outcome
+    except TypeError:
+        # A session that cannot be weakly referenced: no outcome, no harm.
+        return
+
+
+def pop_tool_outcome(session: Any, call_id: str | None) -> dict[str, Any] | None:
+    """How a wrapped tool run went: ``ok`` (False when the tool refused or
+    raised), and ``started_at`` / ``ended_at``, the wall times (time.time())
+    when the tool began and finished acting. None when Hail did not wrap
+    that tool (a framework tool) or the run left no record."""
+    if not call_id:
+        return None
+    try:
+        runs = _OUTCOMES.get(session)
+    except TypeError:
+        return None
+    return runs.pop(call_id, None) if runs else None
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         try:
@@ -113,7 +150,20 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         spec.name,
                     )
             # None means no reply turn (a transfer that started ringing).
+            # Timed after the speech wait: the time the tool acts (the first
+            # key a send_dtmf presses).
+            started_at = time.time()
             result = await spec.execute(tctx, raw_arguments)
+            _record_outcome(
+                context,
+                {
+                    "ok": not isinstance(result, Refusal),
+                    "started_at": started_at,
+                    "ended_at": time.time(),
+                },
+            )
+            if isinstance(result, Refusal):
+                result = str(result)
             if spec.name in ("read_email", "read_browser_inbox"):
                 result = await inspect_tool_file(result, context.session.llm)
             return result
@@ -121,6 +171,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
+            _record_outcome(context, {"ok": False})
             return SPOKEN_TOOL_FAILURE
 
     return handler
@@ -334,4 +385,10 @@ async def _check_availability(
                     await session.rollback()
 
 
-__all__ = ["SPOKEN_TOOL_FAILURE", "build_agent_tools", "every_call_tools", "wrap_tool"]
+__all__ = [
+    "SPOKEN_TOOL_FAILURE",
+    "build_agent_tools",
+    "every_call_tools",
+    "pop_tool_outcome",
+    "wrap_tool",
+]

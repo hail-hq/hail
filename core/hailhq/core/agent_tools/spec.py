@@ -30,6 +30,13 @@ SPOKEN_FALLBACK = "Sorry, that didn't work."
 NO_CALL = "I can do that only during a call."
 
 
+class Refusal(str):
+    """A tool's spoken answer when it did not do what was asked (nothing was
+    pressed, sent or changed). It is still a plain sentence for the agent;
+    the voicebot records the run as ``ok: false`` in its ``tool_call`` event.
+    Any tool may return one."""
+
+
 @dataclass(frozen=True)
 class BridgeRoute:
     to_e164: str
@@ -100,6 +107,7 @@ class ToolSpec:
     parameters: dict[str, Any]  # JSON schema, type: object
     risk_tier: RiskTier
     is_available: Callable[[uuid.UUID, AsyncSession], Awaitable[bool]]
+    # A Refusal (a str) marks a run that did nothing.
     execute: Callable[[ToolContext, dict[str, Any]], Awaitable[str | None]]
     # Per-call shaping from dispatch metadata (names in the description,
     # enum of choices). None result hides the tool for this call.
@@ -142,6 +150,7 @@ __all__ = [
     "SPOKEN_FALLBACK",
     "BridgeOutcome",
     "BridgeRoute",
+    "Refusal",
     "RiskTier",
     "ToolContext",
     "ToolSpec",
