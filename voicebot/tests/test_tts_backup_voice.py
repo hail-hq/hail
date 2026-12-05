@@ -214,3 +214,23 @@ async def test_when_every_voice_failed_the_backups_go_first(streamed):
 
     assert first.calls == 1
     assert backup.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failing(
+    streamed,
+):
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", always_fails=True)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        for text in ("Hello there.", "Are you there?"):
+            with pytest.raises(APIConnectionError):
+                await _say(adapter, text, streamed=streamed)
+        # Every voice failed twice with nothing spoken: the first one is
+        # tried again rather than leaving the caller in silence.
+        await _say(adapter, "Can you hear me?", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    assert first.served == 1

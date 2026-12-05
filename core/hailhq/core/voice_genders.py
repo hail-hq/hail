@@ -98,7 +98,10 @@ def backup_voice(
     """
     if gender not in ("female", "male"):
         return default
-    if default != exclude and voice_gender(provider, default) == gender:
+    excluded = (exclude or "").casefold()
+    if (default or "").casefold() != excluded and (
+        voice_gender(provider, default) == gender
+    ):
         return default
     own = approved.approved_voices(language)
     others = [
@@ -117,7 +120,6 @@ def backup_voice(
         for name, voice_gender_ in PRESET_VOICE_GENDERS.get(provider, {}).items()
         if voice_gender_ == gender
     ]
-    excluded = (exclude or "").casefold()
     return next(
         (voice for voice in candidates if voice.casefold() != excluded), default
     )

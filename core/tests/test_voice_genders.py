@@ -76,3 +76,9 @@ def test_a_voice_of_unknown_or_neutral_gender_keeps_the_default(gender):
 
 def test_a_provider_with_no_voice_of_that_gender_keeps_the_default():
     assert backup_voice("cartesia", "en", "male", "house-default") == "house-default"
+
+
+def test_the_calls_own_voice_is_not_its_backup_in_any_case():
+    assert backup_voice("gemini", "en", "male", "Charon", exclude="charon") != (
+        "Charon"
+    )

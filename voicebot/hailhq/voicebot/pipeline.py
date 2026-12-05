@@ -632,18 +632,22 @@ class _OneWaySynthesizeStream(FallbackSynthesizeStream):
 
 
 class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
-    """A call's speech chain that never goes back to a voice that failed.
+    """A call's speech chain that does not go back to a voice that failed.
 
     LiveKit's adapter tests a failed voice in the background and returns to
     it once it answers, so a voice that fails now and then flips back and
     forth during a call. Here a failed voice stays out for the rest of the
-    call. When every voice has failed, the backups are tried again, never
-    the call's first voice: the caller keeps the voice they hear now.
+    call. When every voice has failed, the backups are tried again first.
+    The call's first voice comes back only when every voice failed twice
+    with nothing spoken in between: a working voice beats silence.
     """
 
     def __init__(self, tts: list[agents_tts.TTS]) -> None:
         super().__init__(tts)
-        self.on("tts_availability_changed", self._keep_the_backups)
+        # Times every voice failed since a voice last spoke.
+        self._all_failed = 0
+        self.on("tts_availability_changed", self._retry_after_all_failed)
+        self.on("metrics_collected", self._spoke)
 
     def synthesize(
         self,
@@ -660,10 +664,16 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
     ) -> FallbackSynthesizeStream:
         return _OneWaySynthesizeStream(tts=self, conn_options=conn_options)
 
-    def _keep_the_backups(self, event: AvailabilityChangedEvent) -> None:
+    def _spoke(self, *_: Any) -> None:
+        # A voice's metrics are sent only for a request it finished.
+        self._all_failed = 0
+
+    def _retry_after_all_failed(self, event: AvailabilityChangedEvent) -> None:
         if event.available or any(status.available for status in self._status):
             return
-        for status in self._status[1:]:
+        self._all_failed += 1
+        first = 1 if self._all_failed == 1 else 0
+        for status in self._status[first:]:
             status.available = True
 
 
@@ -891,15 +901,6 @@ def _house_key(provider: str) -> str:
     )
 
 
-def _house_can_speak(provider: str, language: str | None) -> bool:
-    """Whether Hail's own key for ``provider`` can speak ``language``."""
-    if provider not in tts_providers_for(language):
-        return False
-    if provider in TTS_PRESET_MODELS:
-        return tts_preset_configured(provider)
-    return bool(_house_key(provider))
-
-
 def _default_voice(provider: str) -> str | None:
     """Hail's configured voice for ``provider``."""
     if provider in TTS_PRESET_MODELS:
@@ -1061,7 +1062,14 @@ def build_tts(
     if not voice_id_override:
         if gemini_leads:
             gender = voice_gender("gemini", tts_preset("gemini")[0])
-    elif voice_provider is None or _house_can_speak(voice_provider, language):
+    elif voice_provider is None or (
+        voice_provider in tts_providers_for(language)
+        and (
+            tts_preset_configured(voice_provider)
+            if voice_provider in TTS_PRESET_MODELS
+            else bool(_house_key(voice_provider))
+        )
+    ):
         gender = voice_gender(voice_provider, voice_id_override)
     speakers = _house_tts(
         voice_id_override,
