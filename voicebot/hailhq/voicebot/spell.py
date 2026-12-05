@@ -1,12 +1,14 @@
-"""Read long spelled numbers in groups, the way people say phone numbers.
+"""Read long spelled codes in groups, the way people say phone numbers.
 
 The prompt wraps codes in ``<spell>...</spell>`` (core prompts, Output rules).
-A run of digits in one tag is read as one fast stream, so callers ask to hear
-it again. A digit-only run longer than ``MAX_GROUP`` becomes groups of three,
-the last group two to four digits, one tag each: 2015550134 is read as
-201, 555, 0134. An international number keeps its country code apart:
-+12015550134 is read as +1, 201, 555, 0134. Codes with letters or separators
-are left as written.
+A run of characters in one tag is read as one fast stream, so callers ask to
+hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
+groups of three, the last group two to four characters, one tag each, with a
+comma between them for a short pause: 2015550134 is read as 201, 555, 0134,
+and SLEE42 as SLE, E42. Spaces in a code split it the same way. An
+international number keeps its country code apart: +12015550134 is read as
++1, 201, 555, 0134. Codes with other characters (a dash, a dot, an at sign)
+are left as written, since those characters are part of what is said.
 """
 
 from __future__ import annotations
@@ -20,11 +22,13 @@ OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
 # An open tag held longer than this is not waited for: speech goes on.
 MAX_HELD = 64
-_DIGIT_TAG = re.compile(rf"<spell>(\+?)(\d{{{MAX_GROUP + 1},}})</spell>")
+# Letters and digits in any script, optionally split by single spaces.
+_CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?: [^\W_]+)*)</spell>")
 
 
 def digit_groups(digits: str) -> list[str]:
-    """``digits`` in groups of three; the last group has two to four."""
+    """``digits`` (or any characters) in groups of three; the last group has
+    two to four."""
     if len(digits) <= MAX_GROUP:
         return [digits]
     groups = [digits[i : i + 3] for i in range(0, len(digits), 3)]
@@ -44,12 +48,20 @@ def _country_code(digits: str) -> str | None:
     return code if digits.startswith(code) and len(digits) > len(code) else None
 
 
-def group_spelled_digits(text: str) -> str:
+def group_spelled_codes(text: str) -> str:
     def grouped(match: re.Match[str]) -> str:
-        plus, digits = match.group(1), match.group(2)
+        plus, code_text = match.group(1), match.group(2)
+        if plus and not code_text.replace(" ", "").isdigit():
+            return match.group(0)
         if not plus:
-            groups = digit_groups(digits)
-        elif (code := _country_code(digits)) is not None:
+            groups = [g for part in code_text.split(" ") for g in digit_groups(part)]
+            if len(groups) == 1:
+                return match.group(0)
+            return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
+        digits = code_text.replace(" ", "")
+        if len(digits) <= MAX_GROUP:
+            return match.group(0)
+        if (code := _country_code(digits)) is not None:
             groups = ["+" + code, *digit_groups(digits[len(code) :])]
         else:
             # No known country code: group the digits, "+" on the first.
@@ -57,7 +69,7 @@ def group_spelled_digits(text: str) -> str:
             groups[0] = "+" + groups[0]
         return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
 
-    return _DIGIT_TAG.sub(grouped, text)
+    return _CODE_TAG.sub(grouped, text)
 
 
 def _ready(buf: str) -> int:
@@ -73,13 +85,13 @@ def _ready(buf: str) -> int:
 
 
 async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]:
-    """Streaming :func:`group_spelled_digits`; plain text is not delayed."""
+    """Streaming :func:`group_spelled_codes`; plain text is not delayed."""
     buf = ""
     async for chunk in source:
         buf += chunk
         cut = _ready(buf)
         if cut:
-            yield group_spelled_digits(buf[:cut])
+            yield group_spelled_codes(buf[:cut])
             buf = buf[cut:]
     if buf:
-        yield group_spelled_digits(buf)
+        yield group_spelled_codes(buf)

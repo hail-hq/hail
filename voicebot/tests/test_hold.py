@@ -11,6 +11,8 @@ from hailhq.core.agent_tools.wait_for_other_party import SPEC as WAIT_SPEC
 from hailhq.voicebot import hold as hold_mod
 from hailhq.voicebot.agent import HoldClassifier, SpeechSanitizingAgent, own_classifier
 from hailhq.voicebot.hold import (
+    AUTO_CHECK_IN,
+    AUTO_HOLD_SECONDS,
     CANT_HEAR,
     CHECK_IN,
     HOLD_ENDED_NOTE,
@@ -31,6 +33,7 @@ class Session:
         self.handlers = {}
         self.generate_reply = Mock()
         self.clear_user_turn = Mock()
+        self.commit_user_turn = Mock()
 
     def on(self, event):
         def register(callback):
@@ -643,3 +646,156 @@ def test_the_calls_own_model_is_never_the_hold_classifier():
     conversation, checker = Mock(), Mock()
     assert own_classifier((conversation, []), conversation) == (None, [])
     assert own_classifier((checker, [checker]), conversation) == (checker, [checker])
+
+
+def burst(session, now, seconds, *, words="", words_at=0.0, pause=1.0, held=None):
+    """One VAD burst with ``words`` heard ``words_at`` seconds into it.
+    Runs the hold's once-a-second check while it plays, when given."""
+    session.emit("user_state_changed", new_state="speaking")
+    end = now[0] + seconds
+    if words:
+        now[0] += words_at
+        session.emit("user_input_transcribed", transcript=words, is_final=True)
+    while held is not None and now[0] + 1 < end:
+        now[0] += 1
+        held.check()
+    now[0] = end
+    session.emit("user_state_changed", new_state="listening")
+    now[0] += pause
+
+
+async def test_ten_minutes_of_music_with_stray_words_then_a_person(line, monkeypatch):
+    """Asked to hold: choppy music with words speech-to-text heard in it gets
+    no prompt and no reply; the person who comes back is answered."""
+    held, session, now, _ = line
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    await held.start()
+    while now[0] < 600:
+        burst(session, now, 50, words="Okay.", words_at=5, pause=0.2, held=held)
+        await settle()
+        # The turn of that stray word: kept unanswered.
+        assert await held.keep_holding("Okay.")
+        held.check()
+    classify.assert_not_awaited()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    # Music, then a person with no pause in the audio.
+    burst(
+        session,
+        now,
+        33,
+        words="Hi, thanks for waiting, I have an update.",
+        words_at=30,
+        pause=0.2,
+        held=held,
+    )
+    session.commit_user_turn.assert_called_once()
+    assert not await held.keep_holding(
+        "Okay. Hi, thanks for waiting, I have an update."
+    )
+    classify.assert_awaited_once()
+    session.generate_reply.assert_not_called()  # the turn itself is the reply
+    await held.aclose()
+
+
+async def test_words_at_the_end_of_music_are_not_drowned(line):
+    held, session, now, _ = line
+    await held.start()
+    burst(session, now, 14, words="Hello?", words_at=13, pause=0.2)
+    assert not held.drowned_words()
+    await held.aclose()
+
+
+async def test_a_short_word_after_music_does_not_end_the_turn(line):
+    held, session, now, _ = line
+    await held.start()
+    burst(session, now, 20, pause=0.2)
+    await settle()
+    burst(session, now, 14, words="Okay.", words_at=12, pause=0.2)
+    session.commit_user_turn.assert_not_called()
+    await held.aclose()
+
+
+async def test_music_outside_a_hold_starts_one_when_allowed(line):
+    held, session, now, _ = line
+    burst(session, now, MUSIC_SECONDS + 1)
+    await settle()
+    assert not held.active  # music holds are off until the call allows them
+    held.can_auto_hold = lambda: True
+    burst(session, now, MUSIC_SECONDS + 1)
+    await settle()
+    assert held.active and held.auto
+    session.generate_reply.assert_not_called()
+    await held.aclose()
+
+
+async def test_talk_outside_a_hold_starts_no_hold(line):
+    held, session, now, _ = line
+    held.can_auto_hold = lambda: True
+    for _ in range(4):
+        burst(session, now, 4, words="and then I said", words_at=1, pause=0.3)
+    await settle()
+    assert not held.active
+    await held.aclose()
+
+
+async def test_a_music_hold_checks_in_once_and_music_starts_no_more(line):
+    held, session, now, _ = line
+    held.can_auto_hold = lambda: True
+    held.start_for_music()
+    # Music plays on (a burst in progress keeps the silence clock at zero).
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = AUTO_HOLD_SECONDS - 1
+    held.check()
+    session.generate_reply.assert_not_called()
+    now[0] = AUTO_HOLD_SECONDS
+    held.check()
+    session.generate_reply.assert_called_once_with(
+        instructions=AUTO_CHECK_IN, tool_choice="none"
+    )
+    assert not held.active
+    session.emit("user_state_changed", new_state="listening")
+    burst(session, now, MUSIC_SECONDS + 1)
+    await settle()
+    assert not held.active
+    # The tool still holds.
+    await held.start()
+    assert held.active and not held.auto
+    await held.aclose()
+
+
+async def test_agent_holds_instead_of_answering_words_drowned_in_music(monkeypatch):
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.update_chat_ctx = AsyncMock()
+    monkeypatch.setattr(
+        SpeechSanitizingAgent, "session", property(lambda _self: Mock())
+    )
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    held.can_auto_hold = lambda: True
+    agent.hold = held
+    burst(session, now, 40, words="Okay.", words_at=3, pause=0.2)
+    words = ChatMessage(role="user", content=["Okay."])
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(ChatContext(), words)
+    agent.update_chat_ctx.assert_awaited_once()
+    assert held.active and held.auto
+    await held.aclose()
+
+
+async def test_agent_answers_words_outside_music(monkeypatch):
+    agent = SpeechSanitizingAgent(instructions="test")
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    held.can_auto_hold = lambda: True
+    agent.hold = held
+    burst(session, now, 3, words="Can you hear me?", words_at=1, pause=0.2)
+    turn_ctx = ChatContext()
+    await agent.on_user_turn_completed(
+        turn_ctx, ChatMessage(role="user", content=["Can you hear me?"])
+    )
+    assert not held.active
+    await held.aclose()

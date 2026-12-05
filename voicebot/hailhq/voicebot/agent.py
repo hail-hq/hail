@@ -314,19 +314,23 @@ class SpeechSanitizingAgent(Agent):
                 # The SDK copied turn_ctx before this hook, so it lacks the
                 # greeting just spoken. Add it, or the reply introduces us again.
                 known = {item.id for item in turn_ctx.items}
-                added = [
+                turn_ctx.items.extend(
                     item for item in self.chat_ctx.copy().items if item.id not in known
-                ]
-                turn_ctx.items.extend(added)
-                if added and new_message is not None:
-                    # LiveKit inserts the words by creation time, which is
-                    # before the greeting. Put them after it: the request
-                    # must end with them, as Claude refuses a request that
-                    # ends with the agent's own line (no prefill).
-                    new_message.created_at = (
-                        max(item.created_at for item in added) + 0.001
-                    )
+                )
             return
+        if (
+            self.hold is not None
+            and not self.hold.active
+            and new_message is not None
+            and self.hold.drowned_words()
+            and self.hold.may_auto_hold()
+        ):
+            # Speech-to-text heard a word in music: nobody spoke to us. Hold
+            # quietly instead of answering it.
+            self._drop_early_reply()
+            self.hold.start_for_music()
+            await self._keep_unanswered(new_message)
+            raise StopResponse()
         if self.hold is not None and self.hold.active and new_message is not None:
             # The early reply was made before we knew whether to answer.
             self._drop_early_reply()
@@ -3172,6 +3176,13 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    # Music starts a hold only once a person is on the line and no phone menu
+    # plays: before that, the menu handling and the opening own the silence.
+    hold.can_auto_hold = lambda: (
+        may_prompt()
+        and not agent._opening_pending
+        and (agent.phone_menu is None or not agent.phone_menu.active)
+    )
     event_tasks = attach_event_handlers(
         session,
         call_id,

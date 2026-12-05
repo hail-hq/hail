@@ -15,6 +15,18 @@ holding, conversation recovery is paused and nothing prompts the agent:
   interim or final, makes its burst speech: one stray word in a long run of
   music does not hide the music, but any words keep a stretch from being a
   quiet voice.
+- Words drowned in music are part of the music: speech-to-text sometimes
+  hears a word in it. Words followed by ``MUSIC_SECONDS`` or more of wordless
+  audio in the same stretch keep the hold, without the classifier.
+- Music outside a hold starts one, as if the other party had asked: the
+  agent stays quiet, and a turn of drowned words gets no reply. Not while a
+  phone menu plays or before the greeting. This hold ends after
+  ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
+  that call, so steady noise cannot keep a call open until its time limit.
+- When a person speaks right after music with no pause in the audio, the
+  voice detector hears one long burst, and LiveKit ends a turn only after
+  the burst ends. A final transcript of at least ``COMMIT_LETTERS`` letters after ``MUSIC_SECONDS`` of
+  wordless audio ends the turn at once, so the agent answers.
 - After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
   still there, and normal recovery resumes.
 - A prompt that cannot be spoken yet because the agent is talking is retried
@@ -62,6 +74,12 @@ MUSIC_AUDIO_SHARE = 0.5
 # A prompt put off while the agent talks is dropped after this long: by then
 # it no longer fits the conversation.
 PENDING_SECONDS = 10.0
+# A hold that music started (nobody asked) ends after this long: steady noise
+# must not keep a call open until its time limit.
+AUTO_HOLD_SECONDS = 600.0
+# A final transcript with at least this many letters or digits, after music
+# in the same burst, ends the turn: a person is talking.
+COMMIT_LETTERS = 10
 # How often a quiet voice is judged again while speech-to-text still has
 # words in progress, before the stretch is left to the turn.
 PENDING_WORDS_RETRIES = 3
@@ -74,6 +92,11 @@ CHECK_IN = (
     "They asked you to wait and the line has been silent since. In the "
     "conversation's language, briefly ask whether they are still there. One "
     "short sentence."
+)
+AUTO_CHECK_IN = (
+    "The line has played music or noise for a long time. In the "
+    "conversation's language, briefly ask whether anyone is there. One short "
+    "sentence."
 )
 # Added to the turn that ends a hold with words.
 HOLD_ENDED_NOTE = (
@@ -111,6 +134,14 @@ class Hold:
         self._call_id = call_id
         self._clock = clock
         self.active = False
+        # Music started this hold, nobody asked for it.
+        self.auto = False
+        self._started_at = clock()
+        # Whether music may start a hold now. Set by the call once it knows
+        # (no phone menu, the greeting is done).
+        self.can_auto_hold: Callable[[], bool] = lambda: False
+        # Set once a music hold timed out: music starts no more holds.
+        self._auto_spent = False
         self._music = False
         self._last_audio = clock()
         # One VAD burst of audio, and the stretch of bursts it belongs to.
@@ -122,6 +153,9 @@ class Hold:
         self._stretch_started: float | None = None
         self._stretch_words = False
         self._stretch_wordless = 0.0
+        self._music_before_words = 0.0
+        # Wordless audio in the stretch since its last words.
+        self._tail_wordless = 0.0
         self._task: asyncio.Task[None] | None = None
         self._settle_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -134,6 +168,8 @@ class Hold:
         def on_transcript(event) -> None:
             if event.transcript.strip():
                 self._on_words()
+                if getattr(event, "is_final", False):
+                    self._maybe_commit(event.transcript)
 
         @session.on("close")
         def on_close(_event) -> None:
@@ -145,10 +181,24 @@ class Hold:
 
     async def start(self) -> None:
         """The ``wait_for_other_party`` tool: hold from now."""
+        self._begin()
+
+    def start_for_music(self) -> None:
+        """Music on the line, and nobody asked the agent to wait: hold
+        anyway, for up to ``AUTO_HOLD_SECONDS``."""
+        if self.active:
+            return
+        self._begin(auto=True)
+        if self.active:
+            self._music = True
+
+    def _begin(self, *, auto: bool = False) -> None:
         if self._closed:
             return
         now = self._clock()
         self.active = True
+        self.auto = auto
+        self._started_at = now
         self._music = False
         self._pending = None
         self._last_audio = now
@@ -162,6 +212,7 @@ class Hold:
         self._stretch_started = now if ongoing else None
         self._stretch_words = ongoing
         self._stretch_wordless = 0.0
+        self._tail_wordless = 0.0
         self._last_wordless = 0.0
         self._last_end = -math.inf
         self._words_retries = 0
@@ -173,7 +224,7 @@ class Hold:
             self._classifier()
         except Exception:
             logger.exception("call_id=%s hold classifier unavailable", self._call_id)
-        logger.info("call_id=%s holding", self._call_id)
+        logger.info("call_id=%s holding%s", self._call_id, " for music" if auto else "")
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="hold")
 
@@ -189,6 +240,10 @@ class Hold:
             return False
         self._last_audio = self._clock()
         self._pending = None
+        if self.drowned_words():
+            logger.info("call_id=%s words in hold music kept the hold", self._call_id)
+            self._music = True
+            return True
         if text.strip():
             self._checks += 1
             self._idle.clear()
@@ -209,6 +264,37 @@ class Hold:
         self.active = False
         return False
 
+    def drowned_words(self) -> bool:
+        """The current stretch's words are followed by ``MUSIC_SECONDS`` or
+        more of wordless audio: speech-to-text heard them in music."""
+        if self._stretch_started is None:
+            return False
+        tail = self._tail_wordless
+        if self._burst_started is not None:
+            if self._burst_words_at is not None:
+                tail = self._clock() - self._burst_words_at
+            else:
+                tail += self._clock() - self._burst_started
+        return tail >= MUSIC_SECONDS
+
+    def _maybe_commit(self, text: str) -> None:
+        """A person talking right after music in one burst: end the turn now,
+        as speech-to-text will not hear the music end."""
+        if not self.active or not self._music or self._burst_started is None:
+            return
+        if sum(ch.isalnum() for ch in text) < COMMIT_LETTERS:
+            return
+        if self._music_before_words < MUSIC_SECONDS:
+            return
+        if self._session.agent_state == "speaking":
+            return
+        self._music_before_words = 0.0
+        logger.info("call_id=%s words after hold music end the turn", self._call_id)
+        try:
+            self._session.commit_user_turn()
+        except Exception:
+            logger.exception("call_id=%s could not end the turn", self._call_id)
+
     def _on_words(self) -> None:
         """Any transcript, interim or final: this audio has words."""
         now = self._clock()
@@ -217,8 +303,18 @@ class Hold:
         if self._stretch_started is None:
             return
         if self._burst_started is not None:
+            last = (
+                self._burst_words_at
+                if self._burst_words_at is not None
+                else self._burst_started
+            )
+            if now - last >= GAP_SECONDS:
+                # New words after wordless audio. Interims and the final of
+                # the same words keep this measure.
+                self._music_before_words = now - last
             self._burst_words_at = now
             self._stretch_words = True
+            self._tail_wordless = 0.0
             if (
                 now - self._burst_started <= STT_LAG_SECONDS
                 and self._burst_started - self._last_end <= GAP_SECONDS
@@ -231,6 +327,7 @@ class Hold:
             self._stretch_words = True
             self._stretch_wordless -= self._last_wordless
             self._last_wordless = 0.0
+            self._tail_wordless = 0.0
 
     def _on_user_state(self, state: str | None) -> None:
         now = self._clock()
@@ -247,9 +344,11 @@ class Hold:
                 self._stretch_started = now
                 self._stretch_words = False
                 self._stretch_wordless = 0.0
+                self._tail_wordless = 0.0
                 self._words_retries = 0
             self._burst_started = self._last_audio = now
             self._burst_words_at: float | None = None
+            self._music_before_words = 0.0
             return
         if self._burst_started is None:
             return
@@ -261,7 +360,10 @@ class Hold:
         words_at = self._burst_words_at
         self._last_wordless = length if words_at is None else max(0.0, now - words_at)
         self._stretch_wordless += self._last_wordless
-        if self.active:
+        self._tail_wordless = self._last_wordless + (
+            0.0 if words_at is not None else self._tail_wordless
+        )
+        if self.active or self.may_auto_hold():
             self._settle_task = asyncio.create_task(self._settle(now))
 
     async def _settle(self, ended: float) -> None:
@@ -271,13 +373,29 @@ class Hold:
         if self._burst_started is None and self._last_end <= ended:
             self._decide()
 
-    def _decide(self) -> None:
-        if not self.active or self._stretch_started is None:
-            return
+    def may_auto_hold(self) -> bool:
+        if self._closed or self._auto_spent:
+            return False
+        try:
+            return self.can_auto_hold()
+        except Exception:
+            logger.exception("call_id=%s hold check failed", self._call_id)
+            return False
+
+    def _is_music(self) -> bool:
         span = self._last_end - self._stretch_started
-        if self._stretch_wordless >= MUSIC_SECONDS or (
+        return self._stretch_wordless >= MUSIC_SECONDS or (
             span >= MUSIC_SECONDS and self._stretch_wordless >= MUSIC_AUDIO_SHARE * span
-        ):
+        )
+
+    def _decide(self) -> None:
+        if self._stretch_started is None:
+            return
+        if not self.active:
+            if self._is_music() and self.may_auto_hold():
+                self.start_for_music()
+            return
+        if self._is_music():
             self._music = True
             return
         if self._music or self._stretch_words:
@@ -307,6 +425,15 @@ class Hold:
     def check(self) -> None:
         if not self.active:
             return
+        if (
+            self.auto
+            and self._pending is None
+            and self._clock() - self._started_at >= AUTO_HOLD_SECONDS
+        ):
+            logger.info("call_id=%s music hold timed out; checking in", self._call_id)
+            self._auto_spent = True
+            self._prompt(AUTO_CHECK_IN)
+            return
         if self._burst_started is not None:
             self._last_audio = self._clock()
             self._pending = None
@@ -324,7 +451,7 @@ class Hold:
         if self._clock() - self._last_audio < HOLD_SECONDS:
             return
         logger.info("call_id=%s hold timed out; checking in", self._call_id)
-        self._prompt(CHECK_IN)
+        self._prompt(AUTO_CHECK_IN if self.auto else CHECK_IN)
 
     def _prompt(self, instructions: str) -> None:
         """End the hold with ``instructions``. While the agent is talking,

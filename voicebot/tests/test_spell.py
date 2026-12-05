@@ -4,7 +4,7 @@ import pytest
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
     digit_groups,
-    group_spelled_digits,
+    group_spelled_codes,
     group_spelled_stream,
 )
 from livekit.agents import Agent
@@ -37,25 +37,40 @@ def test_groups_of_three_with_a_last_group_of_two_to_four(digits, groups):
 )
 def test_an_international_number_keeps_its_country_code_apart(number, spoken):
     expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
-    assert group_spelled_digits(f"<spell>{number}</spell>") == expected
+    assert group_spelled_codes(f"<spell>{number}</spell>") == expected
 
 
 def test_a_plus_code_without_a_known_country_code_is_still_grouped():
-    assert group_spelled_digits("<spell>+99912345678901</spell>") == (
+    assert group_spelled_codes("<spell>+99912345678901</spell>") == (
         "<spell>+999</spell>, <spell>123</spell>, <spell>456</spell>, "
         "<spell>789</spell>, <spell>01</spell>"
     )
 
 
-def test_only_digit_runs_change():
+def test_letters_and_spaced_codes_are_grouped_too():
     text = (
         "Call <spell>2015550134</spell>, code <spell>AB12CD</spell>, "
         "pin <spell>4821</spell>, or <spell>201 555 0134</spell>."
     )
-    assert group_spelled_digits(text) == (
+    assert group_spelled_codes(text) == (
         "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>, "
-        "code <spell>AB12CD</spell>, pin <spell>4821</spell>, "
-        "or <spell>201 555 0134</spell>."
+        "code <spell>AB1</spell>, <spell>2CD</spell>, pin <spell>4821</spell>, "
+        "or <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["SLEE", "AB-1234-XY", "sam.lee", "s_lee", "+1 AB", "+12"],
+)
+def test_short_codes_and_codes_with_other_characters_stay(code):
+    text = f"<spell>{code}</spell>"
+    assert group_spelled_codes(text) == text
+
+
+def test_the_part_of_an_email_address_that_is_spelled_is_grouped():
+    assert group_spelled_codes("<spell>slee42</spell> at northgate dot com") == (
+        "<spell>sle</spell>, <spell>e42</spell> at northgate dot com"
     )
 
 

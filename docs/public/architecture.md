@@ -45,7 +45,7 @@ The agent can press keypad digits at any point with the `send_dtmf` tool ([`core
 
 ### Holds
 
-When the other person asks the agent to wait, the agent says one short line and calls `wait_for_other_party` ([`core/hailhq/core/agent_tools/wait_for_other_party.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/agent_tools/wait_for_other_party.py)). It then stays quiet, and the silence prompts pause ([`voicebot/hailhq/voicebot/hold.py`](https://github.com/hail-hq/hail/blob/main/voicebot/hailhq/voicebot/hold.py)). Words end the hold, except a recorded hold announcement. A voice too soft to transcribe ends it too, and the agent asks them to speak up. Hold music keeps it. After two minutes of silence the agent asks once whether they are still there, and the usual silence handling resumes.
+When the other person asks the agent to wait, the agent says one short line and calls `wait_for_other_party` ([`core/hailhq/core/agent_tools/wait_for_other_party.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/agent_tools/wait_for_other_party.py)). It then stays quiet, and the silence prompts pause ([`voicebot/hailhq/voicebot/hold.py`](https://github.com/hail-hq/hail/blob/main/voicebot/hailhq/voicebot/hold.py)). Words end the hold, except a recorded hold announcement. A voice too soft to transcribe ends it too, and the agent asks them to speak up. Hold music keeps it, and so do words that speech-to-text heard inside the music. Music on the line starts a hold by itself once a person has answered, for up to 10 minutes. After two minutes of silence the agent asks once whether they are still there, and the usual silence handling resumes.
 
 ## Inbound call flow
 

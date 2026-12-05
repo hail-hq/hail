@@ -395,7 +395,8 @@ You have reached an automated phone menu, not a person. This was the menu:
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
-option that matches the call's goal. An extension option is only useful \
+option that matches the call's goal. Press a key only after the menu has \
+said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
@@ -413,7 +414,9 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "Use the send_dtmf tool to press the option that best advances the "
         "reason for your call. Wait for the complete menu before choosing. A "
         "pause or one offered digit does not mean the list has finished. Only "
-        "choose an offered option that matches the call's goal. An extension "
+        "choose an offered option that matches the call's goal. Press a key "
+        "only after the menu has said that option, even when your instructions "
+        "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
         "option, wait for a repeat.",
