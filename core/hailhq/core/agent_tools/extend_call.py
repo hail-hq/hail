@@ -79,12 +79,19 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     if isinstance(now, int):
         # Only grows: a reply to a resent request cannot shorten it.
         limit.set_limit(now)
+    if limit.blocked() == "ending":
+        # The goodbye started while the request ran.
+        return "The call is already ending."
     left = duration_words(limit.seconds_left())
-    if not reply.get("ok"):
+    added = limit.limit_seconds - before
+    # A resent request whose first try added less than asked comes back
+    # refused, but the limit grew: that is the answer that counts.
+    if added <= 0 and not reply.get("ok"):
         refusal = _REFUSALS.get(str(reply.get("reason")), _REFUSED)
         return f"{refusal} The call ends in about {left}.{_FINISH}"
-    added = duration_words(limit.limit_seconds - before)
-    out = f"Added {added}. The call now ends in about {left}."
+    if added <= 0:
+        return f"The call ends in about {left}."
+    out = f"Added {duration_words(added)}. The call now ends in about {left}."
     if not reply.get("extend_left_seconds"):
         out += " No more time can be added after this."
     return out

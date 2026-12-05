@@ -121,6 +121,28 @@ async def test_soft_end_note_skipped_during_a_handover(monkeypatch):
     assert session.replies == []
 
 
+async def test_soft_end_note_sent_once_the_caller_is_given_back(monkeypatch):
+    # A contact picked up during the lead, then the caller came back.
+    _lead(monkeypatch, 5)
+    session = QuietSession()
+    state = {"picked_up": True}
+    limit = CallLimit(6, state)
+    task = asyncio.create_task(
+        warn_before_end(
+            session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
+        )
+    )
+    try:
+        await asyncio.sleep(1.2)
+        assert session.replies == []
+        state.pop("picked_up")
+        await asyncio.sleep(0.2)
+        assert len(session.replies) == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def test_soft_end_note_without_the_tool_does_not_name_it():
     note = soft_end_note(100, can_extend=False)
     assert "extend_call" not in note
@@ -182,6 +204,29 @@ async def test_extend_tool_refusal_leaves_the_deadline(reason):
     assert limit.limit_seconds == 300
     assert "ends in about 5 minutes" in out
     assert "credit" not in out and "balance" not in out
+
+
+async def test_extend_tool_resend_after_a_capped_first_try_reports_the_time():
+    # The first try added 2 minutes but its reply was lost; the resend is
+    # refused because nothing more fits, yet the limit did grow.
+    limit = CallLimit(300, {})
+    api = FakeApi({"ok": False, "reason": "max_total", "max_duration_seconds": 420})
+    out = await _run_tool(limit, api, minutes=5)
+    assert limit.limit_seconds == 420
+    assert out.startswith("Added 2 minutes.")
+
+
+async def test_extend_tool_reports_the_end_when_the_goodbye_started_meanwhile():
+    state: dict = {}
+    limit = CallLimit(300, state)
+
+    class SlowApi(FakeApi):
+        async def post(self, path, payload):
+            state["soft_cap_fired"] = True
+            return await super().post(path, payload)
+
+    api = SlowApi({"ok": True, "max_duration_seconds": 600, "extend_left_seconds": 0})
+    assert await _run_tool(limit, api) == "The call is already ending."
 
 
 @pytest.mark.parametrize(

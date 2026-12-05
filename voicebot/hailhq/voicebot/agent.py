@@ -1674,7 +1674,14 @@ async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
         for p in ctx.room.remote_participants.values()
         if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
     ]
-    if identities and all(await asyncio.gather(*(remove_sip(i) for i in identities))):
+    if not identities:
+        # No phone leg in view: most likely gone already, but the room API
+        # never confirmed it.
+        logger.warning(
+            "call_id=%s room deletion unconfirmed; no phone legs in view", call_id
+        )
+        return False
+    if all(await asyncio.gather(*(remove_sip(i) for i in identities))):
         return True
     logger.error(
         "call_id=%s could not disconnect phone legs after room teardown", call_id
@@ -1698,8 +1705,6 @@ async def _drop_call_room(
     ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
 ) -> None:
     """Share teardown with shutdown, which can cancel the cap mid-request."""
-    if bridge_state.get("ending") and bridge_state.get("room_delete_task") is None:
-        return
     task = _start_room_teardown(ctx, bridge_state, call_id)
     bridge_state["room_disconnected"] = await asyncio.shield(task)
 

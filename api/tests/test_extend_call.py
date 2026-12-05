@@ -239,3 +239,26 @@ async def test_extension_refused(client, async_session, add_phone_number, quote,
     data = await _extend(client, call.id, 600)
     assert data["ok"] is False
     assert data["reason"] == ("handover" if kind == "handover" else "unavailable")
+
+
+async def test_call_without_a_hold_holds_its_whole_limit(
+    client, async_session, add_phone_number, quote
+):
+    # No hold at the start (inbound on a positive balance): the 160 cents
+    # must pay for the whole new limit, not only the added minutes.
+    call = await _call(async_session, add_phone_number, cents=160)
+    data = await _extend(client, call.id, 900)
+    assert data["ok"] is True
+    # 8 billed minutes, less the goodbye.
+    assert data["max_duration_seconds"] == 8 * 60 - 10
+    held = await _fresh(async_session, CallBalanceHold, call.id)
+    assert held.cents == Decimal(160)
+
+
+async def test_less_than_a_minute_of_allowance_is_max_total(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number)
+    await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS - 30)
+    data = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS + 60)
+    assert data["ok"] is False and data["reason"] == "max_total"

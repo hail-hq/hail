@@ -164,35 +164,40 @@ async def extend_call(
         return ExtendCallResponse(
             ok=True, max_duration_seconds=current, extend_left_seconds=_left(call)
         )
-    if target <= current:
+    # Less than a minute more is no extension worth a turn.
+    if target - current < 60:
         return _refuse("max_total", call)
     new_limit = target
     if quote is not None:
         now = datetime.now(timezone.utc)
         org = call.organization_id
-        # This call's own hold stays counted: it pays for the time the call
-        # already had. The added minutes must fit in what is left.
+        held = (
+            await db.execute(
+                select(CallBalanceHold).where(CallBalanceHold.call_id == call.id)
+            )
+        ).scalar_one_or_none()
+        # A call whose start set money aside: that hold stays counted in
+        # what is available and pays for the minutes it already had, so only
+        # the added minutes must fit. A call that holds nothing (inbound on
+        # a positive balance, or started at an unknown price) holds its
+        # whole limit and its per-call fee now.
+        covered = held is not None and (held.cents > 0 or held.plan_minutes > 0)
+        have = paid_minutes(current) if covered else 0
+        fee = Decimal(0) if covered else quote.cents_per_call
         plan_left = (
             await plan_minutes_left(db, org, now=now)
             if quote.plan_minutes_per_minute > 0
             else Decimal(0)
         )
         affordable, on_plan = plan_split(
-            await available_cents(db, org, now=now), plan_left, quote, Decimal(0)
+            await available_cents(db, org, now=now), plan_left, quote, fee
         )
-        have = paid_minutes(current)
         new_limit = min(target, cap_seconds(have + affordable))
-        # Less than a minute more is no extension worth a turn: the seconds
-        # up to the next billed minute alone are already held.
+        # The seconds up to the next billed minute alone are already held.
         if new_limit - current < 60:
             return _refuse("balance", call)
         minutes = paid_minutes(new_limit) - have
-        cents, plan = hold_parts(quote, Decimal(0), minutes, min(minutes, on_plan))
-        held = (
-            await db.execute(
-                select(CallBalanceHold).where(CallBalanceHold.call_id == call.id)
-            )
-        ).scalar_one_or_none()
+        cents, plan = hold_parts(quote, fee, minutes, min(minutes, on_plan))
         since = call.started_at or call.requested_at
         elapsed = max(0, int((now - since).total_seconds()))
         # hold() only grows a hold, so the old amount plus the added minutes.

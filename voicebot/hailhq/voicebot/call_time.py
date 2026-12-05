@@ -127,9 +127,12 @@ async def _wait_for_pause(
     ``PAUSE_SECONDS``. False when no pause came before the end."""
     quiet_for = 0.0
     while limit.seconds_left() > SOFT_END_MIN_SECONDS:
-        if limit.blocked() is not None:
+        blocked = limit.blocked()
+        if blocked == "ending":
             return False
-        if ready() and _quiet(session):
+        # A handover contact on the line: wait, the caller may come back
+        # (a silent mailbox, a line that hangs up at once).
+        if blocked is None and ready() and _quiet(session):
             quiet_for += _POLL_SECONDS
             if quiet_for >= PAUSE_SECONDS:
                 return True
