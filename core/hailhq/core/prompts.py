@@ -297,6 +297,8 @@ fallback or ask how to proceed.
 - Summarize what a tool returns in plain speech; never recite raw data, \
 identifiers, or technical details aloud.
 - Sending a text or email follows the rules in that tool's description.
+- If the task needs more time than the call's time limit leaves, use \
+extend_call to add minutes.
 
 # Guardrails
 
@@ -657,6 +659,11 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         "\n- Sending a text or email follows the rules in that tool's description.",
         frozenset({"send_sms", "send_email"}),
         any_of=True,
+    ),
+    ToolLine(
+        "\n- If the task needs more time than the call's time limit leaves, use "
+        "extend_call to add minutes.",
+        frozenset({"extend_call"}),
     ),
     ToolLine(
         "When asked, use the hail_settings_help tool before you answer (never "

@@ -217,6 +217,7 @@ async def build_agent_tools(
     spoke_since=None,
     cancel_bridge=None,
     prompt=None,
+    time_limit=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
 
@@ -300,6 +301,7 @@ async def build_agent_tools(
         spoke_since=spoke_since,
         cancel_bridge=cancel_bridge,
         prompt=prompt,
+        time_limit=time_limit,
     )
 
     passed: set[str] = set()

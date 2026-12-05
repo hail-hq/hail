@@ -2052,7 +2052,7 @@ type AgentCreate struct {
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit.
+	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The extend_call tool can add up to 10 minutes.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name Display name, unique per organization.
@@ -2125,7 +2125,7 @@ type AgentResponse struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call; null means the workspace limit.
+	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The extend_call tool can add up to 10 minutes.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
 
 	// Name Display name, unique per organization.
@@ -2193,7 +2193,7 @@ type AgentUpdate struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit.
+	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The extend_call tool can add up to 10 minutes.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name New display name.

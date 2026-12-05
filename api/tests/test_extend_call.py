@@ -1,0 +1,241 @@
+"""extend_call adds minutes only within the balance and the per-call total."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import ClassVar
+
+import pytest
+from hailhq.api.routes.internal.call_time import EXTEND_BASE_META
+from hailhq.core import hmac_signing
+from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.call_limits import EXTEND_MAX_TOTAL_SECONDS
+from hailhq.core.config import settings
+from hailhq.core.handover import HANDOVER_ANSWERED, HANDOVER_EVENT_KIND
+from hailhq.core.internal_webhook import CallQuote
+from hailhq.core.models import AccountCredit, Call, CallBalanceHold, CallEvent
+from sqlalchemy import select
+
+SECRET = "test-internal-secret"
+MODULE = "hailhq.api.routes.internal.call_time"
+
+
+@pytest.fixture()
+def quote(monkeypatch):
+    class Quote:
+        price: tuple[Decimal, Decimal] | None = (Decimal(20), Decimal(0))
+        legs: ClassVar[list] = []
+
+    async def fake(org, legs):
+        Quote.legs.append(legs)
+        return CallQuote(*Quote.price) if Quote.price else None
+
+    monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
+    monkeypatch.setattr(f"{MODULE}.quote_call_price", fake)
+    monkeypatch.setattr(f"{MODULE}.quotes_enabled", lambda: True)
+    return Quote
+
+
+async def _call(
+    s,
+    add_phone_number,
+    *,
+    cents=10_000,
+    limit=300,
+    hold_cents=None,
+    status="in_progress",
+    transport="phone",
+    billed=True,
+):
+    org = uuid.uuid4()
+    s.add(
+        AccountCredit(
+            organization_id=org,
+            kind="credit",
+            channel="credit",
+            amount_cents=cents,
+            source="test",
+            ref="test",
+        )
+    )
+    number = await add_phone_number(s, org)
+    now = datetime.now(timezone.utc)
+    call = Call(
+        organization_id=org,
+        from_number_id=number.id,
+        from_e164=number.e164,
+        to_e164="+14155550199",
+        status=status,
+        provider="twilio",
+        voice_config={},
+        max_duration_seconds=limit,
+        started_at=now - timedelta(seconds=200),
+        answered_at=now - timedelta(seconds=190),
+        metadata_={CALL_META_BILLED: billed},
+    )
+    if status == "completed":
+        call.end_reason = "normal_hangup"
+        call.ended_at = now
+    if transport == "browser":
+        call.transport = "browser"
+        call.from_number_id = None
+        call.from_e164 = None
+        call.to_e164 = None
+    s.add(call)
+    await s.flush()
+    if hold_cents is not None:
+        s.add(
+            CallBalanceHold(
+                call_id=call.id,
+                cents=hold_cents,
+                hold_until=now + timedelta(minutes=10),
+                cents_per_minute=Decimal(20),
+                cents_per_call=Decimal(0),
+            )
+        )
+    await s.commit()
+    return call
+
+
+async def _extend(client, call_id, limit_seconds):
+    body = json.dumps({"call_id": str(call_id), "limit_seconds": limit_seconds})
+    r = await client.post(
+        "/internal/agent/extend-call",
+        content=body.encode(),
+        headers={
+            "Content-Type": "application/json",
+            "X-Hail-Signature": hmac_signing.sign(body.encode(), SECRET),
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _fresh(s, model, key):
+    s.expire_all()
+    return await s.get(model, key)
+
+
+async def test_extension_grows_limit_and_hold(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number, hold_cents=Decimal(100))
+    call_id = call.id
+    data = await _extend(client, call_id, 600)
+    assert data == {
+        "ok": True,
+        "reason": None,
+        "max_duration_seconds": 600,
+        "extend_left_seconds": EXTEND_MAX_TOTAL_SECONDS - 300,
+    }
+    row = await _fresh(async_session, Call, call_id)
+    # The sweepers read the new limit.
+    assert row.max_duration_seconds == 600
+    assert row.metadata_[EXTEND_BASE_META] == 300
+    # 300 s is 6 billed minutes, 600 s is 11: 5 more at 20 cents.
+    held = await _fresh(async_session, CallBalanceHold, call_id)
+    assert held.cents == Decimal(200)
+    event = (
+        await async_session.execute(
+            select(CallEvent).where(
+                CallEvent.call_id == call_id, CallEvent.kind == "time_extended"
+            )
+        )
+    ).scalar_one()
+    assert event.payload == {"from_seconds": 300, "to_seconds": 600}
+
+
+async def test_resent_request_adds_nothing(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number, hold_cents=Decimal(100))
+    await _extend(client, call.id, 600)
+    again = await _extend(client, call.id, 600)
+    assert again["ok"] is True and again["max_duration_seconds"] == 600
+    held = await _fresh(async_session, CallBalanceHold, call.id)
+    assert held.cents == Decimal(200)
+
+
+async def test_total_extension_is_capped(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number)
+    data = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS + 600)
+    assert data["ok"] is True
+    assert data["max_duration_seconds"] == 300 + EXTEND_MAX_TOTAL_SECONDS
+    assert data["extend_left_seconds"] == 0
+    more = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS + 60)
+    assert more["ok"] is False and more["reason"] == "max_total"
+
+
+async def test_extension_stops_at_the_balance(
+    client, async_session, add_phone_number, quote
+):
+    # 160 cents, 100 already held for this call: 60 cents buy 3 minutes.
+    call = await _call(
+        async_session, add_phone_number, cents=160, hold_cents=Decimal(100)
+    )
+    data = await _extend(client, call.id, 900)
+    assert data["ok"] is True
+    # 6 billed minutes plus 3, less the goodbye.
+    assert data["max_duration_seconds"] == 9 * 60 - 10
+    held = await _fresh(async_session, CallBalanceHold, call.id)
+    assert held.cents == Decimal(160)
+
+
+async def test_extension_refused_without_a_minute_of_balance(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(
+        async_session, add_phone_number, cents=110, hold_cents=Decimal(100)
+    )
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is False and data["reason"] == "balance"
+    assert data["max_duration_seconds"] == 300
+    row = await _fresh(async_session, Call, call.id)
+    assert row.max_duration_seconds == 300
+
+
+async def test_unknown_price_adds_nothing(
+    client, async_session, add_phone_number, quote
+):
+    quote.price = None
+    call = await _call(async_session, add_phone_number)
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is False and data["reason"] == "price_unknown"
+    row = await _fresh(async_session, Call, call.id)
+    assert row.max_duration_seconds == 300
+
+
+async def test_unbilled_call_extends_without_a_hold(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number, billed=False)
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is True and data["max_duration_seconds"] == 600
+    assert await _fresh(async_session, CallBalanceHold, call.id) is None
+
+
+@pytest.mark.parametrize("kind", ["ended", "browser", "handover"])
+async def test_extension_refused(client, async_session, add_phone_number, quote, kind):
+    call = await _call(
+        async_session,
+        add_phone_number,
+        status="completed" if kind == "ended" else "in_progress",
+        transport="browser" if kind == "browser" else "phone",
+    )
+    if kind == "handover":
+        async_session.add(
+            CallEvent(
+                call_id=call.id,
+                kind=HANDOVER_EVENT_KIND,
+                payload={"outcome": HANDOVER_ANSWERED},
+            )
+        )
+    await async_session.commit()
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is False
+    assert data["reason"] == ("handover" if kind == "handover" else "unavailable")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hailhq.core.agent_tools import (
     end_call,
+    extend_call,
     hail_help,
     list_contacts,
     read_email,
@@ -21,6 +22,7 @@ def all_tools() -> tuple[ToolSpec, ...]:
     return (
         end_call.SPEC,
         send_dtmf.SPEC,
+        extend_call.SPEC,
         transfer_call.SPEC,
         list_contacts.SPEC,
         send_sms.SPEC,

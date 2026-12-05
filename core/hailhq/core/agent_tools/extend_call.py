@@ -1,0 +1,133 @@
+"""extend_call: add minutes to the call before its time limit ends.
+
+session_control tier: it changes only its own call, but the added minutes
+are billed like the rest of the call, so the API decides how much is added
+(``POST /internal/agent/extend-call``): never more than the workspace
+balance and plan pay for, and never more than
+``EXTEND_MAX_TOTAL_SECONDS`` per call. The voicebot then moves the call's
+deadline (``ToolContext.time_limit``).
+
+The request names the new limit, not the minutes to add, so a resent
+request (``AgentApiClient.post`` retries a timeout) never adds twice.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from typing import Any
+
+from hailhq.core.agent_tools.spec import NO_CALL, ToolContext, ToolSpec
+from hailhq.core.call_limits import (
+    EXTEND_MAX_TOTAL_SECONDS,
+    EXTEND_STEP_MAX_MINUTES,
+    duration_words,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+
+NAME = "extend_call"
+
+_UNAVAILABLE = "I can't add time to this call right now."
+_FINISH = " Finish the task in the time left and confirm the details you still need."
+# Why the API refused, as the model reads it. Never billing words the
+# agent could repeat to the other party.
+_REFUSALS = {
+    "max_total": "This call already has all the extra time it can get.",
+    "balance": "More time can't be added to this call.",
+    "handover": "This call is connected to another person, so time can't be added.",
+}
+_REFUSED = "Time could not be added right now."
+
+
+def _minutes(raw: Any) -> int | None:
+    """``raw`` as whole minutes in 1..EXTEND_STEP_MAX_MINUTES, else None."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    if isinstance(raw, str) and raw.strip().isdigit():
+        raw = int(raw.strip())
+    if not isinstance(raw, int) or not 1 <= raw <= EXTEND_STEP_MAX_MINUTES:
+        return None
+    return raw
+
+
+async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
+    return True
+
+
+async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
+    if ctx.call_id is None:
+        return NO_CALL
+    limit = ctx.time_limit
+    if limit is None or ctx.api is None:
+        return _UNAVAILABLE
+    blocked = limit.blocked()
+    if blocked == "ending":
+        return "The call is already ending."
+    if blocked is not None:
+        return _REFUSALS.get(blocked, _REFUSED)
+    minutes = _minutes(args.get("minutes"))
+    if minutes is None:
+        return f"Ask for a whole number of minutes from 1 to {EXTEND_STEP_MAX_MINUTES}."
+    before = limit.limit_seconds
+    reply = await ctx.api.post(
+        "/internal/agent/extend-call",
+        {"call_id": str(ctx.call_id), "limit_seconds": before + minutes * 60},
+    )
+    now = reply.get("max_duration_seconds")
+    if isinstance(now, int):
+        # Only grows: a reply to a resent request cannot shorten it.
+        limit.set_limit(now)
+    left = duration_words(limit.seconds_left())
+    if not reply.get("ok"):
+        refusal = _REFUSALS.get(str(reply.get("reason")), _REFUSED)
+        return f"{refusal} The call ends in about {left}.{_FINISH}"
+    added = duration_words(limit.limit_seconds - before)
+    out = f"Added {added}. The call now ends in about {left}."
+    if not reply.get("extend_left_seconds"):
+        out += " No more time can be added after this."
+    return out
+
+
+def bind(metadata: dict[str, Any]) -> ToolSpec | None:
+    """Hidden on a call with no time limit (0): there is nothing to extend."""
+    if metadata.get("max_duration_seconds") == 0:
+        return None
+    return SPEC
+
+
+SPEC = ToolSpec(
+    name=NAME,
+    description=(
+        "Add minutes to this call before its time limit ends. Use it when "
+        "the task needs more time than is left, for example when the other "
+        "person is still working on your request. Ask them how much time "
+        "they need when it is not clear, or decide yourself. Each use adds "
+        f"1 to {EXTEND_STEP_MAX_MINUTES} minutes, and a call can get at most "
+        f"{EXTEND_MAX_TOTAL_SECONDS // 60} extra minutes in total. It returns "
+        "when the call now ends, or why no time was added."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": EXTEND_STEP_MAX_MINUTES,
+                "description": "Minutes to add.",
+            }
+        },
+        "required": ["minutes"],
+    },
+    risk_tier="session_control",
+    is_available=_always,
+    execute=_execute,
+    # Runs at once: there is no goodbye to wait for.
+    waits_for_speech=False,
+    # "Okay" over the agent's sentence must not cancel the added time.
+    uninterruptible=True,
+)
+SPEC = dataclasses.replace(SPEC, bind=bind)
+
+__all__ = ["NAME", "SPEC"]

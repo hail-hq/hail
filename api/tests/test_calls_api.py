@@ -302,7 +302,8 @@ async def test_post_calls_happy_path_201(
     assert sip_kwargs["to_e164"] == "+14155559999"
     assert sip_kwargs["from_e164"] == pn.e164
     assert sip_kwargs["participant_identity"] == f"caller-{body['id']}"
-    assert sip_kwargs["max_call_duration_seconds"] == 410
+    # 300 s limit + 80 s ringing + 30 s grace + 600 s extend_call can add.
+    assert sip_kwargs["max_call_duration_seconds"] == 1010
 
     # Audit log row written.
     audit = (
@@ -1387,7 +1388,7 @@ async def test_post_calls_dispatch_metadata_org_name_none_on_lookup_failure(
 
 
 @pytest.mark.parametrize(
-    "handover_seconds,expected_native", [(None, 2235), (900, 1335)]
+    "handover_seconds,expected_native", [(None, 2835), (900, 1935)]
 )
 async def test_post_calls_dispatch_metadata_carries_handover_targets(
     client: httpx.AsyncClient,
@@ -1447,12 +1448,19 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
 @pytest.mark.parametrize(
     "tools,targets,agent_limit,expected",
     [
-        (None, [], 300, 410),
-        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2235),
+        (None, [], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2835),
         (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2235),
         ([], [{"contact_id": "test", "label": "Sam"}], 300, 410),
         (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 410),
-        (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 410),
+        (["extend_call"], [], 300, 1010),
+        (
+            ["extend_call", "transfer_call"],
+            [{"contact_id": "test", "label": "Sam"}],
+            300,
+            2835,
+        ),
+        (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam"}], 0, None),
     ],
 )

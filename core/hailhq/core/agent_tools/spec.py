@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.prompts import fit_to_tools
@@ -44,6 +44,21 @@ class BridgeRoute:
     # that records the answer; the bridge runs it in the background so a slow
     # API never delays the connect.
     on_answered: Callable[[int], Awaitable[None]] | None = None
+
+
+class TimeLimit(Protocol):
+    """The call's time limit, as the voicebot keeps it (extend_call)."""
+
+    # The limit now, in seconds from when the call's timer started.
+    limit_seconds: int
+
+    def seconds_left(self) -> float: ...
+
+    # Why time cannot be added now ("ending", "handover"), or None.
+    def blocked(self) -> str | None: ...
+
+    # Move the deadline to ``seconds``; never earlier.
+    def set_limit(self, seconds: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -91,6 +106,8 @@ class ToolContext:
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
     inbound_email_id: uuid.UUID | None = None
+    # The call's time limit; None outside a call or on a call without one.
+    time_limit: TimeLimit | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +160,7 @@ __all__ = [
     "BridgeOutcome",
     "BridgeRoute",
     "RiskTier",
+    "TimeLimit",
     "ToolContext",
     "ToolSpec",
     "fit_descriptions",

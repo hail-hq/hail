@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -1573,9 +1574,9 @@ async def test_agent_hangup_marks_normal_hangup() -> None:
 
 
 async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
-    """A delete_room failure (API blip) must not strand the job: shutdown
-    still runs so on_call_end finalizes the row; the room then dies via
-    LiveKit's empty-timeout instead."""
+    """A delete_room failure (API blip) is retried, then the phone legs are
+    removed one by one; either way shutdown still runs so on_call_end
+    finalizes the row."""
     captured: dict[str, str | None] = {"status": None, "end_reason": None}
     ctx = FakeJobContext()
     ctx.delete_room_error = RuntimeError("twirp unavailable")
@@ -1584,7 +1585,7 @@ async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
     await hangup()
 
     assert captured["end_reason"] == CallEndReason.NORMAL_HANGUP.value
-    assert ctx.delete_room_calls == 1
+    assert ctx.delete_room_calls == 3
     assert ctx.shutdown_calls == ["agent_end_call"]
 
 
@@ -1804,6 +1805,7 @@ async def test_build_tools_safely_passes_through_on_success(
         spoke_since: object = None,
         cancel_bridge: object = None,
         prompt: object = None,
+        time_limit: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -2925,6 +2927,13 @@ def _hail_prompts(tool_names):
     ]
 
 
+def _names(tool: str, text: str) -> bool:
+    return (
+        re.search(rf"(?<![A-Za-z0-9_]){re.escape(tool)}(?![A-Za-z0-9_])", text)
+        is not None
+    )
+
+
 @pytest.mark.parametrize("missing", sorted(_ALL_TOOL_NAMES))
 def test_no_prompt_names_a_tool_the_call_lacks(missing):
     """A prompt that names a missing tool makes the model write the name as
@@ -2932,7 +2941,8 @@ def test_no_prompt_names_a_tool_the_call_lacks(missing):
     or prompt sentence is covered without a new test."""
     have = sorted(_ALL_TOOL_NAMES - {missing})
     for text in _hail_prompts(have):
-        assert missing not in text
+        # Whole names: "extend_call" is not "end_call".
+        assert not _names(missing, text)
 
 
 def test_an_empty_tools_list_gets_no_missing_tool_names():
@@ -2941,7 +2951,7 @@ def test_an_empty_tools_list_gets_no_missing_tool_names():
     have = {s.name for s in call_tools() if s.on_every_call}
     for text in _hail_prompts(sorted(have)):
         for name in _ALL_TOOL_NAMES - have:
-            assert name not in text
+            assert not _names(name, text)
 
 
 def _email_run_descriptions():

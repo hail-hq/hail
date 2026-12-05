@@ -8494,7 +8494,7 @@ components:
           title: Max Duration Seconds
           description:
             "Soft cap per call in seconds (60..3600). Omitted: the workspace
-            limit."
+            limit. The extend_call tool can add up to 10 minutes."
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -8653,7 +8653,9 @@ components:
             - type: integer
             - type: "null"
           title: Max Duration Seconds
-          description: Soft cap per call; null means the workspace limit.
+          description:
+            Soft cap per call; null means the workspace limit. The extend_call
+            tool can add up to 10 minutes.
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -8815,7 +8817,9 @@ components:
               minimum: 60.0
             - type: "null"
           title: Max Duration Seconds
-          description: New soft cap per call; null returns to the workspace limit.
+          description:
+            New soft cap per call; null returns to the workspace limit.
+            The extend_call tool can add up to 10 minutes.
         handover_max_duration_seconds:
           anyOf:
             - type: integer

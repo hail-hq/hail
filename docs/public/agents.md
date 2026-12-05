@@ -126,6 +126,24 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
   contact's side has spoken and stayed on the line for 10 seconds.
 - `PATCH` with `[]` clears the list; omit the field (or send `null`) to leave it.
 
+## Call time limit
+
+`max_duration_seconds` (60..3600, CLI `--max-minutes`) limits each call.
+Shortly before the limit, your agent is reminded to finish the task and
+confirm the details it still needs, such as a reference number, an amount
+or a date. When the task needs more time, the `extend_call` tool adds 1 to
+10 minutes at a time, up to 10 extra minutes per call. Your agent asks the
+other person how long they need, or decides itself. At the limit your
+agent says goodbye and the call ends.
+
+- Extra minutes are billed like the rest of the call. On Hail's cloud they
+  are added only when your credits or plan minutes pay for them.
+- To keep calls within the limit, leave `extend_call` out of the agent's
+  `tools` list (`hail agents update <id> --tools send_sms,send_email` keeps
+  only the tools you name).
+- Time cannot be added once a handover contact answers: the handover limit
+  applies then.
+
 ## Call your API (HTTP tools)
 
 Let the agent call your own API in the middle of a call, text or email, for

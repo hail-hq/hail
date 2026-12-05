@@ -9,6 +9,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+- Your agent can add up to 10 minutes to a call that needs more time (`extend_call`), and is reminded to wrap up before the time limit.
 
 ### Changed
 
@@ -19,6 +20,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
 
 ## [0.49.0] (2026-12-03)
 

@@ -1487,6 +1487,7 @@ RESERVED_TOOL_NAMES = frozenset(
     {
         "cancel_transfer",
         "end_call",
+        "extend_call",
         "hail_settings_help",
         "list_contacts",
         "read_browser_inbox",
@@ -1861,7 +1862,7 @@ class AgentCreate(BaseModel):
         default=None,
         ge=60,
         le=3600,
-        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit.",
+        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The extend_call tool can add up to 10 minutes.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -1983,7 +1984,7 @@ class AgentUpdate(BaseModel):
         default=None,
         ge=60,
         le=3600,
-        description="New soft cap per call; null returns to the workspace limit.",
+        description="New soft cap per call; null returns to the workspace limit. The extend_call tool can add up to 10 minutes.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -2066,7 +2067,7 @@ class AgentResponse(BaseModel):
     voice_config: dict = Field(description="TTS voice and language settings.")
     tools: list[str] | None = Field(description="Allowed tools; null means all.")
     max_duration_seconds: int | None = Field(
-        description="Soft cap per call; null means the workspace limit."
+        description="Soft cap per call; null means the workspace limit. The extend_call tool can add up to 10 minutes."
     )
     handover_max_duration_seconds: int | None = Field(
         description="Call limit after a handover contact answers; null means 1800 (30 minutes)."
