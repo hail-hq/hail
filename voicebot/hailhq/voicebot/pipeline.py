@@ -664,9 +664,11 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
     ) -> FallbackSynthesizeStream:
         return _OneWaySynthesizeStream(tts=self, conn_options=conn_options)
 
-    def _spoke(self, *_: Any) -> None:
-        # A voice's metrics are sent only for a request it finished.
-        self._all_failed = 0
+    def _spoke(self, metrics: Any) -> None:
+        # A voice's metrics are sent only for a request it finished. A
+        # request cut off before any audio played does not count.
+        if getattr(metrics, "audio_duration", 0) > 0:
+            self._all_failed = 0
 
     def _retry_after_all_failed(self, event: AvailabilityChangedEvent) -> None:
         if event.available or any(status.available for status in self._status):
@@ -1016,12 +1018,12 @@ def build_tts(
             )
         if org.fallback_enabled:
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
-            spoken = (
+            gender = voice_gender(
+                org.provider,
                 primary_voice
                 or org.params.get("voice_id")
-                or (tts_preset(org.provider)[0] if preset_provider else None)
+                or (tts_preset(org.provider)[0] if preset_provider else None),
             )
-            gender = voice_gender(org.provider, spoken)
             house = _house_tts(
                 fallback_voice,
                 language,
@@ -1030,10 +1032,9 @@ def build_tts(
                 gender=gender,
             )
             if house:
-                speakers = [_Speaker(byo, org.provider, spoken), *house]
-                return _CallTTSFallbackAdapter(
-                    [s.tts for s in _same_voice_first(speakers, gender)]
-                )
+                # The house chain keeps its order: its copy of the workspace's
+                # voice is on Hail's key, which a workspace key failure spares.
+                return _CallTTSFallbackAdapter([byo, *(s.tts for s in house)])
         return byo
     # The language's first approved voice Hail can speak.
     first = next(
@@ -1078,9 +1079,21 @@ def build_tts(
         voice_provider=voice_provider,
         gender=gender,
     )
+    started = voice_id_override or tts_preset("gemini")[0]
+    lead_voice = speakers[0].voice if speakers else None
+    if gender and lead_voice and lead_voice.casefold() != started.casefold():
+        # The chosen voice could not be set up, so another voice starts the
+        # call: its backups follow the default order.
+        gender = None
+        speakers = _house_tts(
+            voice_id_override,
+            language,
+            override_provider=override_provider,
+            voice_provider=voice_provider,
+        )
     if inherited and first is not None and gemini_leads and speakers:
-        # Charon leads; an approved voice of its gender is its first backup,
-        # so a Gemini failure keeps a voice made for the language.
+        # Charon leads; an approved voice of its gender backs it up, made for
+        # the language where one exists.
         voice = backup_voice(first.provider, language, gender, first.voice_id)
         backup = _org_tts(
             ResolvedLayer(first.provider, None, {"voice_id": voice}, False),

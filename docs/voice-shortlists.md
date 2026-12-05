@@ -99,12 +99,17 @@ order:
 4. A Gemini voice of that gender, for Gemini.
 5. Its default voice.
 
-Backups on another provider come first: a quota or an outage takes down every
-voice on one provider. Within each group, backups of the same gender come
-first, then those of unknown gender, then the others. A call whose voice has
-no known gender keeps the default order.
+On Hail's keys, backups on another provider come first: a quota or an outage
+takes down every voice on one provider. Within each group, backups of the same
+gender come first, then those of unknown gender, then the others. A call whose
+voice has no known gender keeps the default order. A workspace speaking on its
+own key keeps the default order of Hail's backups, with their voices chosen by
+gender.
 
 When every voice has failed, the backups are tried again first. The call's
 first voice comes back only when every voice failed twice with nothing spoken
-in between. Add a voice's gender to its approved
-entry, or to `PRESET_VOICE_GENDERS` for Gemini, xAI and AssemblyAI voices.
+in between.
+
+Add a voice's gender to its approved entry, or to `PRESET_VOICE_GENDERS` for a
+Gemini, xAI or AssemblyAI voice. Only Gemini voices are listed there today: a
+voice not listed has no known gender.

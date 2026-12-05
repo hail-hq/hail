@@ -16,7 +16,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
 - Charon is Hail's default voice in every language it speaks. Saved voices stay.
 - A voice that is not one of Hail's voices needs your own key for its voice provider.
-- If a voice stops working during a call, the agent goes on in a voice of the same gender and keeps it until the call ends.
+- If a voice stops working during a call, the agent goes on in a voice of the same gender, without switching back and forth.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 

@@ -5,12 +5,17 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from google.auth.exceptions import GoogleAuthError
 from hailhq.core.approved_voices import APPROVED_VOICES
 from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES, tts_providers_for
 from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, voice_gender
 from hailhq.voicebot import pipeline
-from hailhq.voicebot.pipeline import _CallTTSFallbackAdapter, build_tts
+from hailhq.voicebot.pipeline import (
+    ResolvedLayer,
+    _CallTTSFallbackAdapter,
+    build_tts,
+)
 from hailhq.voicebot.spoken_lines import SpokenLines
 from livekit.agents import APIConnectionError
 from livekit.agents import tts as agents_tts
@@ -125,6 +130,29 @@ def test_a_voice_of_unknown_gender_keeps_the_default_backups(prod_like):
     )
     voices = [i.voice for i in chain._tts_instances]
     assert voices == ["customer-voice", "house-voice", "eleven-house-voice", "Charon"]
+
+
+def test_a_gemini_voice_that_cannot_start_the_call_does_not_pick_backups(
+    prod_like, monkeypatch
+):
+    def broken(**_):
+        raise GoogleAuthError("no credentials")
+
+    monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", broken)
+    chain = build_tts(language="fr")
+    voices = [i.voice for i in chain._tts_instances]
+    # Hail's default voices start the call: their backups keep the defaults.
+    assert voices == ["house-voice", "eleven-house-voice"]
+
+
+def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
+    org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
+    chain = build_tts(org, language="en")
+    instances = chain._tts_instances
+    assert [i.provider for i in instances][-1] == "gemini"
+    # Hail's Gemini backs up the workspace's Kore with Kore.
+    assert instances[-1].voice == "Kore"
+    assert _genders(chain)[1] in ("female", None)
 
 
 def test_the_voice_switch_line_is_gone():
