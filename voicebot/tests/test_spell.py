@@ -3,6 +3,7 @@
 import pytest
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
+    MAX_HELD,
     digit_groups,
     group_spelled_codes,
     group_spelled_stream,
@@ -106,7 +107,8 @@ async def test_plain_text_is_not_held_back():
 async def test_an_unclosed_tag_does_not_stall_speech():
     long_tail = "x" * 80
     out = await _collect(group_spelled_stream(_chunks("<spell>12", long_tail)))
-    assert out == ["<spell>12" + long_tail]
+    # The marker of the tag that never closed is dropped.
+    assert out == ["12" + long_tail]
 
 
 async def test_the_agent_speaks_grouped_numbers(monkeypatch):
@@ -122,3 +124,15 @@ async def test_the_agent_speaks_grouped_numbers(monkeypatch):
     assert "".join(out) == (
         "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
     )
+
+
+async def test_an_open_tag_held_too_long_goes_out_without_half_tags():
+    code = "A" * (MAX_HELD + 10)
+    pieces = ["Your code is <spell>", *code, "</sp", "ell> thanks."]
+
+    async def source():
+        for piece in pieces:
+            yield piece
+
+    out = "".join([text async for text in group_spelled_stream(source())])
+    assert out == f"Your code is {code} thanks."

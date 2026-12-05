@@ -258,7 +258,7 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
     monkeypatch.setattr(
         SpeechSanitizingAgent, "session", property(lambda _self: Mock())
     )
-    held = Mock(active=True)
+    held = Mock(active=True, auto=False)
     held.keep_holding = AsyncMock(return_value=True)
     agent.hold = held
     words = ChatMessage(role="user", content=["Please continue to hold."])
@@ -270,6 +270,12 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
     turn_ctx = ChatContext()
     await agent.on_user_turn_completed(turn_ctx, words)
     assert turn_ctx.messages()[-1].text_content == HOLD_ENDED_NOTE
+
+    # A hold that music started: nobody asked to wait, so no hold note.
+    held.active, held.auto = True, True
+    turn_ctx = ChatContext()
+    await agent.on_user_turn_completed(turn_ctx, words)
+    assert not turn_ctx.messages()
 
 
 async def test_hold_note_names_a_tool_every_call_has():
@@ -796,6 +802,38 @@ async def test_agent_answers_words_outside_music(monkeypatch):
     turn_ctx = ChatContext()
     await agent.on_user_turn_completed(
         turn_ctx, ChatMessage(role="user", content=["Can you hear me?"])
+    )
+    assert not held.active
+    await held.aclose()
+
+
+async def test_a_short_turn_after_music_keeps_the_hold(line, monkeypatch):
+    """Choppy music lets a turn end soon after a stray word."""
+    held, session, now, _ = line
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    await held.start()
+    burst(session, now, MUSIC_SECONDS + 1, pause=0.2)
+    await settle()
+    burst(session, now, 3, words="Thank you.", words_at=2, pause=0.2)
+    assert await held.keep_holding("Thank you.")
+    classify.assert_not_awaited()
+    assert not await held.keep_holding("Hi, are you still there?")
+    await held.aclose()
+
+
+async def test_a_long_turn_with_noise_after_it_is_answered(monkeypatch):
+    """Steady noise behind a person: their sentence is not music."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    held.can_auto_hold = lambda: True
+    agent.hold = held
+    text = "Hi, I need to move my booking to Friday."
+    burst(session, now, 15, words=text, words_at=2, pause=0.2)
+    await agent.on_user_turn_completed(
+        ChatContext(), ChatMessage(role="user", content=[text])
     )
     assert not held.active
     await held.aclose()

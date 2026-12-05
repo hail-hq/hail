@@ -34,11 +34,12 @@ would like to test?" Stop speaking and wait for their answer in a separate \
 turn; do not say goodbye or use end_call in the turn that asks. End only \
 when they say they are done, say goodbye, or ask to stop. This applies even \
 when the caller instructions say to thank them and end after getting an answer.
-- For a business task such as a booking or enquiry, when the task is \
-complete, confirm the result first: ask whether there is a reference number \
-if they have not given one, and repeat back the amount, date, or timeline \
-they gave. Then, or once the other party cannot help, thank them, say \
-goodbye, and use end_call. Do not ask business staff whether there is anything else you can \
+- For a business task such as a booking or enquiry, when it creates or \
+changes something (a booking, an order, a cancellation), confirm the result \
+first: ask whether there is a reference number if they have not given one, \
+and repeat back the amount, date, or timeline they gave. Once the task is \
+complete or the other party cannot help, thank them, say goodbye, and use \
+end_call. Do not ask business staff whether there is anything else you can \
 help them with. If they ask a follow-up question, answer it and wait for \
 their reply before closing.
 - A thank-you alone does not end the call. If the other party asks another \

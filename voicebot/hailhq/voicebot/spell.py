@@ -85,13 +85,36 @@ def _ready(buf: str) -> int:
 
 
 async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]:
-    """Streaming :func:`group_spelled_codes`; plain text is not delayed."""
+    """Streaming :func:`group_spelled_codes`; plain text is not delayed.
+
+    An open tag held past ``MAX_HELD`` goes out without its marker, and its
+    close tag is dropped when it comes: the voice never gets half a tag."""
     buf = ""
+    dropped = False
     async for chunk in source:
         buf += chunk
         cut = _ready(buf)
+        if dropped:
+            closed = buf.find(CLOSE)
+            if closed != -1:
+                buf = buf[:closed] + buf[closed + len(CLOSE) :]
+                dropped = False
+                cut = _ready(buf)
+            else:
+                # Hold back a tail that may begin the close tag.
+                for size in range(min(len(CLOSE) - 1, cut), 0, -1):
+                    if CLOSE.startswith(buf[cut - size : cut]):
+                        cut -= size
+                        break
         if cut:
-            yield group_spelled_codes(buf[:cut])
+            out = buf[:cut]
+            opened = out.rfind(OPEN)
+            if opened != -1 and out.find(CLOSE, opened) == -1:
+                out = out[:opened] + out[opened + len(OPEN) :]
+                dropped = True
+            yield group_spelled_codes(out)
             buf = buf[cut:]
     if buf:
+        if dropped:
+            buf = buf.replace(CLOSE, "", 1)
         yield group_spelled_codes(buf)

@@ -17,9 +17,13 @@ holding, conversation recovery is paused and nothing prompts the agent:
   quiet voice.
 - Words drowned in music are part of the music: speech-to-text sometimes
   hears a word in it. Words followed by ``MUSIC_SECONDS`` or more of wordless
-  audio in the same stretch keep the hold, without the classifier.
+  audio in the same stretch keep the hold, without the classifier. So does a
+  short turn (under ``COMMIT_LETTERS`` letters) once music played in the
+  hold: choppy music lets a turn end soon after a stray word. A person who
+  only says "Hello?" is heard when they say more.
 - Music outside a hold starts one, as if the other party had asked: the
-  agent stays quiet, and a turn of drowned words gets no reply. Not while a
+  agent stays quiet, and a short turn of drowned words gets no reply. A
+  longer turn is answered: it may be a person with steady noise behind them. Not while a
   phone menu plays or before the greeting. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
@@ -105,6 +109,12 @@ HOLD_ENDED_NOTE = (
     "words were not meant for you, use wait_for_other_party again and say "
     "nothing."
 )
+
+
+def short_words(text: str) -> bool:
+    """Fewer than ``COMMIT_LETTERS`` letters or digits: a word or two, which
+    speech-to-text often hears in music."""
+    return sum(ch.isalnum() for ch in text) < COMMIT_LETTERS
 
 
 class Hold:
@@ -240,7 +250,7 @@ class Hold:
             return False
         self._last_audio = self._clock()
         self._pending = None
-        if self.drowned_words():
+        if self.drowned_words() or (self._music and short_words(text)):
             logger.info("call_id=%s words in hold music kept the hold", self._call_id)
             self._music = True
             return True
@@ -282,7 +292,7 @@ class Hold:
         as speech-to-text will not hear the music end."""
         if not self.active or not self._music or self._burst_started is None:
             return
-        if sum(ch.isalnum() for ch in text) < COMMIT_LETTERS:
+        if short_words(text):
             return
         if self._music_before_words < MUSIC_SECONDS:
             return

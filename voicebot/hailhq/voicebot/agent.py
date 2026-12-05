@@ -114,7 +114,7 @@ from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
-from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
+from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold, short_words
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
 from hailhq.voicebot.leg_tracker import LegTracker
@@ -322,6 +322,7 @@ class SpeechSanitizingAgent(Agent):
             self.hold is not None
             and not self.hold.active
             and new_message is not None
+            and short_words(new_message.text_content or "")
             and self.hold.drowned_words()
             and self.hold.may_auto_hold()
         ):
@@ -340,7 +341,9 @@ class SpeechSanitizingAgent(Agent):
                 self._drop_early_reply()
                 await self._keep_unanswered(new_message)
                 raise StopResponse()
-            turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+            if not self.hold.auto:
+                # Nobody asked a music hold to wait: the usual rules apply.
+                turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
 
     async def _keep_unanswered(self, message: Any) -> None:
         """StopResponse drops a turn: keep its words in the chat and the
