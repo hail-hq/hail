@@ -16,21 +16,22 @@ holding, conversation recovery is paused and nothing prompts the agent:
   music does not hide the music, but any words keep a stretch from being a
   quiet voice.
 - Words drowned in music are part of the music: speech-to-text sometimes
-  hears a word in it. Words followed by ``MUSIC_SECONDS`` or more of wordless
-  audio in the same stretch keep the hold, without the classifier. So does a
-  short turn (under ``COMMIT_LETTERS`` letters) once music played in the
-  hold: choppy music lets a turn end soon after a stray word. A person who
-  only says "Hello?" is heard when they say more.
-- Music outside a hold starts one, as if the other party had asked: the
-  agent stays quiet, and a short turn of drowned words gets no reply. A
-  longer turn is answered: it may be a person with steady noise behind them. Not while a
+  hears a word in it. In a hold the other party asked for, words followed by
+  ``MUSIC_SECONDS`` or more of wordless audio in the same stretch keep the
+  hold, without the classifier. Any other words go to the classifier, so a
+  person who comes back with only "Hello?" is answered.
+- Music outside a hold starts one, so the silence prompts pause and the
+  agent does not ask whether it can be heard over the music. Words end it
+  through the classifier (never the drowned-words rule: steady noise behind
+  a person is not music), and that turn gets no hold note. Not while a
   phone menu plays or before the greeting. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
 - When a person speaks right after music with no pause in the audio, the
   voice detector hears one long burst, and LiveKit ends a turn only after
-  the burst ends. A final transcript of at least ``COMMIT_LETTERS`` letters after ``MUSIC_SECONDS`` of
-  wordless audio ends the turn at once, so the agent answers.
+  the burst ends. A final transcript of at least ``COMMIT_LETTERS`` letters
+  after ``MUSIC_SECONDS`` of wordless audio ends the turn at once, so the
+  agent answers.
 - After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
   still there, and normal recovery resumes.
 - A prompt that cannot be spoken yet because the agent is talking is retried
@@ -250,7 +251,7 @@ class Hold:
             return False
         self._last_audio = self._clock()
         self._pending = None
-        if self.drowned_words() or (self._music and short_words(text)):
+        if not self.auto and self.drowned_words():
             logger.info("call_id=%s words in hold music kept the hold", self._call_id)
             self._music = True
             return True

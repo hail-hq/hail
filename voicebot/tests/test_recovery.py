@@ -150,3 +150,12 @@ async def test_a_silent_line_asks_whether_they_are_still_there(recovery):
     now[0] = 20
     await watcher.check()
     assert session.generate_reply.call_args.kwargs["instructions"] == STILL_THERE
+
+
+async def test_clear_words_then_silence_ask_whether_they_are_still_there(recovery):
+    watcher, session, now, _, _ = recovery
+    session.emit("user_state_changed", new_state="speaking")
+    session.emit("user_input_transcribed", transcript="hello", is_final=True)
+    now[0] = 20
+    await watcher.check()
+    assert session.generate_reply.call_args.kwargs["instructions"] == STILL_THERE

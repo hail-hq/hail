@@ -114,7 +114,7 @@ from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
-from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold, short_words
+from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
 from hailhq.voicebot.leg_tracker import LegTracker
@@ -318,20 +318,6 @@ class SpeechSanitizingAgent(Agent):
                     item for item in self.chat_ctx.copy().items if item.id not in known
                 )
             return
-        if (
-            self.hold is not None
-            and not self.hold.active
-            and new_message is not None
-            and short_words(new_message.text_content or "")
-            and self.hold.drowned_words()
-            and self.hold.may_auto_hold()
-        ):
-            # Speech-to-text heard a word in music: nobody spoke to us. Hold
-            # quietly instead of answering it.
-            self._drop_early_reply()
-            self.hold.start_for_music()
-            await self._keep_unanswered(new_message)
-            raise StopResponse()
         if self.hold is not None and self.hold.active and new_message is not None:
             # The early reply was made before we knew whether to answer.
             self._drop_early_reply()

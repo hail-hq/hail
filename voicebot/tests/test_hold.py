@@ -771,26 +771,6 @@ async def test_a_music_hold_checks_in_once_and_music_starts_no_more(line):
     await held.aclose()
 
 
-async def test_agent_holds_instead_of_answering_words_drowned_in_music(monkeypatch):
-    agent = SpeechSanitizingAgent(instructions="test")
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", property(lambda _self: Mock())
-    )
-    session = Session()
-    now = [0.0]
-    held = Hold(session, clock=lambda: now[0])
-    held.can_auto_hold = lambda: True
-    agent.hold = held
-    burst(session, now, 40, words="Okay.", words_at=3, pause=0.2)
-    words = ChatMessage(role="user", content=["Okay."])
-    with pytest.raises(StopResponse):
-        await agent.on_user_turn_completed(ChatContext(), words)
-    agent.update_chat_ctx.assert_awaited_once()
-    assert held.active and held.auto
-    await held.aclose()
-
-
 async def test_agent_answers_words_outside_music(monkeypatch):
     agent = SpeechSanitizingAgent(instructions="test")
     session = Session()
@@ -807,21 +787,6 @@ async def test_agent_answers_words_outside_music(monkeypatch):
     await held.aclose()
 
 
-async def test_a_short_turn_after_music_keeps_the_hold(line, monkeypatch):
-    """Choppy music lets a turn end soon after a stray word."""
-    held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
-    await held.start()
-    burst(session, now, MUSIC_SECONDS + 1, pause=0.2)
-    await settle()
-    burst(session, now, 3, words="Thank you.", words_at=2, pause=0.2)
-    assert await held.keep_holding("Thank you.")
-    classify.assert_not_awaited()
-    assert not await held.keep_holding("Hi, are you still there?")
-    await held.aclose()
-
-
 async def test_a_long_turn_with_noise_after_it_is_answered(monkeypatch):
     """Steady noise behind a person: their sentence is not music."""
     agent = SpeechSanitizingAgent(instructions="test")
@@ -834,6 +799,49 @@ async def test_a_long_turn_with_noise_after_it_is_answered(monkeypatch):
     burst(session, now, 15, words=text, words_at=2, pause=0.2)
     await agent.on_user_turn_completed(
         ChatContext(), ChatMessage(role="user", content=[text])
+    )
+    assert not held.active
+    await held.aclose()
+
+
+async def test_a_short_hello_after_music_goes_to_the_classifier(line, monkeypatch):
+    """Someone back from a hold with only "Hello?" is answered."""
+    held, session, now, _ = line
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    await held.start()
+    burst(session, now, MUSIC_SECONDS + 1, pause=0.2)
+    await settle()
+    burst(session, now, 2, words="Hello?", words_at=1, pause=0.2)
+    assert not await held.keep_holding("Hello?")
+    classify.assert_awaited_once()
+    await held.aclose()
+
+
+async def test_a_music_hold_sends_drowned_words_to_the_classifier(line, monkeypatch):
+    """Nobody asked to wait: steady noise after a short answer is not music."""
+    held, session, now, _ = line
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    held.can_auto_hold = lambda: True
+    held.start_for_music()
+    burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
+    assert held.drowned_words()
+    assert not await held.keep_holding("Yes.")
+    classify.assert_awaited_once()
+    await held.aclose()
+
+
+async def test_a_short_answer_with_noise_after_it_is_answered():
+    agent = SpeechSanitizingAgent(instructions="test")
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    held.can_auto_hold = lambda: True
+    agent.hold = held
+    burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
+    await agent.on_user_turn_completed(
+        ChatContext(), ChatMessage(role="user", content=["Yes."])
     )
     assert not held.active
     await held.aclose()
