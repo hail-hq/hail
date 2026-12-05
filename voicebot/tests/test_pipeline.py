@@ -11,13 +11,31 @@ made because we never invoke ``.chat()``.
 
 from __future__ import annotations
 
+import json
+
+import httpx2 as httpx
 import pytest
-from hailhq.voicebot.pipeline import ResolvedLayer, build_llm, build_session, build_stt
+from hailhq.core import approved_voices
+from hailhq.core.config import settings
+from hailhq.voicebot.pipeline import (
+    ProviderKeyError,
+    ResolvedLayer,
+    build_llm,
+    build_session,
+    build_stt,
+    startup_capability_warnings,
+)
 from livekit.agents import AgentSession
-from livekit.agents.llm import FallbackAdapter
+from livekit.agents.llm import ChatContext, FallbackAdapter, function_tool
 from livekit.agents.stt import FallbackAdapter as stt_fallback
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import openai as openai_plugin
+
+
+@pytest.fixture(autouse=True)
+def no_approved_voices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests wire providers: a call with no voice keeps Hail's default."""
+    monkeypatch.setattr(approved_voices, "APPROVED_VOICES", {})
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +109,93 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
         "gpt-4.1",
         "gemini-3.5-flash-lite",
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "endpoint", "responses"),
+    [
+        ("call", "https://api.openai.com/v1", True),
+        ("call", "https://eu.api.openai.com/v1", True),
+        ("call", "https://api.openai.com./v1", True),
+        ("call", "https://api.openai.com.example/v1", False),
+        ("workspace", "https://api.openai.com/v1/", True),
+        ("workspace", "https://compatible.example/v1", False),
+        ("house", "https://api.openai.com/v1", True),
+        ("house", "https://compatible.example/v1", False),
+        ("call", "https://compatible.example/v1", False),
+    ],
+)
+async def test_openai_requests_keep_function_tools(
+    monkeypatch, source, endpoint, responses
+) -> None:
+    """OpenAI's own API gets the Responses API, which takes tools on every
+    OpenAI model; other endpoints keep Chat Completions. Hail adds no
+    per-model value to either request."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.pipeline import house_llm
+
+    requests = []
+
+    async def respond(_transport, request):
+        requests.append((request.url, json.loads(request.content)))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content="data: [DONE]\n\n",
+        )
+
+    @function_tool
+    async def check_availability() -> str:
+        """Check availability."""
+        return "available"
+
+    model = "test-model"
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setattr(settings, "openai_api_base_url", endpoint)
+    # The client's own base URL wins over the SDK's environment variable.
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://env-only.example/v1")
+    if source == "house":
+        model_client = house_llm("openai", model)
+    elif source == "workspace":
+        model_client = build_llm(
+            None,
+            ResolvedLayer(
+                provider="openai-compatible",
+                api_key="test-key",
+                params={"base_url": endpoint, "model": model},
+                fallback_enabled=False,
+            ),
+        )
+    else:
+        model_client = build_llm(
+            {"base_url": endpoint, "model": model, "api_key": "test-key"},
+        )
+
+    expected = openai_plugin.responses.LLM if responses else openai_plugin.LLM
+    assert type(model_client) is expected
+    try:
+        chat = ChatContext()
+        chat.add_message(role="user", content="Check availability.")
+        async with model_client.chat(
+            chat_ctx=chat, tools=[check_availability]
+        ) as stream:
+            async for _ in stream:
+                pass
+    finally:
+        await model_client.aclose()
+
+    ((url, body),) = requests
+    assert url.host == httpx.URL(endpoint).host
+    assert body["model"] == model
+    assert "reasoning_effort" not in body
+    assert "reasoning" not in body
+    if responses:
+        assert url.path == "/v1/responses"
+        assert body["tools"][0]["name"] == "check_availability"
+        assert body["store"] is False
+    else:
+        assert url.path == "/v1/chat/completions"
+        assert body["tools"][0]["function"]["name"] == "check_availability"
 
 
 def test_house_chain_gives_each_model_one_try(monkeypatch) -> None:
@@ -724,6 +829,33 @@ def test_startup_capability_warnings_cartesia_empty_eleven_empty_lists_all_tts_l
     assert len(extracted_langs) == 39
 
 
+@pytest.mark.parametrize(
+    "setting",
+    ["google_api_key", "google_cloud_project", "xai_api_key", "assemblyai_api_key"],
+)
+def test_startup_capability_warnings_count_any_house_preset_for_english(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """A host whose only speech is one preset still speaks English."""
+    for key in (
+        "cartesia_api_key",
+        "eleven_api_key",
+        "google_api_key",
+        "google_cloud_project",
+        "xai_api_key",
+        "assemblyai_api_key",
+    ):
+        monkeypatch.setattr(settings, key, "")
+    monkeypatch.setattr(settings, "speechmatics_api_key", "sm-key")
+    monkeypatch.setattr(settings, setting, "house-speech")
+
+    [warning] = startup_capability_warnings()
+    listed = {code.strip() for code in warning.split(": ", 1)[1].split(", ")}
+    assert "en" not in listed
+    assert "fr" not in listed
+    assert "uk" in listed
+
+
 def test_startup_capability_warnings_speechmatics_empty_lists_22_languages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -794,9 +926,31 @@ def test_house_key_voice_row_without_model_follows_house_model_at_call_time(
         fallback_enabled=False,
     )
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
-    tts = build_tts(org=org, language="fr")
-    assert isinstance(tts, cartesia_plugin.TTS)
-    assert tts.model == "sonic-3.6"
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-3.6"
+
+
+@pytest.mark.parametrize("voice", ["picked-voice", "house-default"])
+def test_house_key_voice_row_speaks_hails_model(
+    monkeypatch: pytest.MonkeyPatch, voice: str
+) -> None:
+    """Hail's key speaks Hail's model, whatever model the row names."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
+    from livekit.plugins import cartesia as cartesia_plugin
+
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
+    monkeypatch.setattr(settings, "cartesia_model", "sonic-3.6")
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key=None,
+        params={"voice_id": voice, "model": "sonic-2", "language": "fr"},
+        fallback_enabled=False,
+    )
+    first = build_tts(org=org, language="fr")._tts_instances[0]
+    assert isinstance(first, cartesia_plugin.TTS)
+    assert first.model == "sonic-3.6"
 
 
 def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
@@ -818,3 +972,26 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     ]
     assert len(eleven) == 2
     assert {inst._opts.language.language for inst in eleven} == {"fil"}
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://api.openai.com/v1", "https://compatible.example/v1"]
+)
+@pytest.mark.parametrize("api_key", ["", "   "])
+@pytest.mark.parametrize("layer", ["call", "workspace"])
+def test_openai_config_without_key_fails_at_setup(base_url, api_key, layer) -> None:
+    """A blank key stops the call when it is built, on the per-call config
+    and on the workspace's saved one, instead of failing on every turn."""
+    with pytest.raises(ProviderKeyError):
+        if layer == "call":
+            build_llm({"base_url": base_url, "model": "gpt-4.1", "api_key": api_key})
+        else:
+            build_llm(
+                None,
+                ResolvedLayer(
+                    "openai-compatible",
+                    api_key,
+                    {"base_url": base_url, "model": "gpt-4.1"},
+                    True,
+                ),
+            )

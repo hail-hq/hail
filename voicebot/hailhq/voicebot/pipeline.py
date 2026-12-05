@@ -12,7 +12,8 @@ clean up). Three LLM modes are supported:
 * **Mode B, caller-provided endpoint** (dispatch metadata's ``llm`` is a
   dict with ``base_url``/``api_key``/``model``, possibly decrypted from
   ``api_key_enc``): a single :class:`livekit.plugins.openai.LLM` pointed at
-  the OpenAI-compatible endpoint the caller supplied. No fallback, the
+  the OpenAI-compatible endpoint the caller supplied (the Responses client
+  on OpenAI's own API, see ``_openai_chat_llm``). No fallback, the
   caller chose this brain explicitly. Takes precedence over mode C.
 * **Mode C, per-org BYO provider config** (``resolve_org_configs`` finds a
   row for the org): the org's own key/provider is used for the layer, with
@@ -58,29 +59,46 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 from collections.abc import AsyncIterable
 from typing import Any
 from uuid import UUID
 
+from google.auth.exceptions import GoogleAuthError
+from hailhq.core.approved_voices import approved_voices
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.languages import (
     SUPPORTED_LANGUAGES,
+    TTSProvider,
     default_stt_for,
     elevenlabs_language,
     resolve_stt_provider,
     tts_providers_for,
     turn_mode_for,
+    xai_language,
 )
-from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
+from hailhq.core.provider_config import (
+    TTS_PRESET_MODELS,
+    configured_house_voice_provider,
+    gemini_vertex_location,
+    load_org_provider_configs,
+    provider_cipher,
+    tts_preset,
+    tts_preset_configured,
+)
 from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
-from hailhq.core.providers.llm.thinking import thinking_off
+from hailhq.core.providers.llm.openai_api import is_openai_api
+from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import default_voice_owner
+from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
     TurnHandlingOptions,
     inference,
+    tokenize,
 )
 from livekit.agents import llm as agents_llm
 from livekit.agents import stt as agents_stt
@@ -94,6 +112,9 @@ from livekit.agents.types import NOT_GIVEN, NotGivenOr
 from livekit.agents.utils import is_given
 from livekit.plugins import (
     anthropic as anthropic_plugin,
+)
+from livekit.plugins import (
+    assemblyai as assemblyai_plugin,
 )
 from livekit.plugins import (
     cartesia as cartesia_plugin,
@@ -112,6 +133,9 @@ from livekit.plugins import (
 )
 from livekit.plugins import (
     speechmatics as speechmatics_plugin,
+)
+from livekit.plugins import (
+    xai as xai_plugin,
 )
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -224,12 +248,26 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
     return llm_cfg
 
 
+# A model that may think needs room for it: thinking tokens count against
+# the output limit (the plugin's default is 1024).
+CALL_MAX_TOKENS = 2048
+
+
 class _FastAnthropicLLM(anthropic_plugin.LLM):
     """Thinking off where the model allows it, and low effort on every
     request: a voice turn needs the first word fast, and the call's turns
-    are short. Sonnet 5.5 still thinks between tool calls; the plugin drops
-    those thinking blocks from the history, which Anthropic accepts
-    (docs/operations/voice-llm.md)."""
+    are short. On a live call (``call=True``) on Bedrock, a model sends its
+    ``CALL_THINKING`` value: Sonnet 5.5 then sends none and may think
+    briefly. The plugin drops thinking blocks from the history, which
+    Anthropic accepts (docs/operations/voice-llm.md)."""
+
+    def __init__(self, *, call: bool = False, **kwargs: Any) -> None:
+        # Measured on Bedrock only, so only there. The client is built before
+        # the plugin sees it, so its type is known here.
+        self._call_values = call and is_bedrock_client(kwargs.get("client"))
+        if self._call_values:
+            kwargs.setdefault("max_tokens", CALL_MAX_TOKENS)
+        super().__init__(**kwargs)
 
     async def _prewarm_impl(self) -> None:
         # The plugin prewarms with models.list, which the Bedrock client
@@ -240,7 +278,9 @@ class _FastAnthropicLLM(anthropic_plugin.LLM):
 
     def chat(self, *, extra_kwargs: Any = NOT_GIVEN, **kwargs: Any) -> Any:
         extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
-        thinking = thinking_off(self.model)
+        thinking = (
+            call_thinking(self.model) if self._call_values else thinking_off(self.model)
+        )
         if thinking is not None:
             extra.setdefault("thinking", thinking)
         extra.setdefault("output_config", {"effort": "low"})
@@ -252,7 +292,7 @@ def house_anthropic_ready() -> bool:
     return bool(settings.anthropic_bedrock_region or settings.anthropic_api_key)
 
 
-def house_anthropic(model: str) -> agents_llm.LLM:
+def house_anthropic(model: str, *, call: bool = False) -> agents_llm.LLM:
     # caching="ephemeral" caches the system prompt, tools and history, so turns
     # after the first in a call read them from the cache. Probed on Bedrock
     # with the Sonnet model: second request read all prompt tokens.
@@ -265,34 +305,65 @@ def house_anthropic(model: str) -> agents_llm.LLM:
         client=bedrock_client(settings.anthropic_bedrock_region),
         api_key="bedrock",
         caching="ephemeral",
+        call=call,
     )
 
 
-def house_llm(provider: str, model: str, **kwargs: Any) -> agents_llm.LLM | None:
+def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.LLM:
+    """OpenAI's own API gets the Responses API: it takes function tools on
+    every OpenAI model, and some reasoning models refuse them in Chat
+    Completions. HTTP, not the plugin's WebSocket, which needs a LiveKit job
+    context that texts and emails do not have. ``store=False`` keeps OpenAI
+    from saving the conversation, as Chat Completions does by default. Every
+    other OpenAI-compatible endpoint stays on Chat Completions."""
+    if not (api_key or "").strip():
+        # A blank key would fail on every turn (or the SDK could pick up
+        # another key from the environment), so stop the call here.
+        raise ProviderKeyError("OpenAI llm config is missing api_key")
+    if is_openai_api(base_url):
+        return openai_plugin.responses.LLM(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            use_websocket=False,
+            store=False,
+        )
+    return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
+
+
+def house_llm(
+    provider: str, model: str, *, call: bool = False, **kwargs: Any
+) -> agents_llm.LLM | None:
     """One house LLM client on Hail's key, or None when its model id or key
     is missing, so a self-host with only some keys still gets a chain.
     ``provider`` is ``anthropic``, ``openai`` or ``google``; ``kwargs`` go to
-    the Google client."""
+    the Google client. ``call``: the client answers on a live call."""
     if not model:
         return None
     if provider == "anthropic":
-        return house_anthropic(model) if house_anthropic_ready() else None
+        if not house_anthropic_ready():
+            return None
+        return house_anthropic(model, call=call)
     if provider == "openai":
         if not settings.openai_api_key:
             return None
-        return openai_plugin.LLM(model=model, api_key=settings.openai_api_key)
+        return _openai_chat_llm(
+            model=model,
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_api_base_url,
+        )
     if not settings.google_api_key:
         return None
     return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)
 
 
-def _house_llms() -> list[agents_llm.LLM]:
+def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
     """Sonnet 5.5, then Haiku 5.5, then OpenAI: the order that passed the
     replayed hard turns in docs/operations/voice-llm.md. Gemini is the last
-    backup."""
+    backup. ``call``: the chain answers on a live call."""
     llms = [
-        house_llm("anthropic", settings.anthropic_model),
-        house_llm("anthropic", settings.anthropic_backup_model),
+        house_llm("anthropic", settings.anthropic_model, call=call),
+        house_llm("anthropic", settings.anthropic_backup_model, call=call),
         house_llm("openai", settings.openai_model),
         house_llm(
             "google",
@@ -477,7 +548,8 @@ def _fallback_chain(
 
 
 def _house_llm(*, retry_on_chunk_sent: bool) -> agents_llm.LLM:
-    llms = _house_llms()
+    # Only calls hand a failed reply over mid-way, so the flag marks a call.
+    llms = _house_llms(call=retry_on_chunk_sent)
     if not llms:
         raise ProviderKeyError("no house LLM has a model and a key")
     return _fallback_chain(llms, retry_on_chunk_sent=retry_on_chunk_sent)
@@ -498,7 +570,7 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
         base_url = org.params.get("base_url")
         if not base_url:
             raise ProviderKeyError("org llm config is missing base_url")
-        return openai_plugin.LLM(base_url=base_url, api_key=org.api_key, model=model)
+        return _openai_chat_llm(base_url=base_url, api_key=org.api_key, model=model)
     if org.provider == "anthropic":
         kwargs: dict[str, Any] = {"model": model}
         if org.api_key is not None:
@@ -528,7 +600,7 @@ def build_llm(
     hands over to the next one. Texts keep it False, so a failed reply is
     retried whole instead of carrying the failed model's first words."""
     if llm_cfg is not None:
-        return openai_plugin.LLM(
+        return _openai_chat_llm(
             base_url=llm_cfg["base_url"],
             api_key=llm_cfg["api_key"],
             model=llm_cfg["model"],
@@ -537,33 +609,93 @@ def build_llm(
         byo = org_llm(org)
         if org.fallback_enabled:
             return _fallback_chain(
-                [byo, *_house_llms()], retry_on_chunk_sent=retry_on_chunk_sent
+                [byo, *_house_llms(call=retry_on_chunk_sent)],
+                retry_on_chunk_sent=retry_on_chunk_sent,
             )
         return byo
     return _house_llm(retry_on_chunk_sent=retry_on_chunk_sent)
 
 
 def _house_tts(
-    voice_id_override: str | None, language: str | None
+    voice_id_override: str | None,
+    language: str | None,
+    *,
+    skip_preset: str | None = None,
+    gemini_last: bool = False,
+    override_provider: TTSProvider | None = None,
+    voice_provider: str | None = None,
 ) -> list[agents_tts.TTS]:
     allowed = tts_providers_for(language)
-    instances: list[agents_tts.TTS] = []
-    if settings.cartesia_api_key and "cartesia" in allowed:
-        kwargs: dict[str, Any] = {
-            "model": settings.cartesia_model,
-            "voice": voice_id_override or settings.cartesia_voice_id,
-        }
-        if language:
-            kwargs["language"] = language
-        instances.append(cartesia_plugin.TTS(**kwargs))
-    if settings.eleven_api_key and "elevenlabs" in allowed:
-        kwargs = {
-            "voice_id": voice_id_override or settings.elevenlabs_voice_id,
-            "model": settings.elevenlabs_model,
-        }
+    legacy: dict[str, agents_tts.TTS] = {}
+    # A preset voice ID means nothing to Cartesia or ElevenLabs.
+    preset = (
+        voice_provider
+        if not override_provider and voice_provider in TTS_PRESET_MODELS
+        else None
+    )
+    unscoped_voice = None if override_provider or preset else voice_id_override
+    cartesia_voice = unscoped_voice or settings.cartesia_voice_id
+    elevenlabs_voice = unscoped_voice or settings.elevenlabs_voice_id
+    defaults = {
+        "cartesia": settings.cartesia_voice_id,
+        "elevenlabs": settings.elevenlabs_voice_id,
+    }
+
+    def legacy_tts(provider: str, voice: str) -> agents_tts.TTS:
+        if provider == "cartesia":
+            kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
+            if language:
+                kwargs["language"] = language
+            return cartesia_plugin.TTS(**kwargs)
+        kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
         if language:
             kwargs["language"] = elevenlabs_language(language)
-        instances.append(elevenlabs_plugin.TTS(**kwargs))
+        return elevenlabs_plugin.TTS(**kwargs)
+
+    if settings.cartesia_api_key and "cartesia" in allowed:
+        legacy["cartesia"] = legacy_tts("cartesia", cartesia_voice)
+    if settings.eleven_api_key and "elevenlabs" in allowed:
+        legacy["elevenlabs"] = legacy_tts("elevenlabs", elevenlabs_voice)
+    # An unscoped voice may belong to only one of them, so each one that got
+    # it also keeps its default voice as the last backup.
+    voiced = [p for p in legacy if unscoped_voice and defaults[p] != unscoped_voice]
+    instances: list[agents_tts.TTS] = []
+    if override_provider is not None and override_provider in legacy:
+        default = (
+            cartesia_voice if override_provider == "cartesia" else elevenlabs_voice
+        )
+        if voice_id_override == default:
+            instances.append(legacy.pop(override_provider))
+        else:
+            selection = ResolvedLayer(
+                override_provider, None, {"voice_id": voice_id_override}, False
+            )
+            instances.append(_org_tts(selection, None, language))
+    instances.extend(legacy.values())
+    # Every configured preset joins the chain, so a call speaks while any
+    # house voice can. An explicit preset voice leads; inherited voices
+    # start with Gemini. The others are backups with their default voice.
+    # A call with no voice starts with Gemini (Charon) where it speaks the
+    # language; it is left out of ``allowed`` elsewhere.
+    lead = preset or ("gemini" if not voice_id_override else None)
+    for provider in TTS_PRESET_MODELS:
+        if provider == skip_preset:
+            continue
+        if provider not in allowed or not tts_preset_configured(provider):
+            continue
+        voice = voice_id_override if provider == preset else None
+        try:
+            speaker = _org_tts(
+                ResolvedLayer(provider, None, {}, False), voice, language
+            )
+        except (GoogleAuthError, ValueError):
+            logger.warning("Could not configure Hail's %s speech.", provider)
+            continue
+        if provider == lead and not (gemini_last and provider == "gemini"):
+            instances.insert(0, speaker)
+        else:
+            instances.append(speaker)
+    instances.extend(legacy_tts(p, defaults[p]) for p in voiced if defaults[p])
     return instances
 
 
@@ -595,23 +727,92 @@ def _org_tts(
         if language:
             kwargs["language"] = elevenlabs_language(language)
         return elevenlabs_plugin.TTS(**kwargs)
+    if org.provider in TTS_PRESET_MODELS:
+        default_voice, house_key = tts_preset(org.provider)
+        voice = voice or default_voice
+        model = TTS_PRESET_MODELS[org.provider]
+        if org.params.get("model") not in (None, model):
+            raise ValueError(f"{org.provider} speech uses {model}.")
+        key = house_key if org.api_key is None else org.api_key
+        if org.provider == "gemini":
+            if org.params.get("project") or org.params.get("location"):
+                raise ValueError("Use a Gemini API key for workspace speech.")
+            project = settings.google_cloud_project if org.api_key is None else ""
+            endpoint_override = (
+                "GOOGLE_VERTEX_BASE_URL" if project else "GOOGLE_GEMINI_BASE_URL"
+            )
+            if os.environ.get(endpoint_override):
+                raise ValueError("Gemini speech requires Google's standard endpoint.")
+            if project:
+                return google_plugin.beta.GeminiTTS(
+                    model=model,
+                    voice_name=voice,
+                    vertexai=True,
+                    project=project,
+                    location=gemini_vertex_location(),
+                )
+        if not key.strip():
+            raise ValueError(
+                f"No workspace or Hail key is available for {org.provider} speech."
+            )
+        if org.provider == "gemini":
+            return google_plugin.beta.GeminiTTS(
+                model=model, voice_name=voice, vertexai=False, api_key=key
+            )
+        if org.provider == "assemblyai":
+            return assemblyai_plugin.TTS(
+                api_key=key,
+                voice=voice,
+                language=language or "en",
+                model=model,
+            )
+        return xai_plugin.TTS(
+            api_key=key,
+            voice=voice,
+            language=xai_language(language),
+            tokenizer=tokenize.basic.WordTokenizer(
+                ignore_punctuation=False, retain_format=True
+            ),
+        )
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
+
+
+def _house_key(provider: str) -> str:
+    """Hail's own key for a Cartesia or ElevenLabs voice ("" when unset)."""
+    return (
+        settings.cartesia_api_key if provider == "cartesia" else settings.eleven_api_key
+    )
+
+
+def _default_voice(provider: str) -> str | None:
+    """Hail's configured voice for ``provider``."""
+    if provider in TTS_PRESET_MODELS:
+        return tts_preset(provider)[0] or None
+    if provider == "cartesia":
+        return settings.cartesia_voice_id or None
+    if provider == "elevenlabs":
+        return settings.elevenlabs_voice_id or None
+    return None
 
 
 def build_tts(
     org: ResolvedLayer | None = None,
     voice_id_override: str | None = None,
     language: str | None = None,
+    *,
+    voice_id_explicit: bool = False,
+    voice_provider: str | None = None,
 ) -> agents_tts.TTS:
     """Construct the TTS for one call.
 
     ``org`` present (mode C): the org's provider is used, with Hail's house
     TTS instances appended as a fallback only if ``org.fallback_enabled``.
-    ``org`` absent (mode A): Cartesia primary, ElevenLabs fallback, a
-    provider is included only when its API key is configured, so a
-    single-key self-host still works (tenet 4). With both keys set the two
-    are wrapped in a ``FallbackAdapter`` with Cartesia first. With one key
-    set that provider is used directly with no adapter.
+    Inherited English voices start with Gemini when credentials are available.
+    ``org`` absent (mode A): Cartesia and ElevenLabs, plus every configured
+    Gemini, xAI or AssemblyAI voice that speaks the language. A provider is
+    included only when its key is configured, so a single-key self-host
+    still works (tenet 4). Two or more are wrapped in a ``FallbackAdapter``;
+    one is used directly with no adapter.
 
     ``language`` is the per-call ``voice_config.language`` (ISO 639-1); it is
     applied to every instance built here, BYO and house fallbacks alike,
@@ -621,38 +822,139 @@ def build_tts(
     ``fallback_enabled`` on the org row is consent to house-provider
     rerouting: if the org's BYO provider can't speak ``language`` at all,
     consent means skip the incapable BYO instance and build the house
-    chain only (this recurses into the ``org is None`` branch below, so it
-    shares that branch's single-instance/adapter shape and its
-    empty-chain ``ProviderKeyError``). Without consent it's a hard error,
+    chain only. Without consent it's a hard error,
     the API gate (``routes/calls.py``) is meant to catch this before the
     voicebot ever sees it; this is defense-in-depth for direct LiveKit
     dispatches that bypass the API.
     """
-    if org is not None:
-        if language is not None and org.provider not in tts_providers_for(language):
-            if not org.fallback_enabled:
-                raise ProviderKeyError(
-                    f"org tts provider '{org.provider}' does not support "
-                    f"language '{language}' and fallback is disabled"
-                )
-            logger.warning(
-                "org tts provider %r does not support language %r; "
-                "skipping the BYO instance and using the house chain only "
-                "(fallback consented)",
-                org.provider,
-                language,
+    # Callers that did not look the voice up still know the saved defaults.
+    # Saved with the voice; older saves name only a default voice.
+    voice_provider = voice_provider or default_voice_owner(voice_id_override)
+    override_provider = None
+    if org is not None and org.api_key is None:
+        # A row without the workspace's own key is a choice among Hail's
+        # voices, not BYO. The agent's or call's voice leads; the row's voice
+        # is the default; Hail's other voices back it up in every case.
+        if not voice_id_override:
+            voice_id_override = org.params.get("voice_id") or _default_voice(
+                org.provider
             )
-            return build_tts(None, voice_id_override, language)
-        byo = _org_tts(org, voice_id_override, language)
+            voice_provider = org.provider if voice_id_override else None
+        # Hail's key speaks Hail's model: a row's own model needs its own key.
+        org = None
+    if (
+        org is not None
+        and language is not None
+        and org.provider not in tts_providers_for(language)
+    ):
+        if not org.fallback_enabled:
+            raise ProviderKeyError(
+                f"org tts provider '{org.provider}' does not support "
+                f"language '{language}' and fallback is disabled"
+            )
+        logger.warning(
+            "org tts provider %r does not support language %r; "
+            "skipping the BYO instance and using the house chain only "
+            "(fallback consented)",
+            org.provider,
+            language,
+        )
+        # Keep the chosen voice. A known one goes to its own provider; a
+        # preset voice is filtered out in _house_tts.
+        override_provider = configured_house_voice_provider(voice_id_override)
+        org = None
+    if org is not None:
+        preset_provider = org.provider in TTS_PRESET_MODELS
+        fallback_voice = None if preset_provider else voice_id_override
+        try:
+            primary_voice = voice_id_override
+            foreign_preset = (
+                voice_provider in TTS_PRESET_MODELS and voice_provider != org.provider
+            )
+            keeps_row_voice = preset_provider and primary_voice in (
+                tts_preset(org.provider)[0],
+                org.params.get("voice_id"),
+            )
+            if (
+                preset_provider
+                and (foreign_preset or not voice_id_explicit)
+                and voice_provider != org.provider
+                and not keeps_row_voice
+            ) or (not preset_provider and foreign_preset):
+                # The voice belongs to another provider: use the row's own.
+                # With fallback on, the house chain gets the chosen voice.
+                primary_voice = None
+            byo = _org_tts(org, primary_voice, language)
+        except (GoogleAuthError, ValueError, ProviderKeyError):
+            if not (preset_provider and org.fallback_enabled):
+                raise
+            logger.warning(
+                "Could not configure %s speech. Using the house chain.", org.provider
+            )
+            return build_tts(
+                None,
+                fallback_voice,
+                language,
+                voice_provider=voice_provider if fallback_voice else None,
+            )
         if org.fallback_enabled:
-            house = _house_tts(voice_id_override, language)
+            explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
+            house = _house_tts(
+                fallback_voice,
+                language,
+                gemini_last=org.provider == "gemini" or bool(explicit_legacy_voice),
+                voice_provider=None if preset_provider else voice_provider,
+            )
             if house:
                 return agents_tts.FallbackAdapter([byo, *house])
         return byo
-    instances = _house_tts(voice_id_override, language)
+    # The language's first approved voice Hail can speak.
+    first = next(
+        (
+            voice
+            for voice in approved_voices(language)
+            if voice.provider in tts_providers_for(language)
+            and _house_key(voice.provider)
+        ),
+        None,
+    )
+    gemini_leads = "gemini" in tts_providers_for(language) and tts_preset_configured(
+        "gemini"
+    )
+    inherited = not voice_id_override
+    if inherited and first is not None and not gemini_leads:
+        # A call with no voice speaks Charon where Gemini speaks the language,
+        # else the language's first approved voice.
+        voice_id_override, voice_provider = first.voice_id, first.provider
+    if override_provider is None and voice_provider in ("cartesia", "elevenlabs"):
+        # A voice saved with its own provider is not sent to the other one.
+        override_provider = voice_provider
+    instances = _house_tts(
+        voice_id_override,
+        language,
+        override_provider=override_provider,
+        voice_provider=voice_provider,
+    )
+    if inherited and first is not None and gemini_leads and instances:
+        # Charon leads; the language's approved voice is its first backup,
+        # so a Gemini failure keeps a voice made for the language.
+        backup = _org_tts(
+            ResolvedLayer(first.provider, None, {"voice_id": first.voice_id}, False),
+            None,
+            language,
+        )
+        instances.insert(1, backup)
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.
-        if settings.cartesia_api_key or settings.eleven_api_key:
+        if (
+            settings.cartesia_api_key
+            or settings.eleven_api_key
+            or any(
+                tts_preset_configured(provider)
+                and provider not in tts_providers_for(language)
+                for provider in TTS_PRESET_MODELS
+            )
+        ):
             # Keys exist but the language filtered them all out. (Every
             # supported language has at least Cartesia, so `providers` is
             # never empty here.)
@@ -661,8 +963,12 @@ def build_tts(
                 f"Configured TTS providers cannot speak language '{language}'; "
                 f"language requires: {', '.join(sorted(providers))}."
             )
+        if any(tts_preset_configured(provider) for provider in TTS_PRESET_MODELS):
+            # A configured preset failed to build; its warning names it.
+            raise ProviderKeyError("Hail's configured speech could not be set up.")
         raise ProviderKeyError(
-            "No TTS provider configured: set CARTESIA_API_KEY or ELEVEN_API_KEY."
+            "No TTS provider configured: set at least one speech provider "
+            "key (see the speech section of .env.example)."
         )
     if len(instances) == 1:
         return instances[0]
@@ -782,6 +1088,11 @@ def startup_capability_warnings() -> list[str]:
         available_tts_providers = set()
         if settings.eleven_api_key:
             available_tts_providers.add("elevenlabs")
+        available_tts_providers.update(
+            provider
+            for provider in TTS_PRESET_MODELS
+            if tts_preset_configured(provider)
+        )
 
         # Find languages that have no available TTS provider
         unservable_langs = []
@@ -820,6 +1131,9 @@ def build_session(
     org_cfgs: dict[str, ResolvedLayer] | None = None,
     voice_id_override: str | None = None,
     language: str | None = None,
+    *,
+    voice_id_explicit: bool = False,
+    voice_provider: str | None = None,
 ) -> AgentSession:
     """Build the :class:`AgentSession` for one job.
 
@@ -827,8 +1141,9 @@ def build_session(
     :func:`hailhq.voicebot.agent.prewarm`. ``org_cfgs`` is the org's resolved
     BYO layers (from :func:`resolve_org_configs`); ``voice_id_override`` and
     ``language`` are the per-call ``voice_config.voice_id`` /
-    ``voice_config.language`` from dispatch metadata, the voice beats any
-    org-level default, the language pins both STT and TTS.
+    ``voice_config.language`` from dispatch metadata. The language pins
+    both STT and TTS. ``voice_id_explicit`` identifies caller-supplied voices
+    when a saved agent voice may belong to a previous workspace provider.
 
     STT provider selection is console-BYO-only (no per-call knob): the
     org's BYO STT row wins (:func:`resolve_stt_provider`), else the call
@@ -903,13 +1218,49 @@ def build_session(
         provider = "deepgram"
     mode = turn_mode_for(language, provider)
     turn_detection: Any = inference.TurnDetector() if mode == "semantic" else mode
-    return AgentSession(
+    session = AgentSession(
         vad=vad,
         stt=build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
-        tts=build_tts(org_cfgs.get("tts"), voice_id_override, language),
+        tts=build_tts(
+            org_cfgs.get("tts"),
+            voice_id_override,
+            language,
+            voice_id_explicit=voice_id_explicit,
+            voice_provider=voice_provider,
+        ),
         llm=build_llm(llm_cfg, org_cfgs.get("llm"), retry_on_chunk_sent=True),
         turn_handling=turn_handling(turn_detection),
     )
+    announce_voice_switch(session, spoken_lines(language).voice_switch)
+    return session
+
+
+def announce_voice_switch(session: AgentSession, line: str) -> None:
+    """Say ``line`` once when the voice the caller heard stops answering.
+
+    The speech chain moves to its next voice when one fails. A failure before
+    the agent first speaks is not announced: the caller heard no other voice
+    (a voice that only another provider knows fails on the first sentence).
+    """
+    tts = session.tts
+    if not isinstance(tts, agents_tts.FallbackAdapter):
+        return
+    state = {"heard": False, "said": False}
+
+    @session.on("agent_state_changed")
+    def _heard(event: Any) -> None:
+        if event.new_state == "speaking":
+            state["heard"] = True
+
+    @tts.on("tts_availability_changed")
+    def _switched(event: Any) -> None:
+        if event.available or not state["heard"] or state["said"]:
+            return
+        state["said"] = True
+        try:
+            session.say(line, allow_interruptions=True)
+        except RuntimeError:
+            logger.warning("Could not say the voice switch line.")
 
 
 def turn_handling(turn_detection: Any) -> TurnHandlingOptions:

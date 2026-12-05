@@ -46,7 +46,7 @@ from hailhq.core.http_tools import (
 from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
-from hailhq.core.provider_config import provider_cipher
+from hailhq.core.provider_config import own_tts_key_provider, provider_cipher
 from hailhq.core.schemas import (
     AgentCreate,
     AgentListResponse,
@@ -54,9 +54,11 @@ from hailhq.core.schemas import (
     AgentUpdate,
     HandoverContactOut,
     HttpToolIn,
+    VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -220,6 +222,23 @@ def _save_conflict(exc: IntegrityError) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=detail)
 
 
+async def _saved_voice(
+    db: AsyncSession,
+    organization_id: UUID,
+    voice_config: VoiceConfig,
+    saved: dict | None = None,
+) -> VoiceConfig:
+    """The voice config with its provider; 422 for a voice that needs a key."""
+    try:
+        return await with_voice_provider(
+            voice_config,
+            saved,
+            own_key_provider=await own_tts_key_provider(db, organization_id),
+        )
+    except VoiceNeedsOwnKey as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post(
     "",
     response_model=AgentResponse,
@@ -249,7 +268,9 @@ async def create_agent(
         ai_disclosure=body.ai_disclosure,
         recording_enabled=body.recording_enabled,
         ai_disclosure_line=body.ai_disclosure_line,
-        voice_config=body.voice_config.model_dump(mode="json"),
+        voice_config=(
+            await _saved_voice(db, principal.organization_id, body.voice_config)
+        ).model_dump(mode="json"),
         tools=_with_handover_tool(body.tools, bool(handover)),
         max_duration_seconds=body.max_duration_seconds,
         handover_max_duration_seconds=body.handover_max_duration_seconds,
@@ -371,7 +392,10 @@ async def update_agent(
             # read of the agent and every call it answers.
             changes.pop(field)
     if "voice_config" in changes:
-        changes["voice_config"] = body.voice_config.model_dump(mode="json")
+        voice_config = await _saved_voice(
+            db, principal.organization_id, body.voice_config, agent.voice_config
+        )
+        changes["voice_config"] = voice_config.model_dump(mode="json")
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.
         await _check_knowledge_on(db, principal.organization_id)

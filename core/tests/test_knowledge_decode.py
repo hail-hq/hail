@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import datetime
 import io
 import json
+import re
 import zipfile
 
+import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge.decode import DOCX, DecodeError, decode
+from hailhq.core.knowledge.decode import DOCX, XLSX, DecodeError, decode
 
 
 def make_pdf(pages: list[str]) -> bytes:
@@ -134,13 +137,228 @@ def test_text_must_be_utf8() -> None:
         decode("text/plain", b"a\x00b")
 
 
-def test_csv_rows_become_cards() -> None:
+def test_csv_becomes_one_table() -> None:
     raw = "Part;Name;Price\nNS-BAT-48V-100;Battery;1200\n;;\nNS-WB-02;Wall bracket;\n"
-    rows = decode("text/csv", raw.encode())["rows"]
-    assert rows == [
-        {"r": 1, "t": "Part: NS-BAT-48V-100; Name: Battery; Price: 1200"},
-        {"r": 3, "t": "Part: NS-WB-02; Name: Wall bracket"},
-    ]
+    assert decode("text/csv", raw.encode()) == {
+        "tables": [
+            {
+                "name": None,
+                "header": ["Part", "Name", "Price"],
+                "rows": [
+                    {"r": 2, "c": ["NS-BAT-48V-100", "Battery", "1200"]},
+                    {"r": 4, "c": ["NS-WB-02", "Wall bracket"]},
+                ],
+            }
+        ]
+    }
+
+
+def test_csv_with_no_rows_under_its_header_fails() -> None:
+    with pytest.raises(DecodeError, match="no rows under its header"):
+        decode("text/csv", b"Part,Name\n,\n\n")
+
+
+def _workbook(sheets: dict[str, list[list]]) -> bytes:
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for title, rows in sheets.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_xlsx_reads_every_sheet_as_a_table() -> None:
+    raw = _workbook(
+        {
+            "Serials": [
+                [None, None],
+                ["Serial", "Model"],
+                ["SNTEST00017", "NS-5000"],
+                [None, None],
+                # Excel dates have no time zone.
+                [1234.0, datetime.datetime(2026, 3, 1)],  # noqa: DTZ001
+            ],
+            "Empty": [["Only a header"]],
+            "Prices": [["Part", "Price", "In stock"], ["NS-WB-02", 19.5, True]],
+        }
+    )
+    assert decode(XLSX, raw) == {
+        "tables": [
+            {
+                "name": "Serials",
+                "header": ["Serial", "Model"],
+                "rows": [
+                    {"r": 3, "c": ["SNTEST00017", "NS-5000"]},
+                    {"r": 5, "c": ["1234", "2026-03-01"]},
+                ],
+            },
+            {
+                "name": "Prices",
+                "header": ["Part", "Price", "In stock"],
+                "rows": [{"r": 2, "c": ["NS-WB-02", "19.5", "TRUE"]}],
+            },
+        ]
+    }
+
+
+def test_xlsx_rows_are_capped_across_sheets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_CSV_ROWS", 3)
+    raw = _workbook({"A": [["h"], ["1"], ["2"]], "B": [["h"], ["3"], ["4"]]})
+    with pytest.raises(DecodeError, match="more than 3 rows"):
+        decode(XLSX, raw)
+
+
+def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><workbook/>',
+        )
+    with pytest.raises(DecodeError, match="unsupported XML declarations"):
+        decode(XLSX, raw.getvalue())
+
+
+def _rewrite(raw: bytes, part: str, change) -> bytes:
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(raw)) as source,
+        zipfile.ZipFile(out, "w") as archive,
+    ):
+        for item in source.infolist():
+            data = source.read(item)
+            archive.writestr(item, change(data) if item.filename == part else data)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("ref", [b"A1:A3", b"A1"])
+def test_xlsx_reads_past_a_wrong_sheet_size(ref) -> None:
+    raw = _workbook(
+        {"S": [["Serial", "Model"]] + [[f"SN{i}", f"M{i}"] for i in range(5)]}
+    )
+    raw = _rewrite(
+        raw,
+        "xl/worksheets/sheet1.xml",
+        lambda d: re.sub(
+            rb'<dimension ref="[^"]*"', b'<dimension ref="' + ref + b'"', d
+        ),
+    )
+    table = decode(XLSX, raw)["tables"][0]
+    assert table["header"] == ["Serial", "Model"]
+    assert [r["c"] for r in table["rows"]] == [[f"SN{i}", f"M{i}"] for i in range(5)]
+
+
+def test_xlsx_leaves_hidden_sheets_out() -> None:
+    book = openpyxl.Workbook()
+    book.active.title = "Prices"
+    book.active.append(["Part", "Price"])
+    book.active.append(["P-1", 10])
+    hidden = book.create_sheet("Cost")
+    hidden.append(["Part", "Cost"])
+    hidden.append(["P-1", 4])
+    hidden.sheet_state = "hidden"
+    out = io.BytesIO()
+    book.save(out)
+    tables = decode(XLSX, out.getvalue())["tables"]
+    assert [t["name"] for t in tables] == ["Prices"]
+
+
+def test_no_data_row_is_dropped_under_a_narrow_header() -> None:
+    table = decode("text/csv", b"Serial,\nSN1,ok\nSN2,late\n")["tables"][0]
+    assert table["header"] == ["Serial"]
+    assert [r["c"] for r in table["rows"]] == [["SN1", "ok"], ["SN2", "late"]]
+    table = decode("text/csv", b"Serial\nSN1\nSN2\nSN3,returned\n")["tables"][0]
+    assert [r["c"][0] for r in table["rows"]] == ["SN1", "SN2", "SN3"]
+
+
+def test_one_column_table_keeps_its_first_row_as_header() -> None:
+    table = decode("text/csv", b"Serial\nSN1\nSN2\n")["tables"][0]
+    assert table["header"] == ["Serial"]
+    assert [r["c"] for r in table["rows"]] == [["SN1"], ["SN2"]]
+
+
+def test_formulas_with_no_saved_value_are_counted() -> None:
+    raw = _workbook({"S": [["Part", "Price"], ["P-1", "=1+1"], ["P-2", "=2+2"]]})
+    out = decode(XLSX, raw)
+    # openpyxl saves formulas without a result: both read as empty.
+    assert out["formulas_without_value"] == 2
+    assert out["tables"][0]["rows"][0]["c"] == ["P-1"]
+
+
+def _with_part(name: str, data: bytes) -> bytes:
+    raw = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(_workbook({"A": [["h"], ["1"]]}))) as source,
+        zipfile.ZipFile(raw, "w") as archive,
+    ):
+        for item in source.infolist():
+            archive.writestr(item, source.read(item))
+        archive.writestr(name, data)
+    return raw.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "reason"),
+    [
+        pytest.param(
+            "xl/custom/part.bin",
+            b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x/>',
+            "unsupported XML declarations",
+            id="entity-in-a-part-not-named-xml",
+        ),
+        pytest.param(
+            "xl/worksheets/sheet9.xml",
+            '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x><x/>'.encode("utf-16"),
+            "unsupported text encoding",
+            id="utf-16-part",
+        ),
+        pytest.param(
+            "xl/worksheets/sheet9.xml",
+            '<?xml version="1.0" encoding="UTF-32"?><x/>'.encode("utf-32-le"),
+            "unsupported text encoding",
+            id="utf-32-part-without-bom",
+        ),
+        pytest.param(
+            "xl/styles2.xml",
+            b'<?xml version="1.0" encoding="ISO-8859-1"?><x/>',
+            "unsupported text encoding",
+            id="declared-latin-1",
+        ),
+    ],
+)
+def test_xlsx_parts_are_checked_whatever_their_name(name, data, reason) -> None:
+    with pytest.raises(DecodeError, match=reason):
+        decode(XLSX, _with_part(name, data))
+
+
+def test_xlsx_binary_parts_are_left_alone() -> None:
+    raw = _with_part("xl/media/image1.png", b"\x89PNG\r\n\x1a\n\x00\x00<!DOCTYPE")
+    assert decode(XLSX, raw)["tables"][0]["rows"] == [{"r": 2, "c": ["1"]}]
+
+
+def test_openpyxl_parses_through_defusedxml() -> None:
+    from openpyxl import xml
+
+    assert xml.DEFUSEDXML
+
+
+def test_xlsx_unpacked_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_XLSX_XML_BYTES", 1000)
+    raw = _workbook({"A": [["h"], *[[f"row {i}"] for i in range(200)]]})
+    with pytest.raises(DecodeError, match="too large once unpacked"):
+        decode(XLSX, raw)
+
+
+def test_broken_xlsx_is_refused() -> None:
+    with pytest.raises(DecodeError, match="could not be opened"):
+        decode(XLSX, b"PK\x03\x04 not really a zip")
 
 
 def test_text_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,6 +386,14 @@ async def test_child_process_reads_and_reports_errors() -> None:
         max_output=1024 * 1024,
     )
     assert json.loads(out) == {"error": "this file type cannot be read"}
+    out = await run_isolated(
+        "hailhq.core.knowledge.decode",
+        XLSX,
+        stdin=_workbook({"Sheet": [["Serial"], ["SNTEST00017"]]}),
+        timeout_s=30,
+        max_output=1024 * 1024,
+    )
+    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["SNTEST00017"]}]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:
@@ -197,3 +423,9 @@ def test_docx_reads_through_content_controls_and_nested_tables() -> None:
         "NS-WB-02 | Bracket",
         "Codes | E-204 | Grid voltage",
     ]
+
+
+def test_a_pipe_inside_a_cell_is_not_a_column_break() -> None:
+    table = decode("text/csv", b'"Size | Weight",SKU\n"10 | 2",A1\n')["tables"][0]
+    assert table["header"] == ["Size / Weight", "SKU"]
+    assert table["rows"][0]["c"] == ["10 / 2", "A1"]

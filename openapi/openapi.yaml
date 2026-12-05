@@ -4916,15 +4916,15 @@ paths:
 
         Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
 
-        before calling this endpoint. XLSX is immediately `ready` for viewing
+        before calling this endpoint. Hail reads PDFs with text, DOCX, TXT,
 
-        and downloading and has zero searchable pieces. Hail indexes PDFs
+        Markdown, CSV and XLSX in the background (a table is cut into pieces
 
-        with text, DOCX, TXT, Markdown and CSV (one piece per row) in the
+        of up to 25 rows, each with its column names). Poll
 
-        background. Poll `GET /v1/knowledge/documents/{id}` until `status`
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        is `ready` or `failed` (`error` says why)."
+        `failed` (`error` says why)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -5002,7 +5002,9 @@ paths:
 
         the knowledge base is off too, so a workspace can see and remove its
 
-        files."
+        files. Send `tag_type` and `tag_value` to list only the documents with
+
+        that tag."
       operationId: list_knowledge_documents
       parameters:
         - name: cursor
@@ -5022,6 +5024,37 @@ paths:
             minimum: 1
             default: 50
             title: Limit
+        - name: tag_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - brand
+                  - serial_id
+                type: string
+              - type: "null"
+            description: Only documents with this tag. Send it with `tag_value`.
+            title: Tag Type
+          description: Only documents with this tag. Send it with `tag_value`.
+        - name: tag_value
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                minLength: 1
+                maxLength: 255
+              - type: "null"
+            description:
+              "The tag's value, for example `Northgate Solar` or `NX-3600`.
+              Matches any spelling of it: a brand regardless of case, a serial ID regardless
+              of case, spaces and separators."
+            title: Tag Value
+          description:
+            "The tag's value, for example `Northgate Solar` or `NX-3600`.
+            Matches any spelling of it: a brand regardless of case, a serial ID regardless
+            of case, spaces and separators."
         - name: authorization
           in: header
           required: false
@@ -5261,7 +5294,13 @@ paths:
       tags:
         - knowledge
       summary: Update Knowledge Document Tag
-      description: Set or clear a document's tag without changing its other tags.
+      description:
+        "Set every value of one tag type on a document, without changing
+        its
+
+        other types. An empty list clears the type. From then on Hail never
+
+        changes that type on this document by itself."
       operationId: update_knowledge_document_tag
       parameters:
         - name: document_id
@@ -5583,13 +5622,11 @@ paths:
 
         again after making room. A multipart upload still open on the key is
 
-        cancelled once the file is found. XLSX is immediately `ready` for
+        cancelled once the file is found. Poll
 
-        viewing and downloading and has zero searchable pieces. For other
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        formats, poll `GET /v1/knowledge/documents/{id}` until `status` is
-
-        `ready` or `failed`."
+        `failed`."
       operationId: complete_knowledge_upload
       parameters:
         - name: upload_id
@@ -8963,10 +9000,10 @@ components:
             - type: "null"
           title: Recording Enabled
           description:
-            Best-effort audio recording for this call. true records and
-            false does not, whatever the workspace setting. Null inherits the agent,
-            then the workspace. Recording failure never prevents the call. The recording-enabled
-            call rate applies regardless of capture outcome.
+            Best-effort audio recording for this call. True enables recording
+            and false disables it, overriding the agent and workspace. Null inherits
+            the agent, then the workspace. Recording failure never prevents the call.
+            Recording is included in the call price.
         ai_disclosure:
           type: boolean
           title: Ai Disclosure
@@ -9142,8 +9179,8 @@ components:
           type: boolean
           title: Recording Enabled
           description:
-            Whether the recording-enabled call rate applies, regardless
-            of capture outcome.
+            Whether recording was enabled for this call. See recording_status
+            for the capture outcome.
           default: false
         recording_status:
           type: string
@@ -11371,9 +11408,9 @@ components:
             MIME type, `type/subtype` with no parameters. A `verification_document`
             or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
             only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
-            viewing only), `text/plain`, `text/markdown` or `text/csv`. This type
-            is stored; the PUT request's own `Content-Type` header is not used.
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
+            PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -12020,8 +12057,8 @@ components:
           title: Status
           description:
             "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed. XLSX is
-            ready for viewing only. `failed`: see `error`."
+            indexed. `ready`: available to open, and searchable if indexed. `failed`:
+            see `error`."
         error:
           anyOf:
             - type: string
@@ -12031,9 +12068,7 @@ components:
         piece_count:
           type: integer
           title: Piece Count
-          description:
-            Searchable pieces made from the file (0 until indexed, always
-            0 for XLSX).
+          description: Searchable pieces made from the file (0 until indexed).
         created_at:
           type: string
           format: date-time
@@ -12049,7 +12084,9 @@ components:
             $ref: "#/components/schemas/KnowledgeDocumentTagResponse"
           type: array
           title: Tags
-          description: Assigned tags, ordered by type.
+          description:
+            Assigned tags, ordered by type, then value. A document can
+            have several values of one type.
       type: object
       required:
         - id
@@ -12068,23 +12105,55 @@ components:
         type:
           type: string
           title: Type
-          description: Type of tag, for example `brand`.
+          description: "Type of tag: `brand` or `serial_id`."
         value:
           type: string
           title: Value
           description: The workspace's display spelling of the tag.
+        source:
+          type: string
+          enum:
+            - auto
+            - manual
+          title: Source
+          description:
+            "`auto`: found by Hail. `manual`: this type was set in the
+            console or through the API. Hail never changes a type set that way."
       type: object
       required:
         - type
         - value
+        - source
       title: KnowledgeDocumentTagResponse
     KnowledgeDocumentTagUpdate:
       properties:
         type:
           type: string
-          const: brand
+          enum:
+            - brand
+            - serial_id
           title: Type
-          description: Type of tag to set.
+          description:
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a
+            model or product code, like `NX-3600`)."
+        values:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 255
+                minLength: 1
+              type: array
+              maxItems: 20000
+            - type: "null"
+          title: Values
+          description:
+            "Every value of this type the document should have. It replaces
+            the document's values of this type. Send an empty list (or null) to clear
+            them: the type then stays empty, and Hail does not add values of it to
+            this document by itself. Existing values reuse the workspace's display
+            spelling: a brand regardless of case, a serial ID regardless of case,
+            spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`,
+            not both."
         value:
           anyOf:
             - type: string
@@ -12093,16 +12162,14 @@ components:
             - type: "null"
           title: Value
           description:
-            Tag name. Existing tags reuse the workspace's display spelling
-            regardless of case. Send null to clear the tag. A manual choice overrides
-            automatic tagging.
+            "One value: the same as `values` with just this value. Send
+            null to clear this type. Kept for older clients; prefer `values`."
       additionalProperties: false
       type: object
       required:
         - type
-        - value
       title: KnowledgeDocumentTagUpdate
-      description: Set or clear one type of tag on a document.
+      description: Set the values of one type of tag on a document.
     KnowledgeSearchRequest:
       properties:
         query:
@@ -12162,7 +12229,9 @@ components:
             - type: integer
             - type: "null"
           title: Row
-          description: The CSV data row (1 = first row under the header), or null.
+          description:
+            Where the piece starts in a CSV or Excel table (a row number),
+            or null.
         score:
           type: number
           title: Score
@@ -12205,9 +12274,9 @@ components:
           title: Content Type
           description:
             "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
-            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX,
-            viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload
-            must send this type."
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
+            type."
         size_bytes:
           type: integer
           minimum: 1.0
@@ -12354,6 +12423,7 @@ components:
             \ rejected."
         api_key:
           type: string
+          minLength: 1
           title: Api Key
           description:
             "API key sent to the BYO LLM endpoint. Write-only \u2014 never\
@@ -13081,6 +13151,7 @@ components:
         api_key:
           anyOf:
             - type: string
+              minLength: 1
             - type: "null"
           title: Api Key
           description:
@@ -15032,8 +15103,9 @@ components:
           title: Voice Id
           description:
             "Per-call TTS voice override, applied to whichever TTS provider
-            serves the call. Omitted: the organization's or environment's default
-            voice."
+            serves the call. Use one of Hail's voices, or a voice from the provider
+            of the workspace's own speech key; any other voice returns 422. Omitted:
+            the organization's or environment's default voice."
         language:
           anyOf:
             - type: string
@@ -15084,6 +15156,20 @@ components:
             \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
             \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
             \ (English)."
+        voice_provider:
+          anyOf:
+            - type: string
+              enum:
+                - cartesia
+                - elevenlabs
+                - gemini
+                - xai
+                - assemblyai
+            - type: "null"
+          title: Voice Provider
+          description:
+            "Text-to-speech provider that owns voice_id. Omitted: Hail
+            finds it when the voice is saved, from the provider's voice list."
       additionalProperties: false
       type: object
       title: VoiceConfig

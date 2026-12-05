@@ -58,6 +58,7 @@ __all__ = [
     "assert_public_host",
     "assert_public_https_url",
     "connect_target",
+    "dns_name",
     "httpx_url",
     "ip_is_public",
 ]
@@ -128,6 +129,13 @@ def connect_target(url: str) -> tuple[httpx.URL, str, int]:
     return parsed, host, port
 
 
+def dns_name(host: str) -> str:
+    """``API.Example.com.`` -> ``api.example.com``: the name DNS resolves.
+    A trailing dot (fully qualified name) names the same host, so compare
+    host names in this form."""
+    return host.rstrip(".").lower()
+
+
 def ip_is_public(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """False for every range listed in the module docstring."""
     addr = ipaddress.ip_address(ip)
@@ -175,9 +183,9 @@ def assert_public_host(host: str, port: int) -> list[str]:
     # RFC 6761: localhost and *.localhost are loopback by definition. Refuse
     # them before DNS, so for these names the result does not depend on
     # /etc/hosts or search domains. Other names (``ip6-localhost``) go to DNS
-    # and the address check below. Strip trailing dots so ``localhost.`` is
-    # caught too.
-    name = host.rstrip(".").lower()
+    # and the address check below. ``dns_name`` strips trailing dots so
+    # ``localhost.`` is caught too.
+    name = dns_name(host)
     if name == "localhost" or name.endswith(".localhost"):
         logger.info("url guard: refused %s (localhost)", host)
         raise UnsafeUrlError(NOT_PUBLIC)

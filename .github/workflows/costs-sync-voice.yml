@@ -1,9 +1,10 @@
 name: costs-sync-voice
 
 # Weekly pull of the carriers' call rates (USD per minute) into
-# costs/voice.json. Twilio comes from its Pricing API. Telnyx and DIDWW have
-# no rate API yet: the summary lists them as not synced and their rows stay
-# as they are. The same script runs by hand:
+# costs/voice.json. Twilio comes from its Pricing API. Telnyx and DIDWW rows
+# are added by hand (docs/operations/voice-rate-sync.md): the summary lists
+# them as not synced and their rows stay as they are. The same script runs
+# by hand:
 # uv run python scripts/costs/sync_voice.py --env-file .env
 on:
   schedule:

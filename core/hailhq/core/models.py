@@ -258,8 +258,9 @@ class UsageEvent(Base):
     analytics primitive they can query directly.
 
     ``ref`` formats (the rater's parsing contract):
-      * voice: bare call UUID, or ``{uuid}:recording-v1`` for a recorded
-               call (``billing.RECORDING_USAGE_REF_SUFFIX``)
+      * voice: bare call UUID. Rows from before recording was included
+               in the call price may end in ``:recording-v1``; the rater
+               prices them like the bare UUID.
       * sms:   ``sms:{uuid}:{tier}`` where tier is us/ca/row
                (rows written before the tiered rates shipped are bare
                ``sms:{uuid}``; the rater must treat those as ``us``)
@@ -2997,8 +2998,7 @@ class KnowledgeDocument(Base):
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
-    (``error`` says why, in words for the customer). XLSX files start
-    ``ready`` for viewing without producing pieces. ``attempts`` and
+    (``error`` says why, in words for the customer). ``attempts`` and
     ``claimed_at`` are the worker's lease: a ``processing`` row whose claim
     is old is taken again. The bytes stay in ``file_uploads``; deleting that
     row deletes this one and its pieces."""
@@ -3091,15 +3091,28 @@ class KnowledgeTagValue(Base):
 
 
 class KnowledgeDocumentTag(Base):
-    """One assignment per tag type. A manual clear keeps a row with no value."""
+    """One tag value on a document. A document can hold several values of
+    one type, each once (``knowledge_document_tags_value_uq``, which also
+    serves the lookups of one document's tags).
+
+    Two kinds of rows: a value (``value_key`` set), and a "cleared" row
+    (``value_key`` null, at most one per type: ``..._cleared_uq``) that
+    says a person removed every value of that type. ``is_manual`` is true
+    for a type a person set; the automatic tagging step never writes a
+    type that has a manual row. A cleared row and value rows of one type
+    never sit on one document together: the writers delete a type's rows
+    before they write it again."""
 
     __tablename__ = "knowledge_document_tags"
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
     value_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
@@ -3134,6 +3147,22 @@ class KnowledgeDocumentTag(Base):
             "value_key",
             postgresql_where=text("value_key IS NOT NULL"),
         ),
+        Index(
+            "knowledge_document_tags_value_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            "value_key",
+            unique=True,
+        ),
+        Index(
+            "knowledge_document_tags_cleared_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            unique=True,
+            postgresql_where=text("value_key IS NULL"),
+        ),
     )
 
 
@@ -3164,8 +3193,9 @@ class KnowledgePiece(Base):
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    # Where the piece starts: a PDF page, or a CSV data row (1 = the first
-    # row under the header). Null for other files.
+    # Where the piece starts: a PDF page, or the row number where a table
+    # piece starts in its CSV file or Excel sheet (pieces stored before
+    # table pieces count the first data row as 1). Null for other files.
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     csv_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The unit vector and the model id that made it, both set or both null.

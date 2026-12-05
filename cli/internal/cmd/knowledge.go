@@ -30,9 +30,8 @@ func newKnowledgeCmd(opts *Options) *cobra.Command {
 		Short: "Manage the knowledge base agents answer from",
 		Long: `hail knowledge: documents your agents answer calls, texts and email from.
 
-Add a PDF (with text, not a scan), DOCX, TXT, Markdown or CSV file. Hail
-reads it in the background: 'pending', then 'ready' or 'failed'. XLSX files
-are ready for viewing and downloading and have zero searchable pieces.
+Add a PDF (with text, not a scan), DOCX, TXT, Markdown, CSV or XLSX file.
+Hail reads it in the background: 'pending', then 'ready' or 'failed'.
 Turn an agent on with 'hail agents update <id> --knowledge'.
 
 Example:
