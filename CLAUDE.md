@@ -89,6 +89,7 @@ Internal runbooks (not published) live in `docs/operations/`:
 [first-number-call-test.md](docs/operations/first-number-call-test.md) (one test call to the first number of a new carrier, country or type),
 [call-record-deletion.md](docs/operations/call-record-deletion.md) (deleting one call, its recording and its charges from a workspace),
 [voice-llm.md](docs/operations/voice-llm.md) (the house LLM chain, Bedrock access and model ids),
+[voice-call-quality.md](docs/operations/voice-call-quality.md) (where a reply's time goes, the reply models compared, the parked call fixes and why),
 [inbound-trunk-lockdown.md](docs/operations/inbound-trunk-lockdown.md) (one LiveKit inbound trunk per carrier, locked by IP or password, plus the Twilio secret header; cutover, negative test, weekly IP check),
 [sms-trial-numbers.md](docs/operations/sms-trial-numbers.md) (the pool numbers that send US trial texts: mark, unmark, move, readiness),
 [connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
@@ -108,11 +109,21 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    1. hail: carrier call rates in `costs/voice.json` and the weekly sync.
    2. hail: the real carrier cost of each call leg.
    3. hail-website: the rater that charges from those costs.
-   4. hail, then hail-website: plain call forwarding (no agent).
+   4. Plain call forwarding (no agent): ships as call flows, in the order of step 4 below.
    5. hail-website: the pricing copy ("from" a price per minute).
 
    The copy (step 5) never ships before the rater (step 3) is live. Otherwise the site shows prices Hail does not charge.
    Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
+
+4. **Call flows (an agent, a phone, or both).** Details in the call routing design spec. Each PR merges after the one before it is deployed:
+   1. hail-website: the rater and the price quote count a `forward` leg like a `handover` leg. Nothing changes while no `forward` leg exists, so it ships first.
+   2. hail: flow tables, API and phone checks. The API refuses `ring` nodes.
+   3. hail-website: every page that reads a number's `voice_agent_id` reads the call flow instead.
+   4. hail: the voicebot runs the flow and the API allows `ring` nodes.
+   5. hail: docs, MCP, CLI and SDK.
+   6. hail-website: the flow editor, then onboarding. Needs step 4 deployed.
+
+   Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 
 ## Public structured data
 

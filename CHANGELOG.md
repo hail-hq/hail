@@ -6,12 +6,66 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
 - Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
+
+### Changed
+
+- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
+- One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Charon is Hail's default voice in every language it speaks. Saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
+- The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
+- On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 
 ### Fixed
 
 - Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
 - Calls: long numbers inside a spelled code are read in groups of three or four digits.
+
+## [0.49.0] (2026-12-03)
+
+Excel files and long tables in the knowledge base are searchable, down to one row.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.1`** (PyPI), **`cli-v0.43.1`** (Homebrew + GitHub Releases), MCP registry **0.7.1**.
+One data migration: stored Excel files are read again.
+
+### Changed
+
+- Documents: the embedding key is read from `GEMINI_API_KEY` (empty: `GOOGLE_API_KEY`).
+- Documents: Excel files are read and searchable, sheet by sheet, and long tables are searchable down to one row.
+- Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
+
+## [0.48.0] (2026-12-03)
+
+Search for a phone number by its digits, or quote one exact number again, in the API,
+MCP server, SDK and CLI. Calls answer sooner, call recording is part of the call price, and
+plan minutes can pay a call's per-call fee.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.0`** (PyPI), **`cli-v0.43.0`** (Homebrew + GitHub Releases), MCP registry **0.7.0**.
+No database migration.
+
+### Added
+
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
+- Number search by digits (`contains`, `ends_with`) and by exact number (`e164`) on `POST /numbers/quotes`, MCP `quote_numbers`, the SDK (`numbers.quotes()`, `numbers.acquire()`) and the CLI (`--contains`, `--ends-with`, `--e164` on `hail numbers quotes` and `hail numbers acquire`).
+
+### Changed
+
+- Calls: the agent answers sooner after the other party stops talking.
+- Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
+### Fixed
+
+- Voice: OpenAI reasoning models get tool requests that OpenAI accepts. The house chat model and pickup transcription read `OPENAI_API_BASE_URL` (blank: OpenAI's default).
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
 

@@ -885,3 +885,182 @@ func TestNumberRegisterSms_JSONPreservesRuntimeReadiness(t *testing.T) {
 		t.Fatalf("readiness lost from JSON: %s", stdout)
 	}
 }
+
+func TestNumberQuotes_DigitSearchFlagsReachTheQuote(t *testing.T) {
+	srv := newAcquireServer(t, nil, client.PhoneNumberResponse{})
+	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
+
+	for _, tc := range []struct {
+		args                     []string
+		contains, endsWith, e164 string
+		areaCode                 string
+	}{
+		{args: []string{"--area-code", "415", "--ends-with", "2026"}, areaCode: "415", endsWith: "2026"},
+		{args: []string{"--city", "London", "--contains", "777"}, contains: "777"},
+		{args: []string{"--e164", "+14155550123"}, e164: "+14155550123"},
+	} {
+		args := append([]string{"numbers", "quotes", "--country", "US"}, tc.args...)
+		if _, _, err := runRoot(t, env, args...); err != nil {
+			t.Fatalf("%v: unexpected error: %v", tc.args, err)
+		}
+		var quote client.NumberQuoteRequest
+		if err := json.Unmarshal(srv.quoteBody, &quote); err != nil {
+			t.Fatalf("quote body: %v", err)
+		}
+		for _, field := range []struct {
+			name      string
+			got       *string
+			want      string
+			jsonField string
+		}{
+			{"contains", quote.Contains, tc.contains, `"contains"`},
+			{"ends_with", quote.EndsWith, tc.endsWith, `"ends_with"`},
+			{"e164", quote.E164, tc.e164, `"e164"`},
+			{"area_code", quote.AreaCode, tc.areaCode, `"area_code"`},
+		} {
+			if field.want == "" {
+				// An unset flag is left out of the body, not sent empty.
+				if strings.Contains(string(srv.quoteBody), field.jsonField) {
+					t.Errorf("%v: %s sent when unset: %s", tc.args, field.name, srv.quoteBody)
+				}
+				continue
+			}
+			if field.got == nil || *field.got != field.want {
+				t.Errorf("%v: %s = %v, want %s", tc.args, field.name, field.got, field.want)
+			}
+		}
+	}
+}
+
+func TestNumberAcquire_DigitSearchBuysTheMatch(t *testing.T) {
+	bought := samplePhoneNumber("11111111-1111-1111-1111-111111111111", "+14155552026", []string{"voice", "sms"})
+	srv := newAcquireServer(t, []client.QuoteOffer{sampleOffer(quoteCheap, 100, 0, "ready")}, bought)
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"numbers", "acquire", "--country", "US", "--area-code", "415", "--ends-with", "2026",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var quote client.NumberQuoteRequest
+	if err := json.Unmarshal(srv.quoteBody, &quote); err != nil {
+		t.Fatalf("quote body: %v", err)
+	}
+	if quote.EndsWith == nil || *quote.EndsWith != "2026" {
+		t.Fatalf("quote EndsWith = %v", quote.EndsWith)
+	}
+	var body client.NumberAcquireRequest
+	if err := json.Unmarshal(srv.buyBody, &body); err != nil {
+		t.Fatalf("buy body: %v", err)
+	}
+	if body.QuoteId.String() != quoteCheap {
+		t.Fatalf("bought quote %s", body.QuoteId)
+	}
+}
+
+func TestNumberAcquire_EmptyDigitSearchSaysWhy(t *testing.T) {
+	srv := newAcquireServer(t, nil, client.PhoneNumberResponse{})
+	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
+
+	_, _, err := runRoot(t, env, "numbers", "acquire", "--country", "us", "--contains", "777")
+	if err == nil || !strings.Contains(err.Error(), "no free number in US (local) has those digits now") {
+		t.Fatalf("err = %v", err)
+	}
+	_, _, err = runRoot(t, env, "numbers", "acquire", "--country", "US", "--type", "mobile", "--e164", "+14155550123")
+	if err == nil || !strings.Contains(err.Error(), "no mobile offer for +14155550123: it is no longer available, or --type") {
+		t.Fatalf("err = %v", err)
+	}
+	if srv.buys != 0 {
+		t.Fatalf("an empty search must not buy, got %d purchases", srv.buys)
+	}
+}
+
+func TestNumberQuotes_RejectsBadDigitSearchBeforeNetwork(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, client.NumberQuotesResponse{})
+
+	for _, tc := range []struct {
+		extra []string
+		want  string
+	}{
+		{[]string{"--contains", "7"}, "--contains must be 2 to 10 digits, such as 777"},
+		{[]string{"--contains", "12345678901"}, "--contains must be 2 to 10 digits"},
+		{[]string{"--ends-with", "20-26"}, "--ends-with must be 2 to 10 digits, such as 2026"},
+		{[]string{"--contains", "777", "--ends-with", "2026"}, "send --contains or --ends-with, not both"},
+		{[]string{"--e164", "+14155550123", "--area-code", "415"}, "send --e164 alone"},
+		{[]string{"--e164", "+14155550123", "--city", "Phoenix"}, "send --e164 alone"},
+		{[]string{"--e164", "+14155550123", "--region", "AZ"}, "send --e164 alone"},
+		{[]string{"--e164", "+14155550123", "--ends-with", "2026"}, "send --e164 alone"},
+	} {
+		for _, verb := range []string{"quotes", "acquire"} {
+			args := append([]string{"numbers", verb, "--country", "US"}, tc.extra...)
+			_, stderr, err := runRoot(t,
+				map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+				args...,
+			)
+			if err == nil || !strings.Contains(stderr, tc.want) {
+				t.Errorf("%s %v: err = %v, stderr missing %q", verb, tc.extra, err, tc.want)
+			}
+		}
+	}
+	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
+		t.Errorf("server should not have been hit, got %d", hits)
+	}
+}
+
+func TestNumberQuotes_PrintsTheAPIRuleItBreaks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":[{"loc":["body"],"msg":"Value error, send area_code with contains or ends_with only for US and CA numbers, with a 3-digit area code.","type":"value_error"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"numbers", "quotes", "--country", "GB", "--area-code", "020", "--contains", "777",
+	)
+	if err == nil || !strings.Contains(err.Error(), "only for US and CA numbers") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestNumberAcquire_HintKeepsTheDigitSearch(t *testing.T) {
+	srv := newAcquireServer(t, []client.QuoteOffer{sampleOffer(quoteNotReady, 100, 0, "verification_required")}, client.PhoneNumberResponse{})
+	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
+
+	_, _, err := runRoot(t, env, "numbers", "acquire", "--country", "US", "--ends-with", "2026")
+	want := "hail numbers quotes --country US --type local --ends-with 2026"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v", err)
+	}
+	// One exact number that is not ready: another --type cannot help.
+	_, _, err = runRoot(t, env, "numbers", "acquire", "--country", "US", "--e164", "+14155550123")
+	if err == nil || !strings.Contains(err.Error(), "+14155550123 needs an approved verification") ||
+		!strings.Contains(err.Error(), "hail numbers quotes --country US --type local --e164 +14155550123") ||
+		strings.Contains(err.Error(), "try another --type") {
+		t.Fatalf("err = %v", err)
+	}
+	if srv.buys != 0 {
+		t.Fatalf("a number that is not ready must not be bought, got %d purchases", srv.buys)
+	}
+}
+
+func TestNumberAcquire_QuoteIDRefusesDigitSearch(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, client.PhoneNumberResponse{})
+
+	for _, extra := range [][]string{
+		{"--ends-with", "2026"}, {"--contains", "777"}, {"--e164", "+14155550123"},
+	} {
+		args := append([]string{"numbers", "acquire", "--country", "US", "--quote-id", quoteCheap}, extra...)
+		_, stderr, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			args...,
+		)
+		if err == nil || !strings.Contains(stderr, "--quote-id buys that one offer") {
+			t.Errorf("%v: err = %v, stderr = %q", extra, err, stderr)
+		}
+	}
+	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
+		t.Errorf("server should not have been hit, got %d", hits)
+	}
+}

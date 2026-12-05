@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from hailhq.core.config import settings
-from hailhq.voicebot import audio
+from hailhq.voicebot import agent, audio
 from hailhq.voicebot.audio import room_options
 from livekit import rtc
 
@@ -15,8 +15,6 @@ from livekit import rtc
     [("wss://test.livekit.cloud", True), ("wss://livekit.example.org", False)],
 )
 def test_worker_prewarms_cloud_filter_before_calls(monkeypatch, url, expected):
-    from hailhq.voicebot import agent
-
     monkeypatch.setattr(settings, "livekit_url", url)
     load_filter = Mock()
     monkeypatch.setattr(audio, "import_module", load_filter)

@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,9 +17,17 @@ from hailhq.core.file_uploads import (
     valid_content_type,
 )
 from hailhq.core.hail_mail import ROLE_MAILBOXES
-from hailhq.core.languages import Language
+from hailhq.core.knowledge.tags import (
+    MAX_TAG_CHARS,
+    MAX_TAG_VALUES_PER_REQUEST,
+    TagType,
+    check_tag_value,
+    unique_tag_values,
+)
+from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
+from hailhq.core.telephony_catalog import catalog_countries
 from hailhq.core.webhook_events import WebhookEventType
 from pydantic import (
     AliasChoices,
@@ -28,6 +36,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    StringConstraints,
     ValidationInfo,
     computed_field,
     field_validator,
@@ -128,9 +137,18 @@ class LLMConfig(BaseModel):
         )
     )
     api_key: str = Field(
-        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back."
+        min_length=1,
+        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back.",
     )
     model: str = Field(description="Model name to request from the BYO LLM endpoint.")
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str) -> str:
+        # Refuse a blank key before the call is placed, not after it rings.
+        if not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
     @field_validator("base_url")
     @classmethod
@@ -173,8 +191,10 @@ class VoiceConfig(BaseModel):
         default=None,
         description=(
             "Per-call TTS voice override, applied to whichever TTS "
-            "provider serves the call. Omitted: the organization's or "
-            "environment's default voice."
+            "provider serves the call. Use one of Hail's voices, or a voice "
+            "from the provider of the workspace's own speech key; any other "
+            "voice returns 422. Omitted: the organization's or environment's "
+            "default voice."
         ),
     )
     language: Language | None = Field(
@@ -186,6 +206,22 @@ class VoiceConfig(BaseModel):
             "Omitted: the providers' defaults (English)."
         ),
     )
+    voice_provider: TTSProvider | None = Field(
+        default=None,
+        description=(
+            "Text-to-speech provider that owns voice_id. Omitted: Hail finds "
+            "it when the voice is saved, from the provider's voice list."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _provider_needs_a_voice(self) -> "VoiceConfig":
+        # Clearing the voice clears its provider. Clients that edit the saved
+        # config (CLI `--voice ""`) send the old provider without a voice.
+        # Only a value to clear: assigning marks the field as sent.
+        if not self.voice_id and self.voice_provider is not None:
+            self.voice_provider = None
+        return self
 
 
 class ConsentAttestationMixin(BaseModel):
@@ -294,7 +330,13 @@ class CallCreate(ConsentAttestationMixin):
     )
     recording_enabled: bool | None = Field(
         default=None,
-        description="Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.",
+        description=(
+            "Best-effort audio recording for this call. True enables recording "
+            "and false disables it, overriding the agent and workspace. "
+            "Null inherits the agent, then the workspace. "
+            "Recording failure never prevents the call. Recording is included "
+            "in the call price."
+        ),
     )
     ai_disclosure: bool = Field(
         default=True,
@@ -483,7 +525,10 @@ class CallResponse(BaseModel):
     )
     recording_enabled: bool = Field(
         default=False,
-        description="Whether the recording-enabled call rate applies, regardless of capture outcome.",
+        description=(
+            "Whether recording was enabled for this call. "
+            "See recording_status for the capture outcome."
+        ),
     )
     recording_status: str = Field(
         default="disabled",
@@ -865,6 +910,21 @@ class NumberQuoteRequest(BaseModel):
         pattern=r"^[A-Za-z]{2}$",
         description="Optional, with city: a US state or Canadian province code, such as AZ. GET /numbers/regions lists the codes.",
     )
+    e164: str | None = Field(
+        default=None,
+        pattern=r"^\+[1-9][0-9]{1,14}$",
+        description="One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must be a number of country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.",
+    )
+    contains: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2,10}$",
+        description="2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
+    )
+    ends_with: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2,10}$",
+        description="2 to 10 digits the number ends with, such as 2026. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.",
+    )
     subject_type: Literal["person", "business"] | None = Field(
         default=None,
         description="Who the number is for: 'person' (you) or 'business' (your company). Offers that do not accept that subject are left out, the rest are ranked for it, and each offer lists its `paperwork`. Omit to get every offer as before.",
@@ -927,11 +987,106 @@ class NumberQuoteRequest(BaseModel):
             )
         return v
 
+    @field_validator("e164", mode="before")
+    @classmethod
+    def _one_number(cls, v: Any, info: ValidationInfo) -> Any:
+        # Before the pattern, so a bad value gets this message, not the regex.
+        if v is None:
+            return None
+        bad_format = ValueError(
+            "use the full number in E.164 format for e164, such as +14155550123"
+        )
+        if not isinstance(v, str) or not E164.fullmatch(v):
+            raise bad_format
+        # The calling code always. The country too, but only for a place or
+        # mobile number the phone number library files under another country
+        # Hail sells on its own (+1 416 is Canada: send CA). These pass:
+        # shared ranges (Canadian toll-free is filed under US), ranges the
+        # library does not list yet (carriers sell new ranges first), and
+        # territories Hail does not sell on their own, which a carrier may
+        # list under the parent country (Guam under US, Jersey under GB).
+        country = info.data.get("country_code")
+        try:
+            number = phonenumbers.parse(v, None)
+        except phonenumbers.NumberParseException:
+            raise ValueError(
+                "e164 is not a phone number. Check the digits and send the full "
+                "number in E.164 format, such as +14155550123"
+            ) from None
+        if not country:
+            return v
+        wrong_country = ValueError(
+            f"e164 is not a phone number in {country}. "
+            "Send the country_code of that number"
+        )
+        if number.country_code != phonenumbers.country_code_for_region(country):
+            raise wrong_country
+        region = phonenumbers.region_code_for_number(number)
+        if (
+            region not in (None, "ZZ", "001", country)
+            and region in catalog_countries()
+            and phonenumbers.number_type(number)
+            in (
+                phonenumbers.PhoneNumberType.FIXED_LINE,
+                phonenumbers.PhoneNumberType.MOBILE,
+                phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+            )
+            and not phonenumbers.is_valid_number_for_region(number, country)
+        ):
+            raise wrong_country
+        return v
+
+    @field_validator("contains", "ends_with", mode="before")
+    @classmethod
+    def _digits_only(cls, v: Any, info: ValidationInfo) -> Any:
+        # Runs before the pattern, so a bad value gets this message, not the
+        # regex. The pattern stays for the schema (OpenAPI, MCP tool).
+        if v is None:
+            return None
+        if not isinstance(v, str) or not re.fullmatch(r"[0-9]{2,10}", v):
+            example = "777" if info.field_name == "contains" else "2026"
+            raise ValueError(
+                f"use 2 to 10 digits for {info.field_name}, such as {example}. "
+                "Leave out spaces, dashes and the country code"
+            )
+        return v
+
     @model_validator(mode="after")
     def _region_needs_city(self) -> "NumberQuoteRequest":
         # region narrows a city to one state; a state alone is not a search.
         if self.region is not None and self.city is None:
             raise ValueError("send region with a city")
+        # A carrier's number pattern holds one digit search: it cannot say
+        # "has 777 and ends with 2026" at once.
+        if self.contains is not None and self.ends_with is not None:
+            raise ValueError(
+                "send contains or ends_with, not both. Search with one of them"
+            )
+        # One exact number is not a search: a filter next to it would either
+        # be ignored or hide that number.
+        if self.e164 is not None and any(
+            v is not None
+            for v in (self.area_code, self.city, self.contains, self.ends_with)
+        ):
+            raise ValueError(
+                "send e164 alone, without area_code, city, contains or ends_with. "
+                "To search for other numbers, leave out e164"
+            )
+        # Only in the US and Canada, with a full 3-digit area code, can
+        # carriers filter by area code and digits at once (the contains-only
+        # carrier still checks the area code on its results). Elsewhere one of
+        # the two would be checked on a few random numbers from the whole
+        # country, and a real match would look like no stock.
+        if (
+            self.area_code is not None
+            and (self.contains is not None or self.ends_with is not None)
+            and (self.country_code not in ("US", "CA") or len(self.area_code) < 3)
+        ):
+            raise ValueError(
+                "send area_code with contains or ends_with only for US and CA "
+                "numbers, with a 3-digit area code. Elsewhere, search with "
+                "city and the digits, or with the digits alone"
+            )
         return self
 
 
@@ -3212,7 +3367,7 @@ class FileUploadCreate(BaseModel):
             "`image/png` or `application/pdf` only. A `knowledge_document` takes "
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. This type is "
             "stored; the PUT request's own `Content-Type` header is not used."
         )
@@ -4067,6 +4222,7 @@ class ProviderConfigUpsert(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
+        min_length=1,
         description="API key for this provider. Omit to edit params without resending the key. Write-only — never echoed back.",
     )
     params: dict[str, Any] = Field(
@@ -4081,6 +4237,14 @@ class ProviderConfigUpsert(BaseModel):
         default=None,
         description="Whether to fall back to Hail's default provider on failure. Omit to leave unchanged; defaults to false on a new row.",
     )
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str | None) -> str | None:
+        # A blank key would be saved and then fail on every call.
+        if v is not None and not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
 
 class ProviderActivateRequest(BaseModel):
@@ -4451,7 +4615,7 @@ class KnowledgeUploadCreate(BaseModel):
         description=(
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. The upload must "
             "send this type."
         )
@@ -4583,34 +4747,77 @@ class KnowledgeUploadComplete(BaseModel):
 
 
 class KnowledgeDocumentTagUpdate(BaseModel):
-    """Set or clear one type of tag on a document."""
+    """Set the values of one type of tag on a document."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["brand"] = Field(description="Type of tag to set.")
-    value: str | None = Field(
-        min_length=1,
-        max_length=255,
+    type: TagType = Field(
         description=(
-            "Tag name. Existing tags reuse the workspace's display spelling regardless "
-            "of case. Send null to clear the tag. A manual choice overrides automatic tagging."
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a model "
+            "or product code, like `NX-3600`)."
+        )
+    )
+    values: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]]
+        | None
+    ) = Field(
+        default=None,
+        max_length=MAX_TAG_VALUES_PER_REQUEST,
+        description=(
+            "Every value of this type the document should have. "
+            "It replaces the document's values of this type. Send an empty "
+            "list (or null) to clear them: the type then stays empty, and Hail does "
+            "not add values of it to this document by itself. Existing values reuse the workspace's "
+            "display spelling: a brand regardless of case, a serial ID "
+            "regardless of case, spaces and separators (`NX 3600` is "
+            "`NX-3600`). Send `values` or `value`, not both."
+        ),
+    )
+    value: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_TAG_CHARS,
+        description=(
+            "One value: the same as `values` with just this value. Send null "
+            "to clear this type. Kept for older clients; prefer `values`."
         ),
     )
 
-    @field_validator("value")
-    @classmethod
-    def _value_printable(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value or not value.isprintable():
-            raise ValueError("tag value must be printable and not blank")
-        return value
+    @model_validator(mode="after")
+    def _one_field(self) -> "KnowledgeDocumentTagUpdate":
+        sent = {"value", "values"} & self.model_fields_set
+        if len(sent) != 1:
+            raise ValueError("send either values or value")
+        if "values" in sent and self.values is None:
+            # Null clears, like `value: null`.
+            self.values = []
+        return self
+
+    @model_validator(mode="after")
+    def _check_values(self) -> "KnowledgeDocumentTagUpdate":
+        if self.values is not None:
+            self.values = [check_tag_value(self.type, v) for v in self.values]
+        if self.value is not None:
+            self.value = check_tag_value(self.type, self.value)
+        return self
+
+    def tag_values(self) -> list[tuple[str, str]]:
+        """``(key, display value)`` for each value to set, first spelling of
+        each key only. Empty: clear the type."""
+        values = self.values if self.values is not None else [self.value]
+        return unique_tag_values(self.type, [v for v in values if v is not None])
 
 
 class KnowledgeDocumentTagResponse(BaseModel):
-    type: str = Field(description="Type of tag, for example `brand`.")
+    type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
+    source: Literal["auto", "manual"] = Field(
+        description=(
+            "`auto`: found by Hail. `manual`: this type was set in the "
+            "console or through the API. Hail never changes a type set "
+            "that way."
+        ),
+    )
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -4626,19 +4833,20 @@ class KnowledgeDocumentResponse(BaseModel):
         description=(
             "`pending`: waiting to be read. `processing`: being read and "
             "indexed. `ready`: available to open, and searchable if indexed. "
-            "XLSX is ready for viewing only. `failed`: see `error`."
+            "`failed`: see `error`."
         )
     )
     error: str | None = Field(
         description="Why the document failed, in plain words. Null otherwise."
     )
     piece_count: int = Field(
-        description="Searchable pieces made from the file (0 until indexed, always 0 for XLSX)."
+        description="Searchable pieces made from the file (0 until indexed)."
     )
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
     tags: list[KnowledgeDocumentTagResponse] = Field(
-        default_factory=list, description="Assigned tags, ordered by type."
+        default_factory=list,
+        description="Assigned tags, ordered by type, then value. A document can have several values of one type.",
     )
 
 
@@ -4673,7 +4881,7 @@ class KnowledgeSearchResult(BaseModel):
     text: str = Field(description="The piece's text.")
     page: int | None = Field(description="The PDF page it starts on, or null.")
     row: int | None = Field(
-        description="The CSV data row (1 = first row under the header), or null."
+        description="Where the piece starts in a CSV or Excel table (a row number), or null."
     )
     score: float = Field(
         description="Fused rank score; higher is better. Compare within one response only."

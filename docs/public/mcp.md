@@ -99,13 +99,16 @@ A tool call carries text only, so a file in base64 makes the model write every c
 
 3. Use the `id`: in `send_email`'s `attachment_ids` (`email_attachment`, 25 MB at most), or as `{"slot", "upload_id"}` in the `files` of `check_verification` and `submit_verification` (`verification_document`: JPG, PNG or PDF, 10 MB at most, usable for 1 hour).
    For `sms_evidence` (a US texting consent screenshot: JPG, PNG or PDF, 10 MB at most), the `curl` response also has `url`, a public link. Put it in the registration's `*_evidence_url` field, for example `website_evidence_url`. Carrier reviewers open it without signing in, so remove personal information first. A workspace keeps at most 100 evidence files.
-   For `knowledge_document` (PDF with text, DOCX, TXT, Markdown, CSV or XLSX, up to the link's `max_bytes`), pass the `id` to `add_knowledge_document`. XLSX is immediately `ready` for viewing, with zero searchable pieces. For other formats, poll `get_knowledge_document` until `ready` or `failed`.
+   For `knowledge_document` (PDF with text, DOCX, TXT, Markdown, CSV or XLSX, up to the link's `max_bytes`), pass the `id` to `add_knowledge_document`, then poll `get_knowledge_document` until `ready` or `failed`.
 
 This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web chat has none: there, only `upload_email_attachment` and base64 `files` work, for small files.
 
 ### Getting a number over MCP
 
 1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+
+   To pick a number by its digits, add `ends_with` or `contains` (2 to 10 digits, one of the two), alone, with `city`, or in the US and Canada with a 3-digit `area_code`: `{"country_code": "US", "number_type": "local", "area_code": "415", "ends_with": "2026"}`. A search returns a longer list. No offers means no free number has those digits now. To quote a number again after its quote expired, send its `e164` with the same `capabilities` and `number_type` as before, for example `{"country_code": "US", "number_type": "local", "capabilities": ["voice", "sms"], "e164": "+14155550123"}`. No offers means it is no longer available.
+
 2. `acquire_number`: copy `quote_id`, `country_code` and `number_type` from the offer. Set `confirm_total_cents` to `monthly_cents + setup_cents`. For an offer with `monthly_cents: 115` and `setup_cents: 50`:
 
    ```json

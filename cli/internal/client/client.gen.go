@@ -206,16 +206,16 @@ func (e ConnectedNumberCheckState) Valid() bool {
 
 // Defines values for ContactEntryKind.
 const (
-	Manual ContactEntryKind = "manual"
-	Member ContactEntryKind = "member"
+	ContactEntryKindManual ContactEntryKind = "manual"
+	ContactEntryKindMember ContactEntryKind = "member"
 )
 
 // Valid indicates whether the value is a known member of the ContactEntryKind enum.
 func (e ContactEntryKind) Valid() bool {
 	switch e {
-	case Manual:
+	case ContactEntryKindManual:
 		return true
-	case Member:
+	case ContactEntryKindMember:
 		return true
 	default:
 		return false
@@ -726,6 +726,24 @@ func (e ForwardTargetResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for IntegrationConnectionResponseAuthMethod.
+const (
+	ApiToken IntegrationConnectionResponseAuthMethod = "api_token"
+	Oauth    IntegrationConnectionResponseAuthMethod = "oauth"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationConnectionResponseAuthMethod enum.
+func (e IntegrationConnectionResponseAuthMethod) Valid() bool {
+	switch e {
+	case ApiToken:
+		return true
+	case Oauth:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for KnowledgeDocumentResponseStatus.
 const (
 	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
@@ -744,6 +762,42 @@ func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	case KnowledgeDocumentResponseStatusProcessing:
 		return true
 	case KnowledgeDocumentResponseStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagResponseSource.
+const (
+	KnowledgeDocumentTagResponseSourceAuto   KnowledgeDocumentTagResponseSource = "auto"
+	KnowledgeDocumentTagResponseSourceManual KnowledgeDocumentTagResponseSource = "manual"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagResponseSource enum.
+func (e KnowledgeDocumentTagResponseSource) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagResponseSourceAuto:
+		return true
+	case KnowledgeDocumentTagResponseSourceManual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagUpdateType.
+const (
+	KnowledgeDocumentTagUpdateTypeBrand    KnowledgeDocumentTagUpdateType = "brand"
+	KnowledgeDocumentTagUpdateTypeSerialId KnowledgeDocumentTagUpdateType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagUpdateType enum.
+func (e KnowledgeDocumentTagUpdateType) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagUpdateTypeBrand:
+		return true
+	case KnowledgeDocumentTagUpdateTypeSerialId:
 		return true
 	default:
 		return false
@@ -1557,6 +1611,33 @@ func (e VoiceConfigLanguage) Valid() bool {
 	}
 }
 
+// Defines values for VoiceConfigVoiceProvider.
+const (
+	Assemblyai VoiceConfigVoiceProvider = "assemblyai"
+	Cartesia   VoiceConfigVoiceProvider = "cartesia"
+	Elevenlabs VoiceConfigVoiceProvider = "elevenlabs"
+	Gemini     VoiceConfigVoiceProvider = "gemini"
+	Xai        VoiceConfigVoiceProvider = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceConfigVoiceProvider enum.
+func (e VoiceConfigVoiceProvider) Valid() bool {
+	switch e {
+	case Assemblyai:
+		return true
+	case Cartesia:
+		return true
+	case Elevenlabs:
+		return true
+	case Gemini:
+		return true
+	case Xai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookDeliveryResponseStatus.
 const (
 	WebhookDeliveryResponseStatusDead      WebhookDeliveryResponseStatus = "dead"
@@ -1821,6 +1902,24 @@ func (e GetEmailStatsV1EmailsStatsGetParamsBucket) Valid() bool {
 	}
 }
 
+// Defines values for ListKnowledgeDocumentsParamsTagType.
+const (
+	ListKnowledgeDocumentsParamsTagTypeBrand    ListKnowledgeDocumentsParamsTagType = "brand"
+	ListKnowledgeDocumentsParamsTagTypeSerialId ListKnowledgeDocumentsParamsTagType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the ListKnowledgeDocumentsParamsTagType enum.
+func (e ListKnowledgeDocumentsParamsTagType) Valid() bool {
+	switch e {
+	case ListKnowledgeDocumentsParamsTagTypeBrand:
+		return true
+	case ListKnowledgeDocumentsParamsTagTypeSerialId:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetNumberOptionsV1NumbersOptionsGetParamsCapabilities.
 const (
 	Sms   GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "sms"
@@ -1947,6 +2046,9 @@ type AgentCreate struct {
 	// HttpTools Your APIs the agent may call during calls, texts and email (up to 10). Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
+	// IntegrationTools Tools of the workspace's connected tools to turn on, for example zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections); until then the agent answers without it.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
+
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
@@ -2017,6 +2119,9 @@ type AgentResponse struct {
 	// Id Unique identifier for this agent.
 	Id openapi_types.UUID `json:"id"`
 
+	// IntegrationTools Integration tools turned on for this agent.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
+
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
@@ -2081,6 +2186,9 @@ type AgentUpdate struct {
 
 	// HttpTools New HTTP tool list; replaces the old one. [] removes all; null leaves it. A tool sent without headers keeps the saved headers of the tool with the same name.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
+
+	// IntegrationTools Integration tools to turn on (replaces the list; [] turns them all off; null leaves it). See POST /v1/agents.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
@@ -2154,7 +2262,7 @@ type CallCreate struct {
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
 	RecipientConsent bool `json:"recipient_consent"`
 
-	// RecordingEnabled Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.
+	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Recording is included in the call price.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid.
@@ -2224,7 +2332,7 @@ type CallResponse struct {
 	// RecordingDurationMs Duration of captured audio, independent of billed call duration.
 	RecordingDurationMs *int `json:"recording_duration_ms,omitempty"`
 
-	// RecordingEnabled Whether the recording-enabled call rate applies, regardless of capture outcome.
+	// RecordingEnabled Whether recording was enabled for this call. See recording_status for the capture outcome.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// RecordingS3Key Internal storage key for the call recording. Not a directly fetchable URL.
@@ -3214,7 +3322,7 @@ type FieldSpecKind string
 
 // FileUploadCreate Body of “POST /uploads“: what the file is for, and its name and type.
 type FileUploadCreate struct {
-	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
+	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3397,6 +3505,81 @@ type HttpToolOut struct {
 	WaitMessage *string `json:"wait_message"`
 }
 
+// IntegrationCatalogItem defines model for IntegrationCatalogItem.
+type IntegrationCatalogItem struct {
+	// Category Kind of tool, for example 'Help desk'.
+	Category string `json:"category"`
+
+	// Connected True when this workspace is connected.
+	Connected bool `json:"connected"`
+
+	// Description What your agents can do with it.
+	Description string `json:"description"`
+
+	// Id Integration id, used in the other /integrations routes.
+	Id string `json:"id"`
+
+	// Name Name of the tool.
+	Name string `json:"name"`
+}
+
+// IntegrationCatalogResponse defines model for IntegrationCatalogResponse.
+type IntegrationCatalogResponse struct {
+	// Items Integrations whose name starts with the search text.
+	Items []IntegrationCatalogItem `json:"items"`
+}
+
+// IntegrationConnectSession defines model for IntegrationConnectSession.
+type IntegrationConnectSession struct {
+	// ExpiresAt When the token stops working.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Token Short-lived token that opens the sign-in window for one tool (the console opens it for you).
+	Token string `json:"token"`
+}
+
+// IntegrationConnectionCreate defines model for IntegrationConnectionCreate.
+type IntegrationConnectionCreate struct {
+	// ConnectionId connectionId from the sign-in window's connect event.
+	ConnectionId string `json:"connection_id"`
+
+	// IntegrationKey providerConfigKey from the sign-in window's connect event.
+	IntegrationKey string `json:"integration_key"`
+}
+
+// IntegrationConnectionListResponse defines model for IntegrationConnectionListResponse.
+type IntegrationConnectionListResponse struct {
+	// Items The workspace's connections, newest first.
+	Items []IntegrationConnectionResponse `json:"items"`
+}
+
+// IntegrationConnectionResponse defines model for IntegrationConnectionResponse.
+type IntegrationConnectionResponse struct {
+	// Account The tool's account, for example the Zendesk subdomain.
+	Account string `json:"account"`
+
+	// AuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
+	AuthMethod IntegrationConnectionResponseAuthMethod `json:"auth_method"`
+
+	// CreatedAt When the workspace connected.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Unique identifier for this connection.
+	Id openapi_types.UUID `json:"id"`
+
+	// Provider Integration id, for example 'zendesk'.
+	Provider string `json:"provider"`
+
+	// ProviderName Name of the tool.
+	ProviderName string `json:"provider_name"`
+
+	// Tools Agent tool names this integration adds. Turn them on per agent in the agent's integration_tools list.
+	Tools []string `json:"tools"`
+}
+
+// IntegrationConnectionResponseAuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
+type IntegrationConnectionResponseAuthMethod string
+
 // KeptDocumentAnswer A document slot's saved choice on a number registration.
 type KeptDocumentAnswer struct {
 	// Fields The document's typed fields.
@@ -3456,42 +3639,54 @@ type KnowledgeDocumentResponse struct {
 	// Name Display name.
 	Name string `json:"name"`
 
-	// PieceCount Searchable pieces made from the file (0 until indexed, always 0 for XLSX).
+	// PieceCount Searchable pieces made from the file (0 until indexed).
 	PieceCount int `json:"piece_count"`
 
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
+	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
-	// Tags Assigned tags, ordered by type.
+	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
 	Tags *[]KnowledgeDocumentTagResponse `json:"tags,omitempty"`
 
 	// UpdatedAt ISO 8601 timestamp.
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
-	// Type Type of tag, for example `brand`.
+	// Source `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+	Source KnowledgeDocumentTagResponseSource `json:"source"`
+
+	// Type Type of tag: `brand` or `serial_id`.
 	Type string `json:"type"`
 
 	// Value The workspace's display spelling of the tag.
 	Value string `json:"value"`
 }
 
-// KnowledgeDocumentTagUpdate Set or clear one type of tag on a document.
-type KnowledgeDocumentTagUpdate struct {
-	// Type Type of tag to set.
-	Type string `json:"type"`
+// KnowledgeDocumentTagResponseSource `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+type KnowledgeDocumentTagResponseSource string
 
-	// Value Tag name. Existing tags reuse the workspace's display spelling regardless of case. Send null to clear the tag. A manual choice overrides automatic tagging.
-	Value *string `json:"value"`
+// KnowledgeDocumentTagUpdate Set the values of one type of tag on a document.
+type KnowledgeDocumentTagUpdate struct {
+	// Type Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+	Type KnowledgeDocumentTagUpdateType `json:"type"`
+
+	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
+	Value *string `json:"value,omitempty"`
+
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list (or null) to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	Values *[]string `json:"values,omitempty"`
 }
+
+// KnowledgeDocumentTagUpdateType Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+type KnowledgeDocumentTagUpdateType string
 
 // KnowledgeSearchRequest Body of “POST /knowledge/search“.
 type KnowledgeSearchRequest struct {
@@ -3519,7 +3714,7 @@ type KnowledgeSearchResult struct {
 	// Page The PDF page it starts on, or null.
 	Page *int `json:"page"`
 
-	// Row The CSV data row (1 = first row under the header), or null.
+	// Row Where the piece starts in a CSV or Excel table (a row number), or null.
 	Row *int `json:"row"`
 
 	// Score Fused rank score; higher is better. Compare within one response only.
@@ -3538,7 +3733,7 @@ type KnowledgeUploadComplete struct {
 // KnowledgeUploadCreate Body of “POST /knowledge/uploads“: the file a browser will send
 // straight to storage.
 type KnowledgeUploadCreate struct {
-	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
+	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3673,8 +3868,17 @@ type NumberQuoteRequest struct {
 	// City City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.
 	City *string `json:"city,omitempty"`
 
+	// Contains 2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.
+	Contains *string `json:"contains,omitempty"`
+
 	// CountryCode ISO alpha-2 country code to search. Case-insensitive.
 	CountryCode string `json:"country_code"`
+
+	// E164 One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must be a number of country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.
+	E164 *string `json:"e164,omitempty"`
+
+	// EndsWith 2 to 10 digits the number ends with, such as 2026. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.
+	EndsWith *string `json:"ends_with,omitempty"`
 
 	// NumberType Restrict number type; omit to compare all supported types.
 	NumberType *NumberQuoteRequestNumberType `json:"number_type,omitempty"`
@@ -4826,12 +5030,18 @@ type VoiceConfig struct {
 	// Vad Voice-activity-detection engine. Currently only 'silero'.
 	Vad *string `json:"vad,omitempty"`
 
-	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the organization's or environment's default voice.
+	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Use one of Hail's voices, or a voice from the provider of the workspace's own speech key; any other voice returns 422. Omitted: the organization's or environment's default voice.
 	VoiceId *string `json:"voice_id,omitempty"`
+
+	// VoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
 // VoiceConfigLanguage Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
 type VoiceConfigLanguage string
+
+// VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+type VoiceConfigVoiceProvider string
 
 // WebhookDeliveryListResponse defines model for WebhookDeliveryListResponse.
 type WebhookDeliveryListResponse struct {
@@ -5263,12 +5473,48 @@ type ResendForwardConfirmV1ForwardTargetsAddressResendPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
-// ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
-type ListKnowledgeDocumentsParams struct {
-	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+// SearchIntegrationsParams defines parameters for SearchIntegrations.
+type SearchIntegrationsParams struct {
+	// Q Name of the tool.
+	Q             *string `form:"q,omitempty" json:"q,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
+
+// ListIntegrationConnectionsParams defines parameters for ListIntegrationConnections.
+type ListIntegrationConnectionsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteIntegrationConnectionParams defines parameters for DeleteIntegrationConnection.
+type DeleteIntegrationConnectionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateIntegrationConnectSessionParams defines parameters for CreateIntegrationConnectSession.
+type CreateIntegrationConnectSessionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateIntegrationConnectionParams defines parameters for CreateIntegrationConnection.
+type CreateIntegrationConnectionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// TagType Only documents with this tag. Send it with `tag_value`.
+	TagType *ListKnowledgeDocumentsParamsTagType `form:"tag_type,omitempty" json:"tag_type,omitempty"`
+
+	// TagValue The tag's value, for example `Northgate Solar` or `NX-3600`. Matches any spelling of it: a brand regardless of case, a serial ID regardless of case, spaces and separators.
+	TagValue      *string `form:"tag_value,omitempty" json:"tag_value,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListKnowledgeDocumentsParamsTagType defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParamsTagType string
 
 // CreateKnowledgeDocumentParams defines parameters for CreateKnowledgeDocument.
 type CreateKnowledgeDocumentParams struct {
@@ -5735,6 +5981,9 @@ type PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody = EmailDomainPat
 
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
+
+// CreateIntegrationConnectionJSONRequestBody defines body for CreateIntegrationConnection for application/json ContentType.
+type CreateIntegrationConnectionJSONRequestBody = IntegrationConnectionCreate
 
 // CreateKnowledgeDocumentJSONRequestBody defines body for CreateKnowledgeDocument for application/json ContentType.
 type CreateKnowledgeDocumentJSONRequestBody = KnowledgeDocumentCreate
@@ -6315,6 +6564,23 @@ type ClientInterface interface {
 
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPost request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SearchIntegrations request
+	SearchIntegrations(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListIntegrationConnections request
+	ListIntegrationConnections(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteIntegrationConnection request
+	DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateIntegrationConnectSession request
+	CreateIntegrationConnectSession(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateIntegrationConnectionWithBody request with any body
+	CreateIntegrationConnectionWithBody(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateIntegrationConnection(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListKnowledgeDocuments request
 	ListKnowledgeDocuments(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7127,6 +7393,78 @@ func (c *Client) ListForwardTargetsV1ForwardTargetsGet(ctx context.Context, para
 
 func (c *Client) ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewResendForwardConfirmV1ForwardTargetsAddressResendPostRequest(c.Server, address, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SearchIntegrations(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchIntegrationsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListIntegrationConnections(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListIntegrationConnectionsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteIntegrationConnectionRequest(c.Server, connectionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnectSession(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectSessionRequest(c.Server, provider, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnectionWithBody(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectionRequestWithBody(c.Server, provider, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnection(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectionRequest(c.Server, provider, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -10636,6 +10974,272 @@ func NewResendForwardConfirmV1ForwardTargetsAddressResendPostRequest(server stri
 	return req, nil
 }
 
+// NewSearchIntegrationsRequest generates requests for SearchIntegrations
+func NewSearchIntegrationsRequest(server string, params *SearchIntegrationsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/catalog")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "q", *params.Q, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListIntegrationConnectionsRequest generates requests for ListIntegrationConnections
+func NewListIntegrationConnectionsRequest(server string, params *ListIntegrationConnectionsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteIntegrationConnectionRequest generates requests for DeleteIntegrationConnection
+func NewDeleteIntegrationConnectionRequest(server string, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "connection_id", connectionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateIntegrationConnectSessionRequest generates requests for CreateIntegrationConnectSession
+func NewCreateIntegrationConnectSessionRequest(server string, provider string, params *CreateIntegrationConnectSessionParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "provider", provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/%s/connect-session", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateIntegrationConnectionRequest calls the generic CreateIntegrationConnection builder with application/json body
+func NewCreateIntegrationConnectionRequest(server string, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateIntegrationConnectionRequestWithBody(server, provider, params, "application/json", bodyReader)
+}
+
+// NewCreateIntegrationConnectionRequestWithBody generates requests for CreateIntegrationConnection with any type of body
+func NewCreateIntegrationConnectionRequestWithBody(server string, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "provider", provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/%s/connections", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListKnowledgeDocumentsRequest generates requests for ListKnowledgeDocuments
 func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocumentsParams) (*http.Request, error) {
 	var err error
@@ -10677,6 +11281,38 @@ func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocume
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_type", *params.TagType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagValue != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_value", *params.TagValue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -15257,6 +15893,23 @@ type ClientWithResponsesInterface interface {
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse, error)
 
+	// SearchIntegrationsWithResponse request
+	SearchIntegrationsWithResponse(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*SearchIntegrationsResponse, error)
+
+	// ListIntegrationConnectionsWithResponse request
+	ListIntegrationConnectionsWithResponse(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*ListIntegrationConnectionsResponse, error)
+
+	// DeleteIntegrationConnectionWithResponse request
+	DeleteIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*DeleteIntegrationConnectionResponse, error)
+
+	// CreateIntegrationConnectSessionWithResponse request
+	CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error)
+
+	// CreateIntegrationConnectionWithBodyWithResponse request with any body
+	CreateIntegrationConnectionWithBodyWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error)
+
+	CreateIntegrationConnectionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error)
+
 	// ListKnowledgeDocumentsWithResponse request
 	ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error)
 
@@ -16366,6 +17019,119 @@ func (r ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse) Status() 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SearchIntegrationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationCatalogResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SearchIntegrationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SearchIntegrationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListIntegrationConnectionsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationConnectionListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListIntegrationConnectionsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListIntegrationConnectionsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteIntegrationConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteIntegrationConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteIntegrationConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateIntegrationConnectSessionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *IntegrationConnectSession
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateIntegrationConnectSessionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateIntegrationConnectSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateIntegrationConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *IntegrationConnectionResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateIntegrationConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateIntegrationConnectionResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -18525,6 +19291,59 @@ func (c *ClientWithResponses) ResendForwardConfirmV1ForwardTargetsAddressResendP
 	return ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp)
 }
 
+// SearchIntegrationsWithResponse request returning *SearchIntegrationsResponse
+func (c *ClientWithResponses) SearchIntegrationsWithResponse(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*SearchIntegrationsResponse, error) {
+	rsp, err := c.SearchIntegrations(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchIntegrationsResponse(rsp)
+}
+
+// ListIntegrationConnectionsWithResponse request returning *ListIntegrationConnectionsResponse
+func (c *ClientWithResponses) ListIntegrationConnectionsWithResponse(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*ListIntegrationConnectionsResponse, error) {
+	rsp, err := c.ListIntegrationConnections(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListIntegrationConnectionsResponse(rsp)
+}
+
+// DeleteIntegrationConnectionWithResponse request returning *DeleteIntegrationConnectionResponse
+func (c *ClientWithResponses) DeleteIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*DeleteIntegrationConnectionResponse, error) {
+	rsp, err := c.DeleteIntegrationConnection(ctx, connectionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteIntegrationConnectionResponse(rsp)
+}
+
+// CreateIntegrationConnectSessionWithResponse request returning *CreateIntegrationConnectSessionResponse
+func (c *ClientWithResponses) CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error) {
+	rsp, err := c.CreateIntegrationConnectSession(ctx, provider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectSessionResponse(rsp)
+}
+
+// CreateIntegrationConnectionWithBodyWithResponse request with arbitrary body returning *CreateIntegrationConnectionResponse
+func (c *ClientWithResponses) CreateIntegrationConnectionWithBodyWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error) {
+	rsp, err := c.CreateIntegrationConnectionWithBody(ctx, provider, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectionResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateIntegrationConnectionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error) {
+	rsp, err := c.CreateIntegrationConnection(ctx, provider, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectionResponse(rsp)
+}
+
 // ListKnowledgeDocumentsWithResponse request returning *ListKnowledgeDocumentsResponse
 func (c *ClientWithResponses) ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error) {
 	rsp, err := c.ListKnowledgeDocuments(ctx, params, reqEditors...)
@@ -20599,6 +21418,157 @@ func ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp *htt
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSearchIntegrationsResponse parses an HTTP response from a SearchIntegrationsWithResponse call
+func ParseSearchIntegrationsResponse(rsp *http.Response) (*SearchIntegrationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchIntegrationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationCatalogResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListIntegrationConnectionsResponse parses an HTTP response from a ListIntegrationConnectionsWithResponse call
+func ParseListIntegrationConnectionsResponse(rsp *http.Response) (*ListIntegrationConnectionsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListIntegrationConnectionsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationConnectionListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteIntegrationConnectionResponse parses an HTTP response from a DeleteIntegrationConnectionWithResponse call
+func ParseDeleteIntegrationConnectionResponse(rsp *http.Response) (*DeleteIntegrationConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteIntegrationConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateIntegrationConnectSessionResponse parses an HTTP response from a CreateIntegrationConnectSessionWithResponse call
+func ParseCreateIntegrationConnectSessionResponse(rsp *http.Response) (*CreateIntegrationConnectSessionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateIntegrationConnectSessionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest IntegrationConnectSession
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateIntegrationConnectionResponse parses an HTTP response from a CreateIntegrationConnectionWithResponse call
+func ParseCreateIntegrationConnectionResponse(rsp *http.Response) (*CreateIntegrationConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateIntegrationConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest IntegrationConnectionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
 
 	}
 

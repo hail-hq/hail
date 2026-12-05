@@ -136,9 +136,10 @@ class Carrier:
     async_orders: bool
     # Live inventory: (org, country, number type, capabilities, exact e164,
     # national digits the number starts with, city, US/CA state code, the
-    # org's approved Hail verifications for this carrier, newest first).
-    # The carrier only confirms each approval is still valid; it never finds
-    # one Hail has no row for.
+    # org's approved Hail verifications for this carrier, newest first,
+    # national digits the number contains, digits it ends with, the most
+    # offers to return). The carrier only confirms each approval is still
+    # valid; it never finds one Hail has no row for.
     offers: Callable[
         [
             UUID,
@@ -150,6 +151,9 @@ class Carrier:
             str | None,
             str | None,
             list[Approval],
+            str | None,
+            str | None,
+            int,
         ],
         Awaitable[list[CarrierOffer]],
     ]
