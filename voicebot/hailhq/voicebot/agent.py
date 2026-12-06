@@ -37,13 +37,19 @@ from uuid import UUID
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import threads
-from hailhq.core.agent_tools import transfer_call
+from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
 from hailhq.core.call_legs import record_call_legs
+from hailhq.core.call_limits import (
+    HANDOVER_RING_SECONDS,
+    HANDOVER_SETTLE_SECONDS,
+    HANDOVER_SILENCE_SECONDS,
+    handover_call_backstop,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone
@@ -110,6 +116,7 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
+from hailhq.voicebot.call_time import CallLimit, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ivr import PhoneMenu
@@ -137,7 +144,10 @@ from livekit.agents.voice import AgentSession, ConversationItemAddedEvent
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
+    DeleteRoomRequest,
     RoomParticipantIdentity,
+    ServerError,
+    ServerErrorCode,
     SipCallError,
 )
 from livekit.plugins import silero
@@ -480,6 +490,7 @@ def make_agent_hangup(
     ctx: JobContext,
     captured: dict[str, str | None],
     bridge_state: dict[str, Any] | None = None,
+    call_id: UUID | None = None,
 ) -> Callable[[], Awaitable[None]]:
     """Build the hangup handle wired into the ``end_call`` agent tool.
 
@@ -493,12 +504,12 @@ def make_agent_hangup(
     Deletes the room, not just the job: ``ctx.shutdown()`` alone ends the
     agent while the SIP participant keeps hearing silence until they hang
     up themselves (docs.livekit.io/telephony/making-calls/outbound-calls,
-    "Hang up"). ``delete_room`` disconnects the phone leg; the resulting
+    "Hang up"). Room deletion (:func:`_drop_call_room`: retried, then the
+    room's phone legs removed) disconnects the phone leg; the resulting
     ``ROOM_DELETED`` disconnect is not mapped to a status override, so the stamped ``normal_hangup`` /
     default ``completed`` outcome is preserved. ``ctx.shutdown()`` still
-    runs afterwards as a belt-and-braces job release, and as the only
-    path to ``on_call_end`` if the delete fails (the room then dies via
-    LiveKit's empty-timeout instead).
+    runs afterwards as the job release and the path to ``on_call_end``,
+    also when the teardown failed.
 
     While a handover is connected the agent is muted and the two people are
     talking; ``end_call`` then does nothing, so a stray tool call cannot drop
@@ -510,13 +521,16 @@ def make_agent_hangup(
         if bridge_state is not None and bridge_state.get("connected"):
             logger.info("end_call ignored: a handover is connected")
             return
-        captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        if bridge_state is not None and handover_leg_open(bridge_state):
-            bridge_state["ending"] = True
+        # During the time-limit goodbye the call ends as the limit.
+        if bridge_state is None or not bridge_state.get("soft_cap_fired"):
+            captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
         try:
-            await ctx.delete_room()
+            # Shared with the shutdown path, which joins it.
+            await _drop_call_room(
+                ctx, bridge_state if bridge_state is not None else {}, call_id
+            )
         except Exception:
-            logger.exception("delete_room failed during agent hangup")
+            logger.exception("room teardown failed during agent hangup")
         ctx.shutdown(reason="agent_end_call")
 
     return _hangup
@@ -545,17 +559,6 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
 
     return _send_dtmf
 
-
-# How long the handover contact's phone rings before the dial gives up.
-HANDOVER_RING_SECONDS = 30
-# A contact leg that hangs up this soon after its first sound was a carrier
-# message or a phone menu, not a person: the agent takes the caller back.
-# The handover counts as answered only after it.
-HANDOVER_SETTLE_SECONDS = 10.0
-# How long nobody on the contact's side may stay silent after pickup before
-# the agent takes the caller back. A person speaks well within it (the
-# slowest seen spoke 7 s in); some mailboxes answer and never make a sound.
-HANDOVER_SILENCE_SECONDS = 15.0
 
 # SIP final responses that mean the person is there but declined / busy, and
 # the ones that mean nobody picked up. Anything else is a failed dial.
@@ -587,8 +590,7 @@ async def _remove_or_end(
     stays on it. False when the call was ended."""
     if await _remove_handover_leg(ctx, identity, call_id):
         return True
-    bridge_state["ending"] = True
-    await _drop_room(ctx, call_id)
+    await _drop_call_room(ctx, bridge_state, call_id)
     ctx.shutdown(reason="handover_leg_stuck")
     return False
 
@@ -737,6 +739,7 @@ def make_agent_bridge(
                 outcome = "cancelled"
             return BridgeOutcome(outcome, code, _ring_ms())  # type: ignore[arg-type]
 
+        native_limit = handover_call_backstop(handover_seconds)
         dial = asyncio.ensure_future(
             ctx.api.sip.create_sip_participant(
                 CreateSIPParticipantRequest(
@@ -749,6 +752,11 @@ def make_agent_bridge(
                     headers=route.headers or {},
                     wait_until_answered=True,
                     ringing_timeout=Duration(seconds=HANDOVER_RING_SECONDS),
+                    max_call_duration=(
+                        Duration(seconds=native_limit)
+                        if native_limit is not None
+                        else None
+                    ),
                     play_dialtone=True,
                 )
             )
@@ -990,6 +998,7 @@ async def build_tools_safely(
     spoke_since: Callable[[float], bool] | None = None,
     cancel_bridge: Callable[[], Awaitable[bool]] | None = None,
     prompt: Callable[[str], Awaitable[None]] | None = None,
+    time_limit: CallLimit | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1009,13 +1018,14 @@ async def build_tools_safely(
             spoke_since=spoke_since,
             cancel_bridge=cancel_bridge,
             prompt=prompt,
+            time_limit=time_limit,
         )
     except Exception:
         logger.exception(
             "call_id=%s build_agent_tools failed; continuing with every-call tools",
             call_id,
         )
-        # Every-call tools need no database or API.
+        # Every-call tools that need no database or API (ToolSpec.needs).
         try:
             tools = every_call_tools(
                 metadata,
@@ -1621,11 +1631,84 @@ async def reconcile_sip_rejection(
     )
 
 
-async def _drop_room(ctx: JobContext, call_id: UUID) -> None:
-    try:
-        await ctx.delete_room()
-    except Exception:
-        logger.exception("call_id=%s delete_room failed after handover", call_id)
+_ROOM_DELETE_TIMEOUT_SECONDS = 2.0
+_SOFT_CAP_ANNOUNCEMENT_SECONDS = 10.0
+
+
+async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
+    """Bound room teardown, with SIP removal as a fallback.
+
+    Use RoomService directly: JobContext.delete_room in Agents 1.8.8
+    suppresses API errors, so awaiting it does not confirm disconnection.
+    A missing room/participant already satisfies the requested teardown.
+    """
+    for attempt in range(3):
+        try:
+            async with asyncio.timeout(_ROOM_DELETE_TIMEOUT_SECONDS):
+                await ctx.api.room.delete_room(DeleteRoomRequest(room=ctx.room.name))
+            return True
+        except ServerError as exc:
+            if exc.code == ServerErrorCode.NOT_FOUND:
+                return True
+        except Exception:
+            pass
+        logger.warning(
+            "call_id=%s room deletion attempt %d failed", call_id, attempt + 1
+        )
+
+    async def remove_sip(identity: str) -> bool:
+        try:
+            async with asyncio.timeout(_ROOM_DELETE_TIMEOUT_SECONDS):
+                await ctx.api.room.remove_participant(
+                    RoomParticipantIdentity(room=ctx.room.name, identity=identity)
+                )
+            return True
+        except ServerError as exc:
+            if exc.code == ServerErrorCode.NOT_FOUND:
+                return True
+        except Exception:
+            pass
+        return False
+
+    # Remove only this job's phone legs; leave non-phone participants alone.
+    identities = [
+        p.identity
+        for p in ctx.room.remote_participants.values()
+        if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+    ]
+    if not identities:
+        # No phone leg in view: most likely gone already, but the room API
+        # never confirmed it.
+        logger.warning(
+            "call_id=%s room deletion unconfirmed; no phone legs in view", call_id
+        )
+        return False
+    if all(await asyncio.gather(*(remove_sip(i) for i in identities))):
+        return True
+    logger.error(
+        "call_id=%s could not disconnect phone legs after room teardown", call_id
+    )
+    return False
+
+
+def _start_room_teardown(
+    ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
+) -> asyncio.Task[bool]:
+    """Publish the task before yielding or requesting job shutdown."""
+    task = bridge_state.get("room_delete_task")
+    if task is None:
+        bridge_state["ending"] = True
+        task = asyncio.create_task(_drop_room(ctx, call_id))
+        bridge_state["room_delete_task"] = task
+    return task
+
+
+async def _drop_call_room(
+    ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
+) -> None:
+    """Share teardown with shutdown, which can cancel the cap mid-request."""
+    task = _start_room_teardown(ctx, bridge_state, call_id)
+    bridge_state["room_disconnected"] = await asyncio.shield(task)
 
 
 async def drop_handover_leg(
@@ -1639,10 +1722,14 @@ async def drop_handover_leg(
     stops). Sets ``bridge_state["ending"]`` first, so it runs once and the
     disconnect handler ignores the legs leaving because of it.
     """
+    # Room deletion can disconnect the worker before its HTTP response
+    # arrives. Shutdown must join that request even for an ordinary call.
+    if bridge_state.get("room_delete_task") is not None:
+        await _drop_call_room(ctx, bridge_state, call_id)
+        return
     if not handover_leg_open(bridge_state) or bridge_state.get("ending"):
         return
-    bridge_state["ending"] = True
-    await _drop_room(ctx, call_id)
+    await _drop_call_room(ctx, bridge_state, call_id)
 
 
 def handle_sip_disconnect(
@@ -1692,8 +1779,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s handover contact hung up, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        bridge_state["ending"] = True
-        asyncio.ensure_future(_drop_room(ctx, call_id))
+        _start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="handover_ended")
         return
     leg_open = handover_leg_open(bridge_state)
@@ -1722,8 +1808,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s caller left, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        bridge_state["ending"] = True
-        asyncio.ensure_future(_drop_room(ctx, call_id))
+        _start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="caller_left")
         return
     if status is None:
@@ -2015,19 +2100,22 @@ async def soft_cap_announce_and_hangup(
     on_fire: Callable[[], None] | None = None,
     bridge_state: dict[str, Any] | None = None,
     language: str | None = None,
+    limit: CallLimit | None = None,
 ) -> None:
-    """Wait ``delay_seconds`` then politely end the call.
+    """Wait ``delay_seconds`` (or until ``limit``'s deadline, which
+    extend_call can move later) then politely end the call.
 
     Soft cap (not a hard cutoff): the agent speaks the announcement,
-    waits for playback to finish so the caller actually hears it, then
-    requests ``ctx.shutdown()``. The existing shutdown callback runs
+    allows up to ten seconds for goodbye playback, then
+    deletes the room to disconnect the phone leg before requesting
+    ``ctx.shutdown()``. The existing shutdown callback runs
     ``on_call_end`` → writes the ``usage_events`` row → fires the rater
     webhook. Same lifecycle as a natural call end.
 
     Cancellable: if the call ends naturally before the cap, the
     entrypoint cancels this task and the announcement never plays.
 
-    ``on_fire`` is called synchronously *just before* ``ctx.shutdown`` if
+    ``on_fire`` is called synchronously before room deletion if
     the cap actually fires (i.e. not cancelled). The entrypoint uses this
     hook to stamp ``end_reason='soft_cap_reached'`` in its captured-state
     dict so ``on_call_end`` writes the right value.
@@ -2037,12 +2125,15 @@ async def soft_cap_announce_and_hangup(
     once the wait is over, so a cap already announcing is not cut short).
     With a contact leg in the room (connected, or picked up and still in
     the silence check) the agent's output audio may be off, so it is turned back
-    on for the announcement (both people hear it). With a
-    contact leg ringing or connected the room is deleted before shutdown,
-    so no leg outlives the job.
+    on for the announcement (both people hear it). The room is deleted
+    with or without a handover. Failed deletion is retried and falls back
+    to removing this room's SIP participants.
     """
     try:
-        await asyncio.sleep(delay_seconds)
+        if limit is None:
+            await asyncio.sleep(delay_seconds)
+        else:
+            await limit.wait_until_left(0)
         # A contact who just picked up may be speaking: the bridge either
         # connects them (and cancels this cap) or gives the caller back
         # within HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS.
@@ -2050,31 +2141,44 @@ async def soft_cap_announce_and_hangup(
             await asyncio.sleep(0.5)
     except asyncio.CancelledError:
         return
+    if bridge_state is not None and bridge_state.get("ending"):
+        # Another hang-up (end_call, the caller leaving) is already tearing
+        # the room down: its end reason stands, and there is no one to
+        # say goodbye to.
+        return
     if bridge_state is not None:
         bridge_state["soft_cap_fired"] = True
+    # Stamped now: a hang-up during the goodbye still ends as the limit.
+    if on_fire is not None:
+        on_fire()
 
     logger.info(
         "call_id=%s reached %ds soft-cap, announcing and ending",
         call_id,
-        delay_seconds,
+        limit.limit_seconds if limit is not None else delay_seconds,
     )
-    if bridge_state is not None and (
-        bridge_state.get("connected") or bridge_state.get("human")
-    ):
-        session.output.set_audio_enabled(True)
-        set_agent_track_muted(ctx, call_id, False)
     try:
-        handle = session.say(spoken_lines(language).soft_cap, allow_interruptions=False)
-        await handle.wait_for_playout()
+        async with asyncio.timeout(_SOFT_CAP_ANNOUNCEMENT_SECONDS):
+            if bridge_state is not None and (
+                bridge_state.get("connected") or bridge_state.get("human")
+            ):
+                session.output.set_audio_enabled(True)
+                set_agent_track_muted(ctx, call_id, False)
+            handle = session.say(
+                spoken_lines(language).soft_cap, allow_interruptions=False
+            )
+            await handle.wait_for_playout()
     except Exception:  # pragma: no cover, best-effort; we still hang up
         logger.exception(
             "call_id=%s soft-cap announcement failed; proceeding to hangup",
             call_id,
         )
-    if on_fire is not None:
-        on_fire()
-    if bridge_state is not None:
-        await drop_handover_leg(ctx, bridge_state, call_id)
+    # Shutdown alone leaves the SIP participant connected. End ordinary
+    # calls too, and suppress disconnect/shutdown callbacks repeating a
+    # handover teardown once deletion starts.
+    await _drop_call_room(
+        ctx, bridge_state if bridge_state is not None else {}, call_id
+    )
     ctx.shutdown(reason=SOFT_CAP_END_REASON)
 
 
@@ -2934,7 +3038,7 @@ async def _run_call(
         captured["end_reason"] = CallEndReason.SOFT_CAP_REACHED.value
         # Status stays None → on_call_end falls back to "completed".
 
-    agent_hangup = make_agent_hangup(ctx, captured, bridge_state)
+    agent_hangup = make_agent_hangup(ctx, captured, bridge_state, call_id)
     # Whether the other party talked over the goodbye, for end_call.
     speech = SpeechTracker()
 
@@ -2975,6 +3079,14 @@ async def _run_call(
             return None
         return None if fit_task.cancelled() else fit_task.result()
 
+    soft_cap_seconds = metadata.get(
+        "max_duration_seconds", settings.hail_voice_max_duration_seconds
+    )
+    # One deadline for the time-limit goodbye, the soft-end note and
+    # extend_call (hailhq.voicebot.call_time).
+    call_limit = (
+        CallLimit(soft_cap_seconds, bridge_state) if soft_cap_seconds > 0 else None
+    )
     agent_tools, agent_api = await build_tools_safely(
         metadata,
         call_id,
@@ -2994,6 +3106,7 @@ async def _run_call(
         spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
         cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
         prompt=lambda text: _prompt_agent(session, bridge_state, text),
+        time_limit=call_limit,
     )
     tool_names = [t.info.name for t in agent_tools]
     if agent_tools:
@@ -3063,16 +3176,18 @@ async def _run_call(
 
     room_name = ctx.room.name
 
-    soft_cap_seconds = metadata.get(
-        "max_duration_seconds", settings.hail_voice_max_duration_seconds
-    )
     soft_cap_task: asyncio.Task[None] | None = None
-    if soft_cap_seconds > 0:
-        # Armed here, before AMD and before the greeting, so the cap bounds
-        # the whole call from pickup. Starting it after those would let a
-        # 20s detection window plus greeting playout (`session.say` awaits
-        # full playout) push the real ceiling ~30s past what the operator
-        # configured. Cancelled in `_shutdown` on every other exit path.
+    soft_end_task: asyncio.Task[None] | None = None
+    if call_limit is not None:
+        # The limit counts from here, before AMD and before the greeting, so
+        # it bounds the whole call from pickup. Starting it after those
+        # would let a 20s detection window plus greeting playout
+        # (`session.say` awaits full playout) push the real ceiling ~30s
+        # past what the operator configured. The CallLimit was built
+        # earlier for the tools; arm() starts its clock now, so building
+        # the tools does not take seconds off the call. The cap task is
+        # cancelled in `_shutdown` on every other exit path.
+        call_limit.arm()
         #
         # When the cap actually fires (vs being cancelled by a natural
         # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'
@@ -3086,10 +3201,23 @@ async def _run_call(
                 on_fire=_on_soft_cap_fired,
                 bridge_state=bridge_state,
                 language=language,
+                limit=call_limit,
             )
         )
         # The bridge handle cancels it when the handover contact answers.
         bridge_state["soft_cap_task"] = soft_cap_task
+        # The private note shortly before the limit: finish, confirm the
+        # outcome, or extend. Only once the agent may speak freely.
+        soft_end_task = asyncio.create_task(
+            warn_before_end(
+                session,
+                call_limit,
+                call_id,
+                has_extend_tool=extend_call.NAME in tool_names,
+                ready=lambda: not agent._opening_pending
+                and not (agent.phone_menu is not None and agent.phone_menu.active),
+            )
+        )
 
     if llm_cfg is not None:
         # Mode B (per-call BYO endpoint) only, see arm_byo_llm_giveup. Mode A
@@ -3101,6 +3229,9 @@ async def _run_call(
         # provider_key_error): the call ended because the brain never worked.
         # Billing is unaffected, on_call_end bills on `answered_at`.
         def _on_byo_llm_giveup() -> None:
+            # During the time-limit goodbye the call ends as the limit.
+            if bridge_state.get("soft_cap_fired"):
+                return
             captured["end_reason"] = CallEndReason.LLM_ENDPOINT_FAILED.value
             captured["status"] = "failed"
 
@@ -3150,6 +3281,9 @@ async def _run_call(
                 await agent.phone_menu.aclose()
             if amd_models is not None:
                 await amd_models.aclose()
+            if soft_end_task is not None and not soft_end_task.done():
+                soft_end_task.cancel()
+                await asyncio.gather(soft_end_task, return_exceptions=True)
             # The bridge swaps in the handover cap once a contact answers.
             cap_task = bridge_state.get("soft_cap_task") or soft_cap_task
             if cap_task is not None and not cap_task.done():
@@ -3290,9 +3424,9 @@ async def _run_call(
         captured["status"] = "no_answer"
         captured["end_reason"] = end_reason
         try:
-            await ctx.delete_room()
+            await _drop_call_room(ctx, bridge_state, call_id)
         except Exception:
-            logger.exception("delete_room failed after machine detection")
+            logger.exception("room teardown failed after machine detection")
         ctx.shutdown(reason=end_reason)
 
     async def hangup_machine(category: AMDCategory) -> None:

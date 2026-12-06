@@ -2346,7 +2346,7 @@ _AGENT_TOOLS = _d(
     "Names of the tools the agent may use during a call or reply. "
     "Omitted: every tool the workspace's channels support. An empty list: none, "
     "except that a call keeps the tools every call needs (end_call, "
-    "send_dtmf and Hail's settings guide). "
+    "extend_call, send_dtmf and Hail's settings guide). "
     "HTTP tools stay on."
     " Hail adds call transfer when handover contacts are configured."
 )
@@ -2501,8 +2501,8 @@ def register_tools(
             list[str] | None,
             _d(
                 "Names of the agent tools allowed on this call. An empty list: "
-                "only the tools every call keeps (end_call, send_dtmf and Hail's "
-                "settings guide). A saved "
+                "only the tools every call keeps (end_call, extend_call, "
+                "send_dtmf and Hail's settings guide). A saved "
                 "agent's HTTP tools stay on. Omitted: every tool the "
                 "workspace's channels support."
             ),
