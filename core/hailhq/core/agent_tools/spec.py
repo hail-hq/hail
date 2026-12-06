@@ -9,6 +9,7 @@ sentences, not exceptions; the voicebot wrapper catches anything else.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -44,6 +45,18 @@ def api_answer(resp: dict[str, Any]) -> str:
     transfer_call's handover answer."""
     spoken = str(resp.get("spoken") or SPOKEN_FALLBACK)
     return spoken if resp.get("ok") is True else Refusal(spoken)
+
+
+def json_answer(resp: dict[str, Any]) -> str:
+    """A route's JSON answer passed to the agent as is: a Refusal when the
+    route said no (``ok`` false) or answered only a sentence without saying
+    it worked (nothing was read)."""
+    text = json.dumps(resp)
+    if resp.get("ok") is False or (
+        resp.get("ok") is not True and set(resp) <= {"ok", "spoken"}
+    ):
+        return Refusal(text)
+    return text
 
 
 @dataclass(frozen=True)
@@ -165,4 +178,5 @@ __all__ = [
     "ToolSpec",
     "api_answer",
     "fit_descriptions",
+    "json_answer",
 ]

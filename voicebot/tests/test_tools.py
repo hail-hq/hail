@@ -163,6 +163,8 @@ async def test_wrapper_isolates_tool_exceptions():
 class _Session:
     """A session object the outcome store can key on."""
 
+    llm = None
+
 
 class OutcomeRunContext(FakeRunContext):
     def __init__(self, session, call_id="call_1"):
@@ -217,6 +219,23 @@ async def test_wrapper_records_an_exception_as_not_ok():
     outcome = pop_tool_outcome(session, "call_1")
     assert outcome["ok"] is False
     assert outcome["ended_at"] >= outcome["started_at"]
+
+
+async def test_wrapper_records_an_unread_file_as_not_ok(monkeypatch):
+    async def fetched(_ctx, _args):
+        return '{"attachment_data": {}}'
+
+    async def unread(_output, _model):
+        return Refusal('{"spoken": "I could not read this file."}')
+
+    monkeypatch.setattr(tools_mod, "inspect_tool_file", unread)
+    session = _Session()
+    result = await _make_handler(_spec(name="read_email", execute=fetched), _tctx())(
+        {}, OutcomeRunContext(session)
+    )
+
+    assert type(result) is str and "could not read" in result
+    assert pop_tool_outcome(session, "call_1")["ok"] is False
 
 
 async def test_outcomes_stay_per_session_and_call():

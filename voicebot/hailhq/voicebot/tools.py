@@ -108,7 +108,9 @@ def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
 def pop_tool_outcome(session: Any, call_id: str | None) -> dict[str, Any] | None:
     """How a wrapped tool run went: ``ok`` (False when the tool refused or
     raised), and ``started_at`` / ``ended_at``, the wall times (time.time())
-    when the tool began acting and when it returned. A tool that goes on
+    when the tool began acting and when the agent got its answer (after any
+    file reading). A run stopped before the tool acted (end_call while the
+    caller still talks) starts at handler entry. A tool that goes on
     after it returns (a transfer rings on) has ``ok`` for what it did before
     returning (it started the dial). None when Hail did not wrap
     that tool (a framework tool) or the run left no record."""
@@ -126,7 +128,6 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
-        recorded = False
         try:
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
@@ -174,26 +175,22 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             started_at = time.time()
             result = await spec.execute(tctx, raw_arguments)
             ok = not isinstance(result, Refusal)
-            if not ok:
-                result = str(result)
-            # Recorded before the email file step: the tool's own run decides
-            # ok, so a failed look at a file it fetched does not undo it.
+            if spec.name in ("read_email", "read_browser_inbox"):
+                # A file that could not be read at all is a failed read too.
+                result = await inspect_tool_file(result, context.session.llm)
+                ok = ok and not isinstance(result, Refusal)
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
-            recorded = True
-            if spec.name in ("read_email", "read_browser_inbox"):
-                result = await inspect_tool_file(result, context.session.llm)
-            return result
+            return None if result is None else str(result)
         except Exception:
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
-            if not recorded:
-                _record_outcome(
-                    context,
-                    {"ok": False, "started_at": started_at, "ended_at": time.time()},
-                )
+            _record_outcome(
+                context,
+                {"ok": False, "started_at": started_at, "ended_at": time.time()},
+            )
             return SPOKEN_TOOL_FAILURE
 
     return handler

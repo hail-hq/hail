@@ -3,9 +3,17 @@ the tool call as ok false. The agent still gets the same sentence."""
 
 from __future__ import annotations
 
+import json
 import uuid
 
-from hailhq.core.agent_tools import end_call, http_tool, send_email, send_sms, zendesk
+from hailhq.core.agent_tools import (
+    end_call,
+    http_tool,
+    send_email,
+    send_sms,
+    thread_history,
+    zendesk,
+)
 from hailhq.core.agent_tools.read_email import read_inbox
 from hailhq.core.agent_tools.spec import (
     NO_CALL,
@@ -13,6 +21,7 @@ from hailhq.core.agent_tools.spec import (
     Refusal,
     ToolContext,
     api_answer,
+    json_answer,
 )
 
 
@@ -104,3 +113,20 @@ async def test_a_denied_inbox_read_is_a_refusal() -> None:
         _Inbox({"emails": [], "spoken": "No emails match."}), "/x", {}, {}
     )
     assert not isinstance(found, Refusal)
+
+
+def test_json_answer_marks_a_bare_sentence_or_a_no_as_a_refusal() -> None:
+    assert isinstance(json_answer({"spoken": "Text access is closed."}), Refusal)
+    assert isinstance(json_answer({"ok": False, "spoken": "No."}), Refusal)
+    assert isinstance(json_answer({}), Refusal)
+    for done in (
+        {"ok": True, "spoken": "No new texts."},
+        {"texts": [], "spoken": "None."},
+    ):
+        answer = json_answer(done)
+        assert not isinstance(answer, Refusal)
+        assert answer == json.dumps(done)
+
+
+def test_a_message_not_in_the_thread_is_a_refusal() -> None:
+    assert isinstance(thread_history._NOT_FOUND, Refusal)

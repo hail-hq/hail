@@ -12,7 +12,7 @@ from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.read_email import SPEC as READ_EMAIL
 from hailhq.core.agent_tools.read_email import read_inbox as request_inbox
 from hailhq.core.agent_tools.registry import all_tools
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import ToolContext, ToolSpec, json_answer
 from hailhq.core.config import settings
 from hailhq.voicebot.tools import wrap_tool
 
@@ -110,7 +110,7 @@ def build_browser_tools(call_id, org_id, capabilities, publish=None):
     if capabilities.get("inboundNumber"):
 
         async def read_texts(ctx, args):
-            return json.dumps(
+            return json_answer(
                 await api.post(
                     "/internal/browser-sessions/texts", {"call_id": str(call_id)}
                 )
