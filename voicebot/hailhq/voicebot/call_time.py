@@ -91,10 +91,9 @@ class CallLimit:
         return bool(state.get("connected")) and not state.get("settling")
 
     def can_extend(self) -> bool:
-        return (
-            self.blocked() is None
-            and self.limit_seconds < self.base_seconds + EXTEND_MAX_TOTAL_SECONDS
-        )
+        # The API refuses less than a minute more (routes/internal/call_time).
+        left = self.base_seconds + EXTEND_MAX_TOTAL_SECONDS - self.limit_seconds
+        return self.blocked() is None and left >= 60
 
     async def wait_until_left(self, seconds: float) -> None:
         """Return once at most ``seconds`` are left."""

@@ -1573,6 +1573,21 @@ async def test_agent_hangup_marks_normal_hangup() -> None:
     assert ctx.delete_room_calls == 1
 
 
+async def test_agent_hangup_during_the_time_limit_goodbye_keeps_its_reason() -> None:
+    captured: dict[str, str | None] = {
+        "status": None,
+        "end_reason": CallEndReason.SOFT_CAP_REACHED.value,
+    }
+    ctx = FakeJobContext()
+    hangup = make_agent_hangup(
+        ctx, captured, {"soft_cap_fired": True}  # type: ignore[arg-type]
+    )
+
+    await hangup()
+
+    assert captured["end_reason"] == CallEndReason.SOFT_CAP_REACHED.value
+
+
 async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
     """A delete_room failure (API blip) is retried, then the phone legs are
     removed one by one; either way shutdown still runs so on_call_end

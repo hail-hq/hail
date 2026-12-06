@@ -293,7 +293,21 @@ async def build_agent_tools(
     # the API (`ToolSpec.needs`) open the client.
     checked = [s for s in specs if not s.on_every_call]
     api: AgentApiClient | None = None
-    wants_api = bool(checked) or any("api" in s.needs for s in specs)
+    # The context this call will have besides the API client.
+    context = {
+        "hangup": hangup,
+        "send_dtmf": send_dtmf,
+        "bridge": bridge,
+        "spoke_since": spoke_since,
+        "cancel_bridge": cancel_bridge,
+        "prompt": prompt,
+        "time_limit": time_limit,
+    }
+    wants_api = bool(checked) or any(
+        "api" in s.needs
+        and all(context.get(need) is not None for need in s.needs - {"api"})
+        for s in specs
+    )
     if wants_api and settings.hail_internal_secret:
         api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
 

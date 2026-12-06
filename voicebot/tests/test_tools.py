@@ -136,6 +136,8 @@ async def test_extend_call_hidden_without_api_or_limit(monkeypatch, secret, limi
     )
     try:
         assert [t.info.name for t in tools] == EVERY_CALL
+        # No tool left that would use it: no client either.
+        assert api is None
     finally:
         if api is not None:
             await api.aclose()

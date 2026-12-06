@@ -210,6 +210,12 @@ async def test_soft_end_note_after_a_transfer_does_not_offer_more_time(monkeypat
         await asyncio.gather(task, return_exceptions=True)
 
 
+def test_no_extension_offered_under_a_minute_of_allowance():
+    limit = CallLimit(300, {})
+    limit.set_limit(300 + EXTEND_MAX_TOTAL_SECONDS - 30)
+    assert not limit.can_extend()
+
+
 async def test_limit_counts_from_arm():
     limit = CallLimit(10, {})
     await asyncio.sleep(0.3)

@@ -521,7 +521,9 @@ def make_agent_hangup(
         if bridge_state is not None and bridge_state.get("connected"):
             logger.info("end_call ignored: a handover is connected")
             return
-        captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
+        # During the time-limit goodbye the call ends as the limit.
+        if bridge_state is None or not bridge_state.get("soft_cap_fired"):
+            captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
         try:
             # Shared with the shutdown path, which joins it.
             await _drop_call_room(
@@ -1023,7 +1025,7 @@ async def build_tools_safely(
             "call_id=%s build_agent_tools failed; continuing with every-call tools",
             call_id,
         )
-        # Every-call tools need no database or API.
+        # Every-call tools that need no database or API (ToolSpec.needs).
         try:
             tools = every_call_tools(
                 metadata,
