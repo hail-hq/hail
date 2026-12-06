@@ -3073,7 +3073,6 @@ async def _run_call(
         session,
         classifier=hold_classifier,
         can_speak=may_prompt,
-        words_pending=lambda: _heard_so_far(session) is not None,
         call_id=call_id,
     )
 

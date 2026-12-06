@@ -13,7 +13,6 @@ from hailhq.voicebot.agent import HoldClassifier, SpeechSanitizingAgent, own_cla
 from hailhq.voicebot.hold import (
     AUTO_CHECK_IN,
     AUTO_HOLD_SECONDS,
-    CANT_HEAR,
     CHECK_IN,
     HOLD_ENDED_NOTE,
     HOLD_SECONDS,
@@ -118,14 +117,24 @@ async def test_music_keeps_the_hold_and_restarts_the_silence_clock(line):
     await held.aclose()
 
 
-async def test_a_voice_without_words_ends_the_hold(line):
+async def test_sound_without_words_keeps_the_hold_quiet(line):
+    """A cough, a door, or a voice too far off to transcribe: the agent stays
+    quiet. Only words or the check-in after silence end the hold."""
     held, session, now, _ = line
     await held.start()
-    speak(session, now, 3)
-    await settle()
-    assert not held.active
+    for seconds in (1, 3, 9):
+        speak(session, now, seconds, pause=1.0)
+        await settle()
+    assert held.active
+    session.generate_reply.assert_not_called()
+    # The silence clock starts when the last sound ended.
+    now[0] += HOLD_SECONDS - 2
+    held.check()
+    session.generate_reply.assert_not_called()
+    now[0] += 1
+    held.check()
     session.generate_reply.assert_called_once_with(
-        instructions=CANT_HEAR, tool_choice="none"
+        instructions=CHECK_IN, tool_choice="none"
     )
     await held.aclose()
 
@@ -142,27 +151,6 @@ async def test_music_split_into_short_bursts_keeps_the_hold(line):
     await held.aclose()
 
 
-async def test_more_audio_right_after_a_quiet_burst_postpones_the_prompt(line):
-    held, session, now, _ = line
-    await held.start()
-    speak(session, now, 3, pause=0.1)
-    session.emit("user_state_changed", new_state="speaking")
-    await settle()
-    session.generate_reply.assert_not_called()
-    assert held.active
-    await held.aclose()
-
-
-async def test_a_late_transcript_cancels_the_cant_hear_line(line):
-    held, session, now, _ = line
-    await held.start()
-    speak(session, now, 3, pause=0.1)
-    session.emit("user_input_transcribed", transcript="got it", is_final=True)
-    await settle()
-    session.generate_reply.assert_not_called()
-    await held.aclose()
-
-
 def test_the_classifier_knows_a_live_rep_after_a_hold():
     assert 'Thanks for holding, this is Sam. How can I help you?" -> human' in (
         REMOTE_SPEECH_PROMPT
@@ -174,7 +162,7 @@ def test_the_classifier_knows_a_live_rep_after_a_hold():
     )
 
 
-async def test_short_noise_and_words_do_not_trigger_the_cant_hear_line(line):
+async def test_short_noise_and_words_keep_the_hold_quiet(line):
     held, session, now, _ = line
     await held.start()
     speak(session, now, 1)  # a click or a cough
@@ -341,13 +329,7 @@ async def test_short_spaced_noise_is_not_music(line):
     await settle()
     assert not held._music
     assert held.active
-    # So a soft voice afterwards still gets the speak-up prompt.
-    now[0] += 1
-    speak(session, now, 5)
-    await settle()
-    assert not held.active
-    session.generate_reply.assert_called_once()
-    assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR
+    session.generate_reply.assert_not_called()
     await held.aclose()
 
 
@@ -527,17 +509,6 @@ async def test_a_check_in_waits_until_the_agent_may_speak(line):
     await held.aclose()
 
 
-async def test_no_cant_hear_line_while_words_are_still_being_transcribed(line):
-    held, session, now, _ = line
-    held._words_pending = lambda: True
-    await held.start()
-    speak(session, now, 3)
-    await settle()
-    session.generate_reply.assert_not_called()
-    assert held.active
-    await held.aclose()
-
-
 async def test_close_waits_for_a_running_hold_check(line, monkeypatch):
     """The classifier is closed after the hold: never under a running check."""
     held, _, _, _ = line
@@ -605,38 +576,6 @@ async def test_a_put_off_prompt_expires(line):
     held.check()
     session.generate_reply.assert_not_called()
     assert not held.active  # normal recovery takes over
-    await held.aclose()
-
-
-async def test_words_in_progress_postpone_the_cant_hear_line_only_a_while(line):
-    held, session, now, _ = line
-    pending = [True]
-    held._words_pending = lambda: pending[0]
-    await held.start()
-    speak(session, now, 3)
-    await settle()
-    session.generate_reply.assert_not_called()
-    assert held.active
-    # Words still in progress after the retries belong to the turn.
-    for _ in range(hold_mod.PENDING_WORDS_RETRIES + 1):
-        await settle()
-    session.generate_reply.assert_not_called()
-    assert held.active
-    await held.aclose()
-
-
-async def test_the_cant_hear_line_follows_once_the_words_are_gone(line):
-    held, session, now, _ = line
-    pending = [True]
-    held._words_pending = lambda: pending[0]
-    await held.start()
-    speak(session, now, 3)
-    await settle()
-    pending[0] = False
-    await settle()
-    session.generate_reply.assert_called_once_with(
-        instructions=CANT_HEAR, tool_choice="none"
-    )
     await held.aclose()
 
 

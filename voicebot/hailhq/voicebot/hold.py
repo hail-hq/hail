@@ -5,16 +5,16 @@ holding, conversation recovery is paused and nothing prompts the agent:
 
 - Words end the hold, except a recorded hold or queue announcement, which
   the remote-speech classifier labels ``machine-ivr``.
-- A voice with no words (``QUIET_VOICE_SECONDS`` up to ``MUSIC_SECONDS``)
-  ends the hold: the agent says it can't quite hear them.
+- Shorter sound with no words (a cough, a door, a voice too far off to
+  transcribe) keeps the hold: the agent stays quiet until real words or the
+  check-in.
 - Audio with no words for ``MUSIC_SECONDS`` or longer is hold music. It
   keeps the hold, and later wordless audio in that hold is music too.
 - VAD splits music and chatter into bursts: bursts less than ``GAP_SECONDS``
   apart are one stretch, judged once it ends. Only wordless audio counts
   toward music, so pauses between short noises do not. Any transcript,
   interim or final, makes its burst speech: one stray word in a long run of
-  music does not hide the music, but any words keep a stretch from being a
-  quiet voice.
+  music does not hide the music.
 - Words drowned in music are part of the music: speech-to-text sometimes
   hears a word in it. In a hold the other party asked for, words followed by
   ``MUSIC_SECONDS`` or more of wordless audio in the same stretch keep the
@@ -64,8 +64,6 @@ logger = logging.getLogger("hailhq.voicebot")
 
 # Silence on the line before the agent checks in once.
 HOLD_SECONDS = 120.0
-# Wordless audio this long is a person speaking too softly to transcribe.
-QUIET_VOICE_SECONDS = 2.0
 # Wordless audio this long is music, not a person.
 MUSIC_SECONDS = 10.0
 # Bursts closer than this are one stretch of audio. It is also the time a
@@ -86,14 +84,7 @@ AUTO_HOLD_SECONDS = 600.0
 # A final transcript with at least this many letters or digits, after music
 # in the same burst, ends the turn: a person is talking.
 COMMIT_LETTERS = 10
-# How often a quiet voice is judged again while speech-to-text still has
-# words in progress, before the stretch is left to the turn.
-PENDING_WORDS_RETRIES = 3
 
-CANT_HEAR = (
-    "In the conversation's language, briefly tell them you can't quite hear "
-    "them and ask them to speak up. One sentence."
-)
 CHECK_IN = (
     "They asked you to wait and the line has been silent since. In the "
     "conversation's language, briefly ask whether they are still there. One "
@@ -126,18 +117,15 @@ class Hold:
         *,
         classifier: Callable[[], LLM | None] = lambda: None,
         can_speak: Callable[[], bool] = lambda: True,
-        words_pending: Callable[[], bool] = lambda: False,
         call_id: UUID | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._session = session
         self._classifier = classifier
         self._can_speak = can_speak
-        self._words_pending = words_pending
         # A prompt waiting for the agent to be free to speak.
         self._pending: str | None = None
         self._pending_since = 0.0
-        self._words_retries = 0
         # Set while no classification runs, so aclose can wait before the
         # classifier is closed.
         self._idle = asyncio.Event()
@@ -163,7 +151,6 @@ class Hold:
         # Wordless seconds of the last burst; a late transcript takes them back.
         self._last_wordless = 0.0
         self._stretch_started: float | None = None
-        self._stretch_words = False
         self._stretch_wordless = 0.0
         self._music_before_words = 0.0
         # Wordless audio in the stretch since its last words.
@@ -215,19 +202,17 @@ class Hold:
         self._pending = None
         self._last_audio = now
         # Audio before the hold (their "please hold") is not part of it. If
-        # they are still talking, that is talk, not a quiet voice; it only
-        # counts as music if it runs on without words for MUSIC_SECONDS.
+        # they are still talking, it only counts as music if it runs on
+        # without words for MUSIC_SECONDS.
         ongoing = self._burst_started is not None
         if ongoing:
             self._burst_started = now
             self._burst_words_at: float | None = None
         self._stretch_started = now if ongoing else None
-        self._stretch_words = ongoing
         self._stretch_wordless = 0.0
         self._tail_wordless = 0.0
         self._last_wordless = 0.0
         self._last_end = -math.inf
-        self._words_retries = 0
         if self._settle_task is not None:
             self._settle_task.cancel()
         # Get the classifier ready now, not inside the first held turn: an
@@ -336,7 +321,6 @@ class Hold:
                 # the same words keep this measure.
                 self._music_before_words = now - last
             self._burst_words_at = now
-            self._stretch_words = True
             self._tail_wordless = 0.0
             if (
                 now - self._burst_started <= STT_LAG_SECONDS
@@ -347,7 +331,6 @@ class Hold:
                 self._last_wordless = 0.0
         elif now - self._last_end <= GAP_SECONDS:
             # A late transcript of the burst that just ended.
-            self._stretch_words = True
             self._stretch_wordless -= self._last_wordless
             self._last_wordless = 0.0
             self._tail_wordless = 0.0
@@ -365,10 +348,8 @@ class Hold:
                     # The last stretch is over (its timer ran late): judge it now.
                     self._decide()
                 self._stretch_started = now
-                self._stretch_words = False
                 self._stretch_wordless = 0.0
                 self._tail_wordless = 0.0
-                self._words_retries = 0
             self._burst_started = self._last_audio = now
             self._burst_words_at: float | None = None
             self._music_before_words = 0.0
@@ -420,22 +401,8 @@ class Hold:
             return
         if self._is_music():
             self._music = True
-            return
-        if self._music or self._stretch_words:
-            return  # words: the turn itself ends or keeps the hold
-        if self._stretch_wordless < QUIET_VOICE_SECONDS:
-            return
-        if self._words_pending():
-            # Speech-to-text has words it has not finished: judge again soon,
-            # by when the turn itself may have ended or kept the hold. Words
-            # still in progress after that belong to the turn: no prompt.
-            if self._words_retries < PENDING_WORDS_RETRIES:
-                self._words_retries += 1
-                self._settle_task = asyncio.create_task(self._settle(self._last_end))
-            return
-        self._words_retries = 0
-        logger.info("call_id=%s hold ended: voice without words", self._call_id)
-        self._prompt(CANT_HEAR)
+        # Shorter sound with no words (a cough, a door, a voice too far off
+        # to transcribe) keeps the hold: the agent stays quiet.
 
     async def _run(self) -> None:
         while not self._closed:
