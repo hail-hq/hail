@@ -97,7 +97,7 @@ AUTO_CHECK_IN = (
 )
 # Added to the turn that ends a hold with words.
 HOLD_ENDED_NOTE = (
-    "You were waiting on hold. Talk with someone else and background voices "
+    "You were waiting on hold. Talking with someone else and background voices "
     "are normal during a hold: do not mention them or ask about them. If these "
     "words were not meant for you, use wait_for_other_party again and say "
     "nothing."

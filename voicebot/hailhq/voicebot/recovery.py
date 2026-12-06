@@ -19,7 +19,8 @@ from livekit.agents import AgentSession
 
 logger = logging.getLogger("hailhq.voicebot")
 
-# Audio was heard but no words: noise or a lost transcript.
+# Audio was heard since the agent last spoke: noise, a lost transcript, or
+# words that never got a reply.
 CANT_HEAR = (
     "In the conversation's language, briefly tell the caller you are having "
     "trouble hearing them and ask them to repeat. One sentence."
@@ -64,7 +65,6 @@ class ConversationRecovery:
         def on_transcript(event) -> None:
             if event.transcript.strip():
                 self._last_progress = clock()
-                self._heard = False
                 # Interim text protects an ongoing utterance, but may never
                 # become a usable turn. Only final speech earns another prompt.
                 if event.is_final:

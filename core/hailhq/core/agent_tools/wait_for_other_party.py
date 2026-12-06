@@ -34,8 +34,9 @@ SPEC = ToolSpec(
         "Wait quietly while the other party checks or looks something up. "
         "Use it when they ask you to hold or wait, or say they need a moment, "
         'in any language. Say one short line first, like "Sure, take your '
-        'time", then call this tool. You then stay silent until they speak '
-        "again. Not for automated phone menus. Never end the call while "
+        'time", then call this tool. To go back to waiting after words that '
+        "were not meant for you, call it without saying anything. You then "
+        "stay silent until they speak again. Not for automated phone menus. Never end the call while "
         "waiting. Never say this tool's name aloud."
     ),
     parameters={"type": "object", "properties": {}, "required": []},
