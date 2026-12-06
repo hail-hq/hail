@@ -321,3 +321,12 @@ async def test_hold_moves_from_the_balance_to_the_plan(
     held = await _fresh(async_session, CallBalanceHold, call_id)
     assert held.cents == Decimal(0)
     assert held.plan_minutes == Decimal(11)
+
+
+async def test_under_a_minute_left_reports_none(
+    client, async_session, add_phone_number, quote
+):
+    # 30 s of the per-call allowance left: the tool must say no more time.
+    call = await _call(async_session, add_phone_number)
+    data = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS - 30)
+    assert data["ok"] is True and data["extend_left_seconds"] == 0

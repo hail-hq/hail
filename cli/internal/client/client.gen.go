@@ -2052,7 +2052,7 @@ type AgentCreate struct {
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The extend_call tool can add up to 10 minutes.
+	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name Display name, unique per organization.
@@ -2070,7 +2070,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's settings guide). HTTP tools stay on.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and Hail's settings guide). HTTP tools stay on.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -2125,7 +2125,7 @@ type AgentResponse struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The extend_call tool can add up to 10 minutes.
+	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
 
 	// Name Display name, unique per organization.
@@ -2193,7 +2193,7 @@ type AgentUpdate struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The extend_call tool can add up to 10 minutes.
+	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name New display name.
@@ -2211,7 +2211,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, send_dtmf and Hail's settings guide.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and Hail's settings guide.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -2271,7 +2271,7 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's settings guide); a saved agent's HTTP tools stay on. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and Hail's settings guide); a saved agent's HTTP tools stay on. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }

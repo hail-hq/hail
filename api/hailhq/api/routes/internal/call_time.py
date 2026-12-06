@@ -97,9 +97,12 @@ def _base(call: Call) -> int:
 
 
 def _left(call: Call) -> int:
+    """Seconds an extension can still add: 0 under a minute, which the
+    route refuses."""
     if not call.max_duration_seconds:
         return 0
-    return max(0, _base(call) + EXTEND_MAX_TOTAL_SECONDS - call.max_duration_seconds)
+    left = _base(call) + EXTEND_MAX_TOTAL_SECONDS - call.max_duration_seconds
+    return left if left >= 60 else 0
 
 
 async def _live(db: AsyncSession, call: Call | None) -> Refusal | None:

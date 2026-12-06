@@ -2141,6 +2141,9 @@ async def soft_cap_announce_and_hangup(
         return
     if bridge_state is not None:
         bridge_state["soft_cap_fired"] = True
+    # Stamped now: a hang-up during the goodbye still ends as the limit.
+    if on_fire is not None:
+        on_fire()
 
     logger.info(
         "call_id=%s reached %ds soft-cap, announcing and ending",
@@ -2163,8 +2166,6 @@ async def soft_cap_announce_and_hangup(
             "call_id=%s soft-cap announcement failed; proceeding to hangup",
             call_id,
         )
-    if on_fire is not None:
-        on_fire()
     # Shutdown alone leaves the SIP participant connected. End ordinary
     # calls too, and suppress disconnect/shutdown callbacks repeating a
     # handover teardown once deletion starts.
@@ -3171,11 +3172,15 @@ async def _run_call(
     soft_cap_task: asyncio.Task[None] | None = None
     soft_end_task: asyncio.Task[None] | None = None
     if call_limit is not None:
-        # Armed here, before AMD and before the greeting, so the cap bounds
-        # the whole call from pickup. Starting it after those would let a
-        # 20s detection window plus greeting playout (`session.say` awaits
-        # full playout) push the real ceiling ~30s past what the operator
-        # configured. Cancelled in `_shutdown` on every other exit path.
+        # The limit counts from here, before AMD and before the greeting, so
+        # it bounds the whole call from pickup. Starting it after those
+        # would let a 20s detection window plus greeting playout
+        # (`session.say` awaits full playout) push the real ceiling ~30s
+        # past what the operator configured. The CallLimit was built
+        # earlier for the tools; arm() starts its clock now, so building
+        # the tools does not take seconds off the call. The cap task is
+        # cancelled in `_shutdown` on every other exit path.
+        call_limit.arm()
         #
         # When the cap actually fires (vs being cancelled by a natural
         # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'

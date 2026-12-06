@@ -9,7 +9,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
-- Your agent can add up to 10 minutes to a call that needs more time (`extend_call`), and is reminded to wrap up before the time limit.
+- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
 
 ### Changed
 

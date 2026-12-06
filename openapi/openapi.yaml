@@ -8484,7 +8484,7 @@ components:
           description:
             "Agent tools to allow. Omitted: every tool the organization's
             channels support. Empty list: only the tools every call keeps (end_call,
-            send_dtmf and Hail's settings guide). HTTP tools stay on."
+            extend_call, send_dtmf and Hail's settings guide). HTTP tools stay on."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -8494,7 +8494,8 @@ components:
           title: Max Duration Seconds
           description:
             "Soft cap per call in seconds (60..3600). Omitted: the workspace
-            limit. The extend_call tool can add up to 10 minutes."
+            limit. The agent can add time with the extend_call tool when a task needs
+            it."
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -8654,8 +8655,8 @@ components:
             - type: "null"
           title: Max Duration Seconds
           description:
-            Soft cap per call; null means the workspace limit. The extend_call
-            tool can add up to 10 minutes.
+            Soft cap per call; null means the workspace limit. The agent
+            can add time with the extend_call tool when a task needs it.
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -8809,7 +8810,7 @@ components:
           title: Tools
           description:
             New allowed tools; null allows every tool. Calls always keep
-            end_call, send_dtmf and Hail's settings guide.
+            end_call, extend_call, send_dtmf and Hail's settings guide.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -8819,7 +8820,7 @@ components:
           title: Max Duration Seconds
           description:
             New soft cap per call; null returns to the workspace limit.
-            The extend_call tool can add up to 10 minutes.
+            The agent can add time with the extend_call tool when a task needs it.
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -9043,9 +9044,9 @@ components:
           description:
             "Agent tools to allow on this call. Omitted: every tool the
             organization's configured channels support (new channels appear automatically).
-            Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's
-            settings guide); a saved agent's HTTP tools stay on. Tool names are validated
-            against the server's registry."
+            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
+            and Hail's settings guide); a saved agent's HTTP tools stay on. Tool
+            names are validated against the server's registry."
         agent_id:
           anyOf:
             - type: string

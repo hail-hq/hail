@@ -395,7 +395,8 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide); a saved agent's "
+            "(end_call, extend_call, send_dtmf and Hail's settings guide); a "
+            "saved agent's "
             "HTTP tools stay on. "
             "Tool names are validated "
             "against the server's registry."
@@ -1854,7 +1855,8 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide). HTTP tools stay "
+            "(end_call, extend_call, send_dtmf and Hail's settings guide). "
+            "HTTP tools stay "
             "on."
         ),
     )
@@ -1862,7 +1864,7 @@ class AgentCreate(BaseModel):
         default=None,
         ge=60,
         le=3600,
-        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The extend_call tool can add up to 10 minutes.",
+        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -1977,14 +1979,14 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, send_dtmf and Hail's settings guide."
+            "end_call, extend_call, send_dtmf and Hail's settings guide."
         ),
     )
     max_duration_seconds: int | None = Field(
         default=None,
         ge=60,
         le=3600,
-        description="New soft cap per call; null returns to the workspace limit. The extend_call tool can add up to 10 minutes.",
+        description="New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -2067,7 +2069,7 @@ class AgentResponse(BaseModel):
     voice_config: dict = Field(description="TTS voice and language settings.")
     tools: list[str] | None = Field(description="Allowed tools; null means all.")
     max_duration_seconds: int | None = Field(
-        description="Soft cap per call; null means the workspace limit. The extend_call tool can add up to 10 minutes."
+        description="Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it."
     )
     handover_max_duration_seconds: int | None = Field(
         description="Call limit after a handover contact answers; null means 1800 (30 minutes)."

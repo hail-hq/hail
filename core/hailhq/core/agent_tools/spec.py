@@ -54,7 +54,8 @@ class TimeLimit(Protocol):
 
     def seconds_left(self) -> float: ...
 
-    # Why time cannot be added now ("ending", "handover"), or None.
+    # Why time cannot be added now ("ending", "handover", "transferred"),
+    # or None.
     def blocked(self) -> str | None: ...
 
     # Move the deadline to ``seconds``; never earlier.
@@ -131,10 +132,13 @@ class ToolSpec:
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
     # True for a tool every call keeps, whatever its `tools` list says (a
-    # call must always be able to hang up). Such a tool needs no database
-    # or API: the voicebot skips its availability check and still adds it
-    # when building the other tools fails.
+    # call must always be able to hang up). The voicebot skips its
+    # availability check and still adds it when building the other tools
+    # fails, unless it names something in ``needs`` that the call lacks.
     on_every_call: bool = False
+    # ToolContext fields the tool cannot run without ("api", "time_limit").
+    # A call whose context leaves one of them None does not get the tool.
+    needs: frozenset[str] = frozenset()
 
 
 def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:

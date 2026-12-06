@@ -168,6 +168,55 @@ async def test_soft_end_note_sent_after_a_leg_that_hangs_up_while_settling(
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_soft_end_note_not_sent_right_after_an_extension(monkeypatch):
+    # The deadline moves while the note waits for a pause: the note waits
+    # for the new deadline's lead instead of going in with old wording.
+    _lead(monkeypatch, 5)
+    session = QuietSession()
+    session.user_state = "speaking"
+    limit = CallLimit(6, {})
+    task = asyncio.create_task(
+        warn_before_end(
+            session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
+        )
+    )
+    try:
+        await asyncio.sleep(1.2)
+        limit.set_limit(60)
+        session.user_state = "listening"
+        await asyncio.sleep(0.3)
+        assert session.replies == []
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_soft_end_note_after_a_transfer_does_not_offer_more_time(monkeypatch):
+    _lead(monkeypatch, 0.2)
+    session = QuietSession()
+    limit = CallLimit(1, {"attempt": 1})
+    task = asyncio.create_task(
+        warn_before_end(
+            session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
+        )
+    )
+    try:
+        await asyncio.sleep(1.0)
+        assert len(session.replies) == 1
+        assert "extend_call" not in session.replies[0]
+        assert "cannot be extended" in session.replies[0]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_limit_counts_from_arm():
+    limit = CallLimit(10, {})
+    await asyncio.sleep(0.3)
+    limit.arm()
+    assert limit.seconds_left() > 9.9
+
+
 def test_soft_end_note_without_the_tool_does_not_name_it():
     note = soft_end_note(100, can_extend=False)
     assert "extend_call" not in note
@@ -259,6 +308,7 @@ async def test_extend_tool_reports_the_end_when_the_goodbye_started_meanwhile():
     [
         ({"soft_cap_fired": True}, "already ending"),
         ({"connected": True}, "after a transfer"),
+        ({"attempt": 1}, "after a transfer"),
     ],
 )
 async def test_extend_tool_refused_locally(state, expected):
@@ -295,6 +345,25 @@ async def test_hard_end_waits_for_the_extended_deadline_then_disconnects():
     assert ctx.api.room.delete_room.await_count == 1
     assert ctx.shutdown_calls == [agent.SOFT_CAP_END_REASON]
     assert limit.blocked() == "ending"
+
+
+async def test_hard_end_stamps_its_reason_before_the_goodbye():
+    # A hang-up during the goodbye must still end as the time limit.
+    ctx = FakeJobContext()
+    session = FakeAnnouncingSession()
+    said_before: list[int] = []
+    task = asyncio.create_task(
+        agent.soft_cap_announce_and_hangup(
+            ctx,
+            session,
+            CALL_ID,
+            0,
+            bridge_state={},
+            on_fire=lambda: said_before.append(len(session.say_calls)),
+        )
+    )
+    await asyncio.wait_for(task, 2)
+    assert said_before == [0]
 
 
 def test_every_language_has_a_new_time_limit_goodbye():

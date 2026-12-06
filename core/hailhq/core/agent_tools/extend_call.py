@@ -13,7 +13,6 @@ request (``AgentApiClient.post`` retries a timeout) never adds twice.
 
 from __future__ import annotations
 
-import dataclasses
 import uuid
 from typing import Any
 
@@ -31,10 +30,14 @@ _UNAVAILABLE = "I can't add time to this call right now."
 _FINISH = " Finish the task in the time left and confirm the details you still need."
 # Why the API refused, as the model reads it. Never billing words the
 # agent could repeat to the other party.
+_AFTER_TRANSFER = "Time can't be added to this call after a transfer."
 _REFUSALS = {
     "max_total": "This call already has all the extra time it can get.",
     "balance": "More time can't be added to this call.",
-    "handover": "Time can't be added to this call after a transfer.",
+    # The API's reason once a handover dial was approved.
+    "handover": _AFTER_TRANSFER,
+    # The voicebot's: a contact on the line, or a transfer tried.
+    "transferred": _AFTER_TRANSFER,
 }
 _REFUSED = "Time could not be added right now."
 
@@ -97,13 +100,6 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     return out
 
 
-def bind(metadata: dict[str, Any]) -> ToolSpec | None:
-    """Hidden on a call with no time limit (0): there is nothing to extend."""
-    if metadata.get("max_duration_seconds") == 0:
-        return None
-    return SPEC
-
-
 SPEC = ToolSpec(
     name=NAME,
     description=(
@@ -134,7 +130,11 @@ SPEC = ToolSpec(
     waits_for_speech=False,
     # "Okay" over the agent's sentence must not cancel the added time.
     uninterruptible=True,
+    # On every call, whatever its `tools` list says (owner decision): a
+    # call should be able to finish its task. A call without a time limit
+    # or without the API (which holds the added minutes) does not get it.
+    on_every_call=True,
+    needs=frozenset({"api", "time_limit"}),
 )
-SPEC = dataclasses.replace(SPEC, bind=bind)
 
 __all__ = ["NAME", "SPEC"]

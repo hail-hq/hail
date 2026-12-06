@@ -54,14 +54,18 @@ def duration_words(seconds: float) -> str:
 
 
 def outbound_call_backstop(
-    agent_seconds: int | None, handover_seconds: int = 0, *, can_extend: bool = False
+    agent_seconds: int | None, handover_seconds: int = 0
 ) -> int | None:
     if agent_seconds is None or agent_seconds <= 0:
         # A transfer may start arbitrarily late when the agent cap is off.
         return None
-    seconds = agent_seconds + SIP_RINGING_MAX_SECONDS + SIP_HANGUP_GRACE_SECONDS
-    if can_extend:
-        seconds += EXTEND_MAX_TOTAL_SECONDS
+    # extend_call is on every call with a limit: hold the most it can add.
+    seconds = (
+        agent_seconds
+        + SIP_RINGING_MAX_SECONDS
+        + SIP_HANGUP_GRACE_SECONDS
+        + EXTEND_MAX_TOTAL_SECONDS
+    )
     if handover_seconds > 0:
         seconds += handover_seconds + HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS
     return ceil(seconds)

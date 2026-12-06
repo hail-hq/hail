@@ -1450,16 +1450,10 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
     [
         (None, [], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam"}], 300, 2835),
-        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2235),
-        ([], [{"contact_id": "test", "label": "Sam"}], 300, 410),
-        (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 410),
-        (["extend_call"], [], 300, 1010),
-        (
-            ["extend_call", "transfer_call"],
-            [{"contact_id": "test", "label": "Sam"}],
-            300,
-            2835,
-        ),
+        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        # extend_call is on every call: a `tools` list cannot drop it.
+        ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
+        (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam"}], 0, None),
     ],

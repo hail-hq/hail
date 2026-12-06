@@ -12,20 +12,19 @@ from hailhq.core.call_limits import (
 
 
 @pytest.mark.parametrize(
-    "agent,handover,extend,expected",
+    "agent,handover,expected",
     [
-        (300, 0, False, 410),
         # The native timer cannot grow after the dial: it holds every
-        # minute extend_call may add.
-        (300, 0, True, 410 + EXTEND_MAX_TOTAL_SECONDS),
-        (300, 1800, True, 410 + EXTEND_MAX_TOTAL_SECONDS + 1825),
-        (900, 0, True, 1010 + EXTEND_MAX_TOTAL_SECONDS),
-        (0, 1800, True, None),
-        (None, 0, True, None),
+        # minute extend_call (on every call) may add.
+        (300, 0, 410 + EXTEND_MAX_TOTAL_SECONDS),
+        (300, 1800, 410 + EXTEND_MAX_TOTAL_SECONDS + 1825),
+        (900, 0, 1010 + EXTEND_MAX_TOTAL_SECONDS),
+        (0, 1800, None),
+        (None, 0, None),
     ],
 )
-def test_outbound_backstop_reserves_the_extension(agent, handover, extend, expected):
-    assert outbound_call_backstop(agent, handover, can_extend=extend) == expected
+def test_outbound_backstop_reserves_the_extension(agent, handover, expected):
+    assert outbound_call_backstop(agent, handover) == expected
 
 
 def test_handover_backstop_is_not_extended():

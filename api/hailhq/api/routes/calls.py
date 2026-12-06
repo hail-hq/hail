@@ -851,9 +851,6 @@ async def create_call(
         handover_seconds = handover_limit(agent)
         transfer_enabled = body.tools is None or "transfer_call" in body.tools
         can_handover = transfer_enabled and any(not t.get("on_call") for t in targets)
-        # The native timer cannot grow after the dial: reserve the most
-        # extend_call can add when the call has that tool.
-        can_extend = body.tools is None or "extend_call" in body.tools
 
         dispatch_id = await lk.dispatch_agent(
             room_name=room_name,
@@ -901,7 +898,6 @@ async def create_call(
             max_call_duration_seconds=outbound_call_backstop(
                 call.max_duration_seconds,
                 handover_seconds if can_handover else 0,
-                can_extend=can_extend,
             ),
             **({"headers": sip_headers} if sip_headers else {}),
         )

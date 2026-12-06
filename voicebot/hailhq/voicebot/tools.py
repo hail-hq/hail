@@ -184,8 +184,9 @@ def every_call_tools(
     spoke_since=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
-    whose other tools could not be built. They need no database, API or
-    organization, so a call can still hang up when those fail."""
+    whose other tools could not be built. Those that need no API or
+    database (``ToolSpec.needs``) stay, so a call can still hang up when
+    those fail."""
     try:
         organization_id: UUID | None = UUID(str(metadata.get("organization_id")))
     except ValueError:
@@ -202,9 +203,13 @@ def every_call_tools(
 
 
 def _wrap_fitted(specs: list[ToolSpec], tctx: ToolContext) -> list:
-    """Wrap ``specs`` with each Hail-written description fitted to this
-    call's tools (see :func:`fit_descriptions`)."""
-    return [wrap_tool(s, tctx) for s in fit_descriptions(specs)]
+    """Wrap the ``specs`` this call's context can run (``ToolSpec.needs``),
+    with each Hail-written description fitted to those tools (see
+    :func:`fit_descriptions`)."""
+    ready = [
+        s for s in specs if all(getattr(tctx, need) is not None for need in s.needs)
+    ]
+    return [wrap_tool(s, tctx) for s in fit_descriptions(ready)]
 
 
 async def build_agent_tools(
@@ -284,11 +289,12 @@ async def build_agent_tools(
     # Tools of the workspace's connected tools (Zendesk): the saved agent's
     # `integration_tools`, read from the database.
     specs.extend(await _integration_tools(metadata, call_id, organization_id))
-    # Every-call tools need no database or API: a call with only those
-    # (`tools: []`) opens neither.
+    # Every-call tools skip the availability check; only those that need
+    # the API (`ToolSpec.needs`) open the client.
     checked = [s for s in specs if not s.on_every_call]
     api: AgentApiClient | None = None
-    if checked and settings.hail_internal_secret:
+    wants_api = bool(checked) or any("api" in s.needs for s in specs)
+    if wants_api and settings.hail_internal_secret:
         api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
 
     tctx = ToolContext(

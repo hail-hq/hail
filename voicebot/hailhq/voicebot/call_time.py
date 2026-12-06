@@ -41,7 +41,9 @@ SOFT_END_MIN_SECONDS = 10.0
 
 
 class CallLimit:
-    """The call's time limit, counted from when the worker armed it."""
+    """The call's time limit, counted from when the worker armed it
+    (:meth:`arm`). Built before the tools, which need it, and armed where
+    the call's time starts to count."""
 
     def __init__(self, seconds: int, bridge_state: dict[str, Any]) -> None:
         self._loop = asyncio.get_running_loop()
@@ -50,6 +52,10 @@ class CallLimit:
         self.limit_seconds = seconds
         self._bridge_state = bridge_state
         self._moved = asyncio.Event()
+
+    def arm(self) -> None:
+        """Start counting now."""
+        self._start = self._loop.time()
 
     def seconds_left(self) -> float:
         return self._start + self.limit_seconds - self._loop.time()
@@ -65,12 +71,17 @@ class CallLimit:
     def blocked(self) -> str | None:
         """Why time cannot be added now: ``"ending"`` once the goodbye or any
         other hang-up started, ``"handover"`` while a handover contact is on
-        the line (their own limit applies then). None when it can."""
+        the line (their own limit applies then), ``"transferred"`` for the
+        rest of the call once a handover dial started (the API refuses then:
+        the call's hold also pays for the contact's line). None when it
+        can."""
         state = self._bridge_state
         if state.get("soft_cap_fired") or state.get("ending"):
             return "ending"
         if state.get("picked_up") or state.get("connected"):
             return "handover"
+        if state.get("attempt"):
+            return "transferred"
         return None
 
     def handover_connected(self) -> bool:
@@ -130,9 +141,13 @@ async def _wait_for_pause(
     session: Any, limit: CallLimit, ready: Callable[[], bool]
 ) -> bool:
     """True once the agent may speak and both sides were quiet for
-    ``PAUSE_SECONDS``. False when no pause came before the end."""
+    ``PAUSE_SECONDS``. False when no pause came before the end, or the
+    deadline moved meanwhile (the caller then waits for the new lead)."""
     quiet_for = 0.0
+    deadline = limit.limit_seconds
     while limit.seconds_left() > SOFT_END_MIN_SECONDS:
+        if limit.limit_seconds != deadline:
+            return False
         blocked = limit.blocked()
         # Ending, or a contact answered: the handover limit runs the call
         # from here.
@@ -140,7 +155,7 @@ async def _wait_for_pause(
             return False
         # A contact picked up but is not connected yet: wait, the caller may
         # come back (a silent mailbox, a line that hangs up at once).
-        if blocked is None and ready() and _quiet(session):
+        if blocked != "handover" and ready() and _quiet(session):
             quiet_for += _POLL_SECONDS
             if quiet_for >= PAUSE_SECONDS:
                 return True
