@@ -27,7 +27,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: long spelled numbers and codes are read in short groups, with a pause between them.
 - Calls: a word heard inside hold music no longer ends a hold, and music on the line no longer makes the agent ask whether it can be heard.
 - Calls: after a silent stretch the agent asks whether the other person is still there, not to repeat themselves.
-- Calls: the agent acknowledges a request to wait once, gives details when asked, presses a menu key only after the menu offers it, and confirms the result before it ends a business call.
+- Calls: the agent acknowledges a request to wait once.
+- Calls: the agent gives details when asked, not before.
+- Calls: the agent presses a menu key only after the menu offers it.
+- Calls: the agent confirms the result before it ends a business call.
 
 ## [0.49.0] (2026-12-03)
 

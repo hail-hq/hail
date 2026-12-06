@@ -72,6 +72,32 @@ def group_spelled_codes(text: str) -> str:
     return _CODE_TAG.sub(grouped, text)
 
 
+_TAG = re.compile(r"</?spell>")
+
+
+def _balanced(text: str) -> str:
+    """``text`` without tag markers that have no partner: an open tag not
+    closed before the next open tag, or a close tag with no open one."""
+    out: list[str] = []
+    open_at: int | None = None  # index in ``out`` of the open marker
+    last = 0
+    for match in _TAG.finditer(text):
+        out.append(text[last : match.start()])
+        last = match.end()
+        if match.group() == OPEN:
+            if open_at is not None:
+                out[open_at] = ""
+            open_at = len(out)
+            out.append(OPEN)
+        elif open_at is not None:
+            open_at = None
+            out.append(CLOSE)
+    if open_at is not None:
+        out[open_at] = ""
+    out.append(text[last:])
+    return "".join(out)
+
+
 def _ready(buf: str) -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
     and a tail that may begin a tag waits for the next chunk."""
@@ -110,15 +136,11 @@ async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]
             out = buf[:cut]
             opened = out.rfind(OPEN)
             if opened != -1 and out.find(CLOSE, opened) == -1:
-                out = out[:opened] + out[opened + len(OPEN) :]
-                dropped = True
-            yield group_spelled_codes(out)
+                dropped = True  # its close tag comes in a later chunk
+            yield group_spelled_codes(_balanced(out))
             buf = buf[cut:]
     if buf:
         if dropped:
             buf = buf.replace(CLOSE, "", 1)
-        opened = buf.rfind(OPEN)
-        if opened != -1 and buf.find(CLOSE, opened) == -1:
-            # The reply ended inside a tag.
-            buf = buf[:opened] + buf[opened + len(OPEN) :]
-        yield group_spelled_codes(buf)
+        # The reply may end inside a tag.
+        yield group_spelled_codes(_balanced(buf))

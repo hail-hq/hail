@@ -4,6 +4,7 @@ import pytest
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
     MAX_HELD,
+    _balanced,
     digit_groups,
     group_spelled_codes,
     group_spelled_stream,
@@ -141,3 +142,23 @@ async def test_an_open_tag_held_too_long_goes_out_without_half_tags():
 async def test_a_reply_that_ends_inside_a_tag_drops_the_marker():
     out = await _collect(group_spelled_stream(_chunks("Code <spell>", "AB12")))
     assert "".join(out) == "Code AB12"
+
+
+def test_unpaired_tag_markers_are_dropped():
+    assert (
+        _balanced(
+            "Code <spell>AB12 and <spell>2015550134</spell>.</spell> Done <spell>X"
+        )
+        == "Code AB12 and <spell>2015550134</spell>. Done X"
+    )
+
+
+async def test_an_unclosed_tag_before_a_closed_one_is_not_spoken():
+    out = await _collect(
+        group_spelled_stream(
+            _chunks(
+                "Your code is <spell>AB12 and the number is ", "<spell>4821</spell>."
+            )
+        )
+    )
+    assert "".join(out) == "Your code is AB12 and the number is <spell>4821</spell>."

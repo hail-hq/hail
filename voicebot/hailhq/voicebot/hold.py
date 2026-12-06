@@ -222,8 +222,7 @@ class Hold:
         except Exception:
             logger.exception("call_id=%s hold classifier unavailable", self._call_id)
         logger.info("call_id=%s holding%s", self._call_id, " for music" if auto else "")
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._run(), name="hold")
+        self._ensure_running()
 
     def stop(self) -> None:
         """End the hold without a prompt (a person just answered)."""
@@ -281,7 +280,7 @@ class Hold:
     def _maybe_commit(self, text: str) -> None:
         """A person talking right after music in one burst: end the turn now,
         as speech-to-text will not hear the music end."""
-        if not self.active or not self._music or self._burst_started is None:
+        if not self.active or self._burst_started is None:
             return
         if short_words(text):
             return
@@ -338,6 +337,9 @@ class Hold:
     def _on_user_state(self, state: str | None) -> None:
         now = self._clock()
         if state == "speaking":
+            if not self.active and self.may_auto_hold():
+                # Watch a burst that may run on as music.
+                self._ensure_running()
             # They are talking: a prompt put off earlier no longer fits.
             self._pending = None
             pending = self._settle_task is not None and not self._settle_task.done()
@@ -404,6 +406,31 @@ class Hold:
         # Shorter sound with no words (a cough, a door, a voice too far off
         # to transcribe) keeps the hold: the agent stays quiet.
 
+    def _judge_running_burst(self) -> None:
+        """Music that plays as one unbroken burst never ends a stretch, so it
+        is judged while it plays: ``MUSIC_SECONDS`` without words is music."""
+        if self._burst_started is None or (self.active and self._music):
+            return
+        since = (
+            self._burst_words_at
+            if self._burst_words_at is not None
+            else self._burst_started
+        )
+        if self._clock() - since < MUSIC_SECONDS:
+            return
+        if self.active:
+            self._music = True
+        elif self.may_auto_hold():
+            self.start_for_music()
+
+    def _ensure_running(self) -> None:
+        if self._closed or (self._task is not None and not self._task.done()):
+            return
+        try:
+            self._task = asyncio.create_task(self._run(), name="hold")
+        except RuntimeError:
+            pass  # no event loop: nothing to watch yet
+
     async def _run(self) -> None:
         while not self._closed:
             await asyncio.sleep(1.0)
@@ -413,6 +440,7 @@ class Hold:
                 logger.exception("call_id=%s hold check failed", self._call_id)
 
     def check(self) -> None:
+        self._judge_running_burst()
         if not self.active:
             return
         if (

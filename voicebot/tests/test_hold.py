@@ -799,3 +799,32 @@ async def test_a_failed_turn_end_is_logged(line, caplog):
     await asyncio.sleep(0)
     assert "could not end the turn" in caplog.text
     await held.aclose()
+
+
+async def test_unbroken_music_starts_a_music_hold_while_it_plays(line):
+    """Music with no pause never ends a stretch: it is judged while it plays."""
+    held, session, now, _ = line
+    held.can_auto_hold = lambda: True
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] += MUSIC_SECONDS - 1
+    held.check()
+    assert not held.active
+    now[0] += 1
+    held.check()
+    assert held.active and held.auto and held._music
+    await held.aclose()
+
+
+async def test_a_person_after_unbroken_music_ends_the_turn(line):
+    """Asked to hold; music plays as one burst; a person talks over its end."""
+    held, session, now, _ = line
+    await held.start()
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] += 60
+    session.emit(
+        "user_input_transcribed",
+        transcript="Hi, thanks for holding, I have it here.",
+        is_final=True,
+    )
+    session.commit_user_turn.assert_called_once()
+    await held.aclose()
