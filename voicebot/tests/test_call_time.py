@@ -210,10 +210,29 @@ async def test_soft_end_note_after_a_transfer_does_not_offer_more_time(monkeypat
         await asyncio.gather(task, return_exceptions=True)
 
 
-def test_no_extension_offered_under_a_minute_of_allowance():
+@pytest.mark.parametrize("left,offered", [(30, False), (60, True)])
+async def test_extension_offered_only_with_a_minute_of_allowance(left, offered):
     limit = CallLimit(300, {})
-    limit.set_limit(300 + EXTEND_MAX_TOTAL_SECONDS - 30)
-    assert not limit.can_extend()
+    limit.set_limit(300 + EXTEND_MAX_TOTAL_SECONDS - left)
+    assert limit.can_extend() is offered
+
+
+async def test_hard_end_skipped_when_another_hang_up_is_ending_the_call():
+    ctx = FakeJobContext()
+    session = FakeAnnouncingSession()
+    fired: list[bool] = []
+    await asyncio.wait_for(
+        agent.soft_cap_announce_and_hangup(
+            ctx,
+            session,
+            CALL_ID,
+            0,
+            bridge_state={"ending": True},
+            on_fire=lambda: fired.append(True),
+        ),
+        2,
+    )
+    assert fired == [] and session.say_calls == []
 
 
 async def test_limit_counts_from_arm():

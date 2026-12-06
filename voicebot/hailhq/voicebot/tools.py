@@ -12,6 +12,7 @@ returns a speakable apology to the LLM.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import time
@@ -206,10 +207,15 @@ def _wrap_fitted(specs: list[ToolSpec], tctx: ToolContext) -> list:
     """Wrap the ``specs`` this call's context can run (``ToolSpec.needs``),
     with each Hail-written description fitted to those tools (see
     :func:`fit_descriptions`)."""
-    ready = [
-        s for s in specs if all(getattr(tctx, need) is not None for need in s.needs)
-    ]
+    ready = [s for s in specs if _ready(s, tctx)]
     return [wrap_tool(s, tctx) for s in fit_descriptions(ready)]
+
+
+def _ready(
+    spec: ToolSpec, tctx: ToolContext, ignore: frozenset[str] | set[str] = frozenset()
+) -> bool:
+    """Whether ``tctx`` has everything ``spec`` needs (``ToolSpec.needs``)."""
+    return all(getattr(tctx, need) is not None for need in spec.needs - ignore)
 
 
 async def build_agent_tools(
@@ -293,28 +299,12 @@ async def build_agent_tools(
     # the API (`ToolSpec.needs`) open the client.
     checked = [s for s in specs if not s.on_every_call]
     api: AgentApiClient | None = None
-    # The context this call will have besides the API client.
-    context = {
-        "hangup": hangup,
-        "send_dtmf": send_dtmf,
-        "bridge": bridge,
-        "spoke_since": spoke_since,
-        "cancel_bridge": cancel_bridge,
-        "prompt": prompt,
-        "time_limit": time_limit,
-    }
-    wants_api = bool(checked) or any(
-        "api" in s.needs
-        and all(context.get(need) is not None for need in s.needs - {"api"})
-        for s in specs
-    )
-    if wants_api and settings.hail_internal_secret:
-        api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
-
+    # The call's context; the API client is added below when a tool will
+    # use it. One source for both checks (`_ready`).
     tctx = ToolContext(
         call_id=call_id,
         organization_id=organization_id,
-        api=api,
+        api=None,
         hangup=hangup,
         send_dtmf=send_dtmf,
         bridge=bridge,
@@ -323,6 +313,12 @@ async def build_agent_tools(
         prompt=prompt,
         time_limit=time_limit,
     )
+    wants_api = bool(checked) or any(
+        "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs
+    )
+    if wants_api and settings.hail_internal_secret:
+        api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+        tctx = dataclasses.replace(tctx, api=api)
 
     passed: set[str] = set()
     try:

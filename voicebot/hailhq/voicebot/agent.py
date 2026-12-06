@@ -2141,6 +2141,11 @@ async def soft_cap_announce_and_hangup(
             await asyncio.sleep(0.5)
     except asyncio.CancelledError:
         return
+    if bridge_state is not None and bridge_state.get("ending"):
+        # Another hang-up (end_call, the caller leaving) is already tearing
+        # the room down: its end reason stands, and there is no one to
+        # say goodbye to.
+        return
     if bridge_state is not None:
         bridge_state["soft_cap_fired"] = True
     # Stamped now: a hang-up during the goodbye still ends as the limit.
@@ -3224,6 +3229,9 @@ async def _run_call(
         # provider_key_error): the call ended because the brain never worked.
         # Billing is unaffected, on_call_end bills on `answered_at`.
         def _on_byo_llm_giveup() -> None:
+            # During the time-limit goodbye the call ends as the limit.
+            if bridge_state.get("soft_cap_fired"):
+                return
             captured["end_reason"] = CallEndReason.LLM_ENDPOINT_FAILED.value
             captured["status"] = "failed"
 
