@@ -1497,6 +1497,7 @@ RESERVED_TOOL_NAMES = frozenset(
         "send_sms",
         "thread_history",
         "transfer_call",
+        "wait_for_other_party",
         "zendesk_create_ticket",
         "zendesk_find_tickets",
         "zendesk_update_ticket",

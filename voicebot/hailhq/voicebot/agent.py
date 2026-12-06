@@ -105,6 +105,8 @@ from hailhq.voicebot.amd import (
     AMDModels,
     amd_end_reason,
     build_amd_models,
+    build_classifier,
+    close_models,
     ivr_navigation_instructions,
     run_amd,
 )
@@ -112,6 +114,7 @@ from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
+from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
 from hailhq.voicebot.leg_tracker import LegTracker
@@ -127,6 +130,7 @@ from hailhq.voicebot.pipeline import (
 from hailhq.voicebot.recording import start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.spell import group_spelled_stream
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_tools
@@ -256,22 +260,28 @@ class SpeechSanitizingAgent(Agent):
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
         self.speech_length = SpeechLength()
+        self.hold: Hold | None = None
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
         self._opening_pending = False
         # An early (preemptive) reply started while held is empty, because
         # llm_node returned None. Drop it so the next turn is generated fresh
-        # instead of reusing it. Private in livekit-agents 1.8.8;
-        # test_opening_order.py fails if it moves.
+        # instead of reusing it.
+        self._drop_early_reply()
+        heard, self._held_words = " ".join(self._held_words), []
+        return heard or None
+
+    def _drop_early_reply(self) -> None:
+        """Drop LiveKit's early (preemptive) reply to a turn we will not
+        answer. Private in livekit-agents 1.8.8; test_opening_order.py fails
+        if it moves."""
         cancel = getattr(self._activity, "_cancel_preemptive_generation", None)
         if cancel is not None:
             try:
                 cancel()
             except Exception:
                 logger.exception("could not drop the held early reply")
-        heard, self._held_words = " ".join(self._held_words), []
-        return heard or None
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
         if new_message is not None and not (new_message.text_content or "").strip():
@@ -289,13 +299,7 @@ class SpeechSanitizingAgent(Agent):
                 # records them.
                 if text := (new_message.text_content or "").strip():
                     self._held_words.append(text)
-                chat_ctx = self.chat_ctx.copy()
-                chat_ctx.items.append(new_message)
-                await self.update_chat_ctx(chat_ctx)
-                self.session.emit(
-                    "conversation_item_added",
-                    ConversationItemAddedEvent(item=new_message),
-                )
+                await self._keep_unanswered(new_message)
             raise StopResponse()
         if self.phone_menu is not None and self.phone_menu.active:
             self.release_opening()
@@ -313,6 +317,31 @@ class SpeechSanitizingAgent(Agent):
                 turn_ctx.items.extend(
                     item for item in self.chat_ctx.copy().items if item.id not in known
                 )
+            return
+        if self.hold is not None and self.hold.active and new_message is not None:
+            # The early reply was made before we knew whether to answer.
+            self._drop_early_reply()
+            if await self.hold.keep_holding(new_message.text_content or ""):
+                # A recorded hold announcement: keep it, say nothing. Also drop
+                # an early reply LiveKit started while the check ran.
+                self._drop_early_reply()
+                await self._keep_unanswered(new_message)
+                raise StopResponse()
+            if not self.hold.auto:
+                # Only a hold they asked for gets the note; after a music
+                # hold the usual rules apply.
+                turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+
+    async def _keep_unanswered(self, message: Any) -> None:
+        """StopResponse drops a turn: keep its words in the chat and the
+        transcript."""
+        chat_ctx = self.chat_ctx.copy()
+        chat_ctx.items.append(message)
+        await self.update_chat_ctx(chat_ctx)
+        self.session.emit(
+            "conversation_item_added",
+            ConversationItemAddedEvent(item=message),
+        )
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
@@ -349,7 +378,9 @@ class SpeechSanitizingAgent(Agent):
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
             return None
-        return Agent.default.tts_node(self, _sanitize_tts_stream(text), model_settings)
+        return Agent.default.tts_node(
+            self, group_spelled_stream(_sanitize_tts_stream(text)), model_settings
+        )
 
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
@@ -990,6 +1021,7 @@ async def build_tools_safely(
     spoke_since: Callable[[float], bool] | None = None,
     cancel_bridge: Callable[[], Awaitable[bool]] | None = None,
     prompt: Callable[[str], Awaitable[None]] | None = None,
+    hold: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1009,6 +1041,7 @@ async def build_tools_safely(
             spoke_since=spoke_since,
             cancel_bridge=cancel_bridge,
             prompt=prompt,
+            hold=hold,
         )
     except Exception:
         logger.exception(
@@ -1023,6 +1056,7 @@ async def build_tools_safely(
                 hangup=hangup,
                 send_dtmf=send_dtmf,
                 spoke_since=spoke_since,
+                hold=hold,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -1220,6 +1254,50 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     return f"{head} {ai_line} {tail}"
 
 
+def own_classifier(
+    built: tuple[LLM | None, list[LLM]], conversation: Any
+) -> tuple[LLM | None, list[LLM]]:
+    """``build_classifier``'s result, or no classifier when it is the call's
+    own conversation model (a per-call LLM, or an org LLM without fallback):
+    that model may reject the forced tool the check uses. Applied to AMD's
+    classifier too, which is the conversation model in those cases."""
+    llm, owned = built
+    return (None, owned) if llm is conversation else (llm, owned)
+
+
+class HoldClassifier:
+    """The hold check's classifier: AMD's when the call ran AMD, else one of
+    its own (inbound calls, skipped AMD), built on first use. ``owned`` are
+    the clients to close at shutdown."""
+
+    def __init__(
+        self,
+        amd: Callable[[], LLM | None],
+        build: Callable[[], tuple[LLM | None, list[LLM]]],
+        *,
+        call_id: UUID | None = None,
+    ) -> None:
+        self._amd = amd
+        self._build = build
+        self._call_id = call_id
+        self._built = False
+        self._llm: LLM | None = None
+        self.owned: list[LLM] = []
+
+    def __call__(self) -> LLM | None:
+        if (llm := self._amd()) is not None:
+            return llm
+        if not self._built:
+            self._built = True
+            try:
+                self._llm, self.owned = self._build()
+            except Exception:
+                logger.exception(
+                    "call_id=%s hold classifier unavailable", self._call_id
+                )
+        return self._llm
+
+
 def _heard_so_far(session: Any) -> str | None:
     """The words of the turn in progress, before it is cleared.
 
@@ -1391,6 +1469,25 @@ async def speak_greeting(
 DTMF_TOOL_NAME = "send_dtmf"
 
 
+async def stop_menu_prompts(session: AgentSession, call_id: UUID) -> None:
+    """Stop LiveKit's phone-menu helper once a person is on the line.
+
+    The helper (``IVRActivity``, started for a ``machine-ivr`` verdict) asks
+    for a reply after 5 s of silence, so a person who stops to look something
+    up hears the agent again and again. LiveKit closes it only with the
+    session. Closing it only stops its silence and loop checks: its keypad
+    tool stays. Private in livekit-agents 1.8.8; test_opening_order.py fails
+    if it moves.
+    """
+    activity = getattr(session, "_ivr_activity", None)
+    if activity is None:
+        return
+    try:
+        await activity.aclose()
+    except Exception:
+        logger.exception("call_id=%s could not stop the phone-menu helper", call_id)
+
+
 def arm_deferred_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -1420,6 +1517,11 @@ def arm_deferred_greeting(
 
     async def greet(text: str) -> None:
         agent._opening_pending = True
+        # A person is on the line now: no more prompts on menu silence, and
+        # a "please hold" from the menu no longer applies.
+        await stop_menu_prompts(session, call_id)
+        if agent.hold is not None:
+            agent.hold.stop()
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
@@ -2937,6 +3039,42 @@ async def _run_call(
     agent_hangup = make_agent_hangup(ctx, captured, bridge_state)
     # Whether the other party talked over the goodbye, for end_call.
     speech = SpeechTracker()
+    # Set in _shutdown_body; read by the recovery and hold checks.
+    shutting_down = False
+    # AMD's clients. Its classifier also backs the phone menu check and the
+    # hold check, so it closes only at shutdown, after the last check ends.
+    amd_models: AMDModels | None = None
+
+    def may_prompt() -> bool:
+        """The agent may speak up on its own: the call is not ending, and no
+        handover contact has picked up (the agent is muted then)."""
+        return (
+            not shutting_down
+            and captured["end_reason"] is None
+            and not bridge_state.get("picked_up")
+            and not bridge_state.get("connected")
+        )
+
+    hold_classifier = HoldClassifier(
+        lambda: (
+            own_classifier((amd_models.llm, []), session.llm)[0]
+            if amd_models is not None
+            else None
+        ),
+        lambda: own_classifier(
+            build_classifier(
+                session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
+            ),
+            session.llm,
+        ),
+        call_id=call_id,
+    )
+    hold = Hold(
+        session,
+        classifier=hold_classifier,
+        can_speak=may_prompt,
+        call_id=call_id,
+    )
 
     @session.on("user_state_changed")
     def _on_speech_state(ev: Any) -> None:
@@ -2994,6 +3132,7 @@ async def _run_call(
         spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
         cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
         prompt=lambda text: _prompt_agent(session, bridge_state, text),
+        hold=hold.start,
     )
     tool_names = [t.info.name for t in agent_tools]
     if agent_tools:
@@ -3024,6 +3163,14 @@ async def _run_call(
             tool_names=tool_names,
         ),
         tools=agent_tools,
+    )
+    agent.hold = hold
+    # Music starts a hold only once a person is on the line and no phone menu
+    # plays: before that, the menu handling and the opening own the silence.
+    hold.can_auto_hold = lambda: (
+        may_prompt()
+        and not agent._opening_pending
+        and (agent.phone_menu is None or not agent.phone_menu.active)
     )
     event_tasks = attach_event_handlers(
         session,
@@ -3118,23 +3265,15 @@ async def _run_call(
     # the entrypoint; `shutting_down` stops a late start after `_shutdown_body`
     # has run (both run on the same event loop, so the check is atomic).
     text_watch_task: asyncio.Task[None] | None = None
-    shutting_down = False
     recovery = ConversationRecovery(
         session,
         on_exhausted=agent_hangup,
-        can_recover=lambda: (
-            not shutting_down
-            and captured["end_reason"] is None
-            # While it rings the agent still talks with the caller; once the
-            # phone picks up the agent is muted.
-            and not bridge_state.get("picked_up")
-            and not bridge_state.get("connected")
-        ),
+        # While a handover rings the agent still talks with the caller; once
+        # the phone picks up the agent is muted. A hold pauses recovery: the
+        # other party asked the agent to wait.
+        can_recover=lambda: may_prompt() and not hold.active,
         call_id=call_id,
     )
-    # AMD's clients. Its classifier also backs the phone menu check, so it
-    # closes only at shutdown, after AMD and the last check end.
-    amd_models: AMDModels | None = None
 
     async def _shutdown_body() -> None:
         nonlocal shutting_down
@@ -3144,12 +3283,14 @@ async def _run_call(
         legs_recorded = False
         try:
             await recovery.aclose()
+            await hold.aclose()
             # Never close the classifier under a running check: let the
             # menu finish its check first.
             if agent.phone_menu is not None:
                 await agent.phone_menu.aclose()
             if amd_models is not None:
                 await amd_models.aclose()
+            await close_models(hold_classifier.owned)
             # The bridge swaps in the handover cap once a contact answers.
             cap_task = bridge_state.get("soft_cap_task") or soft_cap_task
             if cap_task is not None and not cap_task.done():

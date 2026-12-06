@@ -9,6 +9,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
 
 ### Changed
 
@@ -19,6 +20,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
+
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long spelled numbers and codes are read in short groups, with a pause between them.
+- Calls: a word heard inside hold music no longer ends a hold, and music on the line no longer makes the agent ask whether it can be heard.
+- Calls: after a silent stretch the agent asks whether the other person is still there, not to repeat themselves.
+- Calls: the agent acknowledges a request to wait once.
+- Calls: the agent gives details when asked, not before.
+- Calls: the agent presses a menu key only after the menu offers it.
+- Calls: the agent confirms the result before it ends a business call.
 
 ## [0.49.0] (2026-12-03)
 
