@@ -9,6 +9,7 @@ sentences, not exceptions; the voicebot wrapper catches anything else.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -21,13 +22,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
 
+
+class Refusal(str):
+    """A tool's spoken answer when it did not do what was asked (nothing was
+    pressed, sent or changed). It is still a plain sentence for the agent;
+    the voicebot records the run as ``ok: false`` in its ``tool_call`` event.
+    Any tool may return one."""
+
+
 # Shared spoken fallback when the internal route's response carries no
 # ``spoken`` text (defensive: the route always sets one today). Both send
 # tools and the voicebot's own tool-failure path use this exact string so
 # the callee hears one consistent apology regardless of where it originates.
 SPOKEN_FALLBACK = "Sorry, that didn't work."
 # A call-scoped tool run with no call (the text agent).
-NO_CALL = "I can do that only during a call."
+NO_CALL = Refusal("I can do that only during a call.")
+
+
+def api_answer(resp: dict[str, Any]) -> str:
+    """The sentence an internal agent route answered (``{ok, spoken}``): a
+    Refusal unless the route says it did it (``ok`` true), the same rule as
+    transfer_call's handover answer."""
+    spoken = str(resp.get("spoken") or SPOKEN_FALLBACK)
+    return spoken if resp.get("ok") is True else Refusal(spoken)
+
+
+def json_answer(resp: dict[str, Any]) -> str:
+    """A route's JSON answer passed to the agent as is: a Refusal when the
+    route said no (``ok`` false) or answered only a sentence without saying
+    it worked (nothing was read)."""
+    text = json.dumps(resp)
+    if resp.get("ok") is False or (
+        resp.get("ok") is not True and set(resp) <= {"ok", "spoken"}
+    ):
+        return Refusal(text)
+    return text
 
 
 @dataclass(frozen=True)
@@ -100,6 +129,7 @@ class ToolSpec:
     parameters: dict[str, Any]  # JSON schema, type: object
     risk_tier: RiskTier
     is_available: Callable[[uuid.UUID, AsyncSession], Awaitable[bool]]
+    # A Refusal (a str) marks a run that did nothing.
     execute: Callable[[ToolContext, dict[str, Any]], Awaitable[str | None]]
     # Per-call shaping from dispatch metadata (names in the description,
     # enum of choices). None result hides the tool for this call.
@@ -142,8 +172,11 @@ __all__ = [
     "SPOKEN_FALLBACK",
     "BridgeOutcome",
     "BridgeRoute",
+    "Refusal",
     "RiskTier",
     "ToolContext",
     "ToolSpec",
+    "api_answer",
     "fit_descriptions",
+    "json_answer",
 ]

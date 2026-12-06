@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+import weakref
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import (
     SPOKEN_FALLBACK,
+    Refusal,
     ToolContext,
     ToolSpec,
     fit_descriptions,
@@ -77,8 +79,55 @@ class SpeechTracker:
         return self._long_ended >= since
 
 
+# How each wrapped tool run went, per session and LiveKit function call id,
+# until the session's ``tool_call`` event reads it (``pop_tool_outcome``).
+# Weak keys: a session's runs go away with it. A run whose event never comes
+# (an interrupted turn) is dropped once a session holds more than this many.
+_MAX_OUTCOMES = 64
+_OUTCOMES: weakref.WeakKeyDictionary[Any, dict[str, dict[str, Any]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
+    session = getattr(context, "session", None)
+    call = getattr(context, "function_call", None)
+    call_id = getattr(call, "call_id", None)
+    if session is None or not call_id:
+        return
+    try:
+        runs = _OUTCOMES.setdefault(session, {})
+    except TypeError:
+        # A session that cannot be weakly referenced: no outcome, no harm.
+        return
+    runs[call_id] = outcome
+    while len(runs) > _MAX_OUTCOMES:
+        runs.pop(next(iter(runs)))
+
+
+def pop_tool_outcome(session: Any, call_id: str | None) -> dict[str, Any] | None:
+    """How a wrapped tool run went: ``ok`` (False when the tool refused or
+    raised), and ``started_at`` / ``ended_at``, the wall times (time.time())
+    when the tool began acting and when the agent got its answer (after any
+    file reading). A run stopped before the tool acted (end_call while the
+    caller still talks) starts at handler entry. A tool that goes on
+    after it returns (a transfer rings on) has ``ok`` for what it did before
+    returning (it started the dial). None when Hail did not wrap
+    that tool (a framework tool) or the run left no record."""
+    if not call_id:
+        return None
+    try:
+        runs = _OUTCOMES.get(session)
+    except TypeError:
+        return None
+    return runs.pop(call_id, None) if runs else None
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
+        # Every record carries the run's times; a run that reached the tool
+        # restarts the clock there (see below).
+        started_at = time.time()
         try:
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
@@ -100,6 +149,14 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     logger.info(
                         "call_id=%s end_call skipped: still talking", tctx.call_id
                     )
+                    _record_outcome(
+                        context,
+                        {
+                            "ok": False,
+                            "started_at": started_at,
+                            "ended_at": time.time(),
+                        },
+                    )
                     return STILL_TALKING
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
@@ -113,13 +170,26 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         spec.name,
                     )
             # None means no reply turn (a transfer that started ringing).
+            # Timed after the speech wait: the time the tool acts (the first
+            # key a send_dtmf presses).
+            started_at = time.time()
             result = await spec.execute(tctx, raw_arguments)
+            ok = not isinstance(result, Refusal)
             if spec.name in ("read_email", "read_browser_inbox"):
+                # A file that could not be read at all is a failed read too.
                 result = await inspect_tool_file(result, context.session.llm)
-            return result
+                ok = ok and not isinstance(result, Refusal)
+            _record_outcome(
+                context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
+            )
+            return None if result is None else str(result)
         except Exception:
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
+            )
+            _record_outcome(
+                context,
+                {"ok": False, "started_at": started_at, "ended_at": time.time()},
             )
             return SPOKEN_TOOL_FAILURE
 
@@ -334,4 +404,10 @@ async def _check_availability(
                     await session.rollback()
 
 
-__all__ = ["SPOKEN_TOOL_FAILURE", "build_agent_tools", "every_call_tools", "wrap_tool"]
+__all__ = [
+    "SPOKEN_TOOL_FAILURE",
+    "build_agent_tools",
+    "every_call_tools",
+    "pop_tool_outcome",
+    "wrap_tool",
+]

@@ -32,7 +32,7 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.helpers import is_ip_address
 from aiohttp.resolver import DefaultResolver
 from cryptography.fernet import InvalidToken
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.models import Agent, AgentHttpTool
 from hailhq.core.provider_config import provider_cipher
@@ -51,8 +51,8 @@ MODEL_CAP_CHARS = 4000
 ERROR_BODY_CHARS = 300
 USER_AGENT = "Hail-Agent-Tool/1"
 
-BLOCKED = "That tool's address is not allowed, so it was not called."
-UNREACHABLE = "That tool could not be reached."
+BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
+UNREACHABLE = Refusal("That tool could not be reached.")
 NO_CONTENT = "Done. The tool returned no content."
 
 
@@ -212,7 +212,9 @@ async def call_http_tool(
         raw = b"".join(chunks)[:READ_CAP_BYTES]
     except TimeoutError:
         logger.info("http tool %s timed out after %ss", tool.name, tool.timeout_seconds)
-        return f"That tool did not answer within {tool.timeout_seconds} seconds."
+        return Refusal(
+            f"That tool did not answer within {tool.timeout_seconds} seconds."
+        )
     except aiohttp.ClientConnectorError as exc:
         if isinstance(exc.os_error, BlockedAddressError):
             logger.warning("http tool %s refused: %s", tool.name, exc.os_error)
@@ -234,7 +236,7 @@ async def call_http_tool(
     text = _answer_text(raw, content_type)
     if not 200 <= status < 300:
         detail = f": {_clip(text, ERROR_BODY_CHARS)}" if text else "."
-        return f"That tool failed with HTTP {status}{detail}"
+        return Refusal(f"That tool failed with HTTP {status}{detail}")
     if not text:
         return NO_CONTENT
     return _clip(text, MODEL_CAP_CHARS)

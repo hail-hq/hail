@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import uuid
 from unittest.mock import AsyncMock
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock
 import hailhq.voicebot.tools as tools_mod
 import pytest
 from hailhq.core.agent_tools import http_tool
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
 from hailhq.core.models import Agent, AgentHttpTool
 from hailhq.core.secret_cipher import SecretCipher, generate_key
@@ -17,6 +19,7 @@ from hailhq.voicebot.tools import (
     SPOKEN_TOOL_FAILURE,
     _make_handler,
     build_agent_tools,
+    pop_tool_outcome,
 )
 
 # The tools every call keeps, in build order.
@@ -155,6 +158,106 @@ async def test_wrapper_isolates_tool_exceptions():
     handler = _make_handler(_spec(execute=explode), _tctx())
     result = await handler({}, FakeRunContext())
     assert result == SPOKEN_TOOL_FAILURE
+
+
+class _Session:
+    """A session object the outcome store can key on."""
+
+    llm = None
+
+
+class OutcomeRunContext(FakeRunContext):
+    def __init__(self, session, call_id="call_1"):
+        super().__init__()
+        self.session = session
+        self.function_call = type("Call", (), {"call_id": call_id})()
+
+
+async def test_wrapper_records_a_run_that_worked(monkeypatch):
+    clock = itertools.count(100.0, 1.5)
+    monkeypatch.setattr(tools_mod.time, "time", lambda: next(clock))
+    session = _Session()
+    handler = _make_handler(_spec(), _tctx())
+
+    assert await handler({}, OutcomeRunContext(session)) == "ok"
+
+    # The clock restarts when the tool is reached (the second reading).
+    assert pop_tool_outcome(session, "call_1") == {
+        "ok": True,
+        "started_at": 101.5,
+        "ended_at": 103.0,
+    }
+    # Read once: the event owns it now.
+    assert pop_tool_outcome(session, "call_1") is None
+
+
+async def test_wrapper_records_a_refusal_as_not_ok():
+    async def refuse(_ctx, _args):
+        return Refusal("I can't do that right now.")
+
+    session = _Session()
+    result = await _make_handler(_spec(execute=refuse), _tctx())(
+        {}, OutcomeRunContext(session)
+    )
+
+    # The agent still gets the plain sentence.
+    assert result == "I can't do that right now."
+    assert type(result) is str
+    assert pop_tool_outcome(session, "call_1")["ok"] is False
+
+
+async def test_wrapper_records_an_exception_as_not_ok():
+    async def explode(_ctx, _args):
+        raise RuntimeError("kaboom")
+
+    session = _Session()
+    result = await _make_handler(_spec(execute=explode), _tctx())(
+        {}, OutcomeRunContext(session)
+    )
+
+    assert result == SPOKEN_TOOL_FAILURE
+    outcome = pop_tool_outcome(session, "call_1")
+    assert outcome["ok"] is False
+    assert outcome["ended_at"] >= outcome["started_at"]
+
+
+async def test_wrapper_records_an_unread_file_as_not_ok(monkeypatch):
+    async def fetched(_ctx, _args):
+        return '{"attachment_data": {}}'
+
+    async def unread(_output, _model):
+        return Refusal('{"spoken": "I could not read this file."}')
+
+    monkeypatch.setattr(tools_mod, "inspect_tool_file", unread)
+    session = _Session()
+    result = await _make_handler(_spec(name="read_email", execute=fetched), _tctx())(
+        {}, OutcomeRunContext(session)
+    )
+
+    assert type(result) is str and "could not read" in result
+    assert pop_tool_outcome(session, "call_1")["ok"] is False
+
+
+async def test_outcomes_stay_per_session_and_call():
+    first, second = _Session(), _Session()
+    handler = _make_handler(_spec(), _tctx())
+    await handler({}, OutcomeRunContext(first, "call_a"))
+
+    assert pop_tool_outcome(second, "call_a") is None
+    assert pop_tool_outcome(first, "call_b") is None
+    assert pop_tool_outcome(first, None) is None
+    assert pop_tool_outcome(first, "call_a")["ok"] is True
+
+
+async def test_outcomes_drop_the_oldest_runs_past_the_cap(monkeypatch):
+    monkeypatch.setattr(tools_mod, "_MAX_OUTCOMES", 2)
+    session = _Session()
+    handler = _make_handler(_spec(), _tctx())
+    for call_id in ("a", "b", "c"):
+        await handler({}, OutcomeRunContext(session, call_id))
+
+    assert pop_tool_outcome(session, "a") is None
+    assert pop_tool_outcome(session, "c")["ok"] is True
 
 
 async def test_session_control_waits_for_playout():
@@ -299,8 +402,13 @@ async def test_end_call_keeps_the_call_when_they_talk_over_the_goodbye():
 
     end_call = _spec(name="end_call", tier="session_control", execute=record)
     talked = dataclasses.replace(_tctx(), spoke_since=lambda _t: True)
-    assert await _make_handler(end_call, talked)({}, FakeRunContext()) == STILL_TALKING
+    session = _Session()
+    rc = OutcomeRunContext(session)
+    assert await _make_handler(end_call, talked)({}, rc) == STILL_TALKING
     assert hung_up == []
+    # The call stays open: the event says end_call did not work, and when.
+    outcome = pop_tool_outcome(session, "call_1")
+    assert outcome["ok"] is False and "started_at" in outcome
 
     quiet = dataclasses.replace(_tctx(), spoke_since=lambda _t: False)
     assert await _make_handler(end_call, quiet)({}, FakeRunContext()) == "Call ended."

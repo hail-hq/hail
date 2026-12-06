@@ -12,11 +12,11 @@ import uuid
 from typing import Any, get_args
 
 from hailhq.core import threads
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from sqlalchemy.ext.asyncio import AsyncSession
 
-_NOT_FOUND = "I can't find that message."
+_NOT_FOUND = Refusal("I can't find that message.")
 _EMPTY = "There is nothing earlier."
 _DEFAULT_LIMIT = 10
 _SOURCES: tuple[threads.Source, ...] = get_args(threads.Source)
