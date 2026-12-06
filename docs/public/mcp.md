@@ -196,19 +196,22 @@ A registration with `waiting_for_credit: true` files its campaign only once the 
 
 ## Claude.ai (web)
 
-1. **Settings → Connectors → Add custom connector**
-2. Server URL: `https://mcp.hail.so`
-3. Save. Claude prompts you to authorize on first use. Click **Allow** in the browser tab that opens.
+1. **Customize → Connectors → + Add → Add custom connector**
+2. Name: `Hail`. Server URL: `https://mcp.hail.so`
+3. Click **Add**, then **Connect**. Click **Allow** in the browser tab that opens.
 
 That is all. There is no API key field.
 
 ## ChatGPT (web)
 
-Custom MCP connectors are behind Developer Mode on ChatGPT today:
+ChatGPT adds custom MCP servers from Plugins. You do not need to turn on Developer Mode.
 
-1. **Settings → Connectors → Advanced → Developer mode**
-2. **Create** → paste `https://mcp.hail.so`
-3. Save. ChatGPT guides you through the OAuth consent on the first call.
+1. **Plugins → + → Add custom MCP server**
+2. Name: `Hail`. Under **Connection**, paste `https://mcp.hail.so`. Select **OAuth**.
+3. Review the warning, select **I understand and want to continue**, then **Create as a plugin**.
+4. Install the plugin. In a new chat, type `@` and select Hail. ChatGPT guides you through the OAuth consent on the first call.
+
+On ChatGPT Business, an admin or owner adds the server.
 
 ## Other clients
 
