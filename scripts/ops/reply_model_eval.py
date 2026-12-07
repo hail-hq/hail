@@ -7,14 +7,18 @@ Run from the repo root with the keys of ``.env`` in the environment:
         bedrock:eu.anthropic.claude-sonnet-5-5 openai:gpt-4.1
 
 A spec is ``bedrock:<model>``, ``openai:<model>``, ``google:<model>`` or
-``openrouter:<model>`` (needs ``OPENROUTER_API_KEY``). ``bedrock:<model>@plain``
-sends no thinking value. ``RUNS`` sets the runs per situation (default 4).
-Models run one after the other, so the timings are fair. A Claude model on
-Bedrock grades each reply against the rule of its situation.
+``openrouter:<model>`` (needs ``OPENROUTER_API_KEY``). A Bedrock model gets
+the thinking value a live call sends it (``call_thinking``);
+``bedrock:<model>@plain`` sends no thinking value. ``RUNS`` sets the runs per
+situation (default 4). Models run one after the other, so the timings are
+fair. A Claude model on Bedrock (``ANTHROPIC_MODEL`` in
+``ANTHROPIC_BEDROCK_REGION``) grades each reply against the rule of its
+situation. The output file is written after each model.
 """
 
 import asyncio
 import json
+import math
 import os
 import statistics
 import sys
@@ -23,7 +27,7 @@ import time
 import anthropic
 import openai
 from hailhq.core.prompts import build_voice_instructions
-from hailhq.core.providers.llm.thinking import thinking_off
+from hailhq.core.providers.llm.thinking import call_thinking
 
 RUNS = int(os.environ.get("RUNS", "4"))
 TOOLS = [
@@ -157,18 +161,31 @@ def an_tools():
     ]
 
 
-BEDROCK = anthropic.AsyncAnthropicBedrock(
-    aws_region=os.environ["ANTHROPIC_BEDROCK_REGION"], max_retries=0
-)
+# Set in main(): the reply client (no retries, so timings are fair) and the
+# judge client (retries, so one throttled grade does not stop the run).
+BEDROCK: anthropic.AsyncAnthropicBedrock
+JUDGE_CLIENT: anthropic.AsyncAnthropicBedrock
+JUDGE = ""
+PLAIN = set()  # Bedrock models that refused their thinking value
 
 
 async def run_bedrock(model, turns):
-    extra = {"output_config": {"effort": "low"}}
     plain = model.endswith("@plain")  # effort only, no thinking field
     model = model.removesuffix("@plain")
-    off = None if plain else thinking_off(model)
-    if off is not None:
-        extra["thinking"] = off
+    thinking = None if plain or model in PLAIN else call_thinking(model)
+    try:
+        return await _stream_bedrock(model, turns, thinking)
+    except anthropic.BadRequestError:
+        if thinking is None:
+            raise
+        PLAIN.add(model)  # retry once with no thinking value, as live calls would
+        return await _stream_bedrock(model, turns, None)
+
+
+async def _stream_bedrock(model, turns, thinking):
+    extra = {"output_config": {"effort": "low"}}
+    if thinking is not None:
+        extra["thinking"] = thinking
     start, first, text, calls = time.monotonic(), None, "", []
     async with BEDROCK.messages.stream(
         model=model,
@@ -273,7 +290,14 @@ async def run(spec, turns):
     return await run_openai(spec, turns)
 
 
-JUDGE = os.environ["ANTHROPIC_MODEL"]
+def bedrock_model_id(model, region):
+    """A bare model id gets the cross-region prefix of ``region``
+    (``eu-central-1`` -> ``eu.anthropic.<model>``); a full Bedrock id is kept."""
+    if "." in model:
+        return model
+    geo = region.split("-", 1)[0]
+    geo = {"ap": "apac"}.get(geo, geo)
+    return f"{geo}.anthropic.{model}"
 
 
 async def grade(case, turns, rubric, text, calls):
@@ -283,8 +307,8 @@ async def grade(case, turns, rubric, text, calls):
         f"The agent replied: {text!r}\nTool calls: {json.dumps(calls)}\n\n"
         f"Rule: {rubric}\n\nAnswer with exactly PASS or FAIL, then one short reason."
     )
-    r = await BEDROCK.messages.create(
-        model=JUDGE if "." in JUDGE else "eu.anthropic." + JUDGE,
+    r = await JUDGE_CLIENT.messages.create(
+        model=JUDGE,
         max_tokens=60,
         messages=[{"role": "user", "content": msg}],
         extra_body={"output_config": {"effort": "low"}},
@@ -294,7 +318,7 @@ async def grade(case, turns, rubric, text, calls):
 
 
 async def test_model(spec):
-    rows, times, errors = [], [], 0
+    rows, times, errors, judge_errors = [], [], 0, 0
     for case, (turns, rubric) in CASES.items():
         for _ in range(RUNS):
             try:
@@ -304,14 +328,28 @@ async def test_model(spec):
                 rows.append(
                     {
                         "case": case,
-                        "ok": False,
+                        "ok": None,
                         "why": f"ERROR {type(exc).__name__}: {str(exc)[:160]}",
                     }
                 )
                 continue
             if first is not None:
                 times.append(first)
-            ok, why = await grade(case, turns, rubric, text, calls)
+            try:
+                ok, why = await grade(case, turns, rubric, text, calls)
+            except Exception as exc:
+                judge_errors += 1
+                rows.append(
+                    {
+                        "case": case,
+                        "ok": None,
+                        "why": f"JUDGE ERROR {type(exc).__name__}: {str(exc)[:160]}",
+                        "text": text,
+                        "calls": calls,
+                        "first": first,
+                    }
+                )
+                continue
             rows.append(
                 {
                     "case": case,
@@ -322,30 +360,45 @@ async def test_model(spec):
                     "first": first,
                 }
             )
-    passed = sum(r["ok"] for r in rows)
+    graded = [r for r in rows if r["ok"] is not None]
     times.sort()
     summary = {
         "spec": spec,
-        "passed": passed,
-        "total": len(rows),
+        # Right answers of the graded replies; request and judge errors are
+        # counted apart, not as wrong answers.
+        "passed": sum(r["ok"] for r in graded),
+        "total": len(graded),
         "errors": errors,
+        "judge_errors": judge_errors,
         "p50": round(statistics.median(times), 2) if times else None,
-        "p90": round(times[int(len(times) * 0.9) - 1], 2) if times else None,
+        "p90": (round(times[math.ceil(len(times) * 0.9) - 1], 2) if times else None),
         "options": EXTRA.get(spec),
-        "fails": sorted({r["case"] for r in rows if not r["ok"]}),
+        "fails": sorted({r["case"] for r in graded if not r["ok"]}),
     }
     print(json.dumps(summary), flush=True)
     return {"summary": summary, "rows": rows}
 
 
-async def main() -> list[dict]:
+async def main() -> None:
+    global BEDROCK, JUDGE_CLIENT, JUDGE
+    region = os.environ.get("ANTHROPIC_BEDROCK_REGION", "")
+    judge = os.environ.get("ANTHROPIC_MODEL", "")
+    if not region or not judge:
+        sys.exit(
+            "Set ANTHROPIC_BEDROCK_REGION and ANTHROPIC_MODEL: a Claude model on "
+            "Bedrock grades the replies of every model."
+        )
+    BEDROCK = anthropic.AsyncAnthropicBedrock(aws_region=region, max_retries=0)
+    JUDGE_CLIENT = anthropic.AsyncAnthropicBedrock(aws_region=region, max_retries=4)
+    JUDGE = bedrock_model_id(judge, region)
     results = []
     for spec in sys.argv[2:]:  # one model at a time: fair timings
         results.append(await test_model(spec))
-    return results
+        with open(sys.argv[1], "w") as file:  # keep what is done if a later model fails
+            json.dump(results, file, indent=1)
 
 
 if __name__ == "__main__":
-    out = asyncio.run(main())
-    with open(sys.argv[1], "w") as file:
-        json.dump(out, file, indent=1)
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    asyncio.run(main())
