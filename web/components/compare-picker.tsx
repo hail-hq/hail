@@ -333,6 +333,7 @@ function ModelGroup({
             onClick={() => {
               posthog.capture("model_added_to_compare", {
                 model_id: m.model_id,
+                model_key: comparisonKey(category, m),
                 provider: m.provider,
                 category: label,
               });
