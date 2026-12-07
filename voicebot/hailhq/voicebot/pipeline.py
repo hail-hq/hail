@@ -648,13 +648,18 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
     forth during a call. Here a failed voice stays out for the rest of the
     call. When every voice has failed, the backups are tried again first.
     The call's first voice comes back only when every voice failed twice
-    with nothing spoken in between: a working voice beats silence.
+    with nothing spoken in between: a working voice beats silence. Before
+    any voice has spoken on the call, a failure of every voice is a short
+    outage, not a broken voice: every voice is tried again, the call's
+    first voice first.
     """
 
     def __init__(self, tts: list[agents_tts.TTS]) -> None:
         super().__init__(tts)
         # Times every voice failed since a voice last spoke.
         self._all_failed = 0
+        # A voice spoke on this call.
+        self._heard = False
         self.on("tts_availability_changed", self._retry_after_all_failed)
         self.on("metrics_collected", self._spoke)
 
@@ -678,12 +683,13 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
         # request cut off before any audio played does not count.
         if getattr(metrics, "audio_duration", 0) > 0:
             self._all_failed = 0
+            self._heard = True
 
     def _retry_after_all_failed(self, event: AvailabilityChangedEvent) -> None:
         if event.available or any(status.available for status in self._status):
             return
         self._all_failed += 1
-        first = 1 if self._all_failed == 1 else 0
+        first = 1 if self._heard and self._all_failed == 1 else 0
         for status in self._status[first:]:
             status.available = True
 

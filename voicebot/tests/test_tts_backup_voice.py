@@ -257,29 +257,53 @@ async def test_the_call_stays_on_the_backup_after_one_failure(streamed):
 
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_when_every_voice_failed_the_backups_go_first(streamed):
+    # The first voice speaks, then every voice fails once.
+    first = _Voice("first", fail_on=frozenset({2}))
+    backup = _Voice("backup", fails=1)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        await _say(adapter, "Hello there.", streamed=streamed)
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "How can I help?", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    assert first.calls == 2
+    assert backup.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_short_outage_before_anything_is_said_keeps_the_calls_voice(
+    streamed,
+):
+    # Every voice fails at the start of the call, before the caller heard
+    # any of them: the call's own voice is tried again first.
     first = _Voice("first", fails=1)
     backup = _Voice("backup", fails=1)
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
         with pytest.raises(APIConnectionError):
             await _say(adapter, "Hello there.", streamed=streamed)
-        await _say(adapter, "Are you there?", streamed=streamed)
+        await _say(adapter, "Hello there.", streamed=streamed)
+        await _say(adapter, "How can I help?", streamed=streamed)
     finally:
         await adapter.aclose()
 
-    assert first.calls == 1
-    assert backup.served == 1
+    assert first.served == 2
+    assert backup.served == 0
 
 
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failing(
     streamed,
 ):
-    first = _Voice("first", fails=1)
+    first = _Voice("first", fail_on=frozenset({2}))
     backup = _Voice("backup", always_fails=True)
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
-        for text in ("Hello there.", "Are you there?"):
+        await _say(adapter, "Hello there.", streamed=streamed)
+        for text in ("How can I help?", "Are you there?"):
             with pytest.raises(APIConnectionError):
                 await _say(adapter, text, streamed=streamed)
         # Every voice failed twice with nothing spoken: the first one is
@@ -288,18 +312,20 @@ async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failin
     finally:
         await adapter.aclose()
 
-    assert first.served == 1
+    assert first.calls == 3
+    assert first.served == 2
 
 
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
-    first = _Voice("first", fails=1)
+    first = _Voice("first", fail_on=frozenset({2}))
     # The backup fails, speaks, then fails once more later in the call.
     backup = _Voice("backup", fail_on=frozenset({1, 3}))
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
+        await _say(adapter, "Hello there.", streamed=streamed)
         with pytest.raises(APIConnectionError):
-            await _say(adapter, "Hello there.", streamed=streamed)
+            await _say(adapter, "How can I help?", streamed=streamed)
         await _say(adapter, "Are you there?", streamed=streamed)
         with pytest.raises(APIConnectionError):
             await _say(adapter, "Can you hear me?", streamed=streamed)
@@ -308,7 +334,7 @@ async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
         await adapter.aclose()
 
     # The backup spoke between its two failures: the first voice stays out.
-    assert first.calls == 1
+    assert first.calls == 2
     assert backup.served == 2
 
 
