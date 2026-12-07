@@ -33,12 +33,15 @@ holding, conversation recovery is paused and nothing prompts the agent:
   the burst ends. A final transcript of at least ``COMMIT_LETTERS`` letters
   after ``MUSIC_SECONDS`` of wordless audio ends the turn at once, so the
   agent answers.
-- After ``HOLD_SECONDS`` of silence, the agent asks once whether they are
-  still there, and normal recovery resumes.
+- In a hold the other party asked for, the agent asks whether they are
+  still there after every ``HOLD_SECONDS`` of silence and stays on hold,
+  until they speak or the call's time limit (with its soft end) is reached.
+  Normal recovery stays paused, so it never ends the call during such a
+  hold.
 - A prompt that cannot be spoken yet because the agent is talking is retried
-  on the next check, for up to ``PENDING_SECONDS``; after that the hold ends
-  and normal recovery takes over. Audio or words from the other party drop
-  it. When the agent may not speak at all (a handover
+  on the next check, for up to ``PENDING_SECONDS``. After that a check-in is
+  dropped and the hold goes on; a prompt that ends a hold ends it, and
+  normal recovery takes over. Audio or words from the other party drop it. When the agent may not speak at all (a handover
   contact is on the line), the hold ends without a prompt.
 
 Prompts are instructions, so the model speaks them in the call's language
@@ -125,6 +128,8 @@ class Hold:
         self._can_speak = can_speak
         # A prompt waiting for the agent to be free to speak.
         self._pending: str | None = None
+        # Whether the pending prompt ends the hold once spoken.
+        self._pending_ends = True
         self._pending_since = 0.0
         # Set while no classification runs, so aclose can wait before the
         # classifier is closed.
@@ -458,23 +463,32 @@ class Hold:
             return
         if self._pending is not None:
             if self._clock() - self._pending_since > PENDING_SECONDS:
-                # Too late for this prompt: end the hold, so normal recovery
-                # takes over instead of another full hold of silence.
                 logger.info("call_id=%s hold prompt dropped: too late", self._call_id)
-                self.active = False
                 self._pending = None
+                if self._pending_ends:
+                    # End the hold, so normal recovery takes over instead of
+                    # another full hold of silence.
+                    self.active = False
+                else:
+                    # A check-in: the hold goes on, the next one in full.
+                    self._last_audio = self._clock()
                 return
-            self._prompt(self._pending)
+            self._prompt(self._pending, end=self._pending_ends)
             return
         if self._clock() - self._last_audio < HOLD_SECONDS:
             return
-        logger.info("call_id=%s hold timed out; checking in", self._call_id)
-        self._prompt(AUTO_CHECK_IN if self.auto else CHECK_IN)
+        logger.info("call_id=%s hold silent; checking in", self._call_id)
+        if self.auto:
+            self._prompt(AUTO_CHECK_IN)
+        else:
+            # They asked us to wait: check in and keep waiting.
+            self._prompt(CHECK_IN, end=False)
 
-    def _prompt(self, instructions: str) -> None:
-        """End the hold with ``instructions``. While the agent is talking,
-        keep the hold and let :meth:`check` try again; when the agent may not
-        speak at all, end the hold without a prompt."""
+    def _prompt(self, instructions: str, *, end: bool = True) -> None:
+        """Say ``instructions``, then end the hold (``end``) or keep it with
+        the silence clock restarted. While the agent is talking, keep the
+        hold and let :meth:`check` try again; when the agent may not speak at
+        all, end the hold without a prompt."""
         if self._closed:
             return
         if not self._can_speak():
@@ -484,11 +498,15 @@ class Hold:
         if self._session.agent_state == "speaking":
             if self._pending != instructions:
                 self._pending = instructions
+                self._pending_ends = end
                 self._pending_since = self._clock()
             return
         self._say(instructions)
-        self.active = False
         self._pending = None
+        if end:
+            self.active = False
+        else:
+            self._last_audio = self._clock()
 
     def _say(self, instructions: str) -> None:
         # Instructions, never a bare reply: a reply request that ends with the

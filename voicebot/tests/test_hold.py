@@ -82,7 +82,9 @@ async def test_wait_tool_starts_the_hold_and_asks_for_no_reply():
     assert not WAIT_SPEC.waits_for_speech
 
 
-async def test_silence_checks_in_once_after_the_hold_length(line):
+async def test_silence_checks_in_every_hold_length_and_keeps_holding(line):
+    """They asked us to wait: a check-in every two minutes of silence, and
+    the hold goes on until they speak."""
     held, session, now, _ = line
     await held.start()
     now[0] = HOLD_SECONDS - 1
@@ -94,10 +96,14 @@ async def test_silence_checks_in_once_after_the_hold_length(line):
     session.generate_reply.assert_called_once_with(
         instructions=CHECK_IN, tool_choice="none"
     )
-    assert not held.active
-    now[0] = HOLD_SECONDS * 3
+    assert held.active
+    now[0] = HOLD_SECONDS * 2 - 1
     held.check()
-    session.generate_reply.assert_called_once()
+    assert session.generate_reply.call_count == 1
+    now[0] = HOLD_SECONDS * 2
+    held.check()
+    assert session.generate_reply.call_count == 2
+    assert held.active
     await held.aclose()
 
 
@@ -505,7 +511,7 @@ async def test_a_check_in_waits_until_the_agent_may_speak(line):
     session.generate_reply.assert_called_once_with(
         instructions=CHECK_IN, tool_choice="none"
     )
-    assert not held.active
+    assert held.active  # a hold they asked for goes on after a check-in
     await held.aclose()
 
 
@@ -565,11 +571,14 @@ async def test_a_put_off_prompt_is_dropped_when_they_start_talking(line):
     await held.aclose()
 
 
-async def test_a_put_off_prompt_expires(line):
+async def test_a_put_off_music_hold_check_in_expires(line):
+    """A music hold's check-in ends it; put off too long, the hold ends
+    without it and normal recovery takes over."""
     held, session, now, _ = line
-    await held.start()
+    held.can_auto_hold = lambda: True
+    held.start_for_music()
     session.agent_state = "speaking"
-    now[0] = HOLD_SECONDS
+    now[0] = AUTO_HOLD_SECONDS
     held.check()
     now[0] += hold_mod.PENDING_SECONDS + 1
     session.agent_state = "listening"
@@ -827,4 +836,46 @@ async def test_a_person_after_unbroken_music_ends_the_turn(line):
         is_final=True,
     )
     session.commit_user_turn.assert_called_once()
+    await held.aclose()
+
+
+async def test_recovery_never_ends_a_silent_hold_they_asked_for():
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    hangup = AsyncMock()
+    recovery = ConversationRecovery(
+        session,
+        on_exhausted=hangup,
+        can_recover=lambda: not held.active,
+        clock=lambda: now[0],
+    )
+    await held.start()
+    for second in range(0, int(HOLD_SECONDS * 5), 5):
+        now[0] = second
+        held.check()
+        await recovery.check()
+    hangup.assert_not_awaited()
+    assert held.active
+    calls = session.generate_reply.call_args_list
+    assert len(calls) == 4  # one check-in per two minutes, nothing else
+    assert all(c.kwargs["instructions"] == CHECK_IN for c in calls)
+    await held.aclose()
+    await recovery.aclose()
+
+
+async def test_a_put_off_check_in_is_dropped_and_the_hold_goes_on(line):
+    held, session, now, _ = line
+    await held.start()
+    session.agent_state = "speaking"
+    now[0] = HOLD_SECONDS
+    held.check()
+    now[0] += hold_mod.PENDING_SECONDS + 1
+    session.agent_state = "listening"
+    held.check()
+    session.generate_reply.assert_not_called()
+    assert held.active
+    now[0] += HOLD_SECONDS
+    held.check()
+    session.generate_reply.assert_called_once()
     await held.aclose()

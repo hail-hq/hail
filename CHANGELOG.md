@@ -9,7 +9,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
-- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in once after two minutes of silence.
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
 
 ### Changed
 
