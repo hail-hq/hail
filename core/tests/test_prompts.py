@@ -395,7 +395,9 @@ def test_email_reply_with_every_tool_is_unchanged():
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "owners and admins can use Upload files on the Knowledge base page" in help_text
+    assert (
+        "owners and admins can use Upload files on the Knowledge base page" in help_text
+    )
     assert (
         "ask an owner or admin to help upload files and update the agent" in help_text
     )
