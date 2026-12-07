@@ -202,6 +202,8 @@ OUTPUT_SCHEMAS = {
     "add_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "get_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "list_knowledge_documents": _result(_model(api.KnowledgeDocumentListResponse)),
+    "set_knowledge_document_tags": _KNOWLEDGE_DOCUMENT,
+    "find_knowledge_document_tags": _result(_model(api.KnowledgeTagFindResponse)),
     "delete_knowledge_document": _result(
         _object({"deleted": _TRUE, "document_id": _STRING, "name": _STRING})
     ),

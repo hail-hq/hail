@@ -69,7 +69,7 @@ Paste these into the portal at <https://claude.ai/directory/manage>.
 
 **Data direction:** read and write.
 
-**Tools:** the portal syncs the live list. The server has 52 tools, listed in `mcp/hailhq/mcp/tools.py`.
+**Tools:** the portal syncs the live list. The server has 54 tools, listed in `mcp/hailhq/mcp/tools.py`.
 
 | Group                | Tools                                                                                                                                                                                                                          |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -79,7 +79,7 @@ Paste these into the portal at <https://claude.ai/directory/manage>.
 | Agents               | `create_agent`, `update_agent`, `get_agent`, `list_agents`, `delete_agent`, `route_number`                                                                                                                                     |
 | Numbers              | `find_number_places`, `list_number_regions`, `quote_numbers`, `acquire_number`, `list_numbers`, `get_number`, `release_number`                                                                                                 |
 | Registrations        | `get_verification_requirements`, `check_verification`, `submit_verification`, `confirm_verification`, `get_verification`, `list_verifications`, `cancel_verification`, `check_verification_documents`, `resubmit_verification` |
-| Knowledge base       | `add_knowledge_document`, `get_knowledge_document`, `list_knowledge_documents`, `delete_knowledge_document`, `search_knowledge`                                                                                                |
+| Knowledge base       | `add_knowledge_document`, `get_knowledge_document`, `list_knowledge_documents`, `delete_knowledge_document`, `search_knowledge`, `find_knowledge_document_tags`, `set_knowledge_document_tags`                                 |
 | Contacts and account | `create_contact`, `list_contacts`, `lookup_contact`, `whoami`                                                                                                                                                                  |
 
 ## Steps to submit
