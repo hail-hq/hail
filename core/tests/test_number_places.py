@@ -692,13 +692,15 @@ def test_ttl_cache_drops_the_oldest_and_expired_entries():
     ("typed", "shown"),
     [
         ("lee's summit", "Lee's Summit"),
+        ("winston-salem", "Winston-Salem"),
+        ("LISBON", "Lisbon"),
         ("NYC", "NYC"),
-        ("Saint Louis", "Saint Louis"),
+        ("Saint  Louis", "Saint Louis"),
     ],
 )
 async def test_typed_text_name_is_the_name_the_carriers_get(monkeypatch, typed, shown):
-    """Lower case gets a capital at the start of each word only; other text
-    stays as typed. The carriers are asked for the name that comes back."""
+    """Text in one case becomes a name; mixed case keeps its letters. The
+    carriers are asked for the name that comes back."""
     _google(monkeypatch, [])
     discover = AsyncMock(return_value=([_offer()], []))
     monkeypatch.setattr(number_places, "discover_offers", discover)

@@ -4,19 +4,20 @@
 # the same S3 bucket as the other stacks.
 #
 # Once:  gcloud auth login --update-adc
-# Then:  cd infra/google && terragrunt apply -var project=<Google Cloud project id>
+# Then:  cd infra/google && terragrunt apply
 # Key:   terragrunt output -raw key   (GOOGLE_CLOUD_API_KEY in .env)
 #
-# The project id is a flag, not GOOGLE_CLOUD_PROJECT from .env: that setting
-# switches Gemini speech to Vertex AI.
+# The project is HAIL_TERRAFORM_GOOGLE_PROJECT in .env, not
+# GOOGLE_CLOUD_PROJECT: that one switches Gemini speech to Vertex AI.
 
 locals {
   env_file = "${get_repo_root()}/.env"
 
-  aws_profile  = get_env("AWS_PROFILE", "")
-  state_region = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$${HAIL_TERRAFORM_STATE_REGION:-$${AWS_REGION:-us-east-1}}\"")
-  state_bucket = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_TERRAFORM_STATE_BUCKET\"")
-  lock_table   = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_TERRAFORM_LOCK_TABLE\"")
+  aws_profile    = get_env("AWS_PROFILE", "")
+  state_region   = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$${HAIL_TERRAFORM_STATE_REGION:-$${AWS_REGION:-us-east-1}}\"")
+  state_bucket   = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_TERRAFORM_STATE_BUCKET\"")
+  lock_table     = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_TERRAFORM_LOCK_TABLE\"")
+  google_project = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_TERRAFORM_GOOGLE_PROJECT\"")
 }
 
 terraform {
@@ -37,4 +38,8 @@ remote_state {
     dynamodb_table = local.lock_table
     profile        = local.aws_profile
   }
+}
+
+inputs = {
+  project = local.google_project
 }

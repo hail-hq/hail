@@ -3,6 +3,7 @@ import os
 import re
 from uuid import UUID
 
+from dotenv import dotenv_values
 from hailhq.core.languages import Language
 from pydantic import (
     Field,
@@ -505,11 +506,12 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-# Renamed keys Hail no longer reads, and their new names. Docker exports the
-# whole .env to each container, so a key left under its old name shows here.
+# Renamed keys Hail no longer reads, and their new names: warn when one is
+# still set, in the environment (Docker exports .env) or in a .env file.
 _RENAMED_KEYS = {"GOOGLE_API_KEY": "GEMINI_API_KEY"}
+_env_files = [dotenv_values(f) for f in (".env", ".env.local") if os.path.isfile(f)]
 for _old, _new in _RENAMED_KEYS.items():
-    if os.environ.get(_old):
+    if os.environ.get(_old) or any(f.get(_old) for f in _env_files):
         logging.getLogger(__name__).warning(
             "%s is set but Hail no longer reads it: rename it %s in .env", _old, _new
         )

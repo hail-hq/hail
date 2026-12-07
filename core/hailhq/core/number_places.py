@@ -187,6 +187,24 @@ async def _guesses(query: str, country: str) -> tuple[list[NumberPlace], bool]:
     return places, False
 
 
+def _typed_name(text: str) -> str:
+    """A typed city as a name: single spaces; text all in one case gets a
+    capital at the start of each word and after a hyphen ("lee's summit" is
+    "Lee's Summit", "winston-salem" is "Winston-Salem", "LISBON" is
+    "Lisbon"). Words of 3 letters or fewer typed in capitals stay ("NYC").
+    Mixed case stays as typed."""
+
+    def part(p: str) -> str:
+        if p.isupper() and len(p) <= 3:
+            return p
+        return p[:1].upper() + p[1:].lower()
+
+    words = text.split()
+    if not (text.islower() or text.isupper()):
+        return " ".join(words)
+    return " ".join("-".join(part(p) for p in w.split("-")) for w in words)
+
+
 def _unique(places: list[NumberPlace]) -> list[NumberPlace]:
     seen: set[tuple[str, str | None]] = set()
     unique: list[NumberPlace] = []
@@ -355,22 +373,16 @@ async def find_number_places(
     checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
-    # writes it when Google knows that name; else text typed all in lower
-    # case gets a capital at the start of each word ("lee's summit" is
-    # "Lee's Summit"), and other text stays as typed ("NYC"). The carriers
-    # get that same name, so the place quotes what was checked. It has its
-    # own few seconds.
+    # writes it when Google knows that name, else by ``_typed_name``. The
+    # carriers get that same name, so the place quotes what was checked. It
+    # has its own few seconds.
     typed_city = _normal(query)
     if not any(c.found for c in checks) and not any(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):
-        shown = (
-            " ".join(w[:1].upper() + w[1:] for w in query.split())
-            if query.islower()
-            else query
-        )
         name = next(
-            (c.city for c in candidates if _normal(c.city) == typed_city), shown
+            (c.city for c in candidates if _normal(c.city) == typed_city),
+            _typed_name(query),
         )
         typed = NumberPlace(city=name, region=None, label=name)
         stock = (await check([typed], _TYPED_DEADLINE_SECONDS))[0]

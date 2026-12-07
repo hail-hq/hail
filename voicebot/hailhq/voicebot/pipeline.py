@@ -583,9 +583,10 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             raise ProviderKeyError("no org or house anthropic key available")
         return anthropic_plugin.LLM(**kwargs)
     if org.provider == "google":
-        kwargs = {"model": model}
-        # Always pass the key: the plugin would otherwise read an environment
-        # variable Hail does not set.
+        # Always pass the key, and the Gemini API (not Vertex AI): the plugin
+        # would otherwise read environment variables meant for Hail's own
+        # setup.
+        kwargs = {"model": model, "vertexai": False}
         if org.api_key is not None:
             kwargs["api_key"] = org.api_key
         elif settings.gemini_api_key:

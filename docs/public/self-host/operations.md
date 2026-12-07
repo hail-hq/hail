@@ -139,16 +139,16 @@ and lock table as `infra/terraform` (`HAIL_TERRAFORM_STATE_BUCKET`,
 # Once: sign in to Google Cloud (opens a browser)
 gcloud auth login --update-adc
 
-# Pass your Google Cloud project id as a flag. Leave GOOGLE_CLOUD_PROJECT in
-# .env empty unless you use Vertex AI: it switches Gemini speech to Vertex AI.
+# Set HAIL_TERRAFORM_GOOGLE_PROJECT in .env to your project id (not
+# GOOGLE_CLOUD_PROJECT: that one switches Gemini speech to Vertex AI), then:
 cd infra/google
-terragrunt apply -var project=<your-project-id>
+terragrunt apply
 terragrunt output -raw key   # paste into GOOGLE_CLOUD_API_KEY in .env
 ```
 
 To let the key call another Google Cloud API, add its service name to the
-`apis` list in `infra/google/terraform/main.tf` and apply again (with the same
-`-var project=`). The key stays the same.
+`apis` list in `infra/google/terraform/main.tf` and apply again. The key stays
+the same.
 
 ### Authentication
 
