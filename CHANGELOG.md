@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ## [0.52.0] (2026-12-07)
 
 Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
+Your agent can add time to a call that needs it, and the call hangs up cleanly at its time limit.
 
 Component versions cut alongside this release:
 **`sdk-v0.32.0`** (PyPI), **`cli-v0.45.0`** (Homebrew + GitHub Releases), MCP registry **0.9.0**.
@@ -19,10 +20,12 @@ No database migration.
 - MCP: `find_number_places`.
 - CLI: `hail numbers places <query> --country US`.
 - SDK: `client.numbers.places(country_code, query)`.
+- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
 
 ### Changed
 
 - `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
 
 ## [0.51.0] (2026-12-07)
 
@@ -61,7 +64,6 @@ Two database migrations: knowledge base tags hold several values, and new call f
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
-- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
 
 ### Changed
 
@@ -73,7 +75,6 @@ Two database migrations: knowledge base tags hold several values, and new call f
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
-- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
 
 ### Fixed
 
