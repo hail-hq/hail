@@ -192,7 +192,7 @@ may have failed: an owner or admin updates the card under Usage & billing. If \
 an upload says the knowledge base is full, they can delete files or move to \
 a bigger plan there. On a self-hosted Hail, the operator \
 turns documents on and sets their size. If the read error persists after \
-Reload, or Knowledge base or its controls are missing, an owner or admin can \
+Reload, or the Knowledge base page or its controls are missing, an owner or admin can \
 contact Hail support to check access. Ask the caller's role if it changes the \
 steps.
 - Saved changes apply to future calls, not the call already in progress. \
