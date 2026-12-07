@@ -60,7 +60,8 @@ import asyncio
 import dataclasses
 import logging
 import os
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Callable
+from functools import partial
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -695,11 +696,62 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
 
 
 class _Speaker(NamedTuple):
-    """One voice in a call's speech chain."""
+    """One voice planned for a call's speech chain, not yet set up.
 
-    tts: agents_tts.TTS
+    ``make`` sets the voice up. The chain is planned, trimmed and ordered
+    first, so a voice left out is never set up: each one holds a connection
+    to its provider.
+    """
+
     provider: str
     voice: str | None
+    make: Callable[[], agents_tts.TTS]
+
+
+class _Voices:
+    """Sets up each planned voice once, for one call.
+
+    A preset voice Hail cannot set up is skipped, as if it were not planned.
+    """
+
+    def __init__(self) -> None:
+        self._built: dict[tuple[str, str], agents_tts.TTS | None] = {}
+
+    def build(self, speaker: _Speaker) -> agents_tts.TTS | None:
+        key = (speaker.provider, (speaker.voice or "").casefold())
+        if key not in self._built:
+            try:
+                self._built[key] = speaker.make()
+            except (GoogleAuthError, ValueError):
+                if speaker.provider not in TTS_PRESET_MODELS:
+                    raise
+                logger.warning(
+                    "Could not configure Hail's %s speech.", speaker.provider
+                )
+                self._built[key] = None
+        return self._built[key]
+
+    def build_all(self, speakers: list[_Speaker]) -> list[agents_tts.TTS]:
+        built = (self.build(speaker) for speaker in _unique(speakers))
+        return [tts for tts in built if tts is not None]
+
+    def start(self, speakers: list[_Speaker]) -> list[_Speaker]:
+        """``speakers`` without the voices at the front Hail cannot set up."""
+        while (
+            speakers
+            and speakers[0].provider in TTS_PRESET_MODELS
+            and self.build(speakers[0]) is None
+        ):
+            speakers = speakers[1:]
+        return speakers
+
+
+def _unique(speakers: list[_Speaker]) -> list[_Speaker]:
+    """One voice on Hail's key once: a second copy only repeats a failure."""
+    unique: dict[tuple[str, str], _Speaker] = {}
+    for speaker in speakers:
+        unique.setdefault((speaker.provider, (speaker.voice or "").casefold()), speaker)
+    return list(unique.values())
 
 
 def _house_tts(
@@ -735,15 +787,21 @@ def _house_tts(
     elevenlabs_voice = unscoped_voice or backups["elevenlabs"]
 
     def legacy_tts(provider: str, voice: str) -> _Speaker:
-        if provider == "cartesia":
-            kwargs: dict[str, Any] = {"model": settings.cartesia_model, "voice": voice}
+        def make() -> agents_tts.TTS:
+            if provider == "cartesia":
+                kwargs: dict[str, Any] = {
+                    "model": settings.cartesia_model,
+                    "voice": voice,
+                }
+                if language:
+                    kwargs["language"] = language
+                return cartesia_plugin.TTS(**kwargs)
+            kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
             if language:
-                kwargs["language"] = language
-            return _Speaker(cartesia_plugin.TTS(**kwargs), provider, voice)
-        kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
-        if language:
-            kwargs["language"] = elevenlabs_language(language)
-        return _Speaker(elevenlabs_plugin.TTS(**kwargs), provider, voice)
+                kwargs["language"] = elevenlabs_language(language)
+            return elevenlabs_plugin.TTS(**kwargs)
+
+        return _Speaker(provider, voice, make)
 
     if settings.cartesia_api_key and "cartesia" in allowed:
         legacy["cartesia"] = legacy_tts("cartesia", cartesia_voice)
@@ -765,9 +823,9 @@ def _house_tts(
             )
             speakers.append(
                 _Speaker(
-                    _org_tts(selection, None, language),
                     override_provider,
                     voice_id_override,
+                    partial(_org_tts, selection, None, language),
                 )
             )
     speakers.extend(legacy.values())
@@ -793,15 +851,14 @@ def _house_tts(
             voice = backup_voice(
                 provider, language, gender, default_voice, exclude=voice_id_override
             )
-        try:
-            speaker = _Speaker(
-                _org_tts(ResolvedLayer(provider, None, {}, False), voice, language),
-                provider,
-                voice or default_voice,
-            )
-        except (GoogleAuthError, ValueError):
-            logger.warning("Could not configure Hail's %s speech.", provider)
-            continue
+        # A preset Hail cannot set up is skipped when the chain is built.
+        speaker = _Speaker(
+            provider,
+            voice or default_voice,
+            partial(
+                _org_tts, ResolvedLayer(provider, None, {}, False), voice, language
+            ),
+        )
         if leads:
             speakers.insert(0, speaker)
         else:
@@ -1021,17 +1078,19 @@ def build_tts(
                 or org.params.get("voice_id")
                 or (tts_preset(org.provider)[0] if preset_provider else None),
             )
-            house = _house_tts(
-                fallback_voice,
-                language,
-                gemini_last=org.provider == "gemini" or bool(explicit_legacy_voice),
-                voice_provider=None if preset_provider else voice_provider,
-                gender=gender,
+            house = _Voices().build_all(
+                _house_tts(
+                    fallback_voice,
+                    language,
+                    gemini_last=org.provider == "gemini" or bool(explicit_legacy_voice),
+                    voice_provider=None if preset_provider else voice_provider,
+                    gender=gender,
+                )
             )
             if house:
                 # The house chain keeps its order: its copy of the workspace's
                 # voice is on Hail's key, which a workspace key failure spares.
-                return _CallTTSFallbackAdapter([byo, *(s.tts for s in house)])
+                return _CallTTSFallbackAdapter([byo, *house])
         return byo
     # The language's first approved voice Hail can speak.
     first = next(
@@ -1069,12 +1128,15 @@ def build_tts(
         )
     ):
         gender = voice_gender(voice_provider, voice_id_override)
-    speakers = _house_tts(
-        voice_id_override,
-        language,
-        override_provider=override_provider,
-        voice_provider=voice_provider,
-        gender=gender,
+    voices = _Voices()
+    speakers = voices.start(
+        _house_tts(
+            voice_id_override,
+            language,
+            override_provider=override_provider,
+            voice_provider=voice_provider,
+            gender=gender,
+        )
     )
     started = voice_id_override or tts_preset("gemini")[0]
     lead_voice = speakers[0].voice if speakers else None
@@ -1082,27 +1144,26 @@ def build_tts(
         # The chosen voice could not be set up, so another voice starts the
         # call: its backups follow the default order.
         gender = None
-        speakers = _house_tts(
-            voice_id_override,
-            language,
-            override_provider=override_provider,
-            voice_provider=voice_provider,
+        speakers = voices.start(
+            _house_tts(
+                voice_id_override,
+                language,
+                override_provider=override_provider,
+                voice_provider=voice_provider,
+            )
         )
     if inherited and first is not None and gemini_leads and speakers:
         # Charon leads; an approved voice of its gender backs it up, made for
         # the language where one exists.
         voice = backup_voice(first.provider, language, gender, first.voice_id)
-        backup = _org_tts(
+        backup = partial(
+            _org_tts,
             ResolvedLayer(first.provider, None, {"voice_id": voice}, False),
             None,
             language,
         )
-        speakers.insert(1, _Speaker(backup, first.provider, voice))
-    # One voice on Hail's key once: a second copy only repeats a failure.
-    unique: dict[tuple[str, str], _Speaker] = {}
-    for speaker in speakers:
-        unique.setdefault((speaker.provider, (speaker.voice or "").casefold()), speaker)
-    instances = [s.tts for s in _same_voice_first(list(unique.values()), gender)]
+        speakers.insert(1, _Speaker(first.provider, voice, backup))
+    instances = voices.build_all(_same_voice_first(_unique(speakers), gender))
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.
         if (

@@ -651,9 +651,10 @@ def test_fallback_honors_a_voice_with_a_known_provider(
     default = "house-voice" if provider == "cartesia" else "eleven-house-voice"
 
     assert chain._tts_instances[0].label == provider
+    # Each voice is set up once, in the order of the chain.
     assert [item.kwargs[field] for item in captured_plugins[provider]] == [
-        default,
         voice,
+        default,
     ]
 
 
@@ -898,8 +899,8 @@ def test_row_on_hails_key_uses_its_voice_when_the_call_has_none(captured_plugins
 
     assert chain._tts_instances[0].label == "cartesia"
     voices = [c.kwargs["voice"] for c in captured_plugins["cartesia"]]
-    # Built in this order; the row's voice is placed first in the chain.
-    assert voices == ["house-voice", "row-voice"]
+    # Built in the order of the chain: the row's voice first.
+    assert voices == ["row-voice", "house-voice"]
 
 
 def test_a_voice_id_that_is_not_text_does_not_break_the_lookup():
@@ -940,9 +941,7 @@ def test_a_call_with_no_voice_speaks_the_first_approved_voice(
     chain = build_tts(language="es")
 
     assert chain._tts_instances[0].label == "elevenlabs"
-    assert [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]][
-        -1
-    ] == "regina"
+    assert chain._tts_instances[0].kwargs["voice_id"] == "regina"
     # A language with no approved voice keeps Hail's default voice.
     assert build_tts(language="fr")._tts_instances[0].label == "cartesia"
 

@@ -40,7 +40,9 @@ def prod_like(monkeypatch):
     """Gemini on an API key, Cartesia and ElevenLabs with default voices.
 
     Each built voice keeps its provider and voice, so a test reads the chain.
+    Returns every voice set up, in order.
     """
+    built: list = []
     monkeypatch.setattr(settings, "gemini_api_key", "house-google")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
@@ -67,6 +69,7 @@ def prod_like(monkeypatch):
             def __init__(self, **kwargs):
                 self.provider = provider
                 self.voice = kwargs.get(_VOICE_FIELD[provider])
+                built.append(self)
 
             def on(self, *args, **kwargs):
                 pass
@@ -77,6 +80,7 @@ def prod_like(monkeypatch):
     monkeypatch.setattr(pipeline.elevenlabs_plugin, "TTS", make("elevenlabs"))
     monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", make("gemini"))
     monkeypatch.setattr(pipeline.xai_plugin, "TTS", make("xai"))
+    return built
 
 
 def _genders(chain) -> list[str | None]:
@@ -173,6 +177,49 @@ def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
     # Hail's Gemini backs up the workspace's Kore with Kore.
     assert instances[-1].voice == "Kore"
     assert _genders(chain)[1] in ("female", None)
+
+
+def _assert_only_chain_voices_were_set_up(chain, built) -> None:
+    # Each voice set up holds a connection to its provider: one left out of
+    # the chain would never be closed.
+    instances = getattr(chain, "_tts_instances", [chain])
+    assert [id(i) for i in built] == [id(i) for i in instances]
+
+
+@pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
+def test_a_call_with_no_voice_sets_up_only_its_chain(prod_like, language):
+    chain = build_tts(language=language)
+    _assert_only_chain_voices_were_set_up(chain, prod_like)
+
+
+@pytest.mark.parametrize(
+    ("language", "voice"), _APPROVED, ids=[v.voice_id for _, v in _APPROVED]
+)
+def test_a_chosen_voice_sets_up_only_its_chain(prod_like, language, voice):
+    chain = build_tts(
+        voice_id_override=voice.voice_id,
+        language=language,
+        voice_provider=voice.provider,
+    )
+    _assert_only_chain_voices_were_set_up(chain, prod_like)
+
+
+@pytest.mark.parametrize("language", ["en", "es", "fr"])
+def test_a_voice_that_cannot_start_the_call_sets_up_only_the_chain(
+    prod_like, monkeypatch, language
+):
+    def broken(**_):
+        raise GoogleAuthError("no credentials")
+
+    monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", broken)
+    chain = build_tts(language=language)
+    _assert_only_chain_voices_were_set_up(chain, prod_like)
+
+
+def test_a_workspace_voice_sets_up_only_its_chain(prod_like):
+    org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
+    chain = build_tts(org, language="en")
+    _assert_only_chain_voices_were_set_up(chain, prod_like)
 
 
 # The speech chain itself: a voice that failed is not used again.
