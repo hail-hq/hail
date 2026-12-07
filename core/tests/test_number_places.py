@@ -9,7 +9,7 @@ import pytest
 from hailhq.core import number_places
 from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER
 from hailhq.core.number_places import PlaceSearch, _TtlCache
-from hailhq.core.providers.places.google import GooglePlace
+from hailhq.core.providers.places.google import GoogleCity, GooglePlace
 from hailhq.core.schemas import NumberPlace
 
 NEW_YORK = NumberPlace(city="New York", region="NY", label="New York, NY, USA")
@@ -733,7 +733,7 @@ async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
     list: its real city from Place Details is checked instead, in its place
     in the list."""
     _google(monkeypatch, [NYC, KINGDOM], ids=["nyc-id", "kingdom-id"])
-    city = AsyncMock(return_value="New York")
+    city = AsyncMock(return_value=GoogleCity("New York", False))
     monkeypatch.setattr(number_places, "google_city", city)
     discover = _stock({("New York", "NY"): True, ("Kingdom", "NY"): True})
     monkeypatch.setattr(number_places, "discover_offers", discover)
@@ -752,7 +752,7 @@ async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
 
 async def test_real_city_is_asked_once_per_ten_minutes(monkeypatch):
     _google(monkeypatch, [NYC], ids=["nyc-id"])
-    city = AsyncMock(return_value="New York")
+    city = AsyncMock(return_value=GoogleCity("New York", False))
     monkeypatch.setattr(number_places, "google_city", city)
     monkeypatch.setattr(
         number_places, "discover_offers", _stock({("New York", "NY"): True})
@@ -769,7 +769,7 @@ async def test_place_with_stock_needs_no_real_city(monkeypatch):
     """Only a nickname place with no stock costs the extra Google call."""
     austin = NumberPlace(city="Austin", region="TX", label="Austin, TX, USA")
     _google(monkeypatch, [austin], ids=["austin-id"])
-    city = AsyncMock(return_value="Austin")
+    city = AsyncMock(return_value=GoogleCity("Austin", False))
     monkeypatch.setattr(number_places, "google_city", city)
     monkeypatch.setattr(
         number_places, "discover_offers", _stock({("Austin", "TX"): True})
@@ -783,13 +783,31 @@ async def test_place_with_stock_needs_no_real_city(monkeypatch):
 
 async def test_no_real_city_falls_back_to_the_typed_text(monkeypatch):
     _google(monkeypatch, [NYC], ids=["nyc-id"])
-    monkeypatch.setattr(number_places, "google_city", AsyncMock(return_value=None))
+    city = AsyncMock(return_value=GoogleCity(None, False))
+    monkeypatch.setattr(number_places, "google_city", city)
     discover = _stock({})
     monkeypatch.setattr(number_places, "discover_offers", discover)
 
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
+    again = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    assert found == PlaceSearch([], False)
+    assert found == again == PlaceSearch([], False)
+    # The typed text goes as Google wrote it, and "no city" is kept.
+    assert _cities(discover) == ["NYC", "NYC"]
+    assert city.await_count == 1
+
+
+async def test_failed_real_city_lookup_is_incomplete_and_not_kept(monkeypatch):
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+    city = AsyncMock(return_value=GoogleCity(None, True))
+    monkeypatch.setattr(number_places, "google_city", city)
+    monkeypatch.setattr(number_places, "discover_offers", _stock({}))
+
+    first = await number_places.find_number_places(uuid4(), "US", "nyc")
+    second = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert first == second == PlaceSearch([], True)
+    assert city.await_count == 2
 
 
 async def test_city_part_with_no_named_city_is_checked_as_its_city(monkeypatch):
@@ -799,7 +817,9 @@ async def test_city_part_with_no_named_city_is_checked_as_its_city(monkeypatch):
     answer = [GooglePlace(brooklyn, "brooklyn-id", needs_city=True)]
     monkeypatch.setattr(number_places, "google_guesses", AsyncMock(return_value=answer))
     monkeypatch.setattr(
-        number_places, "google_city", AsyncMock(return_value="New York")
+        number_places,
+        "google_city",
+        AsyncMock(return_value=GoogleCity("New York", False)),
     )
     monkeypatch.setattr(
         number_places, "discover_offers", _stock({("New York", "NY"): True})

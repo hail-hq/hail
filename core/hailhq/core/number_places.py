@@ -212,16 +212,17 @@ def _typed_name(text: str) -> str:
     return " ".join("-".join(part(p) for p in w.split("-")) for w in words)
 
 
-async def _real_city(place_id: str) -> str | None:
-    """Google's city name for a place, from the cache when Google answered
-    in the last 10 minutes. A failure is not kept."""
+async def _real_city(place_id: str) -> tuple[str | None, bool]:
+    """Google's city name for a place (None when Google names none) and
+    whether Google failed, from the cache when Google answered in the last
+    10 minutes. A failure is not kept."""
     hit = _city_cache.get(place_id, _now())
     if hit is not None:
-        return hit[0]
-    city = await google_city(place_id)
-    if city is not None:
+        return hit[0], False
+    city, failed = await google_city(place_id)
+    if not failed:
         _city_cache.put(place_id, city, _now())
-    return city
+    return city, failed
 
 
 def _unique(places: list[NumberPlace]) -> list[NumberPlace]:
@@ -394,7 +395,10 @@ async def find_number_places(
     # Google named a place by what was typed ("NYC"), or a city part whose
     # city it did not name (Brooklyn), and it has no stock: check the town
     # or city Google puts it in ("New York"), in its place in the list. One
-    # such place per search.
+    # such place per search. A real town typed by its name ("kingdom") with
+    # no stock costs one such lookup too: Google names it a locality, the
+    # same as "NYC", so the two cannot be told apart. The answer is kept 10
+    # minutes, a "no city" answer too.
     needs = {
         (g.place.city, g.place.region, g.place.label): g.place_id
         for g in guesses
@@ -412,7 +416,10 @@ async def find_number_places(
     )
     if at is not None:
         echo = candidates[at]
-        city = await _real_city(needs[(echo.city, echo.region, echo.label)])
+        city, city_failed = await _real_city(
+            needs[(echo.city, echo.region, echo.label)]
+        )
+        google_failed = google_failed or city_failed
         if city is not None and _normal(city) != _normal(echo.city):
             real = NumberPlace(city=city, region=echo.region, label=echo.label)
             if all(
@@ -430,7 +437,7 @@ async def find_number_places(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):
         name = next(
-            (c.city for c in candidates if _normal(c.city) == typed_city),
+            (g.place.city for g in guesses if _normal(g.place.city) == typed_city),
             _typed_name(query),
         )
         typed = NumberPlace(city=name, region=None, label=name)

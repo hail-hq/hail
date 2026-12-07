@@ -29,8 +29,10 @@ city in its details gets the nearest town or city in its state or region
 (Nearby Search (New): New York for Brooklyn). The search asks it for one
 such place per search, only when that place has no stock.
 
-No ``sessionToken`` is sent. A session that never reaches Place Details is
-billed per request anyway, and most searches never do.
+No ``sessionToken`` is sent. Most searches never reach Place Details, and
+a session that does not is billed per request anyway. A session token
+would also tie an autocomplete answer to one search, while the search
+keeps answers 10 minutes for everyone who types the same text.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ __all__ = [
     "AUTOCOMPLETE_URL",
     "DETAILS_URL",
     "NEARBY_URL",
+    "GoogleCity",
     "GooglePlace",
     "google_city",
     "google_guesses",
@@ -221,22 +224,41 @@ def _state_in(parts: object) -> str | None:
     return None
 
 
+class GoogleCity(NamedTuple):
+    # The town or city, or None when Google names none.
+    city: str | None
+    # True when Google failed or did not answer in time: try again later.
+    failed: bool
+
+
+def _contains(viewport: object, location: dict) -> bool:
+    """Whether a Place ``viewport`` holds ``location`` (both from Google)."""
+    try:
+        low, high = viewport["low"], viewport["high"]  # type: ignore[index]
+        lat, lng = location["latitude"], location["longitude"]
+        return (
+            low["latitude"] <= lat <= high["latitude"]
+            and low["longitude"] <= lng <= high["longitude"]
+        )
+    except (KeyError, TypeError):
+        return False
+
+
 async def google_city(
     place_id: str, *, client: httpx.AsyncClient | None = None
-) -> str | None:
+) -> GoogleCity:
     """The town or city Google puts ``place_id`` in, in English ("New York"
-    for the place Google named "NYC", and for Brooklyn). Never raises: no
-    key, no city found, or a failure gives None (a failure logs a
-    warning)."""
+    for the place Google named "NYC", and for Brooklyn). Never raises: a
+    failure logs a warning and says ``failed``; no key gives no city."""
     key = settings.google_cloud_api_key
     if not key:
-        return None
+        return GoogleCity(None, False)
     try:
         async with asyncio.timeout(_TOTAL_SECONDS):
             if client is None:
                 async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
-                    return await _city(own, key, place_id)
-            return await _city(client, key, place_id)
+                    return GoogleCity(await _city(own, key, place_id), False)
+            return GoogleCity(await _city(client, key, place_id), False)
     except Exception as exc:
         status = (
             exc.response.status_code
@@ -244,12 +266,14 @@ async def google_city(
             else type(exc).__name__
         )
         logger.warning("number place search: Google place details failed (%s)", status)
-        return None
+        return GoogleCity(None, True)
 
 
 async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | None:
     """Place Details first; for a place with no town or city in it, the
-    nearest town or city in the same state or region (Nearby Search)."""
+    nearest town or city whose area holds it, in the same state or region
+    (Nearby Search). The nearest one alone can be a small town next door:
+    the Bronx is nearer to Mount Vernon than to New York's center."""
     resp = await client.get(
         DETAILS_URL + place_id,
         headers={
@@ -264,21 +288,25 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
     parts = details.get("addressComponents")
     city = _city_in(parts)
     location = details.get("location")
-    if city is not None or not isinstance(location, dict):
-        return city
     state = _state_in(parts)
+    # No state: a nearby city could be across a state line.
+    if city is not None or not isinstance(location, dict) or state is None:
+        return city
     resp = await client.post(
         NEARBY_URL,
         json={
             "includedPrimaryTypes": ["locality"],
             "rankPreference": "DISTANCE",
-            "maxResultCount": 5,
+            "maxResultCount": 10,
             "languageCode": "en",
             "locationRestriction": {
                 "circle": {"center": location, "radius": _NEARBY_METERS}
             },
         },
-        headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.addressComponents"},
+        headers={
+            "X-Goog-Api-Key": key,
+            "X-Goog-FieldMask": "places.addressComponents,places.viewport",
+        },
         timeout=_TIMEOUT,
     )
     resp.raise_for_status()
@@ -286,7 +314,7 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
         if not isinstance(near, dict):
             continue
         near_parts = near.get("addressComponents")
-        if state is None or _state_in(near_parts) == state:
+        if _state_in(near_parts) == state and _contains(near.get("viewport"), location):
             found = _city_in(near_parts)
             if found:
                 return found

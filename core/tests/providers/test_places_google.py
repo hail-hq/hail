@@ -266,14 +266,36 @@ async def test_city_from_place_details():
         )
 
     async with _google(handler) as client:
-        assert await google.google_city("abc", client=client) == "New York"
+        assert await google.google_city("abc", client=client) == ("New York", False)
     assert sent["url"].startswith(google.DETAILS_URL + "abc")
     assert sent["mask"] == "addressComponents,location"
 
 
+def _near(city: str, state: str, *, holds: bool) -> dict:
+    """A Nearby Search place whose area holds (or not) the point 40.67,-73.94."""
+    low = (
+        {"latitude": 40.4, "longitude": -74.3}
+        if holds
+        else {"latitude": 41, "longitude": -74}
+    )
+    high = (
+        {"latitude": 40.9, "longitude": -73.7}
+        if holds
+        else {"latitude": 41.1, "longitude": -73.9}
+    )
+    return {
+        "addressComponents": [
+            {"longText": city, "types": ["locality"]},
+            {"longText": state, "types": ["administrative_area_level_1"]},
+        ],
+        "viewport": {"low": low, "high": high},
+    }
+
+
 async def test_city_part_with_no_city_gets_the_nearest_city_in_its_state():
-    """Brooklyn's details name no city: the nearest town or city in the
-    same state is its city, not a closer one across a state line."""
+    """Brooklyn's details name no city: its city is the nearest town or city
+    in the same state whose area holds it, not a closer one across a state
+    line, and not a nearer small town whose area does not hold it."""
     sent = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -297,33 +319,21 @@ async def test_city_part_with_no_city_gets_the_nearest_city_in_its_state():
             200,
             json={
                 "places": [
-                    {
-                        "addressComponents": [
-                            {"longText": "Jersey City", "types": ["locality"]},
-                            {
-                                "longText": "New Jersey",
-                                "types": ["administrative_area_level_1"],
-                            },
-                        ]
-                    },
-                    {
-                        "addressComponents": [
-                            {"longText": "New York", "types": ["locality"]},
-                            {
-                                "longText": "New York",
-                                "types": ["administrative_area_level_1"],
-                            },
-                        ]
-                    },
+                    _near("Jersey City", "New Jersey", holds=True),
+                    _near("Mount Vernon", "New York", holds=False),
+                    _near("New York", "New York", holds=True),
                 ]
             },
         )
 
     async with _google(handler) as client:
-        assert await google.google_city("brooklyn-id", client=client) == "New York"
+        assert await google.google_city("brooklyn-id", client=client) == (
+            "New York",
+            False,
+        )
     assert sent["body"]["rankPreference"] == "DISTANCE"
     assert sent["body"]["includedPrimaryTypes"] == ["locality"]
-    assert sent["mask"] == "places.addressComponents"
+    assert sent["mask"] == "places.addressComponents,places.viewport"
 
 
 async def test_city_part_with_no_named_parent_needs_a_city():
@@ -356,7 +366,35 @@ async def test_city_part_with_no_named_parent_needs_a_city():
 )
 async def test_city_failure_or_no_city_gives_none(respond):
     async with _google(respond) as client:
-        assert await google.google_city("abc", client=client) is None
+        found = await google.google_city("abc", client=client)
+    assert found.city is None
+
+
+async def test_failure_is_told_apart_from_no_city():
+    async with _google(lambda request: httpx.Response(500)) as client:
+        assert await google.google_city("abc", client=client) == (None, True)
+    answer = {"addressComponents": []}
+    async with _google(lambda request: httpx.Response(200, json=answer)) as client:
+        assert await google.google_city("abc", client=client) == (None, False)
+
+
+async def test_place_with_no_state_asks_no_nearby_city():
+    """With no state to match, a nearby city could be across a state line."""
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.method)
+        return httpx.Response(
+            200,
+            json={
+                "addressComponents": [{"longText": "X", "types": ["sublocality"]}],
+                "location": {"latitude": 40.67, "longitude": -73.94},
+            },
+        )
+
+    async with _google(handler) as client:
+        assert await google.google_city("abc", client=client) == (None, False)
+    assert asked == ["GET"]
 
 
 async def test_city_without_a_key_asks_nobody(monkeypatch):
@@ -366,4 +404,4 @@ async def test_city_without_a_key_asks_nobody(monkeypatch):
         raise AssertionError("asked Google with no key")
 
     async with _google(handler) as client:
-        assert await google.google_city("abc", client=client) is None
+        assert await google.google_city("abc", client=client) == (None, False)
