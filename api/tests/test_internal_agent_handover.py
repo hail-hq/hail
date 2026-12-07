@@ -1190,7 +1190,7 @@ async def test_handover_quote_on_pbx_call_sends_two_pbx_legs(
     client, async_session, monkeypatch
 ):
     quote_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(f"{AGENT_MODULE}.quote_call_price", quote_mock)
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", quote_mock)
     monkeypatch.setattr(f"{AGENT_MODULE}.quotes_enabled", lambda: True)
     call, contact = await _seed_pbx(async_session, billed=True)
     assert (await _post_handover(client, call, contact)).json()["ok"] is True

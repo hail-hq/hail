@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 MAX_NODES = 10
 MAX_RING_TARGETS = 5
 RING_SECONDS = (10, 60)
+# How long a person who picked up has to press 1 (``answer_check:
+# press_1``), counted from pickup. The voicebot's answer check waits this
+# long; the dial hold's pickup window covers it.
+ANSWER_KEY_SECONDS = 10
 # Ring nodes, `detect`, the caller number and recording stay refused until
 # the call runtime runs them.
 RING_NODES_ENABLED = False

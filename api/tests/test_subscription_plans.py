@@ -397,7 +397,7 @@ async def test_unpriced_handover_needs_credits(
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
     monkeypatch.setattr(
-        "hailhq.api.routes.internal.agent.quote_call_price",
+        "hailhq.core.call_allowance.quote_call_price",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
@@ -421,7 +421,7 @@ async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
-    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", fake)
     # The pinned test catalog does not sell the contact's country.
     monkeypatch.setattr("hailhq.core.handover.sells_in", lambda c: True)
     monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)

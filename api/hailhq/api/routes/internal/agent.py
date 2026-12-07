@@ -21,11 +21,9 @@ recipient.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from math import ceil
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -64,23 +62,10 @@ from hailhq.core.agent_tools.send_email import (
 )
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.agent_tools.transfer_call import MAX_REASON_CHARS
-from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.browser_voice import reserve_browser_preview
 from hailhq.core.call_allowance import (
-    HANDOVER_MIN_SECONDS,
-    HANDOVER_PICKUP_SECONDS,
-    HANDOVER_RING_MINUTES,
-    available_cents,
-    cap_seconds,
-    fees_from_plan,
-    forget_price,
-    handover_dials,
-    hold,
-    hold_parts,
-    hold_until,
-    paid_minutes,
-    plan_minutes_left,
-    plan_split,
+    dial_cap,
 )
 from hailhq.core.call_flows import MAX_RING_TARGETS
 from hailhq.core.carrier_routing import PBX, voice_route
@@ -135,7 +120,7 @@ from hailhq.core.handover import (
     pbx_extension,
     resolve_people,
 )
-from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
+from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import (
     Agent,
     AgentHandoverContact,
@@ -2194,7 +2179,10 @@ async def agent_handover(
         from_e164 = other_party
     max_seconds = None
     if call.metadata_.get(CALL_META_BILLED) and quotes_enabled():
-        max_seconds = await _handover_cap(db, call, target, hail_number)
+        agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+        max_seconds = await dial_cap(
+            db, call, target, hail_number, limit=handover_limit(agent)
+        )
         if max_seconds == 0:
             return await _deny_handover(call, body, "insufficient_funds")
     return AgentHandoverResponse(
@@ -2206,144 +2194,6 @@ async def agent_handover(
         headers=headers or None,
         max_seconds=max_seconds,
     )
-
-
-async def _handover_cap(
-    db: AsyncSession, call: Call, to_e164: str, hail_number: str | None
-) -> int | None:
-    """The handover's time limit from the balance (0: not one minute), and
-    the call's hold grown to cover it (hailhq.core.call_allowance). The time
-    already talked and the ring are priced as the call alone; the handover
-    as both lines plus the agent. The hold never shrinks: if nobody answers,
-    the call runs on under its own limit. When the price is unknown, None:
-    the agent's own handover limit applies, nothing more is held, and the
-    call's full hold counts after it ends; or 0 when the balance is 0 or
-    below, since plan minutes cannot be set aside without a price."""
-    caller = call.from_e164 if call.direction == "inbound" else hail_number
-    main = {
-        "direction": call.direction,
-        "carrier": call.provider,
-        "number_e164": call.to_e164 or "",
-        "caller_e164": caller or "",
-    }
-    second = {
-        "direction": "outbound",
-        "carrier": call.provider,
-        "number_e164": to_e164,
-        "caller_e164": hail_number or "",
-    }
-    org = str(call.organization_id)
-    alone, both = await asyncio.gather(
-        quote_call_price(org, [main]),
-        quote_call_price(org, [main, second]),
-    )
-    # The agent's own handover limit: the voicebot stops the handover there.
-    limit = handover_limit(
-        await db.get(Agent, call.agent_id) if call.agent_id else None
-    )
-    if alone is None or both is None:
-        # The agent's own handover limit, nothing more held: a slow price
-        # check must not cut off callers who have the credit. The second
-        # line's price is unknown, so the call's full hold counts after it
-        # ends.
-        if await get_balance_cents(db, call.organization_id) <= 0:
-            logger.warning("handover price unknown for call %s; no credits", call.id)
-            return 0
-        logger.warning("handover price unknown for call %s; agent limit", call.id)
-        # Under the lock, like the priced path, so a handover racing this one
-        # reads this dial.
-        await org_lock(db, call.organization_id)
-        # The call can now run until the handover limit ends: keep its hold
-        # counting until then.
-        await forget_price(
-            db,
-            call.id,
-            hold_until(
-                datetime.now(timezone.utc),
-                (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + limit,
-            ),
-        )
-        await db.commit()
-        return None
-    per_minute, per_call = both.cents_per_minute, both.cents_per_call
-    await org_lock(db, call.organization_id)
-    # Read under the lock: each earlier approved dial is counted, even one
-    # whose result the voicebot has not posted yet.
-    tries = await handover_dials(db, call.id)
-    now = datetime.now(timezone.utc)
-    since = call.answered_at or call.started_at or call.requested_at
-    used = ceil(max(0.0, (now - since).total_seconds()) / 60)
-    # Each earlier handover dial may have billed the second line: up to a
-    # minute (it picked up and failed the pickup check) and its per-call fee.
-    # Counted for every dial: Hail cannot tell which ones picked up, so it
-    # holds more.
-    talked = used + HANDOVER_RING_MINUTES
-    # The workspace's plan pays first (hailhq.core.call_allowance): the time
-    # talked and the ring at the call's own plan share, then the handover.
-    plan_left = (
-        await plan_minutes_left(db, call.organization_id, exclude=call.id, now=now)
-        if both.plan_minutes_per_minute > 0
-        or alone.plan_minutes_per_minute > 0
-        or both.plan_minutes_per_call > 0
-        or alone.plan_minutes_per_call > 0
-        else Decimal(0)
-    )
-    # The per-call fees first, as at call start: the call's own, then this
-    # dial's and each earlier dial's, from the plan while its minutes cover
-    # them. One by one, so the call keeps a fee the plan paid at start.
-    dial_fee = per_call - alone.cents_per_call
-    # Fee shares add up across lines (CallQuote), so the dial's is the rest.
-    dial_fee_plan = max(
-        Decimal(0), both.plan_minutes_per_call - alone.plan_minutes_per_call
-    )
-    fee_paid, plan_left, fee_plan = fees_from_plan(
-        plan_left,
-        [(alone.cents_per_call, alone.plan_minutes_per_call)]
-        + [(dial_fee, dial_fee_plan)] * (tries + 1),
-    )
-    talked_on_plan = (
-        min(talked, int(plan_left // alone.plan_minutes_per_minute))
-        if alone.plan_minutes_per_minute > 0
-        else 0
-    )
-    plan_left -= alone.plan_minutes_per_minute * talked_on_plan
-    spent = (
-        alone.cents_per_minute * talked
-        - alone.plan_cents_per_minute * talked_on_plan
-        + (per_minute - alone.cents_per_minute + per_call - alone.cents_per_call)
-        * tries
-        + per_call
-        - fee_paid
-    )
-    available = await available_cents(
-        db, call.organization_id, exclude=call.id, now=now
-    )
-    # spent goes in as the fee, so the check rounds the same sum hold() stores.
-    affordable, on_plan = plan_split(available, plan_left, both, spent)
-    # Both lines run from pickup; the limit starts after the pickup check.
-    seconds = min(cap_seconds(affordable, HANDOVER_PICKUP_SECONDS), limit)
-    if seconds < HANDOVER_MIN_SECONDS:
-        seconds = 0
-    if seconds > 0:
-        # Hold only the minutes the handover can use.
-        minutes = paid_minutes(seconds, HANDOVER_PICKUP_SECONDS)
-        cents, plan = hold_parts(both, spent, minutes, on_plan)
-        await hold(
-            db,
-            call.id,
-            cents,
-            hold_until(
-                now, (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + seconds
-            ),
-            cents_per_minute=per_minute,
-            cents_per_call=per_call,
-            dial=True,
-            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
-            + plan
-            + fee_plan,
-        )
-    await db.commit()
-    return seconds
 
 
 async def _deny_handover(

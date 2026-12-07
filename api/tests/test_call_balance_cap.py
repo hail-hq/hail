@@ -56,10 +56,11 @@ def quote(monkeypatch):
         return CallQuote(*Quote.price) if Quote.price else None
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
+    monkeypatch.setattr("hailhq.api.routes.calls.quote_call_price", fake)
+    # Handover and forward dials are priced in core (call_allowance.dial_cap).
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", fake)
     for module in ("calls", "internal.agent"):
-        target = f"hailhq.api.routes.{module}"
-        monkeypatch.setattr(f"{target}.quote_call_price", fake)
-        monkeypatch.setattr(f"{target}.quotes_enabled", lambda: True)
+        monkeypatch.setattr(f"hailhq.api.routes.{module}.quotes_enabled", lambda: True)
     return Quote
 
 
@@ -605,7 +606,7 @@ async def test_handover_counts_earlier_attempts(
         # line's per-call fee.
         return CallQuote(Decimal(10 * len(legs)), Decimal(fee * (len(legs) - 1)))
 
-    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", fake)
     monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
     # 290¢ less 3 minutes alone (30¢), the fee, and 10¢ + fee per earlier
     # dial.
@@ -668,7 +669,7 @@ async def test_priced_handover_counts_an_earlier_unpriced_dial(
         # The call alone 10¢ a minute; both lines 20¢.
         return CallQuote(Decimal(10 * len(legs)), Decimal(0))
 
-    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", fake)
     contact = (
         await async_session.execute(
             select(Contact).where(Contact.organization_id == call.organization_id)
