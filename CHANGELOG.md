@@ -4,6 +4,26 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.51.0] (2026-12-07)
+
+Hail tags each knowledge base file with its brands and serial IDs, and you can set them yourself from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**`sdk-v0.31.0`** (PyPI), **`cli-v0.44.0`** (Homebrew + GitHub Releases), MCP registry **0.8.0**.
+No database migration.
+
+### Added
+
+- Knowledge base: Hail finds the brands and serial IDs (model or product codes) in each file it reads and tags the file with them.
+- `POST /v1/knowledge/documents/{id}/tags/find` reads the whole file, not only its start, and replaces its automatic tags. For large files such as spreadsheets.
+- MCP: `set_knowledge_document_tags` and `find_knowledge_document_tags`. `list_knowledge_documents` filters by `tag_type` and `tag_value`.
+- CLI: `hail knowledge tag`, `hail knowledge find-tags`, and `hail knowledge list --brand` or `--serial-id`. `hail knowledge get` shows a document's tags.
+- SDK: `client.knowledge.set_document_tags`, `find_document_tags`, and `list_documents(tag_type=..., tag_value=...)`.
+
+### Changed
+
+- Tags you set on a document stay as you set them: Hail never changes that tag type on that document again.
+
 ## [0.50.0] (2026-12-07)
 
 Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per
