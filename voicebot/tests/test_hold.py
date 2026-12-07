@@ -763,8 +763,10 @@ async def test_a_short_hello_after_music_goes_to_the_classifier(line, monkeypatc
     await held.aclose()
 
 
-async def test_any_words_end_a_music_hold(line, monkeypatch):
-    """Nobody asked to wait: steady noise after a short answer is not music."""
+async def test_a_music_hold_keeps_only_a_word_drowned_in_the_music(line, monkeypatch):
+    """Nobody asked to wait: a word heard inside the music is part of it, and
+    the agent stays quiet. A short word after the music, or a sentence over
+    it, ends the hold at once, with no wait for a check."""
     held, session, now, _ = line
     classify = AsyncMock(return_value=AMDCategory.HUMAN)
     monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
@@ -772,8 +774,39 @@ async def test_any_words_end_a_music_hold(line, monkeypatch):
     held.start_for_music()
     burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
     assert held.drowned_words()
-    assert not await held.keep_holding("Yes.")
-    classify.assert_not_awaited()  # no wait for a check
+    assert await held.keep_holding("Yes.")
+    assert held.active
+    await settle()
+    burst(session, now, 2, words="Hello?", words_at=1, pause=0.2)
+    assert not await held.keep_holding("Hello?")
+    assert not held.active
+    held.start_for_music()
+    text = "Hi, thanks for waiting, I have an update."
+    burst(session, now, 20, words=text, words_at=1, pause=0.2)
+    assert not await held.keep_holding(text)
+    assert not held.active
+    classify.assert_not_awaited()
+    await held.aclose()
+
+
+async def test_a_late_final_after_music_does_not_make_the_words_music(monkeypatch):
+    """Asked to hold: the person speaks after the music ended, and the final
+    transcript comes late. The music before their words is not after them,
+    so they are answered."""
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    session = Session()
+    now = [0.0]
+    held = Hold(session, classifier=lambda: Mock(), clock=lambda: now[0])
+    await held.start()
+    burst(session, now, 12, pause=1.5)  # music until 12, quiet until 13.5
+    burst(session, now, 3, pause=3.0)  # the person until 16.5, no interim
+    text = "Hi, I found your booking."
+    # The final transcript, 3 s after the audio ended.
+    session.emit("user_input_transcribed", transcript=text, is_final=True)
+    assert not held.drowned_words()
+    assert not await held.keep_holding(text)
+    classify.assert_awaited_once()
     await held.aclose()
 
 

@@ -18,14 +18,18 @@ holding, conversation recovery is paused and nothing prompts the agent:
 - Words drowned in music are part of the music: speech-to-text sometimes
   hears a word in it. In a hold the other party asked for, words followed by
   ``MUSIC_SECONDS`` or more of wordless audio in the same stretch keep the
-  hold, without the classifier. Any other words go to the classifier, so a
-  person who comes back with only "Hello?" is answered.
+  hold, without the classifier. Audio that ended before the words were
+  heard never counts as following them, however late the transcript. Any
+  other words go to the classifier, so a person who comes back with only
+  "Hello?" is answered.
 - Music outside a hold starts one, so the silence prompts pause and the
-  agent does not ask whether it can be heard over the music. Any words end
-  it at once, with no classifier (steady noise behind a person is not
-  music, and the person must not wait for a check), and that turn gets no
-  hold note. Not while a
-  phone menu plays or before the greeting. This hold ends after
+  agent does not ask whether it can be heard over the music. Words end it
+  at once, with no classifier (steady noise behind a person's sentence is
+  not music, and the person must not wait for a check), and that turn gets
+  no hold note. Only a word or two (fewer than ``COMMIT_LETTERS`` letters)
+  followed by ``MUSIC_SECONDS`` of wordless audio keeps it: speech-to-text
+  heard them in the music. Not while a phone menu plays or before the
+  greeting. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
 - When a person speaks right after music with no pause in the audio, the
@@ -242,7 +246,13 @@ class Hold:
         self._last_audio = self._clock()
         self._pending = None
         if self.auto:
-            # Nobody asked to wait: any words end a music hold.
+            # Nobody asked to wait: a word or two inside the music is part of
+            # it; any other words end a music hold at once.
+            if short_words(text) and self.drowned_words():
+                logger.info(
+                    "call_id=%s words in music kept the music hold", self._call_id
+                )
+                return True
             self.active = False
             return False
         if self.drowned_words():
@@ -333,11 +343,14 @@ class Hold:
                 # Late words of the burst just before this one.
                 self._stretch_wordless -= self._last_wordless
                 self._last_wordless = 0.0
-        elif now - self._last_end <= GAP_SECONDS:
-            # A late transcript of the burst that just ended.
-            self._stretch_wordless -= self._last_wordless
-            self._last_wordless = 0.0
+        else:
+            # Words of audio that already ended, however late the transcript:
+            # no wordless audio follows them yet, so they are not drowned.
             self._tail_wordless = 0.0
+            if now - self._last_end <= GAP_SECONDS:
+                # A late transcript of the burst that just ended.
+                self._stretch_wordless -= self._last_wordless
+                self._last_wordless = 0.0
 
     def _on_user_state(self, state: str | None) -> None:
         now = self._clock()
