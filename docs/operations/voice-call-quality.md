@@ -53,6 +53,10 @@ OpenRouter, which adds about 0.3 s.
 | Llama 4 Maverick                                                           | 15       | 0.9 s        |
 | Gemini 3.7, 3.8, 4 Hydrogen, Grok 4.3 and 4.7, GPT-6.2-sol, Qwen 3.8 Flash | 17 to 24 | 1.6 to 3.1 s |
 
+- The Claude times above were measured with each model's thinking-off
+  value. On a call Sonnet 5.5 sends no thinking value and starts in about
+  0.6 s; the script now sends each Bedrock model the value a call sends.
+- Request errors and grading errors are counted apart from wrong answers.
 - Decision: Sonnet 5.5 stays first. No model was clearly faster and as good.
   Haiku 5.5 is 0.2 s faster and sometimes takes a misheard word as the
   caller's name.
