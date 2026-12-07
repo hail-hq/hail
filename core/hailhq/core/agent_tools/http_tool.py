@@ -51,8 +51,12 @@ MODEL_CAP_CHARS = 4000
 ERROR_BODY_CHARS = 300
 USER_AGENT = "Hail-Agent-Tool/1"
 
+# Refusals only for failures before the request reached the customer's
+# server: nothing was sent, so nothing was done. Once the request is on its
+# way the server may have acted, so a failure after that is a plain answer.
 BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
 UNREACHABLE = Refusal("That tool could not be reached.")
+UNREAD = "That tool was called, but its answer could not be read."
 NO_CONTENT = "Done. The tool returned no content."
 
 
@@ -191,11 +195,23 @@ async def call_http_tool(
     }
     started = time.monotonic()
     status: int | None = None
+    # Set as aiohttp starts writing the request (connected, headers going
+    # out): from then on the customer's server may act on it.
+    sent = False
+
+    async def _on_sent(*_args: Any) -> None:
+        nonlocal sent
+        sent = True
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_headers_sent.append(_on_sent)
     try:
         async with asyncio.timeout(tool.timeout_seconds):
             connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
             async with (
-                aiohttp.ClientSession(connector=connector) as session,
+                aiohttp.ClientSession(
+                    connector=connector, trace_configs=[trace]
+                ) as session,
                 session.post(
                     tool.url, data=body, headers=headers, allow_redirects=False
                 ) as resp,
@@ -212,9 +228,8 @@ async def call_http_tool(
         raw = b"".join(chunks)[:READ_CAP_BYTES]
     except TimeoutError:
         logger.info("http tool %s timed out after %ss", tool.name, tool.timeout_seconds)
-        return Refusal(
-            f"That tool did not answer within {tool.timeout_seconds} seconds."
-        )
+        late = f"That tool did not answer within {tool.timeout_seconds} seconds."
+        return late if sent or status is not None else Refusal(late)
     except aiohttp.ClientConnectorError as exc:
         if isinstance(exc.os_error, BlockedAddressError):
             logger.warning("http tool %s refused: %s", tool.name, exc.os_error)
@@ -226,7 +241,7 @@ async def call_http_tool(
         return BLOCKED
     except Exception as exc:
         logger.info("http tool %s failed: %s", tool.name, type(exc).__name__)
-        return UNREACHABLE
+        return UNREAD if sent or status is not None else UNREACHABLE
     logger.info(
         "http tool %s answered %s in %.0f ms",
         tool.name,

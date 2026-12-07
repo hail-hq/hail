@@ -148,6 +148,7 @@ from hailhq.voicebot.tools import (
     build_agent_tools,
     every_call_tools,
     pop_tool_outcome,
+    take_tool_outcomes,
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
@@ -2903,6 +2904,9 @@ def attach_event_handlers(
             return v
 
         outputs = list(getattr(ev, "function_call_outputs", None) or [])
+        # The whole store: runs this event does not name (an interrupted
+        # turn's) are dropped with it, never read by a later event.
+        outcomes = take_tool_outcomes(session)
         calls = []
         for index, c in enumerate(ev.function_calls):
             raw = getattr(c, "arguments", "") or ""
@@ -2911,7 +2915,7 @@ def attach_event_handlers(
             except ValueError:
                 parsed = {"_raw": _cap(raw)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
-            outcome = pop_tool_outcome(session, getattr(c, "call_id", None))
+            outcome = pop_tool_outcome(outcomes, c)
             if outcome is not None:
                 entry.update(outcome)
             elif index < len(outputs):

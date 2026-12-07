@@ -73,6 +73,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
 from livekit.api import SipCallError
@@ -1464,6 +1465,17 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
+def _record_run(
+    session: Any, call_id: str, name: str, arguments: str, outcome: dict
+) -> None:
+    """A wrapped tool run as the tool wrapper records it."""
+    context = SimpleNamespace(
+        session=session,
+        function_call=SimpleNamespace(call_id=call_id, name=name, arguments=arguments),
+    )
+    tools_record_outcome(context, outcome)
+
+
 async def test_tool_call_event_records_how_each_call_went(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1477,13 +1489,13 @@ async def test_tool_call_event_records_how_each_call_went(
 
     monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
     session = _FakeSession()
-    outcomes = {
-        "c1": {"ok": False},
-        "c2": {"ok": True, "started_at": 10.0, "ended_at": 10.9},
-    }
-    monkeypatch.setattr(
-        "hailhq.voicebot.agent.pop_tool_outcome",
-        lambda s, call_id: outcomes.pop(call_id, None) if s is session else None,
+    _record_run(session, "c1", "send_dtmf", '{"digits": "2"}', {"ok": False})
+    _record_run(
+        session,
+        "c2",
+        "send_dtmf",
+        '{"digits": "9#"}',
+        {"ok": True, "started_at": 10.0, "ended_at": 10.9},
     )
     tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
     on_tools = session.handlers["function_tools_executed"]
@@ -1524,6 +1536,53 @@ async def test_tool_call_event_records_how_each_call_went(
         },
         {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
         {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+    ]
+
+
+async def test_tool_call_event_drops_runs_it_does_not_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run whose own event never came (an interrupted turn) is dropped by
+    the next event, so a later call that reuses its id, name and arguments
+    (a custom model's "call_1") gets its own result, not the stale one."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    # Interrupted turn: send_sms refused, its event never came.
+    _record_run(session, "call_1", "send_sms", '{"body": "Hi"}', {"ok": False})
+    # Next turn: another tool under the same id.
+    _record_run(session, "call_1", "end_call", "{}", {"ok": True})
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(name="end_call", arguments="{}", call_id="call_1")
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    # A later turn runs send_sms again with the same arguments. It is a
+    # framework-style run with no record: its output's flag counts.
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_sms", arguments='{"body": "Hi"}', call_id="call_1"
+                )
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0]["calls"] == [{"name": "end_call", "args": {}, "ok": True}]
+    assert recorded[1]["calls"] == [
+        {"name": "send_sms", "args": {"body": "Hi"}, "ok": True}
     ]
 
 

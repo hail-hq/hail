@@ -19,6 +19,7 @@ from hailhq.core.agent_tools.http_tool import (
     call_http_tool,
     tool_spec,
 )
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.webhooks import sign_payload
 
 SECRET = "hts_test_secret"
@@ -155,11 +156,58 @@ async def test_timeout_returns_a_sentence(server, allow_loopback) -> None:
     handlers["/slow"] = slow
     out = await call_http_tool(_tool(f"{base}/slow", timeout_seconds=1), _conv(), {})
     assert out == "That tool did not answer within 1 seconds."
+    # The request reached the server, which may have acted: not a Refusal.
+    assert not isinstance(out, Refusal)
+
+
+async def test_timeout_before_the_request_is_sent_is_a_refusal(
+    monkeypatch, allow_loopback
+) -> None:
+    async def slow_lookup(self, host, port=0, family=0):
+        await asyncio.sleep(2)
+        return []
+
+    monkeypatch.setattr(PublicOnlyResolver, "resolve", slow_lookup)
+    out = await call_http_tool(
+        _tool("http://slow-dns.example/x", timeout_seconds=1), _conv(), {}
+    )
+    assert out == "That tool did not answer within 1 seconds."
+    assert isinstance(out, Refusal)
+
+
+async def test_a_failure_after_the_request_was_sent_is_not_a_refusal(
+    server, allow_loopback
+) -> None:
+    """The server got the request (and may have acted) but the answer broke:
+    after a status (a body cut short) or before one (the connection closed)."""
+    base, seen, handlers = server
+
+    async def cut_short(req):
+        resp = web.StreamResponse()
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        req.transport.close()
+        return resp
+
+    async def hang_up(req):
+        req.transport.close()
+        return web.Response(text="never sent")
+
+    handlers["/cut"] = cut_short
+    handlers["/hangup"] = hang_up
+    for path in ("/cut", "/hangup"):
+        out = await call_http_tool(_tool(f"{base}{path}"), _conv(), {})
+        assert out == http_tool.UNREAD
+        assert not isinstance(out, Refusal)
+    assert len(seen) == 2
 
 
 async def test_unreachable_returns_a_sentence(allow_loopback) -> None:
     out = await call_http_tool(_tool("http://127.0.0.1:1/x"), _conv(), {})
     assert out == http_tool.UNREACHABLE
+    # Never connected, so nothing was sent.
+    assert isinstance(out, Refusal)
 
 
 @pytest.mark.parametrize(
