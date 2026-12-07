@@ -301,5 +301,32 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
     state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
     await agent._drop_call_room(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=True)
-    assert calls == ([1.0] if first_ok else [1.0, None])
+    assert calls[0] == 1.0
+    if first_ok:
+        assert len(calls) == 1
+    else:
+        # The retry is bounded so the finalizer still runs in the
+        # shutdown timeout.
+        assert len(calls) == 2
+        assert calls[1] is not None
+        assert calls[1] - asyncio.get_running_loop().time() <= (
+            agent._ROOM_DELETE_TIMEOUT_SECONDS + agent._SIP_REMOVE_RESERVE_SECONDS
+        )
     assert state["room_disconnected"] is True
+
+
+async def test_shutdown_skips_teardown_retry_with_no_leg_up(monkeypatch):
+    """No phone or contact leg up: nobody is on a silent line, so shutdown
+    spends no time on a second teardown."""
+    ctx = FakeJobContext()
+    calls = []
+
+    async def drop(_ctx, _call_id, deadline=None):
+        calls.append(deadline)
+        return False
+
+    monkeypatch.setattr(agent, "_drop_room", drop)
+    state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
+    await agent._drop_call_room(ctx, state, CALL_ID)
+    await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=False)
+    assert calls == [1.0]

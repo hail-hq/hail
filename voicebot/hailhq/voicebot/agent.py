@@ -1797,12 +1797,20 @@ async def drop_handover_leg(
         await _drop_call_room(ctx, bridge_state, call_id)
         if bridge_state.get("room_disconnected"):
             return
+        if not (phone_leg_up or handover_leg_open(bridge_state)):
+            return
         # The earlier teardown could not confirm the hang-up: one more full
         # try. The paid time is over either way, and a caller left on a
-        # silent line keeps the carrier leg running.
+        # silent line keeps the carrier leg running. Bounded to one room
+        # delete plus the phone leg removal, so the finalizer and usage
+        # write after it still run inside the job's shutdown timeout.
         logger.warning("call_id=%s retrying room teardown at shutdown", call_id)
         bridge_state["room_delete_task"] = None
-        bridge_state["teardown_deadline"] = None
+        bridge_state["teardown_deadline"] = (
+            asyncio.get_running_loop().time()
+            + _ROOM_DELETE_TIMEOUT_SECONDS
+            + _SIP_REMOVE_RESERVE_SECONDS
+        )
         await _drop_call_room(ctx, bridge_state, call_id)
         return
     if bridge_state.get("ending"):
