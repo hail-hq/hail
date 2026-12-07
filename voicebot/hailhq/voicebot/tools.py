@@ -82,26 +82,31 @@ class SpeechTracker:
 
 # How each wrapped tool run went, per session, until the session's
 # ``tool_call`` event reads it (``take_tool_outcomes``). A run is keyed by
-# its call id, tool name and raw arguments: a model that is not LiveKit's
-# (a custom LLM) may send the same id ("call_1") on every turn, so the id
-# alone could pair one run with another tool's event. Identical keys in one
-# turn queue up in run order. Each event takes the session's whole store,
-# so a run whose event never came (an interrupted turn) never reaches a
-# later event. Weak keys: a session's runs go away with it. The cap only
-# guards a session that never gets a ``tool_call`` event.
+# the FunctionCall's item id (LiveKit's own, kept on the copy the event
+# gets: livekit-agents 1.8.10 ``voice/generation.py`` hands the tool and
+# the event the same call, the event's by ``model_copy()``), its call id,
+# tool name and raw arguments. The item id tells apart calls a custom LLM
+# sends under one call id ("call_1"), even when they finish out of order.
+# Only calls equal in all four share a queue, read in finish order: pairing
+# those is best effort. Each event takes the session's whole store, so a
+# run whose event never came (an interrupted turn) never reaches a later
+# event. Weak keys: a session's runs go away with it. The cap only guards
+# a session that never gets a ``tool_call`` event.
 _MAX_OUTCOMES = 64
-OutcomeKey = tuple[str, str, str]
+OutcomeKey = tuple[str, str, str, str]
 _OUTCOMES: weakref.WeakKeyDictionary[Any, dict[OutcomeKey, list[dict[str, Any]]]] = (
     weakref.WeakKeyDictionary()
 )
 
 
 def _outcome_key(call: Any) -> OutcomeKey | None:
-    """``(call id, tool name, raw arguments)`` of a LiveKit FunctionCall."""
+    """``(item id, call id, tool name, raw arguments)`` of a LiveKit
+    FunctionCall."""
     call_id = getattr(call, "call_id", None)
     if not call_id:
         return None
     return (
+        str(getattr(call, "id", "") or ""),
         str(call_id),
         str(getattr(call, "name", "") or ""),
         str(getattr(call, "arguments", "") or ""),

@@ -212,16 +212,18 @@ class _Session:
     llm = None
 
 
-def _call(call_id="call_1", name="boom", arguments="{}"):
+def _call(call_id="call_1", name="boom", arguments="{}", item_id="item_1"):
     """A LiveKit FunctionCall as the handler and the event see it."""
-    return SimpleNamespace(call_id=call_id, name=name, arguments=arguments)
+    return SimpleNamespace(id=item_id, call_id=call_id, name=name, arguments=arguments)
 
 
 class OutcomeRunContext(FakeRunContext):
-    def __init__(self, session, call_id="call_1", name="boom", arguments="{}"):
+    def __init__(
+        self, session, call_id="call_1", name="boom", arguments="{}", item_id="item_1"
+    ):
         super().__init__()
         self.session = session
-        self.function_call = _call(call_id, name, arguments)
+        self.function_call = _call(call_id, name, arguments, item_id)
 
 
 def _outcome(session, call_id="call_1", name="boom", arguments="{}"):
@@ -335,7 +337,29 @@ async def test_a_reused_call_id_keeps_each_tool_run_apart():
     assert pop_tool_outcome(runs, sms_yo)["ok"] is True
 
 
+async def test_calls_sharing_an_id_pair_by_item_even_out_of_order():
+    """Two calls of one tool with the same id and arguments (a custom
+    model's "call_1") finish in the other order: each event entry still
+    gets its own run, by LiveKit's item id."""
+    results = {"item_a": Refusal("No."), "item_b": "Done."}
+    session = _Session()
+    for item in ("item_b", "item_a"):  # finish order
+
+        async def run(_ctx, _args, item=item):
+            return results[item]
+
+        await _make_handler(_spec(execute=run), _tctx())(
+            {}, OutcomeRunContext(session, item_id=item)
+        )
+
+    runs = take_tool_outcomes(session)  # read in call order
+    assert pop_tool_outcome(runs, _call(item_id="item_a"))["ok"] is False
+    assert pop_tool_outcome(runs, _call(item_id="item_b"))["ok"] is True
+
+
 async def test_identical_calls_in_one_turn_are_read_in_run_order():
+    """Calls equal in every key part (item id too) queue in finish order:
+    best effort, the only order left."""
     results = iter([Refusal("No."), "Done."])
 
     async def execute(_ctx, _args):

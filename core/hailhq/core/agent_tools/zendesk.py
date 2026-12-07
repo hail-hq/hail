@@ -427,6 +427,16 @@ Run = Callable[[IntegrationConnection, Person, dict, _Progress], Awaitable[str]]
 _RUNS: Final[dict[str, Run]] = {FIND: _find, CREATE: _create, UPDATE: _update}
 
 
+def _unsure(progress: _Progress) -> str | None:
+    """The answer for a run that failed after its write was sent (Zendesk
+    may have saved it), or None when no write was sent."""
+    if progress.ticket_sent:
+        return MAYBE_OPENED
+    if progress.note_sent:
+        return MAYBE_NOTED
+    return None
+
+
 def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
     run = _RUNS[spec.name]
 
@@ -442,11 +452,7 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
             # Once a write was sent, Zendesk may have saved it even though
             # the answer came too late.
-            if progress.ticket_sent:
-                return MAYBE_OPENED
-            if progress.note_sent:
-                return MAYBE_NOTED
-            return FAILED
+            return _unsure(progress) or FAILED
 
     async def _run(args: dict[str, Any], progress: _Progress) -> str:
         try:
@@ -479,7 +485,8 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
             return FAILED
         except Exception:
             logger.exception("%s %s: %s failed", conv.channel, conv.id, spec.name)
-            return FAILED
+            # An error after a write was sent: Zendesk may have saved it.
+            return _unsure(progress) or FAILED
 
     return dataclasses.replace(spec, execute=execute, is_available=_connected)
 

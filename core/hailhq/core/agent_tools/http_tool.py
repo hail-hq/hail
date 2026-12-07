@@ -51,9 +51,10 @@ MODEL_CAP_CHARS = 4000
 ERROR_BODY_CHARS = 300
 USER_AGENT = "Hail-Agent-Tool/1"
 
-# Refusals only for failures before the request reached the customer's
-# server: nothing was sent, so nothing was done. Once the request is on its
-# way the server may have acted, so a failure after that is a plain answer.
+# Refusals only when the customer's server did nothing: the request never
+# reached it, or it turned the request down (a 3xx or 4xx status). Once the
+# request is on its way the server may have acted, so a timeout, a broken
+# answer or a 5xx status after that is a plain answer.
 BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
 UNREACHABLE = Refusal("That tool could not be reached.")
 UNREAD = "That tool was called, but its answer could not be read."
@@ -251,7 +252,9 @@ async def call_http_tool(
     text = _answer_text(raw, content_type)
     if not 200 <= status < 300:
         detail = f": {_clip(text, ERROR_BODY_CHARS)}" if text else "."
-        return Refusal(f"That tool failed with HTTP {status}{detail}")
+        failed = f"That tool failed with HTTP {status}{detail}"
+        # A 5xx may come after the server already acted.
+        return failed if status >= 500 else Refusal(failed)
     if not text:
         return NO_CONTENT
     return _clip(text, MODEL_CAP_CHARS)

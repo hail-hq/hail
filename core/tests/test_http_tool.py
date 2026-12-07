@@ -138,12 +138,29 @@ async def test_error_status_and_empty_body(server, allow_loopback) -> None:
     handlers["/redirect"] = redirect
     out = await call_http_tool(_tool(f"{base}/missing"), _conv(), {})
     assert out == 'That tool failed with HTTP 404: {"error":"no such order"}'
+    # The server turned the request down: nothing was done.
+    assert isinstance(out, Refusal)
     assert await call_http_tool(_tool(f"{base}/empty"), _conv(), {}) == (
         http_tool.NO_CONTENT
     )
     # Redirects are not followed: a public URL cannot bounce to a private one.
     out = await call_http_tool(_tool(f"{base}/redirect"), _conv(), {})
     assert out.startswith("That tool failed with HTTP 302")
+    assert isinstance(out, Refusal)
+
+
+async def test_a_server_error_is_not_a_refusal(server, allow_loopback) -> None:
+    """A 5xx can come after the server already acted, so the run is not
+    marked as one that did nothing."""
+    base, _seen, handlers = server
+
+    async def broken(_req):
+        return web.Response(text="upstream down", status=502)
+
+    handlers["/broken"] = broken
+    out = await call_http_tool(_tool(f"{base}/broken"), _conv(), {})
+    assert out == "That tool failed with HTTP 502: upstream down"
+    assert not isinstance(out, Refusal)
 
 
 async def test_timeout_returns_a_sentence(server, allow_loopback) -> None:
