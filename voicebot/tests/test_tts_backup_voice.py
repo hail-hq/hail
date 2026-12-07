@@ -22,6 +22,10 @@ from hailhq.voicebot.pipeline import (
 )
 from livekit.agents import APIConnectionError
 from livekit.agents import tts as agents_tts
+from livekit.agents.tts.fallback_adapter import (
+    FallbackChunkedStream,
+    FallbackSynthesizeStream,
+)
 
 _VOICE_FIELD = {
     "cartesia": "voice",
@@ -306,3 +310,13 @@ async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
     # The backup spoke between its two failures: the first voice stays out.
     assert first.calls == 1
     assert backup.served == 2
+
+
+def test_the_livekit_parts_the_one_way_chain_replaces_still_exist():
+    # The one-way chain overrides these private LiveKit parts. If an upgrade
+    # renames them, a failed voice would come back mid-call with no error.
+    assert callable(getattr(FallbackChunkedStream, "_try_recovery", None))
+    assert callable(getattr(FallbackSynthesizeStream, "_try_recovery", None))
+    chain = agents_tts.FallbackAdapter([_Voice("a"), _Voice("b")])
+    assert len(chain._status) == 2
+    assert all(hasattr(status, "available") for status in chain._status)
