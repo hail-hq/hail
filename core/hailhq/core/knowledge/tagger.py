@@ -30,8 +30,9 @@ What the model gets (``tag_parts``): the file name, then
   the other columns, ``VALUES_PER_PART`` at a time; the rule above holds
   there too.
 * the workspace's existing values (most used first, up to
-  ``MAX_EXISTING_BRANDS`` and ``MAX_EXISTING_SERIAL_IDS``), so the model
-  reuses their spelling.
+  ``MAX_EXISTING_BRANDS`` and ``MAX_EXISTING_SERIAL_IDS``, and at most
+  ``EXISTING_CHARS`` characters per type), so the model reuses their
+  spelling.
 
 The answer is a fixed JSON schema: ``brands`` and ``serial_ids``. Every
 value goes through ``tags.check_tag_value``; others are dropped. There is
@@ -41,14 +42,18 @@ the worst it can do is a wrong tag a person can fix.
 The write (``write_auto_tags``): one short transaction under the
 workspace's knowledge lock. For each type: if a person set the type on the
 file (a manual row), the type is skipped; else its automatic rows are
-replaced. Brand and serial ID are separate.
+replaced. Brand and serial ID are separate. Newest search wins: a write is
+dropped when a search of the same file was counted after this one started
+(its ``agent_send_log`` rows are newer), so the worker's start-of-file
+answer never replaces a whole-file search that started later.
 
 Daily count: each model call is one row in ``agent_send_log`` with
 ``channel = 'knowledge_tag'`` and the document id as ``recipient``, at
 most ``DAILY_TAG_CALLS`` per workspace per UTC day. Past it, the worker
 adds no automatic tags (the file stays ready, no error), and the
-whole-file search answers 429. Tagging is included in the plans that
-have the knowledge base; the count stops a delete and upload loop.
+whole-file search answers 429. Calls reserved but never sent (a restart,
+an error) are given back. Tagging is included in the plans that have the
+knowledge base; the count stops a delete and upload loop.
 
 The model is ``ANTHROPIC_BACKUP_MODEL`` (``document_reader.read_text``).
 With no model or key set, nothing is tagged. Nothing here logs file text,
@@ -121,6 +126,9 @@ CELL_CHARS = 100
 # Existing values sent to the model, most used first.
 MAX_EXISTING_BRANDS = 300
 MAX_EXISTING_SERIAL_IDS = 500
+# And at most this many characters of them per type and call: the list is
+# sent with every part, so it must not cost more than the part.
+EXISTING_CHARS = 4_000
 # Model calls per workspace per UTC day (one per file read, more for a
 # whole-file search). A plan holds up to 1,000 files, so a first upload of
 # every file never reaches it. Not in .env on purpose: one number for every
@@ -415,6 +423,19 @@ async def release_tag_calls(db: AsyncSession, row_ids: list[UUID]) -> None:
         raise
 
 
+def _listed(values: list[str]) -> str:
+    """Existing values for the prompt, most used first, up to
+    ``EXISTING_CHARS``."""
+    out: list[str] = []
+    length = 0
+    for value in values:
+        length += len(value) + 2
+        if length > EXISTING_CHARS:
+            break
+        out.append(value)
+    return ", ".join(out) or "none"
+
+
 def _answer_values(answer: dict, key: str, tag_type: str) -> list[str]:
     values = answer.get(key)
     if not isinstance(values, list):
@@ -434,29 +455,39 @@ async def _find(
     parts: list[str],
     existing: dict[str, list[str]],
     reserve_retry: Callable[[], Awaitable[bool]] | None = None,
+    on_send: Callable[[], None] | None = None,
 ) -> dict[str, list[str]] | None:
     """Brands and serial IDs from every part, merged in order. None when
     every part failed. When only some failed, the result also has a
     ``partial`` key: the write then adds to the automatic tags instead of
     replacing them. A call that failed (an error or a timeout, not an
     answer that stopped early) is tried again only when ``reserve_retry``
-    counts that call within today's count."""
+    counts that call within today's count; an error there means no try
+    again. ``on_send`` runs once per part, just before its first call."""
     slots = asyncio.Semaphore(PARALLEL_CALLS)
+    brands = _listed(existing["brand"])
+    serial_ids = _listed(existing["serial_id"])
+
+    async def counted() -> bool:
+        if reserve_retry is None:
+            return False
+        try:
+            return await reserve_retry()
+        except Exception as exc:
+            # The other parts go on: a lost try again is one part less.
+            logger.warning(
+                "knowledge: a tag call was not tried again (%s)", type(exc).__name__
+            )
+            return False
 
     async def one(text: str) -> dict | None:
-        prompt = _PROMPT.format(
-            brands=", ".join(existing["brand"]) or "none",
-            serial_ids=", ".join(existing["serial_id"]) or "none",
-            text=text,
-        )
+        prompt = _PROMPT.format(brands=brands, serial_ids=serial_ids, text=text)
         failures: list[str] = []
         async with slots:
+            if on_send is not None:
+                on_send()
             for attempt in range(1 + CALL_RETRIES):
-                if attempt and (
-                    failures[-1:] != ["error"]
-                    or reserve_retry is None
-                    or not await reserve_retry()
-                ):
+                if attempt and (failures[-1:] != ["error"] or not await counted()):
                     break
                 failures.clear()
                 answer = await read_text(
@@ -499,12 +530,16 @@ async def write_auto_tags(
     found: dict[str, list[str]],
     *,
     keep: bool = False,
+    counted: list[UUID] | None = None,
 ) -> dict[str, int] | None:
     """Replace the document's automatic tags of each type in ``found``,
     except a type a person set (it has a manual row). With ``keep``, add to
-    them instead (a whole-file search where some parts failed). One
-    transaction under the workspace's knowledge lock; commits. The values
-    written per type, or None when the document is gone."""
+    them instead (a whole-file search where some parts failed). ``counted``
+    are this search's ``agent_send_log`` rows: when another search of the
+    document was counted after them, it is newer and this write is dropped.
+    One transaction under the workspace's knowledge lock; commits. The
+    values written per type, or None when the document is gone or a newer
+    search runs."""
     await knowledge_lock(db, org)
     doc = (
         await db.execute(
@@ -518,6 +553,13 @@ async def write_auto_tags(
     ).scalar_one_or_none()
     if doc is None:
         await db.rollback()
+        return None
+    if counted and await _newer_search(db, org, document_id, counted):
+        await db.rollback()
+        logger.info(
+            "knowledge: document %s: a newer tag search runs; this one is not written",
+            document_id,
+        )
         return None
     manual = set(
         (
@@ -591,6 +633,28 @@ async def write_auto_tags(
     return written
 
 
+async def _newer_search(
+    db: AsyncSession, org: UUID, document_id: UUID, counted: list[UUID]
+) -> bool:
+    started = (
+        select(func.min(AgentSendLog.created_at))
+        .where(AgentSendLog.id.in_(counted))
+        .scalar_subquery()
+    )
+    newer = await db.execute(
+        select(AgentSendLog.id)
+        .where(
+            AgentSendLog.organization_id == org,
+            AgentSendLog.channel == TAG_CHANNEL,
+            AgentSendLog.recipient == str(document_id),
+            AgentSendLog.created_at > started,
+            AgentSendLog.id.not_in(counted),
+        )
+        .limit(1)
+    )
+    return newer.first() is not None
+
+
 async def find_and_write_tags(
     session_factory: SessionFactory,
     org: UUID,
@@ -599,29 +663,47 @@ async def find_and_write_tags(
     reserved: list[UUID] | None = None,
     *,
     keep: int = 0,
+    types: Iterable[str] | None = None,
 ) -> dict[str, int] | None:
     """Send ``parts`` (already counted, as the ``reserved`` rows) to the
-    model and write what they give. None when a call failed or the document
-    is gone. A failure before any call is sent gives the reserved calls
-    back. Holds no transaction during a model call."""
-    try:
-        async with session_factory() as db:
-            existing = await existing_values(db, org)
-            await db.rollback()
-    except BaseException:
-        if reserved:
-            async with session_factory() as db:
-                await release_tag_calls(db, reserved)
-        raise
+    model and write what they give, only the ``types`` named (all when
+    None). None when a call failed, the document is gone or a newer search
+    runs. A stop or an error gives back the reserved calls of the parts not
+    sent yet. Holds no transaction during a model call."""
+    counted = list(reserved or [])
+    unsent = list(reserved or [])
+
+    def sent() -> None:
+        if unsent:
+            unsent.pop()
 
     async def reserve_retry() -> bool:
         # A try again is a model call too: counted first, within the day.
         async with session_factory() as db:
-            return (
-                await reserve_tag_calls(db, org, document_id, 1, keep=keep)
-            ) is not None
+            ids = await reserve_tag_calls(db, org, document_id, 1, keep=keep)
+        if ids is None:
+            return False
+        counted.extend(ids)
+        return True
 
-    found = await _find(parts, existing, reserve_retry)
+    try:
+        async with session_factory() as db:
+            existing = await existing_values(db, org)
+            await db.rollback()
+        found = await _find(parts, existing, reserve_retry, sent)
+    except BaseException:
+        if unsent:
+            try:
+                async with session_factory() as db:
+                    await release_tag_calls(db, unsent)
+            except Exception as exc:
+                logger.warning(
+                    "knowledge: document %s: %d unsent tag call(s) stay counted (%s)",
+                    document_id,
+                    len(unsent),
+                    type(exc).__name__,
+                )
+        raise
     if found is None:
         logger.warning(
             "knowledge: no automatic tags for document %s (%d part(s); a model call failed)",
@@ -637,8 +719,13 @@ async def find_and_write_tags(
             document_id,
             len(parts),
         )
+    if types is not None:
+        wanted = set(types)
+        found = {t: v for t, v in found.items() if t in wanted}
     async with session_factory() as db:
-        written = await write_auto_tags(db, org, document_id, found, keep=partial)
+        written = await write_auto_tags(
+            db, org, document_id, found, keep=partial, counted=counted
+        )
     if written is not None:
         logger.info(
             "knowledge: document %s tagged from %d part(s): %d brand(s), %d serial ID(s)",
@@ -658,14 +745,18 @@ async def tag_document(
     decoded: dict,
     *,
     keep: int = 0,
+    types: Iterable[str] | None = None,
 ) -> dict[str, int] | None:
-    """Automatic tags from the start of a file just read (one model call).
-    None when nothing was written: no model, no text, today's count is
-    used, or the call failed. Raises only on a database error."""
+    """Automatic tags from the start of a file just read (one model call),
+    only the ``types`` named (all when None). None when nothing was
+    written: no model, no text, today's count is used, the call failed, or
+    a newer search runs. Raises only on a database error."""
     if not tagging_configured():
         return None
     parts = await asyncio.to_thread(tag_parts, name, decoded)
-    return await tag_document_parts(session_factory, org, document_id, parts, keep=keep)
+    return await tag_document_parts(
+        session_factory, org, document_id, parts, keep=keep, types=types
+    )
 
 
 async def tag_document_parts(
@@ -675,6 +766,7 @@ async def tag_document_parts(
     parts: list[str],
     *,
     keep: int = 0,
+    types: Iterable[str] | None = None,
 ) -> dict[str, int] | None:
     """``tag_document`` from parts already made (``tag_parts``): counts
     them (leaving ``keep`` calls of the day), then sends and writes."""
@@ -690,5 +782,5 @@ async def tag_document_parts(
         )
         return None
     return await find_and_write_tags(
-        session_factory, org, document_id, parts, reserved, keep=keep
+        session_factory, org, document_id, parts, reserved, keep=keep, types=types
     )

@@ -427,3 +427,103 @@ async def test_backfill_leaves_the_last_calls_for_new_uploads(
     outcome = await backfill_tags.backfill(store)
     assert outcome == {"skipped": 1}
     model.assert_not_called()
+
+
+def test_existing_values_sent_are_capped_by_length(monkeypatch) -> None:
+    monkeypatch.setattr(tagger, "EXISTING_CHARS", 20)
+    assert tagger._listed(["Northgate Solar", "Coast", "Ardent"]) == "Northgate Solar"
+    assert tagger._listed([]) == "none"
+
+
+async def test_a_retry_that_cannot_be_counted_is_not_tried(monkeypatch) -> None:
+    answer = _answers("error", {"brands": ["Coast"], "serial_ids": []})
+    monkeypatch.setattr(tagger, "read_text", answer)
+    found = await tagger._find(
+        ["File name: a\nx"],
+        {"brand": [], "serial_id": []},
+        AsyncMock(side_effect=RuntimeError("db")),
+    )
+    assert found is None and answer.call_count == 1
+
+
+async def test_a_stop_gives_back_the_calls_not_sent(
+    async_session, session_factory, monkeypatch
+) -> None:
+    started = asyncio.Event()
+
+    async def slow(**_kwargs):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(tagger, "read_text", AsyncMock(side_effect=slow))
+    monkeypatch.setattr(tagger, "PARALLEL_CALLS", 1)
+    org, doc = uuid.uuid4(), uuid.uuid4()
+    async with session_factory() as db:
+        reserved = await tagger.reserve_tag_calls(db, org, doc, 3)
+    task = asyncio.create_task(
+        tagger.find_and_write_tags(session_factory, org, doc, ["a", "b", "c"], reserved)
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    count = select(func.count()).where(AgentSendLog.organization_id == org)
+    assert (await async_session.execute(count)).scalar_one() == 1
+
+
+async def test_the_newest_search_wins(
+    async_session, session_factory, store, monkeypatch
+) -> None:
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, b"# a\n\nb\n")
+    async with session_factory() as db:
+        first = await tagger.reserve_tag_calls(db, org, doc_id, 1)
+    async with session_factory() as db:
+        later = await tagger.reserve_tag_calls(db, org, doc_id, 2)
+    async with session_factory() as db:
+        assert await tagger.write_auto_tags(
+            db, org, doc_id, {"serial_id": ["NX-1", "NX-2"]}, counted=later
+        ) == {"serial_id": 2}
+    # The older search finishes last: its answer is dropped.
+    async with session_factory() as db:
+        assert (
+            await tagger.write_auto_tags(
+                db, org, doc_id, {"serial_id": ["NX-9"]}, counted=first
+            )
+            is None
+        )
+    assert await _tags(async_session, doc_id) == [
+        ("serial_id", "NX-1", False),
+        ("serial_id", "NX-2", False),
+    ]
+
+
+async def test_backfill_writes_only_the_missing_type(
+    async_session, session_factory, store, model, monkeypatch
+) -> None:
+    @asynccontextmanager
+    async def scope():
+        async with session_factory() as session:
+            yield session
+
+    monkeypatch.setattr(backfill_tags, "session_scope", scope)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status = "ready"
+    await async_session.commit()
+    async with session_factory() as db:
+        await tagger.write_auto_tags(db, org, doc_id, {"brand": ["Ardent", "Coast"]})
+    assert (await backfill_tags.backfill(store))["tagged"] == 1
+    assert await _tags(async_session, doc_id) == [
+        ("brand", "Ardent", False),
+        ("brand", "Coast", False),
+        ("serial_id", "NS-5000", False),
+    ]
+
+
+async def test_no_tag_task_starts_after_stop(ingest, model) -> None:
+    await ingest.stop()
+    await ingest._tag(uuid.uuid4(), uuid.uuid4(), "a.md", {"blocks": [{"t": "x"}]})
+    assert not ingest._tag_tasks
+    model.assert_not_called()
