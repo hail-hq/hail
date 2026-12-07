@@ -87,3 +87,14 @@ def test_a_leg_still_in_the_room_ends_at_records():
     legs.seen(_p("sip_caller"))
     (leg,) = legs.records()
     assert leg.left_at is not None and leg.left_at >= leg.joined_at
+
+
+def test_any_up_until_every_leg_left():
+    legs = _tracker(True)
+    assert legs.any_up() is False
+    caller = _p("sip_caller")
+    legs.seen(caller)
+    legs.seen(_p("agent", kind=rtc.ParticipantKind.PARTICIPANT_KIND_AGENT))
+    assert legs.any_up() is True
+    legs.left(caller)
+    assert legs.any_up() is False
