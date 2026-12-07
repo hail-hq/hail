@@ -4,7 +4,7 @@ POST   /agents          create
 GET    /agents          list (newest first)
 GET    /agents/{id}     detail
 PATCH  /agents/{id}     partial update
-DELETE /agents/{id}     delete; its numbers are unregistered for inbound first
+DELETE /agents/{id}     delete; numbers whose call flow can no longer answer are unregistered first
 POST   /agents/{id}/rotate-tool-secret   new HTTP tool signing secret, shown once
 
 Numbers pick their agent on ``PATCH /numbers/{id}`` (``voice_agent_id``,
@@ -26,8 +26,15 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.api.routes.numbers import NOT_CONFIGURED
 from hailhq.core import inbound_routing
 from hailhq.core.agent_tools.registry import integration_tool_names, known_tool_names
+from hailhq.core.call_flows import (
+    InboundNotConfigured,
+    flow_can_answer,
+    numbers_using,
+    refresh_number_ids,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import (
     HandoverInvalid,
@@ -59,7 +66,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -509,10 +516,10 @@ async def rotate_tool_secret(
     status_code=http_status.HTTP_204_NO_CONTENT,
     responses={
         502: {
-            "description": "A number could not be taken off the inbound trunk; nothing was deleted."
+            "description": "A number could not be taken off incoming calls; the agent was not deleted. Try again in a few minutes."
         },
         503: {
-            "description": "A number is registered for inbound calls and this server is not configured for them; nothing was deleted."
+            "description": "A number must be taken off incoming calls and this server is not set up for them; nothing was deleted."
         },
     },
 )
@@ -522,63 +529,124 @@ async def delete_agent(
     db: Annotated[AsyncSession, Depends(get_session)],
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> Response:
-    """Delete an agent. Numbers that routed calls to it are unregistered
-    for inbound and ring out again; numbers that routed texts to it go back
+    """Delete an agent. Its steps in call flows lose their agent, and a
+    number whose call flow can no longer answer is unregistered for inbound
+    calls first and rings out again. Numbers that routed texts to it go back
     to webhooks only. Addresses it answered stop getting replies."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
-    detached = 0
+    org_id = principal.organization_id
+    # Numbers this request unregistered, each committed in its own pass.
+    done: list[UUID] = []
     while True:
-        # The org lock is the one PATCH /numbers/{id} takes. Each pass holds
-        # it from the lookup to its commit, and the final pass holds it from
-        # "no numbers left" to the delete, so a number cannot be pointed at
-        # this agent in between and be left registered with no agent.
-        await org_lock(db, principal.organization_id)
-        number = (
-            await db.execute(
-                select(PhoneNumber)
-                .where(
-                    PhoneNumber.organization_id == principal.organization_id,
-                    PhoneNumber.answered_by(agent.id),
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if number is None:
-            break
-        if number.voice_agent_id == agent.id:
-            # LiveKit is only touched for a number registered for inbound
-            # calls: a server without LiveKit settings still deletes agents.
-            if number.inbound_registered_at is not None:
-                if lk is None:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="inbound calls are not configured on this server",
+        # The org lock is the one flow saves and PATCH /numbers/{id} take.
+        # Each pass holds it from the lookup to its commit, and the final
+        # pass holds it from "nothing left to unregister" to the delete, so
+        # no number starts using this agent in between.
+        await org_lock(db, org_id)
+        # Found before the delete: the database then clears the agent from
+        # the flow steps and the number columns, so nothing matches after.
+        flow_ids = await numbers_using(db, organization_id=org_id, agent_id=agent_id)
+        numbers = (
+            (
+                await db.execute(
+                    select(PhoneNumber)
+                    .where(
+                        PhoneNumber.organization_id == org_id,
+                        or_(
+                            PhoneNumber.answered_by(agent_id),
+                            PhoneNumber.id.in_(flow_ids),
+                        ),
                     )
+                    .order_by(PhoneNumber.id)
+                    .execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # A number with no flow whose voice_agent_id is this agent is
+        # re-checked too: with no flow it cannot answer.
+        refresh_ids = {n.id for n in numbers if n.voice_agent_id == agent_id}
+        refresh_ids.update(flow_ids)
+        pending = None
+        for number in numbers:
+            if (
+                number.id in refresh_ids
+                and number.inbound_registered_at is not None
+                and not await flow_can_answer(db, number, without_agent=agent_id)
+            ):
+                pending = number
+                break
+        if pending is None:
+            break
+        # LiveKit is only touched to unregister a number: a server without
+        # LiveKit settings still deletes an agent no registered number needs.
+        if lk is None:
+            raise HTTPException(
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=NOT_CONFIGURED,
+            )
+        # Read these first: rollback expires the row, and reading an expired
+        # attribute on an async session raises.
+        e164, pending_id = pending.e164, pending.id
+        try:
+            await inbound_routing.unregister(db, lk, pending)
+        except inbound_routing.InboundRoutingError as exc:
+            await db.rollback()
+            logger.warning(
+                "agent %s delete: unregister of number %s failed stage=%s",
+                agent_id,
+                pending_id,
+                exc.stage,
+                exc_info=True,
+            )
+            # The agent stays, so the numbers unregistered in earlier passes
+            # can answer again: register them again. Best effort: the helper
+            # logs each failure, and a retry of the delete finishes the job.
+            if done:
                 try:
-                    await inbound_routing.unregister(db, lk, number)
-                except inbound_routing.InboundRoutingError as exc:
-                    # Numbers handled before this one are already committed as
-                    # unregistered, so a retry does not redo (or misreport) them.
-                    # Read e164 first: rollback expires the row, and reading an
-                    # expired attribute on an async session raises.
-                    e164 = number.e164
-                    await db.rollback()
-                    raise HTTPException(
-                        status_code=http_status.HTTP_502_BAD_GATEWAY,
-                        detail=f"could not unregister {e164} (stage: {exc.stage})",
-                    ) from exc
-            number.voice_agent_id = None
-        if number.sms_agent_id == agent.id:
-            number.sms_agent_id = None
+                    await refresh_number_ids(db, lk, done)
+                except Exception:
+                    logger.warning(
+                        "agent %s delete: re-register after a failed pass failed",
+                        agent_id,
+                        exc_info=True,
+                    )
+            raise HTTPException(
+                status_code=http_status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f"Could not update incoming calls for {e164}. "
+                    "Try again in a few minutes."
+                ),
+            ) from exc
         # Commit per number: the carrier and LiveKit work is already done.
         await db.commit()
-        detached += 1
-    # The foreign key clears the route. The audit row keeps the record.
+        done.append(pending_id)
+    # The foreign keys clear the routes. The audit row keeps the record.
     email_routes = await db.scalar(
-        select(func.count(EmailDomain.id)).where(EmailDomain.email_agent_id == agent.id)
+        select(func.count(EmailDomain.id)).where(EmailDomain.email_agent_id == agent_id)
     )
+    detached = len(numbers)
     await db.delete(agent)
     await db.commit()
+    # Safety net: the numbers that needed it are unregistered above. This
+    # re-checks each one under its lock and only logs what it cannot do.
+    try:
+        # Only takes answering away: a number unregistered meanwhile stays so.
+        failed = await refresh_number_ids(db, lk, refresh_ids, allow_register=False)
+    except InboundNotConfigured:
+        # Ends the transaction, and with it the workspace lock it took.
+        await db.rollback()
+        logger.warning(
+            "agent %s deleted; numbers not re-checked: no LiveKit settings", agent_id
+        )
+        failed = []
+    if failed:
+        logger.warning(
+            "agent %s deleted; %d numbers failed their inbound re-check",
+            agent_id,
+            len(failed),
+        )
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
         organization_id=principal.organization_id,

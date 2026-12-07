@@ -24,6 +24,7 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.plans import (
     CALLS_PER_CALLER,
     CONCURRENT_CALLS,
@@ -32,7 +33,6 @@ from hailhq.core.plans import (
     call_limit_reached,
     live_phone_calls,
 )
-from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
@@ -150,9 +150,11 @@ async def test_only_live_phone_calls_count(async_session):
     assert await live_phone_calls(async_session, org) == 3
 
 
-async def test_phone_system_checks_do_not_count(async_session):
+@pytest.mark.parametrize("check_key", CHECK_CALL_KEYS)
+async def test_check_calls_do_not_count(async_session, check_key):
+    """Phone system ownership and phone code calls are Hail's own."""
     org, _, _ = await insert_org_and_key(async_session, initial_credit_cents=0)
-    await _live(async_session, org, 1, metadata_={CHECK_CALL_META: "n-1"})
+    await _live(async_session, org, 1, metadata_={check_key: "n-1"})
     await _live(async_session, org, 1)
     assert await live_phone_calls(async_session, org) == 1
 

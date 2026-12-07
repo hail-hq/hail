@@ -216,6 +216,19 @@ async def test_delete_room_wraps_delete_room_request(client: LiveKitClient) -> N
     assert req.room == f"hail-{CALL_ID}"
 
 
+@pytest.mark.parametrize("names, exists", [([f"hail-{CALL_ID}"], True), ([], False)])
+async def test_room_exists_reads_the_named_room(
+    client: LiveKitClient, names, exists
+) -> None:
+    client._lkapi.room.list_rooms = AsyncMock(
+        return_value=api.ListRoomsResponse(rooms=[api.Room(name=n) for n in names])
+    )
+    assert await client.room_exists(f"hail-{CALL_ID}") is exists
+    (req,), _ = client._lkapi.room.list_rooms.call_args
+    assert isinstance(req, api.ListRoomsRequest)
+    assert list(req.names) == [f"hail-{CALL_ID}"]
+
+
 async def test_aclose_delegates_to_underlying_api(client: LiveKitClient) -> None:
     await client.aclose()
     client._lkapi.aclose.assert_awaited_once()
