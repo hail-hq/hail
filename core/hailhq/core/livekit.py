@@ -202,6 +202,7 @@ class LiveKitClient:
         wait_until_answered: bool = False,
         ringing_timeout_seconds: int | None = None,
         failover: bool = True,
+        max_call_duration_seconds: int | None = None,
     ) -> api.SIPParticipantInfo:
         """Place an outbound SIP call into ``room_name`` via LiveKit.
 
@@ -217,6 +218,9 @@ class LiveKitClient:
         ``failover=False`` sends the request once, never to another region:
         an error then belongs to that one attempt (the SDK otherwise replays
         a request after a timeout or a 5xx and raises only the last error).
+
+        ``max_call_duration_seconds`` is a native backstop including ringing;
+        None omits the field and keeps LiveKit's existing defaults.
         """
         request = api.CreateSIPParticipantRequest(
             sip_trunk_id=sip_trunk_id,
@@ -230,6 +234,8 @@ class LiveKitClient:
         )
         if ringing_timeout_seconds is not None:
             request.ringing_timeout.seconds = ringing_timeout_seconds
+        if max_call_duration_seconds is not None:
+            request.max_call_duration.seconds = max_call_duration_seconds
         lkapi = self._lkapi
         if not failover:
             if self._lkapi_once is None:

@@ -30,8 +30,9 @@ CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
 all again with `hail agents update <id> --all-tools`. Some tools stay on
-every call, whatever the list says: `end_call` (hang up), `send_dtmf`
-(keypad presses) and Hail's settings guide.
+every call, whatever the list says: `end_call` (hang up), `extend_call`
+(add time to the call), `send_dtmf` (keypad presses) and Hail's settings
+guide.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
@@ -125,6 +126,21 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
 - Sends a [`call.transferred`](webhooks.md) webhook once someone on the
   contact's side has spoken and stayed on the line for 10 seconds.
 - `PATCH` with `[]` clears the list; omit the field (or send `null`) to leave it.
+
+## Call time limit
+
+`max_duration_seconds` (60..3600, CLI `--max-minutes`) limits each call.
+Shortly before the limit, your agent is reminded to finish the task and
+confirm the details it still needs, such as a reference number, an amount
+or a date. When the task needs more time, your agent adds it with the
+`extend_call` tool, after asking the other person how long they need or
+on its own judgment. At the limit your agent says goodbye and the call
+ends.
+
+- Added time is billed like the rest of the call. On Hail's cloud it is
+  added only when your credits or plan minutes pay for it.
+- Time cannot be added once the call was transferred to a person. When a
+  handover contact answers, the handover limit applies.
 
 ## Call your API (HTTP tools)
 
