@@ -26,9 +26,9 @@ holding, conversation recovery is paused and nothing prompts the agent:
   agent does not ask whether it can be heard over the music. Words end it
   at once, with no classifier (steady noise behind a person's sentence is
   not music, and the person must not wait for a check), and that turn gets
-  no hold note. Only a word or two (fewer than ``COMMIT_LETTERS`` letters)
-  followed by ``MUSIC_SECONDS`` of wordless audio keeps it: speech-to-text
-  heard them in the music. Not while a phone menu plays or before the
+  no hold note. Only a word or two (fewer than ``COMMIT_LETTERS`` letters),
+  heard after the hold began and followed by ``MUSIC_SECONDS`` of wordless
+  audio, keeps it: speech-to-text heard them in the music. Not while a phone menu plays or before the
   greeting. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
@@ -164,6 +164,8 @@ class Hold:
         self._music_before_words = 0.0
         # Wordless audio in the stretch since its last words.
         self._tail_wordless = 0.0
+        # When the last transcript came.
+        self._words_at = -math.inf
         self._task: asyncio.Task[None] | None = None
         self._settle_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -246,9 +248,15 @@ class Hold:
         self._last_audio = self._clock()
         self._pending = None
         if self.auto:
-            # Nobody asked to wait: a word or two inside the music is part of
-            # it; any other words end a music hold at once.
-            if short_words(text) and self.drowned_words():
+            # Nobody asked to wait: a word or two heard inside the music,
+            # after it started the hold, is part of it. Any other words end a
+            # music hold at once, as do words said before it began (a short
+            # answer with steady noise after it).
+            if (
+                self._words_at >= self._started_at
+                and short_words(text)
+                and self.drowned_words()
+            ):
                 logger.info(
                     "call_id=%s words in music kept the music hold", self._call_id
                 )
@@ -320,7 +328,7 @@ class Hold:
     def _on_words(self) -> None:
         """Any transcript, interim or final: this audio has words."""
         now = self._clock()
-        self._last_audio = now
+        self._last_audio = self._words_at = now
         self._pending = None
         if self._stretch_started is None:
             return

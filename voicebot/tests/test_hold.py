@@ -825,6 +825,24 @@ async def test_a_short_answer_with_noise_after_it_is_answered():
     await held.aclose()
 
 
+async def test_a_short_answer_before_noise_starts_a_music_hold_is_answered():
+    """The noise after "Yes." runs on long enough to start a music hold while
+    it plays: the answer said before that hold began still gets a reply."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    session = Session()
+    now = [0.0]
+    held = Hold(session, clock=lambda: now[0])
+    held.can_auto_hold = lambda: True
+    agent.hold = held
+    burst(session, now, 30, words="Yes.", words_at=1, pause=0.2, held=held)
+    assert held.auto  # the noise started a music hold while it played
+    await agent.on_user_turn_completed(
+        ChatContext(), ChatMessage(role="user", content=["Yes."])
+    )
+    assert not held.active
+    await held.aclose()
+
+
 async def test_a_failed_turn_end_is_logged(line, caplog):
     held, session, now, _ = line
     failed = asyncio.get_running_loop().create_future()
