@@ -18,7 +18,7 @@ async def test_gemini_synthesizes_with_the_correct_credentials(monkeypatch, mode
         settings, "google_cloud_project", "" if mode == "house-api" else "hail-speech"
     )
     monkeypatch.setattr(settings, "google_cloud_location", "eu")
-    monkeypatch.setattr(settings, "google_api_key", "house-key")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-key")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")

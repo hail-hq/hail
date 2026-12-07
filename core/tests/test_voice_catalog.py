@@ -31,7 +31,7 @@ async def test_managed_gemini_preview_uses_the_vertex_location(
 ):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", location)
-    monkeypatch.setattr(settings, "google_api_key", "fallback-key")
+    monkeypatch.setattr(settings, "gemini_api_key", "fallback-key")
     monkeypatch.setattr(
         catalog, "_vertex_headers", lambda url: {"Authorization": "Bearer adc-token"}
     )
@@ -551,7 +551,7 @@ async def test_english_audition_keeps_regular_voices_available_for_preview(monke
 def live_lists(monkeypatch):
     monkeypatch.setattr(catalog, "_fetch_preset_voices", _FETCH_PRESET_VOICES)
     monkeypatch.setattr(settings, "google_cloud_project", "")
-    monkeypatch.setattr(settings, "google_api_key", "gemini-key")
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-key")
     monkeypatch.setattr(settings, "xai_api_key", "xai-key")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
 

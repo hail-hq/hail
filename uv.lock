@@ -1085,7 +1085,7 @@ wheels = [
 
 [[package]]
 name = "hail-sdk"
-version = "0.30.1"
+version = "0.31.0"
 source = { editable = "sdk" }
 dependencies = [
     { name = "httpx" },
@@ -1253,7 +1253,7 @@ provides-extras = ["knowledge", "dev"]
 
 [[package]]
 name = "hailhq-mcp"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "mcp" }
 dependencies = [
     { name = "fastapi" },

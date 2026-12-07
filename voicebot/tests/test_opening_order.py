@@ -1,7 +1,7 @@
 """Pickup speech must not queue an introduction ahead of Hail's greeting."""
 
 import asyncio
-from unittest.mock import AsyncMock, Mock, PropertyMock
+from unittest.mock import Mock
 
 import pytest
 from hailhq.voicebot.agent import (
@@ -89,10 +89,6 @@ async def test_generated_opening_answers_words_held_during_greeting(monkeypatch)
             await finish.wait()
 
     session = Session()
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
-    )
     greeting = asyncio.create_task(
         speak_greeting(session, {}, on_opened=agent.release_opening)
     )
@@ -123,13 +119,14 @@ def test_release_drops_the_empty_early_reply():
 
 
 @pytest.mark.parametrize(
-    "metadata, generate_opening, cleared_after",
+    "metadata, clear_pickup_turn, cleared_after",
     [
         # Outbound: drop the unfinished pickup turn before anything is spoken,
         # so its late end of turn cannot cut the opening off.
         ({"direction": "outbound"}, True, [0]),
         ({"direction": "outbound", "first_message": "About your order."}, True, [0]),
-        # Deferred menu greeting: the person just spoke; the turn loop answers.
+        # Deferred menu greeting: the person just finished a turn; a new
+        # one they may be starting is kept.
         ({"direction": "outbound"}, False, []),
         # Inbound is unchanged.
         ({"direction": "inbound"}, True, []),
@@ -137,10 +134,10 @@ def test_release_drops_the_empty_early_reply():
     ],
 )
 async def test_outbound_opening_clears_the_pickup_turn_first(
-    metadata, generate_opening, cleared_after
+    metadata, clear_pickup_turn, cleared_after
 ):
     session = FakeAnnouncingSession()
-    await speak_greeting(session, metadata, generate_opening=generate_opening)
+    await speak_greeting(session, metadata, clear_pickup_turn=clear_pickup_turn)
     assert session.cleared_after == cleared_after
 
 
@@ -164,7 +161,7 @@ async def test_cleared_turn_with_no_words_gets_no_reply():
 
 
 @pytest.mark.parametrize(
-    "metadata, generate_opening, cancelled",
+    "metadata, clear_pickup_turn, cancelled",
     [
         ({"direction": "outbound"}, True, True),
         ({"direction": "outbound"}, False, False),
@@ -172,7 +169,7 @@ async def test_cleared_turn_with_no_words_gets_no_reply():
     ],
 )
 async def test_outbound_opening_cancels_the_pending_end_of_turn(
-    metadata, generate_opening, cancelled
+    metadata, clear_pickup_turn, cancelled
 ):
     # The cleared turn's end-of-turn wait must not fire while no speech is
     # current: LiveKit would interrupt the opening before the hook runs.
@@ -194,7 +191,7 @@ async def test_outbound_opening_cancels_the_pending_end_of_turn(
         len(session.say_calls) + len(session.generate_reply_calls)
     )
     cancelled_after: list[int] = []
-    await speak_greeting(session, metadata, generate_opening=generate_opening)
+    await speak_greeting(session, metadata, clear_pickup_turn=clear_pickup_turn)
     assert cancelled_after == ([0] if cancelled else [])
 
 

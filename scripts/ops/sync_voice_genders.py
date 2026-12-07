@@ -8,7 +8,7 @@ provider's voice list, so the list is saved here once a week instead.
 
 Providers:
 - Gemini: GET /v1beta/voices on the Gemini API, the same list the voice
-  picker reads (hailhq.core.voice_catalog). Needs GOOGLE_API_KEY.
+  picker reads (hailhq.core.voice_catalog). Needs GEMINI_API_KEY.
 
 Read-only: only GET requests. Merge rules:
 - A synced provider's voices are replaced by what the provider returns.
@@ -35,7 +35,7 @@ GENDERS = frozenset({"female", "male", "neutral"})
 # Refuse a list shorter than this share of the voices already in the file.
 SHRINK_FLOOR = 0.8
 # Provider -> the env var that holds the key its voice list needs.
-PROVIDER_KEYS = {"gemini": "GOOGLE_API_KEY"}
+PROVIDER_KEYS = {"gemini": "GEMINI_API_KEY"}
 
 
 class VoicesShrunk(Exception):

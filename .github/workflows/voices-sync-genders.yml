@@ -25,7 +25,7 @@ jobs:
           enable-cache: false
       - name: Sync voice genders from the providers
         env:
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           uv sync --all-packages --all-extras
           uv run python scripts/ops/sync_voice_genders.py --summary-file /tmp/sync-summary.md

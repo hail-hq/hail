@@ -2825,6 +2825,137 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/places:
+    get:
+      tags:
+        - numbers
+      summary: Find Number Places
+      description:
+        'Places that match what a person typed and have local numbers in
+        stock.
+
+
+        Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+
+        5 places, best match first, each with a local number that has
+
+        `capabilities` (default voice and SMS) in stock now. Only local numbers
+
+        belong to a city. Send a place''s `city` and `region` to POST
+
+        /numbers/quotes with `number_type: local` and the same `capabilities`.
+
+        When the place lookup names the city a part of a city belongs to, the
+
+        place comes back with that city (`city` "New York" for Brooklyn), and
+
+        `label` still names the part. In the US and Canada a place has a
+
+        `region` when its numbers name one. When none of the matching places has stock,
+        the
+
+        text as typed is checked as an exact city name too, since a carrier can
+
+        list a city under another spelling. No match is an empty `places` list,
+
+        not an error. `incomplete: true` means the place lookup or a carrier did
+
+        not answer, so the list may be short: try again in a moment.
+
+        Answers are kept for 10 minutes. Too many searches in a short time
+
+        return 429: wait a moment, then try again.'
+      operationId: find_number_places_v1_numbers_places_get
+      parameters:
+        - name: country_code
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 2
+            pattern: ^[A-Za-z]{2}$
+            description: ISO alpha-2 country code, such as US. Case-insensitive.
+            title: Country Code
+          description: ISO alpha-2 country code, such as US. Case-insensitive.
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 64
+            description:
+              "What the person typed, 2 to 64 characters: a city, a nickname
+              such as NYC, or a part of a city such as Brooklyn."
+            title: Query
+          description:
+            "What the person typed, 2 to 64 characters: a city, a nickname
+            such as NYC, or a part of a city such as Brooklyn."
+        - name: capabilities
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              enum:
+                - voice
+                - sms
+              type: string
+            minItems: 1
+            maxItems: 2
+            description:
+              "Channels the number must support: voice, sms, or both (repeat
+              the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+            default:
+              - voice
+              - sms
+            title: Capabilities
+          description:
+            "Channels the number must support: voice, sms, or both (repeat
+            the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberPlacesResponse"
+        "429":
+          description:
+            Too many place searches. Wait a moment, then try again. The
+            Retry-After header gives the seconds to wait.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/numbers/options:
     get:
       tags:
@@ -5880,6 +6011,70 @@ paths:
             tags.
         "404":
           description: No such document in this workspace.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/tags/find:
+    post:
+      tags:
+        - knowledge
+      summary: Find Knowledge Document Tags
+      description:
+        "Find tags in the whole file: Hail reads every part of the document,
+
+        not only its start, and replaces its automatic tags with what it finds.
+
+        For very large files, such as spreadsheets with codes all the way to
+
+        the end. Types a person set on the document stay as they are. A column
+
+        with a different value on almost every row (such as unit serial
+
+        numbers) still gives no tags. Hail reads in the background: poll
+
+        `GET /v1/knowledge/documents/{id}`."
+      operationId: find_knowledge_document_tags
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "202":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeTagFindResponse"
+        "429":
+          description: Hail has searched as many files as it can today.
+        "403":
+          description:
+            User credentials need workspace owner or admin access, or the
+            knowledge base is not turned on for this workspace.
+        "404":
+          description: No such document in this workspace.
+        "409":
+          description:
+            The file is not ready yet, has no text, is too large to read
+            in full, its stored file is gone, both tag types were set by hand, or
+            Hail is already reading it.
+        "503":
+          description: Finding tags is not available right now; try again.
         "422":
           description: Validation Error
           content:
@@ -13125,6 +13320,26 @@ components:
         - row
         - score
       title: KnowledgeSearchResult
+    KnowledgeTagFindResponse:
+      properties:
+        document_id:
+          type: string
+          format: uuid
+          title: Document Id
+          description: The document Hail is reading.
+        parts:
+          type: integer
+          title: Parts
+          description:
+            "How many parts of the file Hail reads. When it is done, the
+            document's automatic tags are replaced: poll `GET /v1/knowledge/documents/{id}`
+            to see them."
+      type: object
+      required:
+        - document_id
+        - parts
+      title: KnowledgeTagFindResponse
+      description: Answer of ``POST /knowledge/documents/{id}/tags/find``.
     KnowledgeUploadComplete:
       properties:
         name:
@@ -13428,6 +13643,57 @@ components:
         - needs_paperwork
         - types
       title: NumberOptionsResponse
+    NumberPlace:
+      properties:
+        city:
+          type: string
+          title: City
+          description:
+            City name the carriers list numbers under. For a part of a
+            city, such as Brooklyn, this is the city it belongs to (New York). Send
+            it as city to POST /numbers/quotes.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description:
+            US state or Canadian province code, such as NY, or null. Send
+            it as region to POST /numbers/quotes.
+        label:
+          type: string
+          title: Label
+          description:
+            The place in words, to show a person, such as Brooklyn, New
+            York, NY, USA.
+      type: object
+      required:
+        - city
+        - region
+        - label
+      title: NumberPlace
+    NumberPlacesResponse:
+      properties:
+        places:
+          items:
+            $ref: "#/components/schemas/NumberPlace"
+          type: array
+          title: Places
+          description:
+            Up to 5 places with local numbers in stock, best match first.
+            Empty when none has stock.
+        incomplete:
+          type: boolean
+          title: Incomplete
+          description:
+            "True when the place lookup or a carrier did not answer, or
+            a place could not be checked in time: the list may be short. Try again
+            in a moment."
+      type: object
+      required:
+        - places
+        - incomplete
+      title: NumberPlacesResponse
     NumberQuoteRequest:
       properties:
         country_code:
@@ -13488,7 +13754,9 @@ components:
           title: City
           description:
             City name as the carriers list it, such as London or Phoenix.
-            Each offer's locality and region tell same-named cities apart.
+            Each offer's locality and region tell same-named cities apart. For what
+            a person typed (a nickname like NYC, a borough), GET /numbers/places first
+            and send a place's city and region.
         region:
           anyOf:
             - type: string

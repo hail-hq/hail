@@ -9,6 +9,11 @@ characters, in a catalogue voice. The website calls it after it checks the
 session, org membership, and a per-user rate limit. Lines are cached in
 memory for one hour, at most 256 at a time. No provider key reaches the
 browser.
+
+The workspace-line route plays a saved first line in the voice a call would
+use: it reads the workspace's speech row and, given an agent, that agent's
+saved voice from the database, then tries the voices a call tries, in order
+(``playback_voices``), on Hail's keys only.
 """
 
 from __future__ import annotations
@@ -16,30 +21,46 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import time
 import unicodedata
 import wave
 from collections import OrderedDict
 from typing import Annotated, Literal
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.config import settings
+from hailhq.core.db import get_session
 from hailhq.core.languages import (
     SUPPORTED_LANGUAGES,
     Language,
     TTSProvider,
     elevenlabs_language,
 )
-from hailhq.core.provider_config import TTS_PRESET_MODELS
+from hailhq.core.models import Agent
+from hailhq.core.provider_config import TTS_PRESET_MODELS, load_org_provider_configs
 from hailhq.core.voice_catalog import (
     HEADERS_VERSION,
     SAMPLE_RATE,
+    PlaybackUnavailable,
+    playback_voices,
     synthesize_preset,
     voice_catalogue,
 )
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/internal/voices",
@@ -52,6 +73,8 @@ _Cache = OrderedDict[_Key, tuple[float, bytes]]
 _samples: _Cache = OrderedDict()
 _lines: _Cache = OrderedDict()
 _LINE_CAP = 256
+# Total time for one saved-line playback, across every voice it tries.
+_WORKSPACE_LINE_SECONDS = 25.0
 # One lock per sample: concurrent first listens synthesize once, and a slow
 # provider never blocks other samples or cache hits. A lock lives only while
 # a request holds or waits on it, so the map holds in-flight samples only.
@@ -115,6 +138,12 @@ class PreviewIn(BaseModel):
     voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+def _one_line(text: str) -> str:
+    if any(unicodedata.category(char) == "Cc" for char in text):
+        raise ValueError("Use one line of text without control characters.")
+    return text
+
+
 class LineIn(PreviewIn):
     provider: Literal["cartesia", "elevenlabs"]
     text: Annotated[
@@ -124,9 +153,7 @@ class LineIn(PreviewIn):
     @field_validator("text")
     @classmethod
     def _no_control_characters(cls, text: str) -> str:
-        if any(unicodedata.category(char) == "Cc" for char in text):
-            raise ValueError("Use one line of text without control characters.")
-        return text
+        return _one_line(text)
 
 
 async def _catalogue_model(body: PreviewIn) -> str:
@@ -172,6 +199,92 @@ async def speak_line(body: LineIn) -> Response:
         return _wav(await _audio(body, model, body.text, _lines, _LINE_CAP))
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(503, "This line could not play. Try again.") from exc
+
+
+class WorkspaceLineIn(BaseModel):
+    """A saved first line, played in the voice the workspace's calls use."""
+
+    model_config = ConfigDict(extra="forbid")
+    organization_id: UUID
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)
+    ]
+    # The agent whose saved voice speaks; the API loads it, scoped to the
+    # organization. Omitted: the workspace's saved voice.
+    agent_id: UUID | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _no_control_characters(cls, text: str) -> str:
+        return _one_line(text)
+
+
+def _model(provider: str) -> str:
+    if provider in TTS_PRESET_MODELS:
+        return TTS_PRESET_MODELS[provider]
+    return (
+        settings.cartesia_model if provider == "cartesia" else settings.elevenlabs_model
+    )
+
+
+@router.post("/workspace-line")
+async def speak_workspace_line(
+    body: WorkspaceLineIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    """Play a saved first line as a call would: the saved voice, then the
+    backups a call would use (``playback_voices``), on Hail's keys only."""
+    row = (await load_org_provider_configs(db, body.organization_id)).get("tts")
+    params = dict(row.params or {}) if row is not None else {}
+    # Only saved voices play: the caller names an agent, never a voice.
+    saved: dict = {}
+    if body.agent_id is not None:
+        agent = await db.scalar(
+            select(Agent).where(
+                Agent.id == body.agent_id,
+                Agent.organization_id == body.organization_id,
+            )
+        )
+        if agent is None:
+            raise HTTPException(404, "Agent not found.")
+        saved = dict(agent.voice_config or {})
+    language = saved.get("language") or params.get("language") or "en"
+    if language not in SUPPORTED_LANGUAGES:
+        language = "en"
+    try:
+        voices = playback_voices(
+            row.provider if row is not None else None,
+            params,
+            bool(row is not None and row.encrypted_api_key),
+            saved.get("voice_id") or None,
+            saved.get("voice_provider") or None,
+            language,
+            row_fallback_enabled=bool(row is not None and row.fallback_enabled),
+        )
+    except PlaybackUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    # One deadline for every voice tried, well inside a web request.
+    deadline = time.monotonic() + _WORKSPACE_LINE_SECONDS
+    for provider, voice_id in voices:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            # A saved voice id that fails PreviewIn's checks is skipped too.
+            sample = PreviewIn(language=language, provider=provider, voice_id=voice_id)
+            # A call moves to its next voice when one fails: so does playback.
+            audio = await asyncio.wait_for(
+                _audio(sample, _model(provider), body.text, _lines, _LINE_CAP), left
+            )
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            logger.warning(
+                "Saved line playback: %s could not speak (%s).",
+                provider,
+                type(exc).__name__,
+            )
+            continue
+        return _wav(audio)
+    raise HTTPException(503, "This line could not play. Try again.")
 
 
 async def _audio(

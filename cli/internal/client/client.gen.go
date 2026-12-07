@@ -2495,16 +2495,34 @@ func (e ListKnowledgeDocumentsParamsTagType) Valid() bool {
 
 // Defines values for GetNumberOptionsV1NumbersOptionsGetParamsCapabilities.
 const (
-	Sms   GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "sms"
-	Voice GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "voice"
+	GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesSms   GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "sms"
+	GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesVoice GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "voice"
 )
 
 // Valid indicates whether the value is a known member of the GetNumberOptionsV1NumbersOptionsGetParamsCapabilities enum.
 func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 	switch e {
-	case Sms:
+	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesSms:
 		return true
-	case Voice:
+	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesVoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FindNumberPlacesV1NumbersPlacesGetParamsCapabilities.
+const (
+	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms   FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "sms"
+	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "voice"
+)
+
+// Valid indicates whether the value is a known member of the FindNumberPlacesV1NumbersPlacesGetParamsCapabilities enum.
+func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
+	switch e {
+	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms:
+		return true
+	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice:
 		return true
 	default:
 		return false
@@ -4423,6 +4441,15 @@ type KnowledgeSearchResult struct {
 	Text string `json:"text"`
 }
 
+// KnowledgeTagFindResponse Answer of “POST /knowledge/documents/{id}/tags/find“.
+type KnowledgeTagFindResponse struct {
+	// DocumentId The document Hail is reading.
+	DocumentId openapi_types.UUID `json:"document_id"`
+
+	// Parts How many parts of the file Hail reads. When it is done, the document's automatic tags are replaced: poll `GET /v1/knowledge/documents/{id}` to see them.
+	Parts int `json:"parts"`
+}
+
 // KnowledgeUploadComplete Body of “POST /knowledge/uploads/{id}/complete“.
 type KnowledgeUploadComplete struct {
 	// Name Display name. Omitted: the upload's filename.
@@ -4556,6 +4583,27 @@ type NumberOptionsResponse struct {
 	Types []TypeOptions `json:"types"`
 }
 
+// NumberPlace defines model for NumberPlace.
+type NumberPlace struct {
+	// City City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes.
+	City string `json:"city"`
+
+	// Label The place in words, to show a person, such as Brooklyn, New York, NY, USA.
+	Label string `json:"label"`
+
+	// Region US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes.
+	Region *string `json:"region"`
+}
+
+// NumberPlacesResponse defines model for NumberPlacesResponse.
+type NumberPlacesResponse struct {
+	// Incomplete True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment.
+	Incomplete bool `json:"incomplete"`
+
+	// Places Up to 5 places with local numbers in stock, best match first. Empty when none has stock.
+	Places []NumberPlace `json:"places"`
+}
+
 // NumberQuoteRequest defines model for NumberQuoteRequest.
 type NumberQuoteRequest struct {
 	// AreaCode Area code or first digits of the number, as dialed inside the country: 020 or 20 (London), 480 (Arizona). Any country; every returned offer starts with these digits.
@@ -4564,7 +4612,7 @@ type NumberQuoteRequest struct {
 	// Capabilities Required channels; every returned offer must support all requested capabilities.
 	Capabilities []NumberQuoteRequestCapabilities `json:"capabilities"`
 
-	// City City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.
+	// City City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart. For what a person typed (a nickname like NYC, a borough), GET /numbers/places first and send a place's city and region.
 	City *string `json:"city,omitempty"`
 
 	// Contains 2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.
@@ -6306,6 +6354,11 @@ type UpdateKnowledgeDocumentTagParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// FindKnowledgeDocumentTagsParams defines parameters for FindKnowledgeDocumentTags.
+type FindKnowledgeDocumentTagsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // SearchKnowledgeParams defines parameters for SearchKnowledge.
 type SearchKnowledgeParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -6369,6 +6422,22 @@ type GetNumberOptionsV1NumbersOptionsGetParams struct {
 
 // GetNumberOptionsV1NumbersOptionsGetParamsCapabilities defines parameters for GetNumberOptionsV1NumbersOptionsGet.
 type GetNumberOptionsV1NumbersOptionsGetParamsCapabilities string
+
+// FindNumberPlacesV1NumbersPlacesGetParams defines parameters for FindNumberPlacesV1NumbersPlacesGet.
+type FindNumberPlacesV1NumbersPlacesGetParams struct {
+	// CountryCode ISO alpha-2 country code, such as US. Case-insensitive.
+	CountryCode string `form:"country_code" json:"country_code"`
+
+	// Query What the person typed, 2 to 64 characters: a city, a nickname such as NYC, or a part of a city such as Brooklyn.
+	Query string `form:"query" json:"query"`
+
+	// Capabilities Channels the number must support: voice, sms, or both (repeat the parameter). Default both. Send the same capabilities to POST /numbers/quotes.
+	Capabilities  *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
+	Authorization *string                                                 `json:"authorization,omitempty"`
+}
+
+// FindNumberPlacesV1NumbersPlacesGetParamsCapabilities defines parameters for FindNumberPlacesV1NumbersPlacesGet.
+type FindNumberPlacesV1NumbersPlacesGetParamsCapabilities string
 
 // QuoteNumbersV1NumbersQuotesPostParams defines parameters for QuoteNumbersV1NumbersQuotesPost.
 type QuoteNumbersV1NumbersQuotesPostParams struct {
@@ -7415,6 +7484,9 @@ type ClientInterface interface {
 
 	UpdateKnowledgeDocumentTag(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// FindKnowledgeDocumentTags request
+	FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SearchKnowledgeWithBody request with any body
 	SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -7456,6 +7528,9 @@ type ClientInterface interface {
 
 	// GetNumberOptionsV1NumbersOptionsGet request
 	GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// FindNumberPlacesV1NumbersPlacesGet request
+	FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// QuoteNumbersV1NumbersQuotesPostWithBody request with any body
 	QuoteNumbersV1NumbersQuotesPostWithBody(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -8409,6 +8484,18 @@ func (c *Client) UpdateKnowledgeDocumentTag(ctx context.Context, documentId open
 	return c.Client.Do(req)
 }
 
+func (c *Client) FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFindKnowledgeDocumentTagsRequest(c.Server, documentId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSearchKnowledgeRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
@@ -8591,6 +8678,18 @@ func (c *Client) AcquireNumberV1NumbersPost(ctx context.Context, params *Acquire
 
 func (c *Client) GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetNumberOptionsV1NumbersOptionsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFindNumberPlacesV1NumbersPlacesGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -12574,6 +12673,55 @@ func NewUpdateKnowledgeDocumentTagRequestWithBody(server string, documentId open
 	return req, nil
 }
 
+// NewFindKnowledgeDocumentTagsRequest generates requests for FindKnowledgeDocumentTags
+func NewFindKnowledgeDocumentTagsRequest(server string, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "document_id", documentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents/%s/tags/find", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewSearchKnowledgeRequest calls the generic SearchKnowledge builder with application/json body
 func NewSearchKnowledgeRequest(server string, params *SearchKnowledgeParams, body SearchKnowledgeJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -13137,6 +13285,94 @@ func NewGetNumberOptionsV1NumbersOptionsGetRequest(server string, params *GetNum
 		queryValues := queryURL.Query()
 
 		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "country_code", params.CountryCode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Capabilities != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "capabilities", *params.Capabilities, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewFindNumberPlacesV1NumbersPlacesGetRequest generates requests for FindNumberPlacesV1NumbersPlacesGet
+func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNumberPlacesV1NumbersPlacesGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/places")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "country_code", params.CountryCode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "query", params.Query, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 			return nil, err
 		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 			return nil, err
@@ -17296,6 +17532,9 @@ type ClientWithResponsesInterface interface {
 
 	UpdateKnowledgeDocumentTagWithResponse(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateKnowledgeDocumentTagResponse, error)
 
+	// FindKnowledgeDocumentTagsWithResponse request
+	FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error)
+
 	// SearchKnowledgeWithBodyWithResponse request with any body
 	SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error)
 
@@ -17337,6 +17576,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetNumberOptionsV1NumbersOptionsGetWithResponse request
 	GetNumberOptionsV1NumbersOptionsGetWithResponse(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*GetNumberOptionsV1NumbersOptionsGetResponse, error)
+
+	// FindNumberPlacesV1NumbersPlacesGetWithResponse request
+	FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error)
 
 	// QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse request with any body
 	QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QuoteNumbersV1NumbersQuotesPostResponse, error)
@@ -18665,6 +18907,29 @@ func (r UpdateKnowledgeDocumentTagResponse) StatusCode() int {
 	return 0
 }
 
+type FindKnowledgeDocumentTagsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *KnowledgeTagFindResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r FindKnowledgeDocumentTagsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FindKnowledgeDocumentTagsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type SearchKnowledgeResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -18884,6 +19149,29 @@ func (r GetNumberOptionsV1NumbersOptionsGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetNumberOptionsV1NumbersOptionsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type FindNumberPlacesV1NumbersPlacesGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *NumberPlacesResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r FindNumberPlacesV1NumbersPlacesGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FindNumberPlacesV1NumbersPlacesGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -20962,6 +21250,15 @@ func (c *ClientWithResponses) UpdateKnowledgeDocumentTagWithResponse(ctx context
 	return ParseUpdateKnowledgeDocumentTagResponse(rsp)
 }
 
+// FindKnowledgeDocumentTagsWithResponse request returning *FindKnowledgeDocumentTagsResponse
+func (c *ClientWithResponses) FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error) {
+	rsp, err := c.FindKnowledgeDocumentTags(ctx, documentId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFindKnowledgeDocumentTagsResponse(rsp)
+}
+
 // SearchKnowledgeWithBodyWithResponse request with arbitrary body returning *SearchKnowledgeResponse
 func (c *ClientWithResponses) SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error) {
 	rsp, err := c.SearchKnowledgeWithBody(ctx, params, contentType, body, reqEditors...)
@@ -21098,6 +21395,15 @@ func (c *ClientWithResponses) GetNumberOptionsV1NumbersOptionsGetWithResponse(ct
 		return nil, err
 	}
 	return ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp)
+}
+
+// FindNumberPlacesV1NumbersPlacesGetWithResponse request returning *FindNumberPlacesV1NumbersPlacesGetResponse
+func (c *ClientWithResponses) FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error) {
+	rsp, err := c.FindNumberPlacesV1NumbersPlacesGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFindNumberPlacesV1NumbersPlacesGetResponse(rsp)
 }
 
 // QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse request with arbitrary body returning *QuoteNumbersV1NumbersQuotesPostResponse
@@ -23394,6 +23700,39 @@ func ParseUpdateKnowledgeDocumentTagResponse(rsp *http.Response) (*UpdateKnowled
 	return response, nil
 }
 
+// ParseFindKnowledgeDocumentTagsResponse parses an HTTP response from a FindKnowledgeDocumentTagsWithResponse call
+func ParseFindKnowledgeDocumentTagsResponse(rsp *http.Response) (*FindKnowledgeDocumentTagsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FindKnowledgeDocumentTagsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest KnowledgeTagFindResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseSearchKnowledgeResponse parses an HTTP response from a SearchKnowledgeWithResponse call
 func ParseSearchKnowledgeResponse(rsp *http.Response) (*SearchKnowledgeResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -23672,6 +24011,39 @@ func ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp *http.Response) (*GetN
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest NumberOptionsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseFindNumberPlacesV1NumbersPlacesGetResponse parses an HTTP response from a FindNumberPlacesV1NumbersPlacesGetWithResponse call
+func ParseFindNumberPlacesV1NumbersPlacesGetResponse(rsp *http.Response) (*FindNumberPlacesV1NumbersPlacesGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FindNumberPlacesV1NumbersPlacesGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest NumberPlacesResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

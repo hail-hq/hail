@@ -37,7 +37,7 @@ def prod_like(monkeypatch):
 
     Each built voice keeps its provider and voice, so a test reads the chain.
     """
-    monkeypatch.setattr(settings, "google_api_key", "house-google")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-google")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
