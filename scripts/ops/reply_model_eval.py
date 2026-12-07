@@ -379,6 +379,11 @@ async def test_model(spec):
     return {"summary": summary, "rows": rows}
 
 
+def save(results: list[dict]) -> None:
+    with open(sys.argv[1], "w") as file:
+        json.dump(results, file, indent=1)
+
+
 async def main() -> None:
     global BEDROCK, JUDGE_CLIENT, JUDGE
     region = os.environ.get("ANTHROPIC_BEDROCK_REGION", "")
@@ -394,8 +399,7 @@ async def main() -> None:
     results = []
     for spec in sys.argv[2:]:  # one model at a time: fair timings
         results.append(await test_model(spec))
-        with open(sys.argv[1], "w") as file:  # keep what is done if a later model fails
-            json.dump(results, file, indent=1)
+        save(results)  # keep what is done if a later model fails
 
 
 if __name__ == "__main__":
