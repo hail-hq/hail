@@ -810,3 +810,16 @@ def test_tools_field_names_every_call_tool(model):
     for spec in all_tools():
         if spec.on_every_call:
             assert spec.name in text, (model.__name__, spec.name)
+
+
+@pytest.mark.parametrize(
+    "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
+)
+def test_tools_description_names_every_tool_each_call_keeps(model) -> None:
+    from hailhq.core.agent_tools import hail_help
+    from hailhq.core.agent_tools.registry import call_tools
+
+    description = model.model_fields["tools"].description
+    for spec in call_tools():
+        if spec.on_every_call and spec.name != hail_help.SPEC.name:
+            assert spec.name in description, (model.__name__, spec.name)
