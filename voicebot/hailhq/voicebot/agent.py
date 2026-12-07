@@ -1787,11 +1787,22 @@ async def drop_handover_leg(
     billing stops). Any exit that only calls ``ctx.shutdown()`` (worker
     shutdown, BYO-LLM give-up, a shutdown during the time-limit goodbye)
     ends here. Sets ``bridge_state["ending"]`` first, so it runs once and
-    the disconnect handler ignores the legs leaving because of it.
+    the disconnect handler ignores the legs leaving because of it. A
+    teardown that ran earlier and could not confirm the hang-up gets one
+    more full try here.
     """
     # Room deletion can disconnect the worker before its HTTP response
     # arrives. Shutdown must join that request even for an ordinary call.
     if bridge_state.get("room_delete_task") is not None:
+        await _drop_call_room(ctx, bridge_state, call_id)
+        if bridge_state.get("room_disconnected"):
+            return
+        # The earlier teardown could not confirm the hang-up: one more full
+        # try. The paid time is over either way, and a caller left on a
+        # silent line keeps the carrier leg running.
+        logger.warning("call_id=%s retrying room teardown at shutdown", call_id)
+        bridge_state["room_delete_task"] = None
+        bridge_state["teardown_deadline"] = None
         await _drop_call_room(ctx, bridge_state, call_id)
         return
     if bridge_state.get("ending"):

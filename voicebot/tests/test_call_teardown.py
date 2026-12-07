@@ -283,3 +283,23 @@ async def test_teardown_near_deadline_gets_one_real_try(monkeypatch):
     loop = asyncio.get_running_loop()
     assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() + 0.11) is True
     ctx.api.room.delete_room.assert_awaited_once()
+
+
+@pytest.mark.parametrize("first_ok", [True, False])
+async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
+    """A teardown that could not confirm the hang-up (the time limit's,
+    say) gets one more full try at shutdown; a confirmed one does not."""
+    ctx = FakeJobContext()
+    results = iter([first_ok, True])
+    calls = []
+
+    async def drop(_ctx, _call_id, deadline=None):
+        calls.append(deadline)
+        return next(results)
+
+    monkeypatch.setattr(agent, "_drop_room", drop)
+    state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
+    await agent._drop_call_room(ctx, state, CALL_ID)
+    await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=True)
+    assert calls == ([1.0] if first_ok else [1.0, None])
+    assert state["room_disconnected"] is True
