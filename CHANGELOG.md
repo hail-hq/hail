@@ -22,6 +22,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 - At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
 
+### Fixed
+
+- Call recordings are saved and shown again.
+
 ## [0.49.0] (2026-12-03)
 
 Excel files and long tables in the knowledge base are searchable, down to one row.
