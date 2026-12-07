@@ -471,28 +471,23 @@ async def test_a_stop_gives_back_the_calls_not_sent(
     assert (await async_session.execute(count)).scalar_one() == 1
 
 
-async def test_the_newest_search_wins(
-    async_session, session_factory, store, monkeypatch
+async def test_the_start_of_file_read_never_replaces_tags(
+    async_session, session_factory, store
 ) -> None:
     org = uuid.uuid4()
     doc_id = await add_document(async_session, store, org, b"# a\n\nb\n")
-    async with session_factory() as db:
-        first = await tagger.reserve_tag_calls(db, org, doc_id, 1)
-    async with session_factory() as db:
-        later = await tagger.reserve_tag_calls(db, org, doc_id, 2)
+    # A whole-file search wrote serial IDs first.
     async with session_factory() as db:
         assert await tagger.write_auto_tags(
-            db, org, doc_id, {"serial_id": ["NX-1", "NX-2"]}, counted=later
+            db, org, doc_id, {"serial_id": ["NX-1", "NX-2"]}
         ) == {"serial_id": 2}
-    # The older search finishes last: its answer is dropped.
+    # The start-of-file read finishes later: it only fills the empty type.
     async with session_factory() as db:
-        assert (
-            await tagger.write_auto_tags(
-                db, org, doc_id, {"serial_id": ["NX-9"]}, counted=first
-            )
-            is None
-        )
+        assert await tagger.write_auto_tags(
+            db, org, doc_id, {"brand": ["Coast"], "serial_id": ["NX-9"]}, fill=True
+        ) == {"brand": 1}
     assert await _tags(async_session, doc_id) == [
+        ("brand", "Coast", False),
         ("serial_id", "NX-1", False),
         ("serial_id", "NX-2", False),
     ]
@@ -527,3 +522,25 @@ async def test_no_tag_task_starts_after_stop(ingest, model) -> None:
     await ingest._tag(uuid.uuid4(), uuid.uuid4(), "a.md", {"blocks": [{"t": "x"}]})
     assert not ingest._tag_tasks
     model.assert_not_called()
+
+
+async def test_backfill_sends_each_file_once(
+    async_session, session_factory, store, model, monkeypatch
+) -> None:
+    @asynccontextmanager
+    async def scope():
+        async with session_factory() as session:
+            yield session
+
+    monkeypatch.setattr(backfill_tags, "session_scope", scope)
+    model.return_value = {"brands": [], "serial_ids": []}
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, store, org, NORTHGATE_MANUAL.encode())
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status = "ready"
+    await async_session.commit()
+    # Hail finds nothing: no tag rows, but the file was sent once.
+    assert (await backfill_tags.backfill(store))["tagged"] == 1
+    assert await _tags(async_session, doc_id) == []
+    assert (await backfill_tags.backfill(store)) == {}
+    assert model.call_count == 1

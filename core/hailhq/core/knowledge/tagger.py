@@ -42,10 +42,10 @@ the worst it can do is a wrong tag a person can fix.
 The write (``write_auto_tags``): one short transaction under the
 workspace's knowledge lock. For each type: if a person set the type on the
 file (a manual row), the type is skipped; else its automatic rows are
-replaced. Brand and serial ID are separate. Newest search wins: a write is
-dropped when a search of the same file was counted after this one started
-(its ``agent_send_log`` rows are newer), so the worker's start-of-file
-answer never replaces a whole-file search that started later.
+replaced. Brand and serial ID are separate. The start-of-file read (the
+worker and the backfill) only fills a type the file has no row of yet,
+checked under the lock: it never replaces tags from a whole-file search,
+whichever finishes first.
 
 Daily count: each model call is one row in ``agent_send_log`` with
 ``channel = 'knowledge_tag'`` and the document id as ``recipient``, at
@@ -463,7 +463,7 @@ async def _find(
     replacing them. A call that failed (an error or a timeout, not an
     answer that stopped early) is tried again only when ``reserve_retry``
     counts that call within today's count; an error there means no try
-    again. ``on_send`` runs once per part, just before its first call."""
+    again. ``on_send`` runs just before each call is sent."""
     slots = asyncio.Semaphore(PARALLEL_CALLS)
     brands = _listed(existing["brand"])
     serial_ids = _listed(existing["serial_id"])
@@ -484,12 +484,12 @@ async def _find(
         prompt = _PROMPT.format(brands=brands, serial_ids=serial_ids, text=text)
         failures: list[str] = []
         async with slots:
-            if on_send is not None:
-                on_send()
             for attempt in range(1 + CALL_RETRIES):
                 if attempt and (failures[-1:] != ["error"] or not await counted()):
                     break
                 failures.clear()
+                if on_send is not None:
+                    on_send()
                 answer = await read_text(
                     prompt=prompt,
                     schema=_SCHEMA,
@@ -530,16 +530,15 @@ async def write_auto_tags(
     found: dict[str, list[str]],
     *,
     keep: bool = False,
-    counted: list[UUID] | None = None,
+    fill: bool = False,
 ) -> dict[str, int] | None:
     """Replace the document's automatic tags of each type in ``found``,
     except a type a person set (it has a manual row). With ``keep``, add to
-    them instead (a whole-file search where some parts failed). ``counted``
-    are this search's ``agent_send_log`` rows: when another search of the
-    document was counted after them, it is newer and this write is dropped.
-    One transaction under the workspace's knowledge lock; commits. The
-    values written per type, or None when the document is gone or a newer
-    search runs."""
+    them instead (a whole-file search where some parts failed). With
+    ``fill``, write only a type the document has no row of (the
+    start-of-file read). One transaction under the workspace's knowledge
+    lock; commits. The values written per type, or None when the document
+    is gone."""
     await knowledge_lock(db, org)
     doc = (
         await db.execute(
@@ -554,26 +553,14 @@ async def write_auto_tags(
     if doc is None:
         await db.rollback()
         return None
-    if counted and await _newer_search(db, org, document_id, counted):
-        await db.rollback()
-        logger.info(
-            "knowledge: document %s: a newer tag search runs; this one is not written",
-            document_id,
-        )
-        return None
-    manual = set(
-        (
-            await db.execute(
-                select(KnowledgeDocumentTag.type)
-                .distinct()
-                .where(
-                    KnowledgeDocumentTag.organization_id == org,
-                    KnowledgeDocumentTag.document_id == document_id,
-                    KnowledgeDocumentTag.is_manual,
-                )
-            )
-        ).scalars()
+    held = select(KnowledgeDocumentTag.type).where(
+        KnowledgeDocumentTag.organization_id == org,
+        KnowledgeDocumentTag.document_id == document_id,
     )
+    if not fill:
+        held = held.where(KnowledgeDocumentTag.is_manual)
+    # Manual types, or with ``fill`` every type that has a row.
+    manual = set((await db.execute(held.distinct())).scalars())
     written: dict[str, int] = {}
     for tag_type, values in found.items():
         if tag_type in manual:
@@ -633,28 +620,6 @@ async def write_auto_tags(
     return written
 
 
-async def _newer_search(
-    db: AsyncSession, org: UUID, document_id: UUID, counted: list[UUID]
-) -> bool:
-    started = (
-        select(func.min(AgentSendLog.created_at))
-        .where(AgentSendLog.id.in_(counted))
-        .scalar_subquery()
-    )
-    newer = await db.execute(
-        select(AgentSendLog.id)
-        .where(
-            AgentSendLog.organization_id == org,
-            AgentSendLog.channel == TAG_CHANNEL,
-            AgentSendLog.recipient == str(document_id),
-            AgentSendLog.created_at > started,
-            AgentSendLog.id.not_in(counted),
-        )
-        .limit(1)
-    )
-    return newer.first() is not None
-
-
 async def find_and_write_tags(
     session_factory: SessionFactory,
     org: UUID,
@@ -663,14 +628,13 @@ async def find_and_write_tags(
     reserved: list[UUID] | None = None,
     *,
     keep: int = 0,
-    types: Iterable[str] | None = None,
+    fill: bool = False,
 ) -> dict[str, int] | None:
     """Send ``parts`` (already counted, as the ``reserved`` rows) to the
-    model and write what they give, only the ``types`` named (all when
-    None). None when a call failed, the document is gone or a newer search
-    runs. A stop or an error gives back the reserved calls of the parts not
-    sent yet. Holds no transaction during a model call."""
-    counted = list(reserved or [])
+    model and write what they give (``write_auto_tags``, with ``fill``).
+    None when a call failed or the document is gone. A stop or an error
+    gives back the reserved calls not sent yet. Holds no transaction during
+    a model call."""
     unsent = list(reserved or [])
 
     def sent() -> None:
@@ -683,7 +647,7 @@ async def find_and_write_tags(
             ids = await reserve_tag_calls(db, org, document_id, 1, keep=keep)
         if ids is None:
             return False
-        counted.extend(ids)
+        unsent.extend(ids)
         return True
 
     try:
@@ -719,12 +683,9 @@ async def find_and_write_tags(
             document_id,
             len(parts),
         )
-    if types is not None:
-        wanted = set(types)
-        found = {t: v for t, v in found.items() if t in wanted}
     async with session_factory() as db:
         written = await write_auto_tags(
-            db, org, document_id, found, keep=partial, counted=counted
+            db, org, document_id, found, keep=partial, fill=fill
         )
     if written is not None:
         logger.info(
@@ -745,18 +706,15 @@ async def tag_document(
     decoded: dict,
     *,
     keep: int = 0,
-    types: Iterable[str] | None = None,
 ) -> dict[str, int] | None:
     """Automatic tags from the start of a file just read (one model call),
-    only the ``types`` named (all when None). None when nothing was
-    written: no model, no text, today's count is used, the call failed, or
-    a newer search runs. Raises only on a database error."""
+    for the types the file has no row of yet. None when nothing was
+    written: no model, no text, today's count is used, or the call failed.
+    Raises only on a database error."""
     if not tagging_configured():
         return None
     parts = await asyncio.to_thread(tag_parts, name, decoded)
-    return await tag_document_parts(
-        session_factory, org, document_id, parts, keep=keep, types=types
-    )
+    return await tag_document_parts(session_factory, org, document_id, parts, keep=keep)
 
 
 async def tag_document_parts(
@@ -766,7 +724,6 @@ async def tag_document_parts(
     parts: list[str],
     *,
     keep: int = 0,
-    types: Iterable[str] | None = None,
 ) -> dict[str, int] | None:
     """``tag_document`` from parts already made (``tag_parts``): counts
     them (leaving ``keep`` calls of the day), then sends and writes."""
@@ -782,5 +739,5 @@ async def tag_document_parts(
         )
         return None
     return await find_and_write_tags(
-        session_factory, org, document_id, parts, reserved, keep=keep, types=types
+        session_factory, org, document_id, parts, reserved, keep=keep, fill=True
     )

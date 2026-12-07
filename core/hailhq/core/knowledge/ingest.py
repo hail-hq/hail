@@ -782,10 +782,6 @@ class KnowledgeIngestWorker:
         model call. Only the parts (a few KB) are kept, not the decoded
         file. Never raises: a failure leaves the file ready with no
         automatic tags."""
-        if self._stop.is_set():
-            # Stopping: ``stop_tags`` already ran and would not cancel a
-            # task started now. The backfill tags the file later.
-            return
         try:
             if not tagger.tagging_configured():
                 return
@@ -798,6 +794,11 @@ class KnowledgeIngestWorker:
             )
             return
         if not parts:
+            return
+        if self._stop.is_set():
+            # Stopping (also during ``tag_parts`` above): ``stop_tags``
+            # already ran and would not cancel a task started now. The
+            # backfill tags the file later.
             return
         if len(self._tag_tasks) >= MAX_PENDING_TAGS:
             # A large upload: no tags for this file now; the backfill tags
