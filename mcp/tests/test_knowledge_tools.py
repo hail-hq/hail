@@ -138,3 +138,60 @@ async def test_knowledge_tools_publish_output_schemas(monkeypatch) -> None:
     assert gone.is_valid({"deleted": True, "document_id": _DOC_ID, "name": "m"})
     found = Draft202012Validator(tools["search_knowledge"].output_schema)
     assert found.is_valid({"results": [], "note": "data"})
+
+
+@respx.mock
+async def test_set_find_and_filter_tags(monkeypatch) -> None:
+    srv = await _real_server(monkeypatch)
+    tags = [
+        {"type": "brand", "value": "Northgate Solar", "source": "auto"},
+        {"type": "serial_id", "value": "NX-3600", "source": "manual"},
+    ]
+    patch = respx.patch(f"{_BASE_URL}/knowledge/documents/{_DOC_ID}/tags").mock(
+        return_value=httpx.Response(200, json={**_DOC, "tags": tags})
+    )
+    respx.post(f"{_BASE_URL}/knowledge/documents/{_DOC_ID}/tags/find").mock(
+        return_value=httpx.Response(202, json={"document_id": _DOC_ID, "parts": 2})
+    )
+    listed = respx.get(f"{_BASE_URL}/knowledge/documents").mock(
+        return_value=httpx.Response(
+            200, json={"items": [{**_DOC, "tags": tags}], "next_cursor": None}
+        )
+    )
+    tools = {t.name: t for t in await srv.mcp_app.list_tools()}
+
+    out = await srv.mcp_app.call_tool(
+        "set_knowledge_document_tags",
+        {"document_id": _DOC_ID, "type": "serial_id", "values": ["NX-3600"]},
+    )
+    assert json.loads(patch.calls[0].request.read()) == {
+        "type": "serial_id",
+        "values": ["NX-3600"],
+    }
+    assert out.structured_content["tags"] == tags
+    Draft202012Validator(tools["set_knowledge_document_tags"].output_schema).validate(
+        out.structured_content
+    )
+
+    out = await srv.mcp_app.call_tool(
+        "find_knowledge_document_tags", {"document_id": _DOC_ID}
+    )
+    assert out.structured_content == {"document_id": _DOC_ID, "parts": 2}
+    Draft202012Validator(tools["find_knowledge_document_tags"].output_schema).validate(
+        out.structured_content
+    )
+
+    await srv.mcp_app.call_tool(
+        "list_knowledge_documents", {"tag_type": "serial_id", "tag_value": "nx 3600"}
+    )
+    assert dict(listed.calls[0].request.url.params) == {
+        "tag_type": "serial_id",
+        "tag_value": "nx 3600",
+    }
+
+    # Checked locally before any request.
+    out = await srv.mcp_app.call_tool(
+        "set_knowledge_document_tags",
+        {"document_id": _DOC_ID, "type": "serial_id", "values": ["--"]},
+    )
+    assert "error" in out.structured_content and patch.call_count == 1
