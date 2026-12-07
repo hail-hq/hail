@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from hailhq.core import sms_trial_pool
+from hailhq.core import call_flows, sms_trial_pool
 from hailhq.core.models import (
     Agent,
     Call,
@@ -15,6 +15,7 @@ from hailhq.core.models import (
     PhoneNumber,
 )
 from hailhq.core.pool import claim_pool_number
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.sms_trial import (
     APPROVED_AT_KEY,
     PAUSED_KEY,
@@ -232,14 +233,39 @@ async def test_move_puts_a_workspace_number_in_the_trial_pool(async_session):
     assert await claim_pool_number(async_session) is None
 
 
-async def test_move_refuses_a_number_an_agent_answers(async_session):
+@pytest.mark.parametrize("field", ["sms_agent_id", "voice_agent_id"])
+async def test_move_refuses_a_number_an_agent_answers(async_session, field):
+    """voice_agent_id too: a number with no flow row can still name an agent."""
     org = await _org(async_session)
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Be brief.")
     async_session.add(agent)
     await async_session.flush()
-    await _number(async_session, org=org, sms_agent_id=agent.id)
+    await _number(async_session, org=org, **{field: agent.id})
     with pytest.raises(TrialPoolError, match="an agent answers it"):
         await sms_trial_pool.move(async_session, E164, apply=True)
+
+
+async def test_move_refuses_a_number_with_a_call_flow(async_session):
+    """Any flow, even one with no agent: the number is in use for calls."""
+    org = await _org(async_session)
+    number = await _number(async_session, org=org)
+    await call_flows.replace_flow(
+        async_session,
+        number,
+        FlowIn(
+            nodes=[
+                FlowNodeIn(key="start", kind="start"),
+                FlowNodeIn(key="end", kind="end"),
+            ],
+            edges=[FlowEdgeIn(from_key="start", to_key="end", kind="next")],
+        ),
+    )
+    with pytest.raises(TrialPoolError, match="has a call flow"):
+        await sms_trial_pool.move(async_session, E164, apply=True)
+    assert number.is_pool is False
+    await call_flows.delete_flow(async_session, number)
+    await sms_trial_pool.move(async_session, E164, apply=True)
+    assert number.is_pool is True
 
 
 async def test_move_refuses_a_pool_number(async_session):

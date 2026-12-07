@@ -6,12 +6,55 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
-- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
-- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, a Google Cloud key that can call Places API (New).
 
 ### Changed
 
+- `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+- Each tool call in a call's `tool_call` event now says whether it worked (`ok`), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+
+## [0.51.0] (2026-12-07)
+
+Hail tags each knowledge base file with its brands and serial IDs, and you can set them yourself from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**`sdk-v0.31.0`** (PyPI), **`cli-v0.44.0`** (Homebrew + GitHub Releases), MCP registry **0.8.0**.
+No database migration.
+
+### Added
+
+- Knowledge base: Hail finds the brands and serial IDs (model or product codes) in each file it reads and tags the file with them.
+- `POST /v1/knowledge/documents/{id}/tags/find` reads the whole file, not only its start, and replaces its automatic tags. For large files such as spreadsheets.
+- MCP: `set_knowledge_document_tags` and `find_knowledge_document_tags`. `list_knowledge_documents` filters by `tag_type` and `tag_value`.
+- CLI: `hail knowledge tag`, `hail knowledge find-tags`, and `hail knowledge list --brand` or `--serial-id`. `hail knowledge get` shows a document's tags.
+- SDK: `client.knowledge.set_document_tags`, `find_document_tags`, and `list_documents(tag_type=..., tag_value=...)`.
+
+### Changed
+
+- Tags you set on a document stay as you set them: Hail never changes that tag type on that document again.
+
+## [0.50.0] (2026-12-07)
+
+Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per
+knowledge base document, and call flows and phone checks in the API.
+
+Component versions cut alongside this release:
+**`cli-v0.43.2`** (Homebrew + GitHub Releases), MCP registry **0.7.2**. The SDK is unchanged.
+Two database migrations: knowledge base tags hold several values, and new call flow and phone check tables.
+
+### Added
+
+- Call flows: `GET`, `PUT` and `DELETE /v1/numbers/{id}/call-flow` set what happens to a number's incoming calls.
+- Phone checks: `POST /v1/phone-checks` confirms a phone with a 6-digit code, by text or by call.
+- Knowledge base: a document holds several values of each tag type, including the new `serial_id` type (a model or product code). `GET /v1/knowledge/documents` takes `tag_type` and `tag_value`.
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
+
+### Changed
+
+- `PATCH /v1/numbers/{id}` with `voice_agent_id` answers 409 when the number has a call flow with more steps than one agent.
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
 - Charon is Hail's default voice in every language it speaks. Saved voices stay.
@@ -19,7 +62,12 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - If a voice stops working during a call, the agent goes on in another voice and says so once.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
-- Each tool call in a call's `tool_call` event now says whether it worked (`ok`), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
+
+### Fixed
+
+- Calls through a phone menu: no extra turn right after the greeting.
+- Call recordings are saved and shown again.
 
 ## [0.49.0] (2026-12-03)
 

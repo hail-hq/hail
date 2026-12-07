@@ -167,6 +167,7 @@ OUTPUT_SCHEMAS = {
     ),
     "list_numbers": _result(_model(api.PhoneNumberListResponse)),
     "list_number_regions": _result(_model(NumberRegionsResponse)),
+    "find_number_places": _result(_model(api.NumberPlacesResponse)),
     "get_number": _NUMBER,
     "release_number": _result(
         _object({"released": _TRUE, "number_id": _STRING, "e164": _STRING}),
@@ -201,6 +202,8 @@ OUTPUT_SCHEMAS = {
     "add_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "get_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "list_knowledge_documents": _result(_model(api.KnowledgeDocumentListResponse)),
+    "set_knowledge_document_tags": _KNOWLEDGE_DOCUMENT,
+    "find_knowledge_document_tags": _result(_model(api.KnowledgeTagFindResponse)),
     "delete_knowledge_document": _result(
         _object({"deleted": _TRUE, "document_id": _STRING, "name": _STRING})
     ),

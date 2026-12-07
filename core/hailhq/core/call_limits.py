@@ -1,0 +1,83 @@
+"""Call time limits: the soft end, extensions, and native SIP backstops.
+
+Native backstops are measured from before dialing rather than answer.
+LiveKit cannot extend an existing leg's timer on handover or after an
+extend_call. Reserve the possible handover and the most extra time on the
+caller leg; the worker still enforces each phase.
+https://docs.livekit.io/reference/telephony/sip-api/#createsipparticipant
+See docs/operations/call-duration-limits.md.
+"""
+
+from math import ceil
+
+# LiveKit's documented upper bound for outbound ringing, without changing
+# the trunk's current ring window. Native duration includes this time.
+SIP_RINGING_MAX_SECONDS = 80
+# Covers the bounded goodbye (10s) and teardown (up to 8s), with slack.
+SIP_HANGUP_GRACE_SECONDS = 30
+
+HANDOVER_RING_SECONDS = 30
+# A silent pickup is checked before the contact is connected.
+HANDOVER_SILENCE_SECONDS = 15.0
+# An immediate hangup after speech must not count as a successful handover.
+HANDOVER_SETTLE_SECONDS = 10.0
+
+# extend_call adds 1..EXTEND_STEP_MAX_MINUTES per use, and a call gets at
+# most EXTEND_MAX_TOTAL_SECONDS extra in total. The native caller backstop
+# reserves the total, since it cannot grow after the dial.
+EXTEND_STEP_MAX_MINUTES = 10
+EXTEND_MAX_TOTAL_SECONDS = 10 * 60
+
+# The agent's private note that time is nearly up comes this long before
+# the limit, or a quarter of the limit on a shorter call.
+SOFT_END_LEAD_SECONDS = 120
+
+
+def soft_end_lead_seconds(limit_seconds: int, left: float | None = None) -> float:
+    """How long before the limit the soft-end note comes. ``left`` (the
+    time left when re-armed after an extension) keeps it at most half of
+    that time, so the note does not come right after the extension."""
+    lead = float(min(SOFT_END_LEAD_SECONDS, limit_seconds / 4))
+    if left is not None:
+        lead = min(lead, left / 2)
+    return max(0.0, lead)
+
+
+def duration_words(seconds: float) -> str:
+    """``seconds`` as the model can say it: whole minutes, or seconds under
+    one minute."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} seconds"
+    minutes = round(seconds / 60)
+    return "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def outbound_call_backstop(
+    agent_seconds: int | None, handover_seconds: int = 0
+) -> int | None:
+    if agent_seconds is None or agent_seconds <= 0:
+        # A transfer may start arbitrarily late when the agent cap is off.
+        return None
+    # extend_call is on every call with a limit: hold the most it can add.
+    seconds = (
+        agent_seconds
+        + SIP_RINGING_MAX_SECONDS
+        + SIP_HANGUP_GRACE_SECONDS
+        + EXTEND_MAX_TOTAL_SECONDS
+    )
+    if handover_seconds > 0:
+        seconds += handover_seconds + HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS
+    return ceil(seconds)
+
+
+def handover_call_backstop(handover_seconds: int) -> int | None:
+    if handover_seconds <= 0:
+        return None
+    return ceil(
+        handover_seconds
+        + HANDOVER_RING_SECONDS
+        + HANDOVER_SILENCE_SECONDS
+        + HANDOVER_SETTLE_SECONDS
+        + SIP_HANGUP_GRACE_SECONDS
+    )

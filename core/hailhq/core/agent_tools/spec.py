@@ -13,7 +13,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.prompts import fit_to_tools
@@ -75,6 +75,22 @@ class BridgeRoute:
     on_answered: Callable[[int], Awaitable[None]] | None = None
 
 
+class TimeLimit(Protocol):
+    """The call's time limit, as the voicebot keeps it (extend_call)."""
+
+    # The limit now, in seconds from when the call's timer started.
+    limit_seconds: int
+
+    def seconds_left(self) -> float: ...
+
+    # Why time cannot be added now ("ending", "handover", "transferred"),
+    # or None.
+    def blocked(self) -> str | None: ...
+
+    # Move the deadline to ``seconds``; never earlier.
+    def set_limit(self, seconds: int) -> None: ...
+
+
 @dataclass(frozen=True)
 class BridgeOutcome:
     # cancelled: the caller asked to stop while it rang (cancel_transfer).
@@ -120,6 +136,8 @@ class ToolContext:
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
     inbound_email_id: uuid.UUID | None = None
+    # The call's time limit; None outside a call or on a call without one.
+    time_limit: TimeLimit | None = None
 
 
 @dataclass(frozen=True)
@@ -144,10 +162,13 @@ class ToolSpec:
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
     # True for a tool every call keeps, whatever its `tools` list says (a
-    # call must always be able to hang up). Such a tool needs no database
-    # or API: the voicebot skips its availability check and still adds it
-    # when building the other tools fails.
+    # call must always be able to hang up). The voicebot skips its
+    # availability check and still adds it when building the other tools
+    # fails, unless it names something in ``needs`` that the call lacks.
     on_every_call: bool = False
+    # ToolContext fields the tool cannot run without ("api", "time_limit").
+    # A call whose context leaves one of them None does not get the tool.
+    needs: frozenset[str] = frozenset()
 
 
 def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
@@ -174,6 +195,7 @@ __all__ = [
     "BridgeRoute",
     "Refusal",
     "RiskTier",
+    "TimeLimit",
     "ToolContext",
     "ToolSpec",
     "api_answer",

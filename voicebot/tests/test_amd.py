@@ -28,9 +28,11 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.classify import classify_speech
 from livekit import rtc
+from livekit.agents import StopResponse
 from livekit.agents.llm import (
     ChatChunk,
     ChatContext,
+    ChatMessage,
     ChoiceDelta,
     FunctionToolCall,
     LLMStream,
@@ -601,16 +603,24 @@ class _FakeAmdSession:
         return _register
 
     def emit_user_turn(self, text: str = "Hello.") -> None:
-        item = SimpleNamespace(role="user", text_content=text)
-        for fn in self.handlers.get("conversation_item_added", []):
-            fn(SimpleNamespace(item=item))
+        item = ChatMessage(role="user", content=[text])
         agent = self.start_options.get("agent")
-        if agent is not None and agent.phone_menu is not None:
-            task = asyncio.create_task(
-                agent.on_user_turn_completed(ChatContext(), item)
-            )
-            self.turn_tasks.add(task)
-            task.add_done_callback(self.turn_tasks.discard)
+        if agent is None or agent.phone_menu is None:
+            self._conversation_item_added(item)
+            return
+
+        async def turn() -> None:
+            # As LiveKit: a turn the hook stops is dropped (the hook keeps
+            # it when it should stay); otherwise the reply adds it.
+            try:
+                await agent.on_user_turn_completed(ChatContext(), item)
+            except StopResponse:
+                return
+            self._conversation_item_added(item)
+
+        task = asyncio.create_task(turn())
+        self.turn_tasks.add(task)
+        task.add_done_callback(self.turn_tasks.discard)
 
     async def drain_turns(self):
         await asyncio.gather(*list(self.turn_tasks))
@@ -633,6 +643,14 @@ class _FakeAmdSession:
     async def start(self, **_kwargs: object) -> None:
         self.started = True
         self.start_options = _kwargs
+        agent = _kwargs.get("agent")
+        if agent is not None:
+            # What the agent's running activity gives its hooks.
+            agent._activity = SimpleNamespace(session=self)
+
+    def _conversation_item_added(self, item: Any) -> None:
+        for fn in self.handlers.get("conversation_item_added", []):
+            fn(SimpleNamespace(item=item))
 
     def clear_user_turn(self) -> None:
         pass
@@ -691,7 +709,16 @@ class _FakeAmdCtx:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
         self.shutdown_callbacks: list[Any] = []
-        self.api = SimpleNamespace()
+        # Hang-ups delete the room through RoomService (agent._drop_room).
+        self.api = SimpleNamespace(
+            room=SimpleNamespace(
+                delete_room=self._delete_room_request,
+                remove_participant=AsyncMock(),
+            )
+        )
+
+    async def _delete_room_request(self, _request: Any) -> None:
+        await self.delete_room()
 
     async def connect(self) -> None:
         return None
