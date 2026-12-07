@@ -6,8 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from hailhq.core import inbound_calls
+from hailhq.core import call_flows, inbound_calls
+from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
+from hailhq.core.flow_runtime import FlowSnapshot
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -21,7 +23,14 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
-from hailhq.core.schemas import CALLER_HIDDEN_OWN_NUMBER, CallResponse
+from hailhq.core.plans import CallLimit
+from hailhq.core.schemas import (
+    CALLER_HIDDEN_OWN_NUMBER,
+    CallResponse,
+    FlowEdgeIn,
+    FlowIn,
+    FlowNodeIn,
+)
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.sip_connections import (
     CHECK_CALL_META,
@@ -38,6 +47,7 @@ CALLER = "+33612345678"
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
 CheckArrived = inbound_calls.CheckArrived
 Rejected = inbound_calls.Rejected
+Accepted = inbound_calls.Accepted
 finish_check = inbound_calls.finish_check
 open_inbound_call = inbound_calls.open_inbound_call
 
@@ -1406,3 +1416,261 @@ def test_only_a_reason_hail_writes_reads_back(direction, value):
     assert call.caller_hidden_reason is None
     assert CallResponse.model_validate(call).caller_hidden_reason is None
     assert "caller_hidden_reason" not in call_event_data(call)
+
+
+# Call flows -------------------------------------------------------------------
+
+# Today's dispatch metadata keys, kept for an agent-first flow.
+TODAY_KEYS = {
+    "call_id",
+    "direction",
+    "organization_id",
+    "agent_id",
+    "from_e164",
+    "to_e164",
+    "max_duration_seconds",
+    "voice_config",
+    "system_prompt",
+    "llm",
+    "first_message",
+    "ai_disclosure",
+    "ai_disclosure_line",
+    "tools",
+    "handover_targets",
+    "handover_max_duration_seconds",
+    "org_name",
+}
+
+
+async def _person(session, org, phone="+14155550161", name="Kai Park") -> Contact:
+    contact = Contact(organization_id=org, name=name, phone_e164=phone)
+    session.add(contact)
+    await session.commit()
+    return contact
+
+
+def _ring(key: str, targets: list[str]) -> FlowNodeIn:
+    return FlowNodeIn(
+        key=key, kind="ring", ring_seconds=25, answer_check="press_1", targets=targets
+    )
+
+
+async def _save(session, number, flow: FlowIn) -> None:
+    await call_flows.replace_flow(session, number, flow)
+    await session.commit()
+
+
+def _ring_first(target: str, **settings_) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            _ring("ring", [target]),
+            FlowNodeIn(key="end", kind="end"),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="ring", kind="next"),
+            FlowEdgeIn(from_key="ring", to_key="end", kind="no_answer"),
+        ],
+        **settings_,
+    )
+
+
+def _agent_then_ring(agent_id, target: str, **settings_) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="desk", kind="agent", agent_id=agent_id),
+            _ring("people", [target]),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="desk", kind="next"),
+            FlowEdgeIn(from_key="desk", to_key="people", kind="handover"),
+        ],
+        **settings_,
+    )
+
+
+async def test_agent_first_flow_unchanged_metadata(async_session) -> None:
+    # A number an older API routed: voice_agent_id and no flow row.
+    _org, agent, _number = await _seed(async_session)
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    md = outcome.metadata
+    assert TODAY_KEYS <= md.keys()
+    assert md["agent_id"] == str(agent.id)
+    assert md["flow_step"] == "agent"
+    assert md["skip_forward"] is False
+    # The agent block of the step carries the same values as the top level.
+    block = md["agents"]["agent"]
+    for key in TODAY_KEYS - {"call_id", "direction", "organization_id"}:
+        if key in block:
+            assert block[key] == md[key], key
+    assert "handover_ring" not in block
+
+
+async def test_ring_first_flow_opens_call_without_agent(async_session) -> None:
+    org, _agent, number = await _seed(async_session, agent=False)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _ring_first(str(person.id), language="de"))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.status == "ringing"
+    assert call.agent_id is None
+    assert call.voice_config == {}
+    assert call.initial_prompt is None
+    assert call.max_duration_seconds == 300  # the service default
+    md = outcome.metadata
+    assert md["flow_step"] == "ring"
+    assert md["agent_id"] is None
+    assert md["agents"] == {}
+    snap = FlowSnapshot.from_meta(md["flow"])
+    assert snap.nodes["ring"].targets == (str(person.id),)
+    assert snap.language == "de"
+    received = await _deliveries(async_session, "call.received")
+    assert received[0].payload["data"]["agent_id"] is None
+
+
+async def test_ring_first_flow_refused_without_funds(async_session) -> None:
+    org, _agent, number = await _seed(async_session, credits=0, agent=False)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _ring_first(str(person.id)))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Rejected)
+    assert outcome.reason == "insufficient_funds"
+
+
+async def test_ring_first_flow_counts_toward_call_limit(
+    async_session, monkeypatch
+) -> None:
+    org, _agent, number = await _seed(async_session, agent=False)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _ring_first(str(person.id)))
+    seen = []
+
+    async def full(_db, org_id, *, caller=None, lock=True):
+        seen.append(org_id)
+        return CallLimit(1, CallEndReason.TOO_MANY_CALLS)
+
+    monkeypatch.setattr(inbound_calls, "call_limit_reached", full)
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Rejected)
+    assert outcome.reason == "too_many_calls"
+    assert seen == [org]
+
+
+async def test_end_first_flow_is_refused_no_agent(async_session) -> None:
+    _org, _agent, number = await _seed(async_session, agent=False)
+    await _save(
+        async_session,
+        number,
+        FlowIn(
+            nodes=[
+                FlowNodeIn(key="start", kind="start"),
+                FlowNodeIn(key="end", kind="end"),
+            ],
+            edges=[FlowEdgeIn(from_key="start", to_key="end", kind="next")],
+        ),
+    )
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Rejected)
+    assert outcome.reason == "no_agent"
+
+
+async def test_flow_snapshot_in_metadata_matches_saved_version(async_session) -> None:
+    org, agent, number = await _seed(async_session)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _agent_then_ring(agent.id, str(person.id)))
+    await _save(async_session, number, _agent_then_ring(agent.id, str(person.id)))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    snap = FlowSnapshot.from_meta(outcome.metadata["flow"])
+    assert snap.version == 2
+    assert outcome.metadata["flow_step"] == "desk"
+    assert set(outcome.metadata["agents"]) == {"desk"}
+
+
+async def test_handover_ring_targets_replace_agent_contacts(async_session) -> None:
+    org, agent, number = await _seed(async_session)
+    linked = await _person(async_session, org, "+14155550171", "Sam Lee")
+    async_session.add(
+        AgentHandoverContact(
+            agent_id=agent.id, contact_id=linked.id, note="Billing", position=0
+        )
+    )
+    person = await _person(async_session, org)
+    await _save(async_session, number, _agent_then_ring(agent.id, str(person.id)))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    md = outcome.metadata
+    assert [t["contact_id"] for t in md["handover_targets"]] == [str(person.id)]
+    assert md["agents"]["desk"]["handover_ring"] == {
+        "key": "people",
+        "ring_seconds": 25,
+        "answer_check": "press_1",
+        "targets": [str(person.id)],
+    }
+    assert md["handover_ring"] == md["agents"]["desk"]["handover_ring"]
+
+
+async def test_skip_forward_when_caller_is_forwarding_hail_number(
+    async_session,
+) -> None:
+    org, _agent, number = await _seed(async_session, agent=False)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _ring_first(str(person.id)))
+    # The caller is another live Hail number whose own flow forwards.
+    other_org, _, other = await _seed(async_session, agent=False, e164=CALLER)
+    other_person = await _person(async_session, other_org)
+    await _save(async_session, other, _ring_first(str(other_person.id)))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    assert outcome.metadata["skip_forward"] is True
+
+
+async def test_recording_on_flow_overrides_agent_off(async_session, monkeypatch):
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    org, agent, number = await _seed(async_session)
+    agent.recording_enabled = False
+    person = await _person(async_session, org)
+    await _save(
+        async_session,
+        number,
+        _agent_then_ring(agent.id, str(person.id), recording_enabled=True),
+    )
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.metadata_["recording_enabled"] is True
+
+
+async def test_ring_first_without_flow_recording_records_nothing(
+    async_session, monkeypatch
+):
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    org, _agent, number = await _seed(async_session, agent=False)
+    person = await _person(async_session, org)
+    await _save(async_session, number, _ring_first(str(person.id)))
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.metadata_["recording_enabled"] is False
+
+
+@pytest.mark.parametrize("workspace", [None, True, False])
+async def test_agent_first_recording_none_follows_workspace(
+    async_session, monkeypatch, workspace
+):
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    org, agent, _number = await _seed(async_session)
+    assert agent.recording_enabled is None
+    if workspace is not None:
+        async_session.add(
+            OrganizationCallSettings(organization_id=org, recording_enabled=workspace)
+        )
+        await async_session.commit()
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    call = (await async_session.execute(select(Call))).scalar_one()
+    # No workspace choice means on (recordings.recording_enabled).
+    assert call.metadata_["recording_enabled"] is (workspace is not False)
