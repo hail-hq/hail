@@ -1665,11 +1665,11 @@ async def _drop_room(
 
     for attempt in range(3):
         timeout = budget(_SIP_REMOVE_RESERVE_SECONDS)
-        if timeout <= 0:
-            if attempt > 0:
-                break
-            # Past the deadline: hanging up still beats the budget.
-            timeout = _SIP_REMOVE_RESERVE_SECONDS
+        if attempt == 0 and deadline is not None:
+            # At or past the deadline: one real try still beats the budget.
+            timeout = max(timeout, _SIP_REMOVE_RESERVE_SECONDS)
+        elif timeout <= 0:
+            break
         try:
             async with asyncio.timeout(timeout):
                 await ctx.api.room.delete_room(DeleteRoomRequest(room=ctx.room.name))
@@ -2154,7 +2154,7 @@ async def soft_cap_announce_and_hangup(
     extend_call can move later) then politely end the call.
 
     Soft cap (not a hard cutoff): the agent speaks the announcement,
-    allows up to ten seconds for goodbye playback, then
+    allows up to ``_SOFT_CAP_ANNOUNCEMENT_SECONDS`` for goodbye playback, then
     deletes the room to disconnect the phone leg before requesting
     ``ctx.shutdown()``. The existing shutdown callback runs
     ``on_call_end`` → writes the ``usage_events`` row → fires the rater
@@ -3069,6 +3069,12 @@ async def _run_call(
             status_override=captured["status"],
             end_reason_override=captured["end_reason"],
         )
+        # Shutdown alone leaves the phone leg on a silent line.
+        if legs.any_up():
+            try:
+                await _drop_call_room(ctx, bridge_state, call_id)
+            except Exception:
+                logger.exception("room teardown failed after a provider key error")
         await record_call_legs(call_id, legs.records())
         ctx.shutdown(reason="provider_key_error")
         return

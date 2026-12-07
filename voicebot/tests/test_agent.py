@@ -17,6 +17,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -327,10 +328,21 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
         room_name=f"hail-{call_id}",
     )
 
+    # A phone leg is up: shutdown alone would leave it on a silent line.
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={},
+        )
+    }
+    ctx.api = SimpleNamespace(room=SimpleNamespace(delete_room=AsyncMock()))
+
     # Returns cleanly (the InvalidToken is converted, not propagated).
     await entrypoint(ctx)  # type: ignore[arg-type]
 
     assert ctx.shutdown_calls == ["provider_key_error"]
+    ctx.api.room.delete_room.assert_awaited_once()
 
     refreshed = (
         await async_session.execute(select(Call).where(Call.id == call_id))

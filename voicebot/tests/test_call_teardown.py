@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.voicebot import agent
 from livekit import rtc
 from livekit.api import ServerError
@@ -185,8 +186,6 @@ async def test_other_end_paths_share_teardown_with_shutdown(who):
 
 
 def test_goodbye_and_teardown_fit_the_paid_safety_time():
-    from hailhq.core.call_allowance import SAFETY_SECONDS
-
     assert (
         agent._SOFT_CAP_ANNOUNCEMENT_SECONDS + agent._SOFT_CAP_TEARDOWN_RESERVE_SECONDS
         == SAFETY_SECONDS
@@ -268,4 +267,19 @@ async def test_teardown_past_deadline_still_tries_once():
     ctx.api.room.delete_room = AsyncMock()
     loop = asyncio.get_running_loop()
     assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() - 1) is True
+    ctx.api.room.delete_room.assert_awaited_once()
+
+
+async def test_teardown_near_deadline_gets_one_real_try(monkeypatch):
+    """A shutdown just before the deadline still gives the delete a full
+    reserve, not the few milliseconds left."""
+    ctx = FakeJobContext()
+    monkeypatch.setattr(agent, "_SIP_REMOVE_RESERVE_SECONDS", 0.1)
+
+    async def slow(_request):
+        await asyncio.sleep(0.05)
+
+    ctx.api.room.delete_room = AsyncMock(side_effect=slow)
+    loop = asyncio.get_running_loop()
+    assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() + 0.11) is True
     ctx.api.room.delete_room.assert_awaited_once()
