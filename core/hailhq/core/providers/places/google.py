@@ -25,8 +25,9 @@ Google can answer a nickname with the nickname itself as the place name
 ("NYC, NY, USA" for "nyc"), which carriers do not list. ``google_city``
 gives the city such a place, or a city part with no named parent, is in:
 Place Details (New) names it ("New York" for NYC); a city part with no
-city in its details gets the nearest town or city in its state or region
-(Nearby Search (New): New York for Brooklyn). The search asks it for one
+city in its details gets the nearest town or city whose area holds it, in
+the same state or region when Google names one (Nearby Search (New): New
+York for Brooklyn, not Mount Vernon, which is nearer to the Bronx). The search asks it for one
 such place per search, only when that place has no stock.
 
 No ``sessionToken`` is sent. Most searches never reach Place Details, and
@@ -236,10 +237,11 @@ def _contains(viewport: object, location: dict) -> bool:
     try:
         low, high = viewport["low"], viewport["high"]  # type: ignore[index]
         lat, lng = location["latitude"], location["longitude"]
-        return (
-            low["latitude"] <= lat <= high["latitude"]
-            and low["longitude"] <= lng <= high["longitude"]
-        )
+        west, east = low["longitude"], high["longitude"]
+        # An area across the 180th meridian has its west edge east of its
+        # east edge.
+        in_lng = west <= lng <= east if west <= east else lng >= west or lng <= east
+        return low["latitude"] <= lat <= high["latitude"] and in_lng
     except (KeyError, TypeError):
         return False
 
@@ -266,7 +268,9 @@ async def google_city(
             else type(exc).__name__
         )
         logger.warning("number place search: Google place details failed (%s)", status)
-        return GoogleCity(None, True)
+        # 400 or 403: the key or the request is refused, and asking again
+        # will not help. Not a failure to retry: no city.
+        return GoogleCity(None, status not in (400, 403))
 
 
 async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | None:
@@ -289,15 +293,16 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
     city = _city_in(parts)
     location = details.get("location")
     state = _state_in(parts)
-    # No state: a nearby city could be across a state line.
-    if city is not None or not isinstance(location, dict) or state is None:
+    if city is not None or not isinstance(location, dict):
         return city
     resp = await client.post(
         NEARBY_URL,
         json={
             "includedPrimaryTypes": ["locality"],
             "rankPreference": "DISTANCE",
-            "maxResultCount": 10,
+            # The most Google gives: small towns near a city part can be
+            # nearer than the city that holds it.
+            "maxResultCount": 20,
             "languageCode": "en",
             "locationRestriction": {
                 "circle": {"center": location, "radius": _NEARBY_METERS}
@@ -314,7 +319,8 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
         if not isinstance(near, dict):
             continue
         near_parts = near.get("addressComponents")
-        if _state_in(near_parts) == state and _contains(near.get("viewport"), location):
+        same_state = state is None or _state_in(near_parts) == state
+        if same_state and _contains(near.get("viewport"), location):
             found = _city_in(near_parts)
             if found:
                 return found

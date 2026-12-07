@@ -22,6 +22,7 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(4096, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(4096, 600))
     monkeypatch.setattr(number_places, "_city_cache", _TtlCache(4096, 600))
+    monkeypatch.setattr(number_places, "_no_city_cache", _TtlCache(4096, 60))
     monkeypatch.setattr(number_places, "_slots", None)
 
 
@@ -831,3 +832,22 @@ async def test_city_part_with_no_named_city_is_checked_as_its_city(monkeypatch):
         [NumberPlace(city="New York", region="NY", label="Brooklyn, NY, USA")],
         False,
     )
+
+
+async def test_no_city_answer_is_kept_one_minute(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(number_places, "_now", lambda: clock[0])
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+    city = AsyncMock(return_value=GoogleCity(None, False))
+    monkeypatch.setattr(number_places, "google_city", city)
+    monkeypatch.setattr(number_places, "discover_offers", _stock({}))
+    monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(0, 600))
+    monkeypatch.setattr(number_places, "_google_cache", _TtlCache(0, 600))
+
+    await number_places.find_number_places(uuid4(), "US", "nyc")
+    clock[0] += 59
+    await number_places.find_number_places(uuid4(), "US", "nyc")
+    assert city.await_count == 1
+    clock[0] += 2
+    await number_places.find_number_places(uuid4(), "US", "nyc")
+    assert city.await_count == 2

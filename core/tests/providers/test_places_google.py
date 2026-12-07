@@ -332,6 +332,7 @@ async def test_city_part_with_no_city_gets_the_nearest_city_in_its_state():
             False,
         )
     assert sent["body"]["rankPreference"] == "DISTANCE"
+    assert sent["body"]["maxResultCount"] == 20
     assert sent["body"]["includedPrimaryTypes"] == ["locality"]
     assert sent["mask"] == "places.addressComponents,places.viewport"
 
@@ -358,43 +359,60 @@ async def test_city_part_with_no_named_parent_needs_a_city():
 
 
 @pytest.mark.parametrize(
-    "respond",
+    ("status", "body", "expected"),
     [
-        lambda request: httpx.Response(500),
-        lambda request: httpx.Response(200, json={"addressComponents": []}),
+        # A failure to retry.
+        (500, None, (None, True)),
+        (429, None, (None, True)),
+        # Refused: asking again will not help, so no city.
+        (403, None, (None, False)),
+        (400, None, (None, False)),
+        # No city in the answer.
+        (200, {"addressComponents": []}, (None, False)),
     ],
 )
-async def test_city_failure_or_no_city_gives_none(respond):
-    async with _google(respond) as client:
-        found = await google.google_city("abc", client=client)
-    assert found.city is None
+async def test_failure_is_told_apart_from_no_city(status, body, expected):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body or {})
+
+    async with _google(handler) as client:
+        assert await google.google_city("abc", client=client) == expected
 
 
-async def test_failure_is_told_apart_from_no_city():
-    async with _google(lambda request: httpx.Response(500)) as client:
-        assert await google.google_city("abc", client=client) == (None, True)
-    answer = {"addressComponents": []}
-    async with _google(lambda request: httpx.Response(200, json=answer)) as client:
-        assert await google.google_city("abc", client=client) == (None, False)
-
-
-async def test_place_with_no_state_asks_no_nearby_city():
-    """With no state to match, a nearby city could be across a state line."""
-    asked = []
+async def test_place_with_no_state_takes_the_city_whose_area_holds_it():
+    """With no state to match, the area check alone picks the city."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        asked.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "addressComponents": [{"longText": "X", "types": ["sublocality"]}],
+                    "location": {"latitude": 40.67, "longitude": -73.94},
+                },
+            )
         return httpx.Response(
             200,
             json={
-                "addressComponents": [{"longText": "X", "types": ["sublocality"]}],
-                "location": {"latitude": 40.67, "longitude": -73.94},
+                "places": [
+                    _near("Near Town", "A", holds=False),
+                    _near("Big City", "B", holds=True),
+                ]
             },
         )
 
     async with _google(handler) as client:
-        assert await google.google_city("abc", client=client) == (None, False)
-    assert asked == ["GET"]
+        assert await google.google_city("abc", client=client) == ("Big City", False)
+
+
+def test_area_across_the_180th_meridian_holds_its_points():
+    viewport = {
+        "low": {"latitude": -18.5, "longitude": 179.5},
+        "high": {"latitude": -17.5, "longitude": -179.5},
+    }
+    assert google._contains(viewport, {"latitude": -18.0, "longitude": 179.9})
+    assert google._contains(viewport, {"latitude": -18.0, "longitude": -179.9})
+    assert not google._contains(viewport, {"latitude": -18.0, "longitude": 0.0})
 
 
 async def test_city_without_a_key_asks_nobody(monkeypatch):

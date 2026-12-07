@@ -131,8 +131,12 @@ _stock_cache: _TtlCache[
 _google_cache: _TtlCache[tuple[str, str], list[GooglePlace]] = _TtlCache(
     _CACHE_MAX, CACHE_TTL_SECONDS
 )
-# Google place id -> its real city name (None: Google named none)
-_city_cache: _TtlCache[str, str | None] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
+# Google place id -> its real city name
+_city_cache: _TtlCache[str, str] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
+# Google place ids Google named no city for. Kept 1 minute only: a short
+# answer from Google (a field left out) must not hide a city for long.
+NO_CITY_TTL_SECONDS = 60.0
+_no_city_cache: _TtlCache[str, None] = _TtlCache(_CACHE_MAX, NO_CITY_TTL_SECONDS)
 _slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 # Checks a search stopped waiting for while they still asked a carrier: kept
 # here so they run to the end and give their slot back.
@@ -219,9 +223,13 @@ async def _real_city(place_id: str) -> tuple[str | None, bool]:
     hit = _city_cache.get(place_id, _now())
     if hit is not None:
         return hit[0], False
+    if _no_city_cache.get(place_id, _now()) is not None:
+        return None, False
     city, failed = await google_city(place_id)
-    if not failed:
+    if city is not None:
         _city_cache.put(place_id, city, _now())
+    elif not failed:
+        _no_city_cache.put(place_id, None, _now())
     return city, failed
 
 
@@ -397,8 +405,8 @@ async def find_number_places(
     # or city Google puts it in ("New York"), in its place in the list. One
     # such place per search. A real town typed by its name ("kingdom") with
     # no stock costs one such lookup too: Google names it a locality, the
-    # same as "NYC", so the two cannot be told apart. The answer is kept 10
-    # minutes, a "no city" answer too.
+    # same as "NYC", so the two cannot be told apart. A city is kept 10
+    # minutes, a "no city" answer 1 minute.
     needs = {
         (g.place.city, g.place.region, g.place.label): g.place_id
         for g in guesses
