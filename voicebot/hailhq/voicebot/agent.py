@@ -41,6 +41,7 @@ from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
+from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
 from hailhq.core.call_legs import record_call_legs
@@ -1632,19 +1633,45 @@ async def reconcile_sip_rejection(
 
 
 _ROOM_DELETE_TIMEOUT_SECONDS = 2.0
-_SOFT_CAP_ANNOUNCEMENT_SECONDS = 10.0
+# The limit keeps SAFETY_SECONDS of paid time for the goodbye and the
+# hang-up together. The goodbye gets all but this reserve; the room
+# teardown must end by the same deadline.
+_SOFT_CAP_TEARDOWN_RESERVE_SECONDS = 3.0
+_SOFT_CAP_ANNOUNCEMENT_SECONDS = SAFETY_SECONDS - _SOFT_CAP_TEARDOWN_RESERVE_SECONDS
+# Under a deadline, room deletion stops this early so removing the phone
+# legs still has time.
+_SIP_REMOVE_RESERVE_SECONDS = 1.0
 
 
-async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
+async def _drop_room(
+    ctx: JobContext, call_id: UUID, deadline: float | None = None
+) -> bool:
     """Bound room teardown, with SIP removal as a fallback.
 
     Use RoomService directly: JobContext.delete_room in Agents 1.8.8
     suppresses API errors, so awaiting it does not confirm disconnection.
     A missing room/participant already satisfies the requested teardown.
+
+    ``deadline`` (event loop time) shortens the tries so teardown ends by
+    it; removing the phone legs always gets at least
+    ``_SIP_REMOVE_RESERVE_SECONDS``.
     """
+    loop = asyncio.get_running_loop()
+
+    def budget(reserve: float) -> float:
+        if deadline is None:
+            return _ROOM_DELETE_TIMEOUT_SECONDS
+        return min(_ROOM_DELETE_TIMEOUT_SECONDS, deadline - loop.time() - reserve)
+
     for attempt in range(3):
+        timeout = budget(_SIP_REMOVE_RESERVE_SECONDS)
+        if timeout <= 0:
+            if attempt > 0:
+                break
+            # Past the deadline: hanging up still beats the budget.
+            timeout = _SIP_REMOVE_RESERVE_SECONDS
         try:
-            async with asyncio.timeout(_ROOM_DELETE_TIMEOUT_SECONDS):
+            async with asyncio.timeout(timeout):
                 await ctx.api.room.delete_room(DeleteRoomRequest(room=ctx.room.name))
             return True
         except ServerError as exc:
@@ -1656,9 +1683,11 @@ async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
             "call_id=%s room deletion attempt %d failed", call_id, attempt + 1
         )
 
+    remove_timeout = max(budget(0), _SIP_REMOVE_RESERVE_SECONDS)
+
     async def remove_sip(identity: str) -> bool:
         try:
-            async with asyncio.timeout(_ROOM_DELETE_TIMEOUT_SECONDS):
+            async with asyncio.timeout(remove_timeout):
                 await ctx.api.room.remove_participant(
                     RoomParticipantIdentity(room=ctx.room.name, identity=identity)
                 )
@@ -1671,11 +1700,7 @@ async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
         return False
 
     # Remove only this job's phone legs; leave non-phone participants alone.
-    identities = [
-        p.identity
-        for p in ctx.room.remote_participants.values()
-        if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-    ]
+    identities = _phone_leg_identities(ctx)
     if not identities:
         # No phone leg in view: most likely gone already, but the room API
         # never confirmed it.
@@ -1691,6 +1716,14 @@ async def _drop_room(ctx: JobContext, call_id: UUID) -> bool:
     return False
 
 
+def _phone_leg_identities(ctx: JobContext) -> list[str]:
+    return [
+        p.identity
+        for p in ctx.room.remote_participants.values()
+        if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+    ]
+
+
 def _start_room_teardown(
     ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
 ) -> asyncio.Task[bool]:
@@ -1698,7 +1731,9 @@ def _start_room_teardown(
     task = bridge_state.get("room_delete_task")
     if task is None:
         bridge_state["ending"] = True
-        task = asyncio.create_task(_drop_room(ctx, call_id))
+        task = asyncio.create_task(
+            _drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
+        )
         bridge_state["room_delete_task"] = task
     return task
 
@@ -1712,24 +1747,37 @@ async def _drop_call_room(
 
 
 async def drop_handover_leg(
-    ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
+    ctx: JobContext,
+    bridge_state: dict[str, Any],
+    call_id: UUID,
+    phone_leg_up: bool = False,
 ) -> None:
-    """Delete the room if a contact leg is ringing or connected and no
-    handover teardown ran yet.
+    """Delete the room at shutdown if no teardown ran yet and a phone leg
+    may still be up: a contact leg ringing or connected, a time limit that
+    fired, or a phone leg that joined and has not left (``phone_leg_up``,
+    from the job's leg tracker: the room's own participant list is not
+    reliable once the SDK disconnected from it before shutdown callbacks).
 
     ``ctx.shutdown()`` does not delete the room, so without this the caller
-    and the contact stay connected after the job ends (and after billing
-    stops). Sets ``bridge_state["ending"]`` first, so it runs once and the
-    disconnect handler ignores the legs leaving because of it.
+    (and the contact) stay on a silent line after the job ends (and after
+    billing stops). Any exit that only calls ``ctx.shutdown()`` (worker
+    shutdown, BYO-LLM give-up, a shutdown during the time-limit goodbye)
+    ends here. Sets ``bridge_state["ending"]`` first, so it runs once and
+    the disconnect handler ignores the legs leaving because of it.
     """
     # Room deletion can disconnect the worker before its HTTP response
     # arrives. Shutdown must join that request even for an ordinary call.
     if bridge_state.get("room_delete_task") is not None:
         await _drop_call_room(ctx, bridge_state, call_id)
         return
-    if not handover_leg_open(bridge_state) or bridge_state.get("ending"):
+    if bridge_state.get("ending"):
         return
-    await _drop_call_room(ctx, bridge_state, call_id)
+    if (
+        handover_leg_open(bridge_state)
+        or bridge_state.get("soft_cap_fired")
+        or phone_leg_up
+    ):
+        await _drop_call_room(ctx, bridge_state, call_id)
 
 
 def handle_sip_disconnect(
@@ -2146,8 +2194,14 @@ async def soft_cap_announce_and_hangup(
         # the room down: its end reason stands, and there is no one to
         # say goodbye to.
         return
-    if bridge_state is not None:
-        bridge_state["soft_cap_fired"] = True
+    if bridge_state is None:
+        bridge_state = {}
+    bridge_state["soft_cap_fired"] = True
+    # The goodbye and the hang-up share the paid SAFETY_SECONDS: teardown,
+    # here or at shutdown, ends by this deadline.
+    bridge_state["teardown_deadline"] = (
+        asyncio.get_running_loop().time() + SAFETY_SECONDS
+    )
     # Stamped now: a hang-up during the goodbye still ends as the limit.
     if on_fire is not None:
         on_fire()
@@ -2159,9 +2213,7 @@ async def soft_cap_announce_and_hangup(
     )
     try:
         async with asyncio.timeout(_SOFT_CAP_ANNOUNCEMENT_SECONDS):
-            if bridge_state is not None and (
-                bridge_state.get("connected") or bridge_state.get("human")
-            ):
+            if bridge_state.get("connected") or bridge_state.get("human"):
                 session.output.set_audio_enabled(True)
                 set_agent_track_muted(ctx, call_id, False)
             handle = session.say(
@@ -2176,9 +2228,7 @@ async def soft_cap_announce_and_hangup(
     # Shutdown alone leaves the SIP participant connected. End ordinary
     # calls too, and suppress disconnect/shutdown callbacks repeating a
     # handover teardown once deletion starts.
-    await _drop_call_room(
-        ctx, bridge_state if bridge_state is not None else {}, call_id
-    )
+    await _drop_call_room(ctx, bridge_state, call_id)
     ctx.shutdown(reason=SOFT_CAP_END_REASON)
 
 
@@ -2189,6 +2239,7 @@ def arm_byo_llm_giveup(
     tasks: set[asyncio.Task[None]],
     on_fire: Callable[[], None] | None = None,
     language: str | None = None,
+    bridge_state: dict[str, Any] | None = None,
 ) -> None:
     """End the call after 3 consecutive non-recoverable LLM errors.
 
@@ -2267,6 +2318,10 @@ def arm_byo_llm_giveup(
             )
         if on_fire is not None:
             on_fire()
+        # Shutdown alone leaves the phone leg connected.
+        await _drop_call_room(
+            ctx, bridge_state if bridge_state is not None else {}, call_id
+        )
         ctx.shutdown(reason=BYO_LLM_FAILURE_END_REASON)
 
     @session.on("error")
@@ -3242,6 +3297,7 @@ async def _run_call(
             event_tasks,
             on_fire=_on_byo_llm_giveup,
             language=language,
+            bridge_state=bridge_state,
         )
 
     shutdown_identity = get_identity()
@@ -3291,7 +3347,9 @@ async def _run_call(
                 await asyncio.gather(cap_task, return_exceptions=True)
             # Worker shutdown, BYO-LLM give-up or any other end while a
             # contact leg is up: drop both legs, not just the job.
-            await drop_handover_leg(ctx, bridge_state, call_id)
+            await drop_handover_leg(
+                ctx, bridge_state, call_id, phone_leg_up=legs.any_up()
+            )
             # Every leg has ended: write them before the slow steps below, so
             # a shutdown timeout cannot lose them.
             await record_call_legs(call_id, legs.records())

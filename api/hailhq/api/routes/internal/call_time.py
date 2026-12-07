@@ -131,7 +131,10 @@ async def extend_call(
     billed = bool(call.metadata_.get(CALL_META_BILLED)) and quotes_enabled()
     quote = None
     if billed:
-        # Before the lock: the quote is an HTTP call to the rater.
+        # Before the lock: the quote is an HTTP call to the rater. End the
+        # read first so a slow rater does not hold a pooled connection; the
+        # call is read again under the lock below.
+        await db.commit()
         quote = await quote_call_price(
             str(call.organization_id),
             [

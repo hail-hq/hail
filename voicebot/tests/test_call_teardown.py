@@ -182,3 +182,90 @@ async def test_other_end_paths_share_teardown_with_shutdown(who):
             await asyncio.gather(ending, return_exceptions=True)
         if join is not None:
             await asyncio.gather(join, return_exceptions=True)
+
+
+def test_goodbye_and_teardown_fit_the_paid_safety_time():
+    from hailhq.core.call_allowance import SAFETY_SECONDS
+
+    assert (
+        agent._SOFT_CAP_ANNOUNCEMENT_SECONDS + agent._SOFT_CAP_TEARDOWN_RESERVE_SECONDS
+        == SAFETY_SECONDS
+    )
+    # One full delete try and the phone leg removal fit in the reserve.
+    assert agent._SOFT_CAP_TEARDOWN_RESERVE_SECONDS >= (
+        agent._ROOM_DELETE_TIMEOUT_SECONDS + agent._SIP_REMOVE_RESERVE_SECONDS
+    )
+
+
+async def test_teardown_under_deadline_ends_on_time(monkeypatch):
+    ctx = FakeJobContext()
+    monkeypatch.setattr(agent, "_SIP_REMOVE_RESERVE_SECONDS", 0.05)
+
+    async def stall(_request):
+        await asyncio.Event().wait()
+
+    ctx.api.room.delete_room = AsyncMock(side_effect=stall)
+    ctx.api.room.remove_participant.side_effect = stall
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller", kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+        )
+    }
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    result = await asyncio.wait_for(
+        agent._drop_room(ctx, CALL_ID, deadline=start + 0.2), timeout=1.0
+    )
+    assert result is False
+    assert loop.time() - start < 0.3
+    ctx.api.room.remove_participant.assert_awaited_once()
+
+
+async def test_shutdown_during_goodbye_still_drops_the_room():
+    """A shutdown that cancels the cap mid-goodbye must not leave the caller
+    on a silent line, even with no handover leg."""
+    ctx = FakeJobContext()
+    ctx.api.room.delete_room = AsyncMock()
+    state: dict = {"human": None, "connected": False}
+    speaking = asyncio.Event()
+
+    class Session(FakeAnnouncingSession):
+        def say(self, *args, **kwargs):
+            super().say(*args, **kwargs)
+            speaking.set()
+            return SimpleNamespace(
+                wait_for_playout=AsyncMock(side_effect=asyncio.Event().wait)
+            )
+
+    cap = asyncio.create_task(
+        agent.soft_cap_announce_and_hangup(
+            ctx, Session(), CALL_ID, delay_seconds=0, bridge_state=state
+        )
+    )
+    await asyncio.wait_for(speaking.wait(), 0.5)
+    cap.cancel()
+    await asyncio.gather(cap, return_exceptions=True)
+    ctx.api.room.delete_room.assert_not_awaited()
+
+    await asyncio.wait_for(agent.drop_handover_leg(ctx, state, CALL_ID), 0.5)
+    ctx.api.room.delete_room.assert_awaited_once()
+    assert "teardown_deadline" in state
+
+
+@pytest.mark.parametrize("phone_leg_up", [True, False])
+async def test_shutdown_drops_room_while_a_phone_leg_is_up(phone_leg_up):
+    """Exits that only call ctx.shutdown() (worker shutdown, a provider
+    error) still hang up a phone leg the leg tracker saw join and not leave."""
+    ctx = FakeJobContext()
+    ctx.api.room.delete_room = AsyncMock()
+    state: dict = {"human": None, "connected": False}
+    await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=phone_leg_up)
+    assert ctx.api.room.delete_room.await_count == (1 if phone_leg_up else 0)
+
+
+async def test_teardown_past_deadline_still_tries_once():
+    ctx = FakeJobContext()
+    ctx.api.room.delete_room = AsyncMock()
+    loop = asyncio.get_running_loop()
+    assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() - 1) is True
+    ctx.api.room.delete_room.assert_awaited_once()

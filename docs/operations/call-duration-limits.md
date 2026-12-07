@@ -29,9 +29,13 @@ three steps:
    rest of the call. Once a handover dial started, the voicebot stops
    offering it and the tool says no time can be added.
 3. **Hard end.** At the limit (extended or not) the worker says a short
-   goodbye, allows up to 10 seconds for it, then deletes the room. Room
-   deletion is retried and falls back to removing the room's phone legs,
-   so the phone call really ends. A successful handover starts the
+   goodbye, then deletes the room. The goodbye and the hang-up together
+   fit in the 10 seconds the limit keeps spare (`SAFETY_SECONDS`): the
+   goodbye gets up to 7 seconds, the room teardown the rest. Room deletion
+   is retried and falls back to removing the room's phone legs, so the
+   phone call really ends. Any other end of the job (worker shutdown, a
+   failing per-call LLM, a shutdown during the goodbye) also deletes the
+   room while a phone leg is still in it. A successful handover starts the
    separate handover limit, which cannot be extended.
 
 Outbound SIP legs also receive LiveKit's native `max_call_duration` at
