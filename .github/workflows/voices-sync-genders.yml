@@ -1,0 +1,42 @@
+name: voices-sync-genders
+
+# Weekly pull of each preset speech voice's gender (Gemini's voice list) into
+# core/hailhq/core/preset_voice_genders.json. The voicebot reads it to back
+# up a call's voice with one of the same gender. The same script runs by
+# hand:
+# uv run python scripts/ops/sync_voice_genders.py --env-file .env
+on:
+  schedule:
+    - cron: "0 10 * * 1" # Mondays 10:00 UTC. Order of the Monday jobs: costs/README.md, "Weekly jobs, in order"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Sync voice genders from the providers
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+        run: |
+          uv sync --all-packages --all-extras
+          uv run python scripts/ops/sync_voice_genders.py --summary-file /tmp/sync-summary.md
+      - name: Open PR on change
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: voices/genders-sync
+          title: "chore(voice): voice gender sync"
+          commit-message: "chore(voice): voice gender sync"
+          body-path: /tmp/sync-summary.md
+          labels: voices-sync
+          # The review request is what sends the email: GitHub does not
+          # notify anyone about a bot's new pull request on its own.
+          reviewers: r13i

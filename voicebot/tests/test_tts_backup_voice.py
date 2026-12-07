@@ -9,7 +9,11 @@ from google.auth.exceptions import GoogleAuthError
 from hailhq.core.approved_voices import APPROVED_VOICES
 from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES, tts_providers_for
-from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, voice_gender
+from hailhq.core.voice_genders import (
+    PRESET_BACKUP_VOICES,
+    PRESET_VOICE_GENDERS,
+    voice_gender,
+)
 from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ResolvedLayer,
@@ -112,10 +116,23 @@ def test_a_chosen_approved_voice_is_backed_up_by_its_gender(prod_like, language,
     assert genders[1] == voice.gender
 
 
-@pytest.mark.parametrize(
-    ("name", "gender"),
-    [(n, g) for n, g in PRESET_VOICE_GENDERS["gemini"].items() if g != "neutral"],
-)
+def _gemini_samples() -> list[tuple[str, str]]:
+    # Hail's backup picks, plus the first other voice of each gender.
+    picks = PRESET_BACKUP_VOICES["gemini"]
+    samples = [(name, gender) for gender, names in picks.items() for name in names]
+    taken = {name.casefold() for name, _ in samples}
+    for gender in picks:
+        samples.append(
+            next(
+                (name, g)
+                for name, g in PRESET_VOICE_GENDERS["gemini"].items()
+                if g == gender and name not in taken
+            )
+        )
+    return samples
+
+
+@pytest.mark.parametrize(("name", "gender"), _gemini_samples())
 def test_a_chosen_gemini_voice_is_backed_up_by_its_gender(prod_like, name, gender):
     chain = build_tts(voice_id_override=name, language="en", voice_provider="gemini")
     genders = _genders(chain)

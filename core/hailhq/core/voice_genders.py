@@ -5,58 +5,68 @@ like the same speaker: the same gender, and a voice made for the call's
 language where one exists.
 
 Approved voices carry their gender in their own entry (approved_voices.py).
-Gemini voices are listed below, with the gender Google's voice list gives
-(GET /v1beta/voices on the Gemini API). A voice in neither place has no known
-gender: its call keeps the default order of backup voices. A new voice needs
-one entry, no new code.
+Preset voices (Gemini) take theirs from preset_voice_genders.json, which a
+weekly job writes from the provider's voice list
+(scripts/ops/sync_voice_genders.py). A voice in neither place has no known
+gender: its call keeps the default order of backup voices.
+
+The ELEVENLABS_VOICE_ID and CARTESIA_VOICE_ID settings are the default
+voices: a backup uses one only when it has the call's gender, or when Hail
+has no approved voice of that gender for the provider.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+from pathlib import Path
 from typing import Literal
 
 from hailhq.core import approved_voices as approved
 
-__all__ = ["PRESET_VOICE_GENDERS", "Gender", "backup_voice", "voice_gender"]
+__all__ = [
+    "PRESET_BACKUP_VOICES",
+    "PRESET_VOICE_GENDERS",
+    "Gender",
+    "backup_voice",
+    "voice_gender",
+]
+
+log = logging.getLogger(__name__)
 
 Gender = Literal["female", "male", "neutral"]
 
-# Voices of the preset speech providers, by provider. Names match in any case.
-# The first voice of each gender is that provider's backup for a voice of
-# that gender, so the most natural phone voices come first.
-PRESET_VOICE_GENDERS: dict[str, dict[str, Gender]] = {
-    "gemini": {
-        "Charon": "male",
-        "Kore": "female",
-        "Achernar": "female",
-        "Achird": "male",
-        "Algenib": "male",
-        "Algieba": "male",
-        "Alnilam": "male",
-        "Aoede": "female",
-        "Autonoe": "female",
-        "Callirrhoe": "female",
-        "Despina": "female",
-        "Enceladus": "male",
-        "Erinome": "female",
-        "Fenrir": "male",
-        "Gacrux": "female",
-        "Iapetus": "male",
-        "Laomedeia": "female",
-        "Leda": "female",
-        "Orus": "male",
-        "Puck": "male",
-        "Pulcherrima": "neutral",
-        "Rasalgethi": "male",
-        "Sadachbia": "male",
-        "Sadaltager": "male",
-        "Schedar": "male",
-        "Sulafat": "female",
-        "Umbriel": "male",
-        "Vindemiatrix": "female",
-        "Zephyr": "female",
-        "Zubenelgenubi": "male",
-    },
+_GENDERS_FILE = Path(__file__).with_name("preset_voice_genders.json")
+
+
+def _load_preset_genders(path: Path = _GENDERS_FILE) -> dict[str, dict[str, Gender]]:
+    """{provider: {voice id in lower case: gender}} from the weekly file.
+
+    Fails open: a missing or broken file gives no known genders, so backups
+    keep their default order and the call still starts.
+    """
+    try:
+        data = json.loads(path.read_text())
+        return {
+            provider: {
+                str(voice).casefold(): gender
+                for voice, gender in voices.items()
+                if gender in ("female", "male", "neutral")
+            }
+            for provider, voices in data.items()
+        }
+    except Exception:
+        log.warning("Preset voice genders could not load from %s", path, exc_info=True)
+        return {}
+
+
+PRESET_VOICE_GENDERS: dict[str, dict[str, Gender]] = _load_preset_genders()
+
+# The voices a preset provider backs up each gender with, best first. Hail
+# picks these for the phone; the weekly file only says which gender a voice
+# has. The second voice is for a call whose own voice is the first.
+PRESET_BACKUP_VOICES: dict[str, dict[Gender, tuple[str, ...]]] = {
+    "gemini": {"male": ("Charon", "Achird"), "female": ("Kore", "Achernar")},
 }
 
 
@@ -74,9 +84,9 @@ def voice_gender(provider: str | None, voice_id: str | None) -> Gender | None:
     for owner, genders in PRESET_VOICE_GENDERS.items():
         if provider not in (None, owner):
             continue
-        for name, gender in genders.items():
-            if name.casefold() == voice_id.casefold():
-                return gender
+        gender = genders.get(voice_id.casefold())
+        if gender is not None:
+            return gender
     return None
 
 
@@ -115,11 +125,7 @@ def backup_voice(
         for voice in (*own, *others)
         if voice.provider == provider and voice.gender == gender
     ]
-    candidates += [
-        name
-        for name, voice_gender_ in PRESET_VOICE_GENDERS.get(provider, {}).items()
-        if voice_gender_ == gender
-    ]
+    candidates += PRESET_BACKUP_VOICES.get(provider, {}).get(gender, ())
     return next(
         (voice for voice in candidates if voice.casefold() != excluded), default
     )

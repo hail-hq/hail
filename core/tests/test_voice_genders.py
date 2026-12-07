@@ -6,7 +6,13 @@ import pytest
 from hailhq.core.approved_voices import APPROVED_VOICES
 from hailhq.core.config import Settings
 from hailhq.core.provider_config import TTS_PRESET_MODELS
-from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, backup_voice, voice_gender
+from hailhq.core import voice_genders
+from hailhq.core.voice_genders import (
+    PRESET_BACKUP_VOICES,
+    PRESET_VOICE_GENDERS,
+    backup_voice,
+    voice_gender,
+)
 
 _ALL_APPROVED = [voice for voices in APPROVED_VOICES.values() for voice in voices]
 
@@ -25,11 +31,44 @@ def test_hails_default_gemini_voice_has_a_gender():
 
 def test_preset_genders_are_only_for_preset_providers():
     assert set(PRESET_VOICE_GENDERS) <= set(TTS_PRESET_MODELS)
+    assert set(PRESET_BACKUP_VOICES) <= set(TTS_PRESET_MODELS)
+
+
+def test_the_weekly_genders_file_loads():
+    # The weekly sync writes it; a call without it would have no known gender.
+    assert len(PRESET_VOICE_GENDERS["gemini"]) > 30
     for genders in PRESET_VOICE_GENDERS.values():
-        names = [name.casefold() for name in genders]
-        assert len(names) == len(set(names))
-        # Each provider can back up a female and a male voice.
         assert {"female", "male"} <= set(genders.values())
+
+
+@pytest.mark.parametrize(
+    ("provider", "gender", "voice"),
+    [
+        (provider, gender, voice)
+        for provider, picks in PRESET_BACKUP_VOICES.items()
+        for gender, voices in picks.items()
+        for voice in voices
+    ],
+)
+def test_each_backup_pick_has_its_gender_in_the_weekly_file(provider, gender, voice):
+    # A sync that drops or relabels a pick fails here, not on a call.
+    assert voice_gender(provider, voice) == gender
+
+
+def test_each_provider_backs_up_both_genders_with_a_set_voice():
+    assert backup_voice("gemini", "en", "male", None) == (
+        PRESET_BACKUP_VOICES["gemini"]["male"][0]
+    )
+    assert backup_voice("gemini", "en", "female", None) == (
+        PRESET_BACKUP_VOICES["gemini"]["female"][0]
+    )
+
+
+def test_a_missing_or_broken_genders_file_fails_open(tmp_path):
+    assert voice_genders._load_preset_genders(tmp_path / "missing.json") == {}
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json")
+    assert voice_genders._load_preset_genders(broken) == {}
 
 
 def test_gemini_names_match_in_any_case():
