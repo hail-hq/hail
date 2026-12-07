@@ -4,9 +4,21 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.52.0] (2026-12-07)
+
+Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
+
+Component versions cut alongside this release:
+**`sdk-v0.32.0`** (PyPI), **`cli-v0.45.0`** (Homebrew + GitHub Releases), MCP registry **0.9.0**.
+No database migration.
+
 ### Added
 
 - Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, a Google Cloud key that can call Places API (New).
+- `GET /v1/numbers/places` turns what you typed into up to 5 places with local numbers in stock, each with the `city` and `region` to send to `POST /v1/numbers/quotes`.
+- MCP: `find_number_places`.
+- CLI: `hail numbers places <query> --country US`.
+- SDK: `client.numbers.places(country_code, query)`.
 
 ### Changed
 
