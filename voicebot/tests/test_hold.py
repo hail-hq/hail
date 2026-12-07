@@ -248,17 +248,14 @@ async def test_hold_pauses_recovery_so_the_agent_never_hangs_up():
 
 async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch):
     agent = SpeechSanitizingAgent(instructions="test")
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", property(lambda _self: Mock())
-    )
+    agent.keep_turn = Mock()
     held = Mock(active=True, auto=False)
     held.keep_holding = AsyncMock(return_value=True)
     agent.hold = held
     words = ChatMessage(role="user", content=["Please continue to hold."])
     with pytest.raises(StopResponse):
         await agent.on_user_turn_completed(ChatContext(), words)
-    agent.update_chat_ctx.assert_awaited_once()
+    agent.keep_turn.assert_called_once_with(words)
 
     held.keep_holding = AsyncMock(return_value=False)
     turn_ctx = ChatContext()
