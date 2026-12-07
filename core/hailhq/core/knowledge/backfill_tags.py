@@ -5,7 +5,9 @@ workspaces with the knowledge base on. For each it fetches and decodes the file 
 only the tagging step (``tagger.tag_document``): it does not rewrite pieces,
 so no new embeddings. It writes only the types the file has no row of, so
 tags from a whole-file search stay. Types a person set are skipped by the
-write. Safe to run again: a file where Hail found nothing is tried again. Each file counts
+write. Each file is sent to the model once: a file with a tag call in
+``agent_send_log`` (the worker, a whole-file search or an earlier run read
+it) is skipped, even when Hail found nothing in it. Safe to run again. Each file counts
 toward its workspace's daily tagging count.
 
 On the VM, from the deploy directory (where ``docker-compose.prod.yml`` is)::
@@ -29,28 +31,29 @@ from hailhq.core.db import session_scope
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.knowledge.ingest import decode_file
 from hailhq.core.knowledge.tagger import (
+    TAG_CHANNEL,
     WORKER_RESERVE,
     tag_calls_left,
     tag_document,
     tagging_configured,
 )
 from hailhq.core.models import (
+    AgentSendLog,
     FileUpload,
     KnowledgeDocument,
     KnowledgeDocumentTag,
     OrganizationKnowledge,
 )
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import select
+from sqlalchemy import Text, cast, select
 
 __all__ = ["backfill", "untagged_documents"]
 
 
 def untagged_documents():
     """Ready documents with no row of one tag type (no value and no cleared
-    row), in workspaces with the knowledge base on, oldest first, with
-    ``has_brand`` and ``has_serial_id``. The write skips a type a person
-    set."""
+    row) and never sent to the tag model, in workspaces with the knowledge
+    base on, oldest first. The write skips a type a person set."""
 
     def has(tag_type: str):
         return (
@@ -72,8 +75,6 @@ def untagged_documents():
             KnowledgeDocument.content_type,
             FileUpload.s3_key,
             FileUpload.size_bytes,
-            has("brand").label("has_brand"),
-            has("serial_id").label("has_serial_id"),
         )
         .join(FileUpload, FileUpload.id == KnowledgeDocument.file_upload_id)
         .where(
@@ -82,6 +83,13 @@ def untagged_documents():
                 select(OrganizationKnowledge.organization_id)
             ),
             ~(has("brand") & has("serial_id")),
+            ~select(AgentSendLog.id)
+            .where(
+                AgentSendLog.organization_id == KnowledgeDocument.organization_id,
+                AgentSendLog.channel == TAG_CHANNEL,
+                AgentSendLog.recipient == cast(KnowledgeDocument.id, Text),
+            )
+            .exists(),
         )
         .order_by(KnowledgeDocument.created_at, KnowledgeDocument.id)
     )
@@ -127,23 +135,13 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
                 row.name,
                 decoded,
                 keep=WORKER_RESERVE,
-                types=[
-                    tag_type
-                    for tag_type, present in (
-                        ("brand", row.has_brand),
-                        ("serial_id", row.has_serial_id),
-                    )
-                    if not present
-                ],
             )
         except Exception as exc:
             print(f"document {row.id}: not tagged ({type(exc).__name__})")
             outcome["failed"] += 1
             continue
         if written is None:
-            print(
-                f"document {row.id}: not tagged (model, daily count or a newer search)"
-            )
+            print(f"document {row.id}: not tagged (model or daily count)")
             outcome["skipped"] += 1
         else:
             print(

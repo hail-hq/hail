@@ -70,7 +70,7 @@ Hail tags each file with its brands and serial IDs (model or product codes). Cod
 - **Model:** `ANTHROPIC_BACKUP_MODEL` (Haiku 5.5, `eu.anthropic.claude-haiku-5-5` on Bedrock `eu-central-1`), one call per part (up to 120 s, one more try after an error or a timeout, counted within the day), thinking off, a JSON schema. No new setting. With no model or key, nothing is tagged and everything else works. About 0.1 US cent per file.
 - **Tables:** a column whose values differ on almost every row (at least 10 filled rows, over 90% different) gives no tags: unit serials, or a price list's codes. Its values stay searchable as pieces.
 - **A person wins:** an edit sets every value of that type on that file and marks it manual (`is_manual`). The automatic step skips a type with a manual row and replaces only its own rows (`is_manual = false`). Brand and serial ID are separate.
-- **Newest search wins:** when two searches of one file overlap (the worker's start-of-file read and a whole-file search), the one counted last writes; the other's answer is dropped.
+- **Whole-file search wins:** the start-of-file read (the worker and the backfill) only fills a type the file has no row of yet. It never replaces tags from a whole-file search, whichever finishes first.
 - **No cap** on values per file. Each value: printable, up to 255 characters; a serial ID up to 64 with a letter or digit.
 - **Daily count:** each model call is a row in `agent_send_log` with `channel = 'knowledge_tag'` (document id as `recipient`), at most 1,000 per workspace per UTC day (`DAILY_TAG_CALLS`, code constant). Past it, the worker adds no tags (file stays ready, no error) and the whole-file search answers 429. A whole-file search leaves 200 calls of the day for new uploads (`WORKER_RESERVE`); a file that needs more parts than the rest answers 409 (split the file). Included in Pro, Business and Enterprise.
 - **Failures:** any error, timeout or bad answer gives no automatic tags; the file stays ready. Calls counted but not sent yet (a restart, an error) are given back. Logs hold ids, counts and error types only.
@@ -93,7 +93,7 @@ GROUP BY 1, 2 ORDER BY 1;
 
 ### Backfill (files read before automatic tags)
 
-Tags `ready` files missing a tag type (no brand rows, or no serial ID rows), in workspaces with the knowledge base on. It writes only the missing type, so tags from a whole-file search stay. A file where Hail found nothing is read again on each run. It skips a workspace whose daily count is used; run it again the next day. It reads each file again but writes no pieces, so no new embeddings. Safe to run again. On the VM, from the deploy directory (where `docker-compose.prod.yml` is), after the deploy:
+Tags `ready` files missing a tag type (no brand rows, or no serial ID rows), in workspaces with the knowledge base on. It writes only the missing type, so tags from a whole-file search stay. It sends each file to the model once: a file with a tag call in `agent_send_log` is skipped, even when Hail found nothing in it (use "Find tags in the whole file" for one of those). It skips a workspace whose daily count is used; run it again the next day. It reads each file again but writes no pieces, so no new embeddings. Safe to run again. On the VM, from the deploy directory (where `docker-compose.prod.yml` is), after the deploy:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \
