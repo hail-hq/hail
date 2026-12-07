@@ -36,8 +36,9 @@ async def test_xai_sends_intact_text_and_plays_provider_audio(monkeypatch):
     )
     session = SimpleNamespace(ws_connect=AsyncMock(return_value=socket))
     renderer = build_tts(ResolvedLayer("xai", "fixture-key", {}, False), language="en")
-    assert type(renderer) is xai.TTS
-    monkeypatch.setattr(renderer, "_ensure_session", lambda: session)
+    # xAI does not read <spell> tags: it gets text without them.
+    assert type(renderer._wrapped) is xai.TTS
+    monkeypatch.setattr(renderer._wrapped, "_ensure_session", lambda: session)
     try:
         options = APIConnectOptions(max_retry=0)
         async with renderer.stream(conn_options=options) as stream:
