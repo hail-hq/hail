@@ -16,7 +16,11 @@ from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
-from hailhq.core.voice_catalog import default_voice_owner, preset_voice_owner
+from hailhq.core.voice_catalog import (
+    default_voice_owner,
+    playback_voices,
+    preset_voice_owner,
+)
 from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
@@ -38,7 +42,7 @@ def house_keys(monkeypatch):
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-voice")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "xai_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")
@@ -91,6 +95,7 @@ def captured_plugins(monkeypatch):
             label = name
 
             def __init__(self, **kwargs):
+                self.kwargs = kwargs
                 calls.setdefault(name, []).append(Captured(kwargs))
 
             def on(self, *args, **kwargs):
@@ -152,6 +157,22 @@ def test_llm_org_anthropic(captured_plugins) -> None:
     kw = captured_plugins["anthropic"][0].kwargs
     assert kw["api_key"] == "org-anthropic"
     assert kw["model"] == "claude-sonnet-4-6"
+
+
+def test_org_gemini_model_without_its_own_key_gets_the_house_key(
+    captured_plugins, monkeypatch
+) -> None:
+    """The plugin would read an environment variable Hail does not set, so
+    the house Gemini key is passed by name."""
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
+    org = ResolvedLayer(
+        provider="google",
+        api_key=None,
+        params={"model": "gemini-3-flash"},
+        fallback_enabled=False,
+    )
+    build_llm(None, org)
+    assert captured_plugins["google"][0].kwargs["api_key"] == "house-gemini"
 
 
 def test_per_call_llm_beats_org_config(captured_plugins) -> None:
@@ -490,7 +511,7 @@ def test_gemini_only_host_names_the_language_it_cannot_speak(monkeypatch):
 
 
 def test_preset_only_host_that_cannot_build_its_speech_says_so(monkeypatch):
-    monkeypatch.setattr(settings, "google_api_key", "house-gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://gemini.example.test")
 
@@ -978,3 +999,63 @@ def test_charon_leads_with_the_approved_voice_as_first_backup(
     labels = [item.label for item in chain._tts_instances]
     assert labels[:2] == ["gemini", "elevenlabs"]
     assert "es-voice" in [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]]
+
+
+def _spoken(instance) -> tuple[str, str]:
+    kwargs = instance.kwargs
+    voice = kwargs.get("voice") or kwargs.get("voice_id") or kwargs.get("voice_name")
+    return instance.label, voice
+
+
+@pytest.mark.parametrize(
+    ("row", "voice", "provider", "language", "gemini"),
+    [
+        (None, None, None, "en", True),
+        (None, None, None, "es", True),
+        (None, None, None, "es", False),
+        (None, None, None, "uk", True),
+        (None, "picked-voice", "cartesia", "en", True),
+        (None, "picked-voice", None, "fr", True),
+        (None, "Charon", "gemini", "de", True),
+        (("cartesia", {"voice_id": "row-voice"}), None, None, "en", True),
+        (("cartesia", {"voice_id": "row-voice"}), "rex", "xai", "en", True),
+        (("gemini", {"voice_id": "Charon"}), None, None, "it", True),
+        (None, "picked-voice", "elevenlabs", "gu", True),
+        (("elevenlabs", {"voice_id": "row-voice"}), None, None, "gu", True),
+        (None, "picked-voice", "cartesia", "en", False),
+        (None, "rex", "xai", "uk", True),
+        (None, "Charon", "gemini", "uk", True),
+    ],
+)
+def test_playback_starts_with_the_voice_a_call_starts_with(
+    monkeypatch, captured_plugins, row, voice, provider, language, gemini
+):
+    monkeypatch.setattr(settings, "xai_api_key", "house-xai")
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(settings, "elevenlabs_voice_id", "eleven-house-voice")
+    monkeypatch.setattr(
+        settings, "google_cloud_project", "hail-speech" if gemini else ""
+    )
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "es": (
+                ApprovedVoice(provider="elevenlabs", voice_id="es-voice", reason="r"),
+            )
+        },
+    )
+    org = ResolvedLayer(row[0], None, row[1], False) if row else None
+
+    tts = build_tts(org, voice, language, voice_provider=provider)
+    first = tts._tts_instances[0] if hasattr(tts, "_tts_instances") else tts
+
+    planned = playback_voices(
+        row[0] if row else None,
+        row[1] if row else None,
+        False,
+        voice,
+        provider,
+        language,
+    )
+    assert planned[0] == _spoken(first)

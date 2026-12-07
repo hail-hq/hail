@@ -53,7 +53,10 @@ from hail.models import (
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
     KnowledgeSearchResponse,
+    KnowledgeTagFindResponse,
+    KnowledgeTagType,
     LLMConfig,
+    NumberPlacesResponse,
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
@@ -897,6 +900,39 @@ class _NumbersResource:
         data = await self._http.request("GET", "/numbers", params=params)
         return PhoneNumberListResponse.model_validate(data)
 
+    async def places(
+        self,
+        country_code: str,
+        query: str,
+        *,
+        capabilities: list[Literal["voice", "sms"]] | None = None,
+    ) -> NumberPlacesResponse:
+        """Places with local numbers in stock for what a person typed.
+
+        ``query`` (2 to 64 characters) is a city, a nickname (``"nyc"``) or
+        a part of a city (``"Brooklyn"``). Returns up to 5 places, best
+        match first, each with a local number that has ``capabilities``
+        (default ``["voice", "sms"]``) in stock now. Pass a place's ``city``
+        and ``region`` to :meth:`quotes` with ``number_type="local"`` and the
+        same ``capabilities``. No match is an empty ``places`` list.
+        ``incomplete`` is True when the place lookup or a carrier did not
+        answer, so the list may be short: try again in a moment. An empty
+        ``capabilities`` list raises ``ValueError``: leave it out for the
+        default.
+        """
+        if capabilities is not None and not capabilities:
+            raise ValueError(
+                "capabilities needs voice, sms or both; leave it out for both"
+            )
+        params: dict[str, Any] = {
+            "country_code": country_code.upper(),
+            "query": query,
+        }
+        if capabilities is not None:
+            params["capabilities"] = list(dict.fromkeys(capabilities))
+        data = await self._http.request("GET", "/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(data)
+
     async def regions(self) -> NumberRegionsResponse:
         """US state and Canadian province codes that :meth:`quotes` accepts
         as ``region`` (optional, with ``city``)."""
@@ -1073,15 +1109,64 @@ class _KnowledgeResource:
         return KnowledgeDocumentResponse.model_validate(data)
 
     async def list_documents(
-        self, *, cursor: str | None = None, limit: int | None = None
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        tag_type: KnowledgeTagType | None = None,
+        tag_value: str | None = None,
     ) -> KnowledgeDocumentListResponse:
-        """The workspace's documents, newest first, one page."""
+        """The workspace's documents, newest first, one page. With
+        ``tag_type`` and ``tag_value`` (send both): only the documents with
+        that tag: a brand in any case, a serial ID in any spelling ("nx 3600"
+        finds "NX-3600")."""
         data = await self._http.request(
             "GET",
             "/knowledge/documents",
-            params={"cursor": cursor, "limit": limit},
+            params={
+                "cursor": cursor,
+                "limit": limit,
+                "tag_type": tag_type,
+                "tag_value": tag_value,
+            },
         )
         return KnowledgeDocumentListResponse.model_validate(data)
+
+    async def set_document_tags(
+        self,
+        document_id: str | UUID,
+        type: KnowledgeTagType,
+        values: list[str],
+    ) -> KnowledgeDocumentResponse:
+        """Set every value of one tag type on a document (``brand`` or
+        ``serial_id``); an empty list clears it. Its other types stay. From
+        then on Hail never changes that type on this document by itself.
+        Needs a workspace owner or admin. Raises ``ValueError`` for an id
+        that is not a UUID, and ``TypeError`` when ``values`` is one string
+        (it would become one tag per character)."""
+        if isinstance(values, (str, bytes)):
+            raise TypeError("values must be a list of strings, not one string")
+        doc_id = UUID(str(document_id))
+        data = await self._http.request(
+            "PATCH",
+            f"/knowledge/documents/{doc_id}/tags",
+            json={"type": type, "values": list(values)},
+        )
+        return KnowledgeDocumentResponse.model_validate(data)
+
+    async def find_document_tags(
+        self, document_id: str | UUID
+    ) -> KnowledgeTagFindResponse:
+        """Find tags in the whole file: Hail reads every part of the
+        document, not only its start, and replaces its automatic tags in
+        the background. For very large files. Poll :meth:`get_document` for
+        the new tags. Needs a workspace owner or admin. Raises
+        ``ValueError`` for an id that is not a UUID."""
+        doc_id = UUID(str(document_id))
+        data = await self._http.request(
+            "POST", f"/knowledge/documents/{doc_id}/tags/find"
+        )
+        return KnowledgeTagFindResponse.model_validate(data)
 
     async def get_document(self, document_id: str | UUID) -> KnowledgeDocumentResponse:
         """One document. Raises ``ValueError`` for an id that is not a UUID."""

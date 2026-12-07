@@ -49,15 +49,20 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from hailhq.core.call_flows import recheck_numbers
 from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.file_uploads import delete_org_verification_uploads
+from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     Call,
+    CallFlow,
     CarrierVerification,
     Contact,
     Email,
     FileUpload,
     OrgClosure,
+    PhoneCheck,
+    PhoneNumber,
     Sms,
 )
 from hailhq.core.recordings import delete_recording
@@ -191,13 +196,16 @@ class PurgeSummary:
     sms_scrubbed: int = 0
     emails_scrubbed: int = 0
     contacts_deleted: int = 0
+    phone_checks_deleted: int = 0
     evidence_files_deleted: int = 0
     verification_uploads_deleted: int = 0
     # Compatibility counter for older operator consumers. Audio is now optional.
     calls_with_unexpected_recording: int = 0
 
 
-async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSummary:
+async def purge_expired_data(
+    session: AsyncSession, now: datetime, lk: LiveKitClient | None = None
+) -> PurgeSummary:
     """Scrub transcript/email content for orgs closed over 12 months ago.
 
     For every ``organization_id`` in ``org_closures`` with
@@ -221,6 +229,12 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
     * ``Contact`` rows scoped to the org are deleted outright — see module
       docstring; this is the explicit replacement for the FK cascade that
       isn't possible across the two databases.
+    * ``PhoneCheck`` rows of the org are deleted outright: each holds a
+      phone and its code send times. A number of the org that is still
+      registered for inbound calls is re-checked after the commit, as its
+      flow may have rung those contacts or phones. The re-check never
+      registers a number, such as one whose release was refused. ``lk``
+      may be None; the re-check then only logs.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -305,12 +319,35 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
     )
     summary.emails_scrubbed = email_result.rowcount or 0
 
+    # Every registered number with a flow, found before the deletes:
+    # contacts and checks both feed the flow's "can answer" rule. A delete
+    # can only take answering away, so only registered ones, and the
+    # re-check below never registers a number.
+    number_ids = list(
+        (
+            await session.execute(
+                select(CallFlow.phone_number_id)
+                .join(PhoneNumber, PhoneNumber.id == CallFlow.phone_number_id)
+                .where(
+                    CallFlow.organization_id.in_(org_ids),
+                    PhoneNumber.inbound_registered_at.is_not(None),
+                )
+            )
+        ).scalars()
+    )
     contact_result = await session.execute(
         delete(Contact)
         .where(Contact.organization_id.in_(org_ids))
         .execution_options(synchronize_session=False)
     )
     summary.contacts_deleted = contact_result.rowcount or 0
+
+    check_result = await session.execute(
+        delete(PhoneCheck)
+        .where(PhoneCheck.organization_id.in_(org_ids))
+        .execution_options(synchronize_session=False)
+    )
+    summary.phone_checks_deleted = check_result.rowcount or 0
 
     await session.execute(
         delete(FileUpload)
@@ -322,6 +359,7 @@ async def purge_expired_data(session: AsyncSession, now: datetime) -> PurgeSumma
     )
 
     await session.commit()
+    await recheck_numbers(session, lk, number_ids, allow_register=False)
 
     # Public links must stop working once the account's data is gone. After
     # the commit, so an S3 failure never blocks the database scrub; every
@@ -353,13 +391,15 @@ def _log_summary(summary: PurgeSummary) -> None:
     logger.info(
         "retention sweep: %d org(s) past retention, %d call(s) scrubbed, "
         "%d sms scrubbed, %d email(s) scrubbed, %d contact(s) deleted, "
-        "%d evidence file(s) deleted, %d verification upload(s) deleted, "
+        "%d phone check(s) deleted, %d evidence file(s) deleted, "
+        "%d verification upload(s) deleted, "
         "%d unexpected recording anomaly(ies)",
         len(summary.organizations_purged),
         summary.calls_scrubbed,
         summary.sms_scrubbed,
         summary.emails_scrubbed,
         summary.contacts_deleted,
+        summary.phone_checks_deleted,
         summary.evidence_files_deleted,
         summary.verification_uploads_deleted,
         summary.calls_with_unexpected_recording,
@@ -370,8 +410,16 @@ async def _main() -> None:
     logging.basicConfig(level=logging.INFO)
     from hailhq.core.db import session_scope
 
-    async with session_scope() as session:
-        summary = await purge_expired_data(session, datetime.now(timezone.utc))
+    try:
+        lk: LiveKitClient | None = LiveKitClient()
+    except ValueError:  # no LiveKit settings: the re-check only logs
+        lk = None
+    try:
+        async with session_scope() as session:
+            summary = await purge_expired_data(session, datetime.now(timezone.utc), lk)
+    finally:
+        if lk is not None:
+            await lk.aclose()
 
     _log_summary(summary)
 

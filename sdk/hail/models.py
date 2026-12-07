@@ -319,6 +319,21 @@ class NumberRegionsResponse(BaseModel):
     regions: list[NumberRegion]
 
 
+class NumberPlace(BaseModel):
+    # Send ``city`` and ``region`` as they are to ``numbers.quotes()``.
+    city: str
+    region: str | None = None
+    label: str
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace]
+    # True when the place lookup or a carrier did not answer, or a place
+    # could not be checked in time: the list may be short, so try again in a
+    # moment.
+    incomplete: bool = False
+
+
 class NumberQuotesResponse(BaseModel):
     offers: list[NumberOffer]
     recommended_quote_id: UUID | None
@@ -1036,9 +1051,19 @@ class ProviderValidateResult(BaseModel):
 KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
 
 
+KnowledgeTagType = Literal["brand", "serial_id"]
+
+
 class KnowledgeDocumentTagResponse(BaseModel):
+    """One tag of a document. ``type`` is ``brand`` or ``serial_id`` (a
+    model or product code). ``source``: ``auto`` when Hail found it,
+    ``manual`` when the type was set in the console or through the API
+    (Hail never changes it then); None from an older Hail. Kept as text so
+    a new value never breaks an older SDK."""
+
     type: str
     value: str
+    source: str | None = None
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -1063,6 +1088,14 @@ class KnowledgeDocumentResponse(BaseModel):
 class KnowledgeDocumentListResponse(BaseModel):
     items: list[KnowledgeDocumentResponse]
     next_cursor: str | None = None
+
+
+class KnowledgeTagFindResponse(BaseModel):
+    """Hail reads ``parts`` parts of the file in the background, then
+    replaces the document's automatic tags."""
+
+    document_id: UUID
+    parts: int
 
 
 class KnowledgeSearchResult(BaseModel):
@@ -1119,8 +1152,12 @@ __all__ = [
     "KnowledgeDocumentTagResponse",
     "KnowledgeSearchResponse",
     "KnowledgeSearchResult",
+    "KnowledgeTagFindResponse",
+    "KnowledgeTagType",
     "LLMConfig",
     "NumberOffer",
+    "NumberPlace",
+    "NumberPlacesResponse",
     "NumberQuotesResponse",
     "NumberRegion",
     "NumberRegionsResponse",

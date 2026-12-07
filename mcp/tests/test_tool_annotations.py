@@ -33,6 +33,7 @@ _READ_ONLY = {
     "get_agent",
     "list_numbers",
     "list_number_regions",
+    "find_number_places",
     "get_number",
     "quote_numbers",
     "get_verification_requirements",
@@ -51,6 +52,8 @@ _READ_ONLY_OPEN_WORLD = {
     "get_sms_application",
     "preview_sms_application",
     "quote_numbers",
+    # Asks the carriers for stock, and Google for place names.
+    "find_number_places",
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
@@ -65,6 +68,10 @@ _DESTRUCTIVE = {
     "update_agent",
     "release_number",
     "delete_knowledge_document",
+    # Replaces every value of a tag type; Hail stops tagging that type.
+    "set_knowledge_document_tags",
+    # Replaces a document's automatic tags.
+    "find_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
     "submit_verification",
@@ -89,9 +96,11 @@ _OPEN_WORLD_WRITES = {
     "confirm_verification",
     # Uses the workspace's daily document reads, which cost money.
     "check_verification_documents",
+    # Sends the whole file to the tagging model; uses the daily tag count.
+    "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 51
+_EXPECTED_COUNT = 54
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -201,11 +210,13 @@ async def test_destructive_set_is_exact(tools_by_name) -> None:
         n for n, t in tools_by_name.items() if t.annotations.destructive_hint is True
     }
     assert got == _DESTRUCTIVE
-    # Not idempotent: a repeat submits again or fails.
+    # Not idempotent: a repeat submits again or fails, or reads the file
+    # again (and counts again).
     not_idempotent = {
         "submit_verification",
         "resubmit_verification",
         "cancel_verification",
+        "find_knowledge_document_tags",
     }
     for name in _DESTRUCTIVE:
         a = tools_by_name[name].annotations

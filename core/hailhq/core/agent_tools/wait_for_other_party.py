@@ -24,8 +24,7 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
 
 async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> None:
     """Returns None: no reply turn, so the agent stays silent."""
-    if ctx.hold is not None:
-        await ctx.hold()
+    await ctx.hold()
 
 
 SPEC = ToolSpec(
@@ -45,4 +44,5 @@ SPEC = ToolSpec(
     execute=_execute,
     waits_for_speech=False,
     on_every_call=True,
+    needs=frozenset({"hold"}),
 )

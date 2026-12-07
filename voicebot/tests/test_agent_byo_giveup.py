@@ -236,6 +236,8 @@ async def test_three_consecutive_errors_hangs_up_exactly_once() -> None:
     assert session.last_handle is not None
     assert session.last_handle.played_out is True
     assert fired["value"] is True
+    # Shutdown alone would leave the phone leg on a silent line.
+    assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == [BYO_LLM_FAILURE_END_REASON]
     assert BYO_LLM_FAILURE_END_REASON == CallEndReason.LLM_ENDPOINT_FAILED.value
 

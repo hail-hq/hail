@@ -89,9 +89,13 @@ these rules; this is model guidance, not a new runtime permission check.
 Existing duration limits and interruption handling still apply.
 
 A tool spec with `on_every_call=True` stays on every call, whatever the
-`tools` list says, and is kept when building the other tools fails. Today
-that is `end_call`, `send_dtmf`, `wait_for_other_party` and the settings guide. Such a tool must need no
-database or API.
+`tools` list says, and skips the availability check. Today that is
+`end_call`, `extend_call`, `send_dtmf`, `wait_for_other_party` and the
+settings guide. A tool that
+cannot run without part of the call's context names it in `needs`
+(`extend_call` needs `api` and `time_limit`): a call without it does not get
+the tool, and the fallback after a failed build keeps only every-call tools
+whose needs it has (no API there).
 
 A prompt sentence that names a tool, or relies on one, is a `ToolLine`:
 `TOOL_LINES` in `core/hailhq/core/prompts.py` for the call prompt, and

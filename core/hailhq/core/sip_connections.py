@@ -16,6 +16,7 @@ import phonenumbers
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.models import Call, CallEvent, PhoneNumber, SipConnection
+from hailhq.core.phone_checks import CHECK_CALL_META
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
@@ -66,9 +67,6 @@ CHECK_WINDOW = timedelta(
     )
 )
 UNVERIFIED_TTL = timedelta(days=7)
-# calls.metadata key on an ownership check call. Every check key starts with
-# ``PBX_CHECK_METADATA_PREFIX``, which POST /calls rejects.
-CHECK_CALL_META = "pbx_check_number_id"
 # call_events.kind written by the inbound side.
 CHECK_EVENT_KIND = "pbx_check"
 # calls.metadata key on the check call: a keyed hash of the code (see

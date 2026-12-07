@@ -25,7 +25,7 @@ Use `tools/list` for the current tool descriptions and schemas. The source defin
 
 Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`, so clients can ask for approval before a write. `release_number`, `delete_agent`, `delete_knowledge_document`, `acquire_number`, `submit_verification`, `resubmit_verification`, `cancel_verification` and `amend_sms_application` are marked destructive. The first four also need a confirmation argument (`confirm_e164`, `confirm_name`, `confirm_name`, `confirm_total_cents`). `submit_verification`, `resubmit_verification` and `amend_sms_application` need `attest_authorized: true`.
 
-`route_number`, `route_email_domain` and `update_agent` are also marked destructive because they replace active routing or agent settings and can stop replies. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and LiveKit routing.
+`route_number`, `route_email_domain`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace active routing, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
@@ -58,13 +58,16 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 | `update_agent`                  | Change an agent. `clear_fields` removes optional values.                                                                                      |
 | `delete_agent`                  | Delete an agent. Destructive. Needs `confirm_name`.                                                                                           |
 | `add_knowledge_document`        | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)).                |
-| `list_knowledge_documents`      | List knowledge documents, their status and tags (read-only).                                                                                  |
+| `list_knowledge_documents`      | List knowledge documents, their status and tags; filter by one tag (read-only).                                                               |
 | `get_knowledge_document`        | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                                   |
+| `set_knowledge_document_tags`   | Set every brand or every serial ID of a knowledge document, for owners and admins                                                             |
+| `find_knowledge_document_tags`  | Find tags in the whole file of a very large document, in the background, for owners and admins                                                |
 | `delete_knowledge_document`     | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                                          |
 | `search_knowledge`              | Search the knowledge base the way agents do (read-only).                                                                                      |
 | `route_number`                  | Choose which agent answers a number.                                                                                                          |
 | `route_email_domain`            | Choose which agent answers an email address, and who it answers.                                                                              |
 | `quote_numbers`                 | Compare live carrier offers for a new number (read-only).                                                                                     |
+| `find_number_places`            | Turn what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock (read-only).                        |
 | `list_number_regions`           | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                                            |
 | `acquire_number`                | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                               |
 | `list_numbers`                  | List the org's numbers (cursor-paginated).                                                                                                    |
@@ -106,6 +109,8 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 ### Getting a number over MCP
 
 1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+
+   To find a local number in a place, start with what the person typed. `find_number_places`: `{"country_code": "US", "query": "nyc"}` returns places with local numbers in stock, best match first, such as `{"city": "New York", "region": "NY", "label": "New York, NY, USA"}`. Send that `city` and `region` to `quote_numbers` with `"number_type": "local"` and the same `capabilities` (both default to voice and SMS). When the place lookup names the city a borough belongs to, the place has that city (`"city": "New York"` for Brooklyn), with the borough in `label`. `incomplete: true` means the place lookup or a carrier did not answer, so the list may be short: search again in a moment.
 
    To pick a number by its digits, add `ends_with` or `contains` (2 to 10 digits, one of the two), alone, with `city`, or in the US and Canada with a 3-digit `area_code`: `{"country_code": "US", "number_type": "local", "area_code": "415", "ends_with": "2026"}`. A search returns a longer list. No offers means no free number has those digits now. To quote a number again after its quote expired, send its `e164` with the same `capabilities` and `number_type` as before, for example `{"country_code": "US", "number_type": "local", "capabilities": ["voice", "sms"], "e164": "+14155550123"}`. No offers means it is no longer available.
 
@@ -196,19 +201,22 @@ A registration with `waiting_for_credit: true` files its campaign only once the 
 
 ## Claude.ai (web)
 
-1. **Settings → Connectors → Add custom connector**
-2. Server URL: `https://mcp.hail.so`
-3. Save. Claude prompts you to authorize on first use. Click **Allow** in the browser tab that opens.
+1. **Customize → Connectors → + Add → Add custom connector**
+2. Name: `Hail`. Server URL: `https://mcp.hail.so`
+3. Click **Add**, then **Connect**. Click **Allow** in the browser tab that opens.
 
 That is all. There is no API key field.
 
 ## ChatGPT (web)
 
-Custom MCP connectors are behind Developer Mode on ChatGPT today:
+ChatGPT adds custom MCP servers from Plugins. You do not need to turn on Developer Mode.
 
-1. **Settings → Connectors → Advanced → Developer mode**
-2. **Create** → paste `https://mcp.hail.so`
-3. Save. ChatGPT guides you through the OAuth consent on the first call.
+1. **Plugins → + → Add custom MCP server**
+2. Name: `Hail`. Under **Connection**, paste `https://mcp.hail.so`. Select **OAuth**.
+3. Review the warning, select **I understand and want to continue**, then **Create as a plugin**.
+4. Install the plugin. In a new chat, type `@` and select Hail. ChatGPT guides you through the OAuth consent on the first call.
+
+On ChatGPT Business, an admin or owner adds the server.
 
 ## Other clients
 

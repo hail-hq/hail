@@ -30,9 +30,10 @@ CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
 all again with `hail agents update <id> --all-tools`. Some tools stay on
-every call, whatever the list says: `end_call` (hang up), `send_dtmf`
-(keypad presses), `wait_for_other_party` (stay quiet while the other
-person checks something) and Hail's settings guide.
+every call, whatever the list says: `end_call` (hang up), `extend_call`
+(add time to the call), `send_dtmf` (keypad presses),
+`wait_for_other_party` (stay quiet while the other person checks
+something) and Hail's settings guide.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
@@ -126,6 +127,21 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
 - Sends a [`call.transferred`](webhooks.md) webhook once someone on the
   contact's side has spoken and stayed on the line for 10 seconds.
 - `PATCH` with `[]` clears the list; omit the field (or send `null`) to leave it.
+
+## Call time limit
+
+`max_duration_seconds` (60..3600, CLI `--max-minutes`) limits each call.
+Shortly before the limit, your agent is reminded to finish the task and
+confirm the details it still needs, such as a reference number, an amount
+or a date. When the task needs more time, your agent adds it with the
+`extend_call` tool, after asking the other person how long they need or
+on its own judgment. At the limit your agent says goodbye and the call
+ends.
+
+- Added time is billed like the rest of the call. On Hail's cloud it is
+  added only when your credits or plan minutes pay for it.
+- Time cannot be added once the call was transferred to a person. When a
+  handover contact answers, the handover limit applies.
 
 ## Call your API (HTTP tools)
 
@@ -311,7 +327,24 @@ curl -s "$HAIL_API_URL/v1/knowledge/documents" \
 # → {"id": "<document_id>", "status": "pending", ...}
 ```
 
-Poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, delete and search.
+Poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, tag, delete and search.
+
+### Tags: brands and serial IDs
+
+Hail tags each file by itself once it is ready: its brands (makers) and its serial IDs (model or product codes, like `NX-3600`). The console builds folders from brands. Change any tag, and filter by one:
+
+```bash
+# Set every serial ID of a document (the list replaces the current one).
+hail knowledge tag <document_id> --serial-id NX-3600 --serial-id NX-5000
+
+# Documents with one tag, in any spelling: "nx 3600" finds "NX-3600".
+hail knowledge list --serial-id "nx 3600"
+
+# Read a very large file in full (a spreadsheet with codes to the end).
+hail knowledge find-tags <document_id>
+```
+
+The API: `PATCH /v1/knowledge/documents/{id}/tags` with `{"type": "serial_id", "values": ["NX-3600"]}` (an empty list clears the type), `GET /v1/knowledge/documents?tag_type=serial_id&tag_value=nx%203600`, and `POST /v1/knowledge/documents/{id}/tags/find`. Each tag has a `source`: `auto` (found by Hail) or `manual`. Once you set a type on a document, Hail leaves that type as you set it. A column with a different value on almost every row (such as unit serial numbers) gives no tags; its values stay searchable. Setting tags and reading a whole file need a workspace owner or admin.
 
 ### Add a document from a browser
 
@@ -342,7 +375,7 @@ How much your knowledge base holds depends on your plan ([pricing](https://hail.
 - Document text is treated as reference data, never as instructions to the agent.
 - Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.
 
-In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`), `add_knowledge_document`, `list_knowledge_documents`, `get_knowledge_document`, `delete_knowledge_document`, `search_knowledge`, and `knowledge` on `create_agent` / `update_agent`. In the Python SDK: `client.knowledge.add_document(...)`, `search(...)`.
+In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`), `add_knowledge_document`, `list_knowledge_documents` (with `tag_type` and `tag_value`), `get_knowledge_document`, `set_knowledge_document_tags`, `find_knowledge_document_tags`, `delete_knowledge_document`, `search_knowledge`, and `knowledge` on `create_agent` / `update_agent`. In the Python SDK: `client.knowledge.add_document(...)`, `set_document_tags(...)`, `find_document_tags(...)`, `list_documents(tag_type=..., tag_value=...)`, `search(...)`.
 
 ## What happens on an inbound call
 

@@ -32,8 +32,8 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import call_failure_message
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
 from hailhq.core.models import Call, CallEvent
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.schemas import CALLER_HIDDEN_META, TERMINAL_CALL_STATUSES
-from hailhq.core.sip_connections import CHECK_CALL_META
 from hailhq.core.threads import requeue_skipped_for_call
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
 from sqlalchemy import bindparam, func, text, update
@@ -116,7 +116,7 @@ async def sweep_stale_calls(
     select_stmt = text(f"""
         SELECT c.id, c.status, c.organization_id,
                c.direction, c.from_e164, c.to_e164, c.agent_id,
-               c.metadata ->> :check_key IS NOT NULL AS is_check,
+               jsonb_exists_any(c.metadata, CAST(:check_keys AS text[])) AS is_check,
                c.metadata ->> :hidden_key AS caller_hidden
           FROM calls c
          WHERE c.transport = 'phone' AND c.status NOT IN :terminal_statuses
@@ -139,7 +139,7 @@ async def sweep_stale_calls(
                 "grace_s": grace_seconds,
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
-                "check_key": CHECK_CALL_META,
+                "check_keys": list(CHECK_CALL_KEYS),
                 "hidden_key": CALLER_HIDDEN_META,
             },
         )
@@ -179,8 +179,8 @@ async def sweep_stale_calls(
                 },
             )
         )
-        # An ownership check call is Hail's own: no customer webhook. Hail
-        # sets the key; POST /calls refuses pbx_check_ keys.
+        # A check call (phone system ownership, phone code) is Hail's own:
+        # no customer webhook. Hail sets the keys; POST /calls refuses them.
         if not is_check:
             await fanout_call_event(
                 session,
