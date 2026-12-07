@@ -1833,7 +1833,8 @@ async def drop_handover_leg(
         # Checked after the join: legs that left during it need no retry.
         if await join() or not leg_up():
             return
-        if deadline - loop.time() < _SIP_REMOVE_RESERVE_SECONDS:
+        # A retry needs time for one delete try and the phone leg removal.
+        if deadline - loop.time() < 2 * _SIP_REMOVE_RESERVE_SECONDS:
             logger.error("call_id=%s no time left to retry room teardown", call_id)
             return
         # The earlier teardown could not confirm the hang-up: one more try

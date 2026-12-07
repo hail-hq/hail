@@ -409,3 +409,22 @@ async def test_finish_room_teardown_is_bounded(monkeypatch):
     await asyncio.wait_for(agent.finish_room_teardown(state, CALL_ID), timeout=1.0)
     state["room_delete_task"].cancel()
     await asyncio.gather(state["room_delete_task"], return_exceptions=True)
+
+
+async def test_shutdown_skips_retry_with_no_time_left(monkeypatch):
+    """The earlier teardown used up the budget: no second try, so the
+    finalizer keeps its time."""
+    ctx = FakeJobContext()
+    monkeypatch.setattr(agent, "_SHUTDOWN_TEARDOWN_SECONDS", 0.3)
+    calls = []
+
+    async def drop(_ctx, _call_id, deadline=None):
+        calls.append(deadline)
+        await asyncio.sleep(0.2)
+        return False
+
+    monkeypatch.setattr(agent, "_drop_room", drop)
+    state: dict = {"human": None, "connected": False}
+    agent._start_room_teardown(ctx, state, CALL_ID)
+    await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: True)
+    assert len(calls) == 1
