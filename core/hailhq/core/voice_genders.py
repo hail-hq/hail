@@ -11,14 +11,16 @@ weekly job writes from the provider's voice list
 gender: its call keeps the default order of backup voices.
 
 The ELEVENLABS_VOICE_ID and CARTESIA_VOICE_ID settings are the default
-voices: a backup uses one only when it has the call's gender, or when Hail
-has no approved voice of that gender for the provider.
+voices: a backup uses one when it has the call's gender and Hail has no voice
+of that gender made for the call's language, or when Hail has no approved
+voice of that gender for the provider.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -100,19 +102,17 @@ def backup_voice(
 ) -> str | None:
     """The voice ``provider`` backs up a ``gender`` voice with.
 
-    In order: ``default`` when it has that gender; a voice of that gender made
-    for ``language``; a voice of that gender made for another language (each
-    provider here speaks every language it is offered for); ``default``.
-    ``exclude`` is the call's own voice, which is not its own backup. A voice
-    with no known gender, or a neutral one, keeps ``default``.
+    The gender comes first, then the language. In order: ``default`` when it
+    has that gender and is made for ``language``; a voice of that gender made
+    for ``language``; ``default`` when it has that gender; a voice of that
+    gender made for another language (each provider here speaks every
+    language it is offered for); ``default``. ``exclude`` is the call's own
+    voice, which is not its own backup. A voice with no known gender, or a
+    neutral one, keeps ``default``.
     """
     if gender not in ("female", "male"):
         return default
     excluded = (exclude or "").casefold()
-    if (default or "").casefold() != excluded and (
-        voice_gender(provider, default) == gender
-    ):
-        return default
     own = approved.approved_voices(language)
     others = [
         voice
@@ -120,12 +120,26 @@ def backup_voice(
         if voices is not own
         for voice in voices
     ]
+
+    def matching(voices: Iterable[approved.ApprovedVoice]) -> list[str]:
+        return [
+            voice.voice_id
+            for voice in voices
+            if voice.provider == provider and voice.gender == gender
+        ]
+
+    made_for_language = matching(own)
+    same_gender_default = (
+        [default] if default and voice_gender(provider, default) == gender else []
+    )
+    if same_gender_default and default in made_for_language:
+        made_for_language.insert(0, default)
     candidates = [
-        voice.voice_id
-        for voice in (*own, *others)
-        if voice.provider == provider and voice.gender == gender
+        *made_for_language,
+        *same_gender_default,
+        *matching(others),
+        *PRESET_BACKUP_VOICES.get(provider, {}).get(gender, ()),
     ]
-    candidates += PRESET_BACKUP_VOICES.get(provider, {}).get(gender, ())
     return next(
         (voice for voice in candidates if voice.casefold() != excluded), default
     )

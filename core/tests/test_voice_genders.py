@@ -121,3 +121,33 @@ def test_the_calls_own_voice_is_not_its_backup_in_any_case():
     assert backup_voice("gemini", "en", "male", "Charon", exclude="charon") != (
         "Charon"
     )
+
+
+def _approved(language: str, gender: str) -> str:
+    return next(v.voice_id for v in APPROVED_VOICES[language] if v.gender == gender)
+
+
+def test_a_voice_made_for_the_language_beats_a_default_of_another_language():
+    # A Spanish call on a male voice, with an English male default: the
+    # backup stays male and speaks Spanish as its own language.
+    default = _approved("en", "male")
+    assert backup_voice("elevenlabs", "es", "male", default) == _approved("es", "male")
+
+
+def test_a_default_made_for_the_language_stays_first():
+    female_en = [v.voice_id for v in APPROVED_VOICES["en"] if v.gender == "female"]
+    default = female_en[-1]
+    assert default != female_en[0]
+    assert backup_voice("elevenlabs", "en", "female", default) == default
+    # The call's own voice is still not its own backup.
+    assert backup_voice("elevenlabs", "en", "female", default, exclude=default) == (
+        female_en[0]
+    )
+
+
+def test_a_default_of_the_gender_beats_a_voice_made_for_another_language():
+    # German has no male approved voice: the male default comes before the
+    # male voices made for other languages.
+    assert not [v for v in APPROVED_VOICES["de"] if v.gender == "male"]
+    default = _approved("es", "male")
+    assert backup_voice("elevenlabs", "de", "male", default) == default
