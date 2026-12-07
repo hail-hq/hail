@@ -89,8 +89,8 @@ voice fails, the call moves to the next one and keeps it for the rest of the
 call (`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`).
 The agent says nothing about it.
 
-Each backup has the gender of the call's voice
-(`core/hailhq/core/voice_genders.py`). For each provider, the backup is, in
+Each backup has the gender of the call's voice when Hail knows that backup's
+gender (`core/hailhq/core/voice_genders.py`). For each provider, the backup is, in
 order:
 
 1. Its default voice, when it has that gender.
@@ -101,7 +101,7 @@ order:
 
 On Hail's keys, backups on another provider come first: a quota or an outage
 takes down every voice on one provider. Within each group, backups of the same
-gender come first, then those of unknown gender, then the others. A call whose
+gender come first, then those of unknown gender, then the others. So a backup of unknown gender on another provider (Cartesia's default voice, xAI, AssemblyAI) comes before a same-gender backup on the call's own provider: when that provider fails, the caller may hear another gender. A call whose
 voice has no known gender keeps the default order. A workspace speaking on its
 own key keeps the default order of Hail's backups, with their voices chosen by
 gender.

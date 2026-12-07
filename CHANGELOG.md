@@ -12,7 +12,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
 - At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
-- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender, without switching back and forth.
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth.
 
 ## [0.51.0] (2026-12-07)
 
