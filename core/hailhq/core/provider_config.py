@@ -53,7 +53,7 @@ def gemini_vertex_location() -> str:
 def tts_preset(provider: str) -> tuple[str, str]:
     """Return the configured voice and house key for a preset provider."""
     return {
-        "gemini": (settings.gemini_voice_id, settings.google_api_key),
+        "gemini": (settings.gemini_voice_id, settings.gemini_api_key),
         "xai": ("ara", settings.xai_api_key),
         "assemblyai": ("aai-audrey", settings.assemblyai_api_key),
     }[provider]

@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, made by `infra/google`.
 
+### Changed
+
+- `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+
 ## [0.50.0] (2026-12-07)
 
 Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per

@@ -30,7 +30,7 @@ def layers(monkeypatch):
     monkeypatch.setattr(settings, "deepgram_api_key", "house-deepgram")
     monkeypatch.setattr(settings, "deepgram_model", "nova-3")
     monkeypatch.setattr(settings, "openai_model", "house-chat-model")
-    monkeypatch.setattr(settings, "google_api_key", "house-google")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-google")
     monkeypatch.setattr(settings, "google_amd_model", "gemini-3.1-flash-lite")
     # No Anthropic classifier unless a test sets one.
     monkeypatch.setattr(settings, "anthropic_model", "")
@@ -111,7 +111,7 @@ def test_byo_deepgram_multilingual_coverage_is_respected(
 def test_missing_house_credentials_keep_the_existing_pipeline(layers, monkeypatch):
     session, transcribe, google = layers
     monkeypatch.setattr(settings, "openai_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     result = amd.build_amd_models(session)
     assert result.stt is session.stt and result.llm is None
     transcribe.assert_not_called()
@@ -148,7 +148,7 @@ def test_no_classifier_never_falls_back_to_the_call_chain(layers, monkeypatch):
     chain is never used."""
     session, _, _ = layers
     monkeypatch.setattr(settings, "openai_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     assert amd.build_amd_models(session).llm is None
     assert amd.build_classifier(session) == (None, [])
 
@@ -217,7 +217,7 @@ def test_anthropic_only_uses_anthropic_model_as_checker(layers, monkeypatch):
     monkeypatch.setattr(settings, "anthropic_model", "claude-haiku-5-5")
     monkeypatch.setattr(settings, "anthropic_bedrock_region", "eu-central-1")
     monkeypatch.setattr(settings, "openai_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(
         pipeline, "house_anthropic", lambda model, **_: built.append(model) or checker
     )
@@ -392,7 +392,7 @@ async def test_real_provider_constructors_support_independent_autodetection(
     monkeypatch.setattr(settings, "openai_transcribe_model", "gpt-live-transcribe")
     monkeypatch.setattr(settings, "deepgram_api_key", "house-deepgram")
     monkeypatch.setattr(settings, "deepgram_model", "nova-3")
-    monkeypatch.setattr(settings, "google_api_key", "google-test-placeholder")
+    monkeypatch.setattr(settings, "gemini_api_key", "google-test-placeholder")
     monkeypatch.setattr(settings, "google_amd_model", "gemini-3.1-flash-lite")
     session = AgentSession(
         vad=Mock(),

@@ -356,9 +356,9 @@ def house_llm(
             api_key=settings.openai_api_key,
             base_url=settings.openai_api_base_url,
         )
-    if not settings.google_api_key:
+    if not settings.gemini_api_key:
         return None
-    return google_plugin.LLM(model=model, api_key=settings.google_api_key, **kwargs)
+    return google_plugin.LLM(model=model, api_key=settings.gemini_api_key, **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
@@ -586,7 +586,7 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
         kwargs = {"model": model}
         if org.api_key is not None:
             kwargs["api_key"] = org.api_key
-        elif not settings.google_api_key:
+        elif not settings.gemini_api_key:
             raise ProviderKeyError("no org or house google key available")
         return google_plugin.LLM(**kwargs)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")

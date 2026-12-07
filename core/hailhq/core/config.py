@@ -46,12 +46,12 @@ class Settings(BaseSettings):
     # transcription). Blank means OpenAI's default endpoint.
     openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
-    google_api_key: str = ""
+    gemini_api_key: str = ""
     google_application_credentials: str = ""
     google_cloud_project: str = ""
-    # Hail's general Google Cloud API key (not the Gemini key, which Google
-    # binds to a service account): the number place search, and any other
-    # Google Cloud API added to infra/google. Empty: exact city names only.
+    # Google Cloud API key for every Google Cloud API except Gemini (the
+    # Gemini key is bound to a service account, which allows Gemini only):
+    # the number place search today. Empty: exact city names only.
     google_cloud_api_key: str = ""
     google_genai_use_vertexai: bool = True
     anthropic_api_key: str = ""
@@ -387,7 +387,7 @@ class Settings(BaseSettings):
     hail_verification_poll_seconds: int = 600
     # Knowledge base embeddings: any OpenAI-compatible /embeddings API
     # (hailhq.core.knowledge.embed). Code defaults only. An empty key uses
-    # GOOGLE_API_KEY while the base URL is Google's; no key at all leaves the
+    # GEMINI_API_KEY while the base URL is Google's; no key at all leaves the
     # knowledge base on keyword search. The width must match the
     # knowledge_pieces column (halfvec(1536)): another one needs a migration
     # and a re-embed (docs/operations/knowledge-base.md).

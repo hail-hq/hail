@@ -42,7 +42,7 @@ def house_keys(monkeypatch):
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-voice")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "xai_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")
@@ -495,7 +495,7 @@ def test_gemini_only_host_names_the_language_it_cannot_speak(monkeypatch):
 
 
 def test_preset_only_host_that_cannot_build_its_speech_says_so(monkeypatch):
-    monkeypatch.setattr(settings, "google_api_key", "house-gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://gemini.example.test")
 
