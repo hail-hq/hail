@@ -96,6 +96,7 @@ from hailhq.core.voice_catalog import (
     house_default_voice,
     house_key,
 )
+from hailhq.voicebot.spell import WithoutSpellTags
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents import (
     AgentSession,
@@ -659,7 +660,7 @@ def _house_tts(
         kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
         if language:
             kwargs["language"] = elevenlabs_language(language)
-        return elevenlabs_plugin.TTS(**kwargs)
+        return WithoutSpellTags(elevenlabs_plugin.TTS(**kwargs))
 
     if settings.cartesia_api_key and "cartesia" in allowed:
         legacy["cartesia"] = legacy_tts("cartesia", cartesia_voice)
@@ -709,6 +710,14 @@ def _house_tts(
 
 
 def _org_tts(
+    org: ResolvedLayer, voice_id_override: str | None, language: str | None
+) -> agents_tts.TTS:
+    speaker = _provider_tts(org, voice_id_override, language)
+    # Only Cartesia reads <spell> tags: any other voice would say them.
+    return speaker if org.provider == "cartesia" else WithoutSpellTags(speaker)
+
+
+def _provider_tts(
     org: ResolvedLayer, voice_id_override: str | None, language: str | None
 ) -> agents_tts.TTS:
     voice = voice_id_override or org.params.get("voice_id")

@@ -7,16 +7,26 @@ groups of three, the last group two to four characters, one tag each, with a
 comma between them for a short pause: 2015550134 is read as 201, 555, 0134,
 and SLEE42 as SLE, E42. Spaces in a code split it the same way. An
 international number keeps its country code apart: +12015550134 is read as
-+1, 201, 555, 0134. Codes with other characters (a dash, a dot, an at sign)
-are left as written, since those characters are part of what is said.
++1, 201, 555, 0134. A run of digits that is a valid phone number, in the
+call's region or as a North American number with its leading 1, is read in
+the groups of that number's own format (12015550134 as 1, 201, 555, 0134).
+Other digits are read in threes. Codes with other characters (a dash, a dot,
+an at sign) are left as written, since those characters are part of what is
+said.
+
+Only Cartesia reads the tags: every other voice gets the text without them
+(:class:`WithoutSpellTags`), with the grouping commas kept.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterable, AsyncIterator
+from typing import Any, Self
 
 import phonenumbers
+from livekit.agents import tts as agents_tts
+from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 
 OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
@@ -48,13 +58,58 @@ def _country_code(digits: str) -> str | None:
     return code if digits.startswith(code) and len(digits) > len(code) else None
 
 
-def group_spelled_codes(text: str) -> str:
+def number_region(*numbers: str | None) -> str | None:
+    """The region (like ``US``) of the first of ``numbers`` that has one."""
+    for number in numbers:
+        if not number:
+            continue
+        try:
+            region = phonenumbers.region_code_for_number(phonenumbers.parse(number))
+        except phonenumbers.NumberParseException:
+            continue
+        if region and region.isalpha() and region != "ZZ":
+            return region
+    return None
+
+
+def _phone_groups(digits: str, region: str | None) -> list[str] | None:
+    """The groups of ``digits`` as a phone number is written: a valid
+    number in ``region``, or a North American one with its leading 1. None
+    when it is neither, or when its format drops or adds a digit."""
+    tries: list[tuple[str, str | None]] = []
+    if region:
+        tries.append((digits, region))
+    if len(digits) == 11 and digits.startswith("1"):
+        tries.append(("+" + digits, None))
+    for text, where in tries:
+        try:
+            number = phonenumbers.parse(text, where)
+        except phonenumbers.NumberParseException:
+            continue
+        if not phonenumbers.is_valid_number(number):
+            continue
+        for style in (
+            phonenumbers.PhoneNumberFormat.NATIONAL,
+            phonenumbers.PhoneNumberFormat.INTERNATIONAL,
+        ):
+            parts = re.findall(r"\d+", phonenumbers.format_number(number, style))
+            if "".join(parts) == digits:
+                return [g for part in parts for g in digit_groups(part)]
+    return None
+
+
+def group_spelled_codes(text: str, region: str | None = None) -> str:
+    """Group every long code in ``text``. ``region`` is the call's region,
+    for phone numbers written without a country code."""
+
     def grouped(match: re.Match[str]) -> str:
         plus, code_text = match.group(1), match.group(2)
         if plus and not code_text.replace(" ", "").isdigit():
             return match.group(0)
         if not plus:
-            groups = [g for part in code_text.split(" ") for g in digit_groups(part)]
+            groups = (
+                _phone_groups(code_text, region) if code_text.isdigit() else None
+            ) or [g for part in code_text.split(" ") for g in digit_groups(part)]
             if len(groups) == 1:
                 return match.group(0)
             return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
@@ -98,19 +153,27 @@ def _balanced(text: str) -> str:
     return "".join(out)
 
 
+def _tag_start(buf: str) -> int:
+    """The length of the tail of ``buf`` that may begin a tag marker."""
+    for size in range(min(len(CLOSE) - 1, len(buf)), 0, -1):
+        tail = buf[-size:]
+        if OPEN.startswith(tail) or CLOSE.startswith(tail):
+            return size
+    return 0
+
+
 def _ready(buf: str) -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
     and a tail that may begin a tag waits for the next chunk."""
     opened = buf.rfind(OPEN)
-    if opened != -1 and buf.find(CLOSE, opened) == -1:
-        return opened if len(buf) - opened <= MAX_HELD else len(buf)
-    for size in range(min(len(OPEN) - 1, len(buf)), 0, -1):
-        if OPEN.startswith(buf[-size:]):
-            return len(buf) - size
-    return len(buf)
+    if opened != -1 and buf.find(CLOSE, opened) == -1 and len(buf) - opened <= MAX_HELD:
+        return opened
+    return len(buf) - _tag_start(buf)
 
 
-async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]:
+async def group_spelled_stream(
+    source: AsyncIterable[str], region: str | None = None
+) -> AsyncIterator[str]:
     """Streaming :func:`group_spelled_codes`; plain text is not delayed.
 
     An open tag held past ``MAX_HELD`` goes out without its marker, and its
@@ -126,21 +189,121 @@ async def group_spelled_stream(source: AsyncIterable[str]) -> AsyncIterator[str]
                 buf = buf[:closed] + buf[closed + len(CLOSE) :]
                 dropped = False
                 cut = _ready(buf)
-            else:
-                # Hold back a tail that may begin the close tag.
-                for size in range(min(len(CLOSE) - 1, cut), 0, -1):
-                    if CLOSE.startswith(buf[cut - size : cut]):
-                        cut -= size
-                        break
         if cut:
             out = buf[:cut]
             opened = out.rfind(OPEN)
             if opened != -1 and out.find(CLOSE, opened) == -1:
                 dropped = True  # its close tag comes in a later chunk
-            yield group_spelled_codes(_balanced(out))
+            yield group_spelled_codes(_balanced(out), region)
             buf = buf[cut:]
     if buf:
         if dropped:
             buf = buf.replace(CLOSE, "", 1)
         # The reply may end inside a tag.
-        yield group_spelled_codes(_balanced(buf))
+        yield group_spelled_codes(_balanced(buf), region)
+
+
+def without_tags(text: str) -> str:
+    """``text`` without the tag markers; the codes and commas stay."""
+    return _TAG.sub("", text)
+
+
+class WithoutSpellTags(agents_tts.TTS):
+    """A voice that does not read ``<spell>`` tags (every provider but
+    Cartesia) gets its text without them, so it never says the markers.
+    Set on each voice, not on the call: a backup voice can take over
+    mid-call, and the backup chain sends it the same text."""
+
+    def __init__(self, tts: agents_tts.TTS) -> None:
+        super().__init__(
+            capabilities=tts.capabilities,
+            sample_rate=tts.sample_rate,
+            num_channels=tts.num_channels,
+        )
+        self._wrapped = tts
+        self._label = tts.label
+        tts.on("metrics_collected", self._on_metrics_collected)
+
+    class Markup(agents_tts.TTS.Markup):
+        # A pass-through speaks the markup of the voice it wraps.
+        def _provider_key(self) -> str:
+            assert isinstance(self._tts, WithoutSpellTags)
+            return self._tts._wrapped.markup._provider_key()
+
+    @property
+    def model(self) -> str:
+        return self._wrapped.model
+
+    @property
+    def provider(self) -> str:
+        return self._wrapped.provider
+
+    def synthesize(
+        self,
+        text: str,
+        *,
+        conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
+    ) -> agents_tts.ChunkedStream:
+        return self._wrapped.synthesize(without_tags(text), conn_options=conn_options)
+
+    def stream(
+        self, *, conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS
+    ) -> Any:
+        return _StreamWithoutTags(self._wrapped.stream(conn_options=conn_options))
+
+    def prewarm(self) -> None:
+        self._wrapped.prewarm()
+
+    def _set_expressive(self, enabled: bool) -> None:
+        super()._set_expressive(enabled)
+        self._wrapped._set_expressive(enabled)
+
+    def _on_metrics_collected(self, *args: Any, **kwargs: Any) -> None:
+        self.emit("metrics_collected", *args, **kwargs)
+
+    async def aclose(self) -> None:
+        self._wrapped.off("metrics_collected", self._on_metrics_collected)
+        await self._wrapped.aclose()
+
+
+class _StreamWithoutTags:
+    """The wrapped voice's stream, given its text without tag markers. A
+    marker split across two chunks is held until it is whole."""
+
+    def __init__(self, stream: agents_tts.SynthesizeStream) -> None:
+        self._stream = stream
+        self._held = ""
+
+    def push_text(self, text: str) -> None:
+        text = self._held + text
+        cut = len(text) - _tag_start(text)
+        self._held = text[cut:]
+        if out := without_tags(text[:cut]):
+            self._stream.push_text(out)
+
+    def _release(self) -> None:
+        if self._held:
+            self._stream.push_text(self._held)
+            self._held = ""
+
+    def flush(self) -> None:
+        self._release()
+        self._stream.flush()
+
+    def end_input(self) -> None:
+        self._release()
+        self._stream.end_input()
+
+    async def __aenter__(self) -> Self:
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._stream.__aexit__(*exc)
+
+    def __aiter__(self) -> Any:
+        return self._stream.__aiter__()
+
+    def __getattr__(self, name: str) -> Any:
+        # Everything else (timing, spans, aclose) is the wrapped stream's.
+        return getattr(self._stream, name)

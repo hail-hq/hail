@@ -144,7 +144,7 @@ from hailhq.voicebot.pipeline import (
 from hailhq.voicebot.recording import start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
-from hailhq.voicebot.spell import group_spelled_stream
+from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_tools
@@ -269,11 +269,14 @@ class SpeechSanitizingAgent(Agent):
         *,
         opening_pending: bool = False,
         knowledge: CallKnowledge | None = None,
+        spell_region: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._opening_pending = opening_pending
         self.knowledge = knowledge
+        # The call's region, for phone numbers read without a country code.
+        self.spell_region = spell_region
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
         # The turn the phone menu is classifying (see on_user_turn_completed).
@@ -402,7 +405,9 @@ class SpeechSanitizingAgent(Agent):
         if self.phone_menu is not None and self.phone_menu.active:
             return None
         return Agent.default.tts_node(
-            self, group_spelled_stream(_sanitize_tts_stream(text)), model_settings
+            self,
+            group_spelled_stream(_sanitize_tts_stream(text), self.spell_region),
+            model_settings,
         )
 
 
@@ -3469,6 +3474,15 @@ async def _run_call(
     agent = SpeechSanitizingAgent(
         opening_pending=not inbound,
         knowledge=knowledge,
+        # The other party's number first: the numbers they hear are mostly
+        # local to them.
+        spell_region=number_region(
+            *(
+                (metadata.get("from_e164"), metadata.get("to_e164"))
+                if inbound
+                else (metadata.get("to_e164"), metadata.get("from_e164"))
+            )
+        ),
         instructions=build_instructions(
             metadata.get("system_prompt"),
             metadata.get("direction"),

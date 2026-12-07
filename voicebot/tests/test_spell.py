@@ -1,15 +1,22 @@
 """Long spelled numbers are read in groups."""
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
     MAX_HELD,
+    WithoutSpellTags,
     _balanced,
     digit_groups,
     group_spelled_codes,
     group_spelled_stream,
+    number_region,
 )
-from livekit.agents import Agent
+from livekit.agents import Agent, APIConnectionError, APIConnectOptions
+from livekit.agents import tts as agents_tts
+from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
 
 @pytest.mark.parametrize(
@@ -127,6 +134,21 @@ async def test_the_agent_speaks_grouped_numbers(monkeypatch):
     )
 
 
+async def test_the_agent_groups_numbers_for_the_calls_region(monkeypatch):
+    seen = []
+
+    def fake_tts_node(_agent, text, _settings):
+        seen.append(text)
+
+    monkeypatch.setattr(Agent.default, "tts_node", fake_tts_node)
+    agent = SpeechSanitizingAgent(instructions="test", spell_region="GB")
+    await agent.tts_node(_chunks("Call <spell>02079460000</spell>."), None)
+    out = await _collect(seen[-1])
+    assert "".join(out) == (
+        "Call <spell>020</spell>, <spell>7946</spell>, <spell>0000</spell>."
+    )
+
+
 async def test_an_open_tag_held_too_long_goes_out_without_half_tags():
     code = "A" * (MAX_HELD + 10)
     pieces = ["Your code is <spell>", *code, "</sp", "ell> thanks."]
@@ -162,3 +184,128 @@ async def test_an_unclosed_tag_before_a_closed_one_is_not_spoken():
         )
     )
     assert "".join(out) == "Your code is AB12 and the number is <spell>4821</spell>."
+
+
+async def test_a_close_tag_split_after_a_long_held_tag_is_not_spoken():
+    code = "A" * (MAX_HELD + 5)
+    out = await _collect(
+        group_spelled_stream(_chunks(f"Code <spell>{code}</spe", "ll> done."))
+    )
+    assert "".join(out) == f"Code {code} done."
+
+
+@pytest.mark.parametrize(
+    "digits, region, spoken",
+    [
+        # A North American number with its leading 1, in any call.
+        ("12015550134", None, ["1", "201", "555", "0134"]),
+        ("12015550134", "GB", ["1", "201", "555", "0134"]),
+        # A national number in the call's region, in its own groups.
+        ("02079460000", "GB", ["020", "7946", "0000"]),
+        ("2015550134", "US", ["201", "555", "0134"]),
+        # Not a valid number there: groups of three.
+        ("02079460000", None, ["020", "794", "600", "00"]),
+        ("10000000000", None, ["100", "000", "000", "00"]),
+    ],
+)
+def test_a_phone_number_without_a_plus_is_read_in_its_own_groups(
+    digits, region, spoken
+):
+    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    assert group_spelled_codes(f"<spell>{digits}</spell>", region) == expected
+
+
+def test_the_region_comes_from_the_first_number_that_has_one():
+    assert number_region(None, "anonymous", "+442079460000") == "GB"
+    assert number_region("+12015550134") == "US"
+    assert number_region(None, "") is None
+
+
+class _Recorder:
+    """A voice's stream that records what it is given."""
+
+    def __init__(self):
+        self.pushed: list[str] = []
+        self.calls: list[str] = []
+
+    def push_text(self, text):
+        self.pushed.append(text)
+
+    def flush(self):
+        self.calls.append("flush")
+
+    def end_input(self):
+        self.calls.append("end")
+
+
+def _voice(stream=None):
+    voice = Mock()
+    voice.label = "elevenlabs"
+    voice.num_channels = 1
+    voice.sample_rate = 24000
+    voice.capabilities = SimpleNamespace(streaming=True, aligned_transcript=False)
+    voice.stream.return_value = stream
+    return voice
+
+
+def test_a_voice_without_spell_tags_streams_the_codes_and_commas_only():
+    stream = _Recorder()
+    voice = WithoutSpellTags(_voice(stream))
+    out = voice.stream()
+    out.push_text("Call <spell>201</spell>, <sp")
+    out.push_text("ell>555</spell>, <spell>0134</spell>. <")
+    out.flush()
+    out.push_text("Thanks.")
+    out.end_input()
+    assert "".join(stream.pushed) == "Call 201, 555, 0134. <Thanks."
+    assert not any("spell" in text for text in stream.pushed)
+    assert stream.calls == ["flush", "end"]
+    assert voice.label == "elevenlabs"
+
+
+class _Speaker(agents_tts.TTS):
+    """A voice that speaks one silent frame, or fails, and records its text."""
+
+    def __init__(self, label, *, fails=False):
+        super().__init__(
+            capabilities=agents_tts.TTSCapabilities(streaming=False),
+            sample_rate=24000,
+            num_channels=1,
+        )
+        self._label = label
+        self.fails = fails
+        self.heard: list[str] = []
+
+    def synthesize(self, text, *, conn_options=DEFAULT_API_CONNECT_OPTIONS):
+        self.heard.append(text)
+        return _Speech(tts=self, input_text=text, conn_options=conn_options)
+
+
+class _Speech(agents_tts.ChunkedStream):
+    async def _run(self, output_emitter):
+        if self._tts.fails:
+            raise APIConnectionError("down")
+        output_emitter.initialize(
+            request_id="r", sample_rate=24000, num_channels=1, mime_type="audio/pcm"
+        )
+        output_emitter.push(b"\0\0" * 240)
+
+
+async def test_a_backup_voice_gets_the_text_without_spell_tags():
+    """Cartesia reads the tags; when it fails mid-call, the backup voice in
+    the same chain gets the same reply without them."""
+    cartesia = _Speaker("cartesia", fails=True)
+    backup = _Speaker("elevenlabs")
+    chain = agents_tts.FallbackAdapter(
+        [cartesia, WithoutSpellTags(backup)], max_retry_per_tts=0
+    )
+    text = "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
+    async with chain.synthesize(
+        text, conn_options=APIConnectOptions(max_retry=0, timeout=5)
+    ) as speech:
+        frames = [audio async for audio in speech]
+    assert frames
+    # Its recovery check after the failure gets the same text.
+    assert cartesia.heard and set(cartesia.heard) == {text}
+    assert backup.heard == ["Call 201, 555, 0134."]
+    await chain.aclose()

@@ -32,6 +32,7 @@ from hailhq.voicebot.pipeline import (
     decrypt_llm_metadata,
     resolve_org_configs,
 )
+from hailhq.voicebot.spell import WithoutSpellTags
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit.agents.tts.fallback_adapter import AvailabilityChangedEvent
 
@@ -473,9 +474,15 @@ def test_preset_only_host_speaks_any_english_call(
 
     class AssemblyAI:
         label = "assemblyai"
+        num_channels = 1
+        sample_rate = 24000
+        capabilities = SimpleNamespace(streaming=False, aligned_transcript=False)
 
         def __init__(self, **kwargs):
             captured_plugins.setdefault("assemblyai", []).append(Captured(kwargs))
+
+        def on(self, *args, **kwargs):
+            pass
 
     monkeypatch.setattr(pipeline.assemblyai_plugin, "TTS", AssemblyAI)
 
@@ -650,7 +657,10 @@ def test_workspace_uses_native_tts_with_the_workspace_key(
     )
     org = ResolvedLayer(provider, "workspace-key", {"voice_id": voice}, False)
 
-    assert build_tts(org, language="en") is constructor.return_value
+    speaker = build_tts(org, language="en")
+    # Only Cartesia reads <spell> tags: other voices get the text without them.
+    assert isinstance(speaker, WithoutSpellTags)
+    assert speaker._wrapped is constructor.return_value
     expected = {"api_key": "workspace-key", "voice": voice, "language": "en"}
     if provider == "xai":
         expected["tokenizer"] = ANY
@@ -1002,7 +1012,8 @@ def test_charon_leads_with_the_approved_voice_as_first_backup(
 
 
 def _spoken(instance) -> tuple[str, str]:
-    kwargs = instance.kwargs
+    # A voice that does not read <spell> tags is wrapped (WithoutSpellTags).
+    kwargs = getattr(instance, "_wrapped", instance).kwargs
     voice = kwargs.get("voice") or kwargs.get("voice_id") or kwargs.get("voice_name")
     return instance.label, voice
 
