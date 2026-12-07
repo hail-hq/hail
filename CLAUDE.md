@@ -95,7 +95,8 @@ Internal runbooks (not published) live in `docs/operations/`:
 [connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
 [3cx-field-notes.md](docs/operations/3cx-field-notes.md) (what a 3CX V20 admin enters to send calls to Hail, and how to read its failures),
 [knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, automatic tags and their backfill, the hosted embedding model and changing it, the size alert),
-[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand).
+[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand),
+[call-flows.md](docs/operations/call-flows.md) (how the voicebot runs a call flow; the probe that proves two phone lines can be held apart in one room).
 
 ## Order of work
 
