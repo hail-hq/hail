@@ -13,23 +13,31 @@ A city part (a ``sublocality``, such as Brooklyn) gets its parent city
 its own name in ``label``. Carriers list such numbers under the parent
 city: a live quote for local numbers in "Brooklyn, NY" finds none, while
 "New York, NY" finds numbers, 718 numbers among them. Google does not
-always name the parent: for the Bronx ``secondaryText`` is just "NY, USA",
-and an autocomplete answer has no other field that names it. Such a city
-part keeps its own name as ``city``; the stock check then leaves it out
-when carriers list nothing under that name.
+always name the parent: for Brooklyn, Queens and the Bronx ``secondaryText``
+is just "NY, USA". Such a city part keeps its own name as ``city`` and is
+marked ``needs_city``.
 
 Names come in English (``languageCode: "en"``): carriers list cities by
 their English names (a live quote finds Munich and Milan numbers at every
 carrier that has them, while München and Milano find only some).
 
+Google can answer a nickname with the nickname itself as the place name
+("NYC, NY, USA" for "nyc"), which carriers do not list. ``google_city``
+gives the city such a place, or a city part with no named parent, is in:
+Place Details (New) names it ("New York" for NYC); a city part with no
+city in its details gets the nearest town or city in its state or region
+(Nearby Search (New): New York for Brooklyn). The search asks it for one
+such place per search, only when that place has no stock.
+
 No ``sessionToken`` is sent. A session that never reaches Place Details is
-billed per request anyway, so a token would save nothing here.
+billed per request anyway, and most searches never do.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from typing import NamedTuple
 
 import httpx
 from hailhq.core.config import settings
@@ -38,9 +46,22 @@ from hailhq.core.schemas import NumberPlace
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["AUTOCOMPLETE_URL", "google_guesses"]
+__all__ = [
+    "AUTOCOMPLETE_URL",
+    "DETAILS_URL",
+    "NEARBY_URL",
+    "GooglePlace",
+    "google_city",
+    "google_guesses",
+]
 
 AUTOCOMPLETE_URL = "https://places.googleapis.com/v1/places:autocomplete"
+DETAILS_URL = "https://places.googleapis.com/v1/places/"
+NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
+# The nearest town or city to a city part is looked for this far away.
+_NEARBY_METERS = 30000.0
+# Place Details parts that name a city, best first.
+_CITY_TYPES = ("locality", "postal_town", "administrative_area_level_3")
 # Towns, cities and city parts (boroughs, London's postal towns). Google
 # takes at most five types.
 _PLACE_TYPES = ["locality", "sublocality", "postal_town", "administrative_area_level_3"]
@@ -52,7 +73,16 @@ _TOTAL_SECONDS = 3.0
 _warned_no_key = False
 
 
-def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
+class GooglePlace(NamedTuple):
+    place: NumberPlace
+    # Google's id for the place, for google_city. None when Google gave none.
+    place_id: str | None
+    # A city part whose parent city Google did not name: its own name may
+    # not be a city carriers list.
+    needs_city: bool = False
+
+
+def _parse_suggestions(data: object, country: str) -> list[GooglePlace]:
     """Places from an autocomplete answer. Google leaves ``suggestions`` out
     when nothing matches: that is an empty list. An answer of another shape
     raises TypeError. A suggestion with a missing or odd field is skipped;
@@ -63,7 +93,7 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
     if not isinstance(suggestions, list):
         raise TypeError("autocomplete suggestions is not a list")
     regions = REGIONS.get(country, {})
-    places: list[NumberPlace] = []
+    places: list[GooglePlace] = []
     for suggestion in suggestions:
         try:
             prediction = suggestion["placePrediction"]
@@ -73,11 +103,14 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
             label = ((prediction.get("text") or {}).get("text") or name).strip()
             types = prediction.get("types") or []
             city_part = any(str(t).startswith("sublocality") for t in types)
+            place_id = prediction.get("placeId")
+            place_id = place_id if isinstance(place_id, str) and place_id else None
         except (KeyError, TypeError, AttributeError):
             continue
         label = label or name
-        if city_part:
-            name = _parent_city(secondary, regions) or name
+        parent = _parent_city(secondary, regions) if city_part else None
+        if parent:
+            name = parent
         # The quote request takes a city of 1 to 64 characters.
         if not name or len(name) > 64:
             continue
@@ -93,7 +126,13 @@ def _parse_suggestions(data: object, country: str) -> list[NumberPlace]:
             ),
             None,
         )
-        places.append(NumberPlace(city=name, region=region, label=label))
+        places.append(
+            GooglePlace(
+                NumberPlace(city=name, region=region, label=label),
+                place_id,
+                needs_city=city_part and not parent,
+            )
+        )
     return places
 
 
@@ -111,7 +150,7 @@ def _parent_city(secondary: str, regions: dict[str, str]) -> str | None:
 
 async def google_guesses(
     query: str, country: str, *, client: httpx.AsyncClient | None = None
-) -> list[NumberPlace] | None:
+) -> list[GooglePlace] | None:
     """Google's best places in ``country`` for ``query``, best first (an
     empty list when nothing matches, or when no key is set). Never raises:
     a failure logs a warning and gives None."""
@@ -154,3 +193,101 @@ async def google_guesses(
         )
         logger.warning("number place search: Google autocomplete failed (%s)", status)
         return None
+
+
+def _city_in(parts: object) -> str | None:
+    """The town or city named in Place ``addressComponents``, if any."""
+    if not isinstance(parts, list):
+        return None
+    for wanted in _CITY_TYPES:
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            name = str(part.get("longText") or "").strip()
+            if wanted in (part.get("types") or []) and 0 < len(name) <= 64:
+                return name
+    return None
+
+
+def _state_in(parts: object) -> str | None:
+    """The state or region named in Place ``addressComponents``, if any."""
+    if not isinstance(parts, list):
+        return None
+    for part in parts:
+        if isinstance(part, dict) and "administrative_area_level_1" in (
+            part.get("types") or []
+        ):
+            return str(part.get("longText") or "") or None
+    return None
+
+
+async def google_city(
+    place_id: str, *, client: httpx.AsyncClient | None = None
+) -> str | None:
+    """The town or city Google puts ``place_id`` in, in English ("New York"
+    for the place Google named "NYC", and for Brooklyn). Never raises: no
+    key, no city found, or a failure gives None (a failure logs a
+    warning)."""
+    key = settings.google_cloud_api_key
+    if not key:
+        return None
+    try:
+        async with asyncio.timeout(_TOTAL_SECONDS):
+            if client is None:
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
+                    return await _city(own, key, place_id)
+            return await _city(client, key, place_id)
+    except Exception as exc:
+        status = (
+            exc.response.status_code
+            if isinstance(exc, httpx.HTTPStatusError)
+            else type(exc).__name__
+        )
+        logger.warning("number place search: Google place details failed (%s)", status)
+        return None
+
+
+async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | None:
+    """Place Details first; for a place with no town or city in it, the
+    nearest town or city in the same state or region (Nearby Search)."""
+    resp = await client.get(
+        DETAILS_URL + place_id,
+        headers={
+            "X-Goog-Api-Key": key,
+            "X-Goog-FieldMask": "addressComponents,location",
+        },
+        params={"languageCode": "en"},
+        timeout=_TIMEOUT,
+    )
+    resp.raise_for_status()
+    details = resp.json()
+    parts = details.get("addressComponents")
+    city = _city_in(parts)
+    location = details.get("location")
+    if city is not None or not isinstance(location, dict):
+        return city
+    state = _state_in(parts)
+    resp = await client.post(
+        NEARBY_URL,
+        json={
+            "includedPrimaryTypes": ["locality"],
+            "rankPreference": "DISTANCE",
+            "maxResultCount": 5,
+            "languageCode": "en",
+            "locationRestriction": {
+                "circle": {"center": location, "radius": _NEARBY_METERS}
+            },
+        },
+        headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.addressComponents"},
+        timeout=_TIMEOUT,
+    )
+    resp.raise_for_status()
+    for near in resp.json().get("places") or []:
+        if not isinstance(near, dict):
+            continue
+        near_parts = near.get("addressComponents")
+        if state is None or _state_in(near_parts) == state:
+            found = _city_in(near_parts)
+            if found:
+                return found
+    return None

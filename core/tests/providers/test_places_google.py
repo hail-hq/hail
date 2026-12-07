@@ -22,6 +22,11 @@ def _suggestion(
     return {"placePrediction": prediction}
 
 
+def _places(guesses: list[google.GooglePlace] | None) -> list[NumberPlace]:
+    assert guesses is not None
+    return [g.place for g in guesses]
+
+
 def _google(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
@@ -51,7 +56,7 @@ async def test_us_guess_has_its_state():
         )
 
     async with _google(handler) as client:
-        places = await google.google_guesses("nyc", "US", client=client)
+        places = _places(await google.google_guesses("nyc", "US", client=client))
 
     assert places == [
         NumberPlace(city="New York", region="NY", label="New York, NY, USA"),
@@ -89,7 +94,7 @@ async def test_gb_guess_has_no_region():
         )
 
     async with _google(handler) as client:
-        places = await google.google_guesses("manc", "GB", client=client)
+        places = _places(await google.google_guesses("manc", "GB", client=client))
 
     assert places == [
         NumberPlace(city="Manchester", region=None, label="Manchester, UK"),
@@ -113,7 +118,7 @@ async def test_bad_suggestion_is_skipped_and_the_rest_kept():
         )
 
     async with _google(handler) as client:
-        places = await google.google_guesses("tor", "CA", client=client)
+        places = _places(await google.google_guesses("tor", "CA", client=client))
 
     assert places == [
         NumberPlace(city="Toronto", region="ON", label="Toronto, ON, Canada")
@@ -202,8 +207,8 @@ async def test_city_part_is_searched_as_its_parent_city():
         )
 
     async with _google(handler) as client:
-        us = await google.google_guesses("bro", "US", client=client)
-        gb = await google.google_guesses("camden", "GB", client=client)
+        us = _places(await google.google_guesses("bro", "US", client=client))
+        gb = _places(await google.google_guesses("camden", "GB", client=client))
 
     assert us[0] == NumberPlace(
         city="New York", region="NY", label="Brooklyn, New York, NY, USA"
@@ -229,3 +234,136 @@ async def test_whole_call_has_one_deadline(monkeypatch, caplog):
         assert await google.google_guesses("nyc", "US", client=client) is None
     assert loop.time() - started < 0.5
     assert "Google autocomplete failed (TimeoutError)" in caplog.text
+
+
+async def test_place_id_comes_with_each_place():
+    answer = {"suggestions": [_suggestion("NYC", "NY, USA", "NYC, NY, USA")]}
+    answer["suggestions"][0]["placePrediction"]["placeId"] = "abc"
+    async with _google(lambda request: httpx.Response(200, json=answer)) as client:
+        guesses = await google.google_guesses("nyc", "US", client=client)
+    assert guesses is not None
+    assert guesses[0].place_id == "abc"
+
+
+async def test_city_from_place_details():
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent["url"] = str(request.url)
+        sent["mask"] = request.headers["X-Goog-FieldMask"]
+        return httpx.Response(
+            200,
+            json={
+                "addressComponents": [
+                    {"longText": "New York", "types": ["locality", "political"]},
+                    {
+                        "longText": "New York",
+                        "shortText": "NY",
+                        "types": ["administrative_area_level_1"],
+                    },
+                ]
+            },
+        )
+
+    async with _google(handler) as client:
+        assert await google.google_city("abc", client=client) == "New York"
+    assert sent["url"].startswith(google.DETAILS_URL + "abc")
+    assert sent["mask"] == "addressComponents,location"
+
+
+async def test_city_part_with_no_city_gets_the_nearest_city_in_its_state():
+    """Brooklyn's details name no city: the nearest town or city in the
+    same state is its city, not a closer one across a state line."""
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "addressComponents": [
+                        {"longText": "Brooklyn", "types": ["sublocality_level_1"]},
+                        {
+                            "longText": "New York",
+                            "types": ["administrative_area_level_1"],
+                        },
+                    ],
+                    "location": {"latitude": 40.67, "longitude": -73.94},
+                },
+            )
+        sent["body"] = json.loads(request.content)
+        sent["mask"] = request.headers["X-Goog-FieldMask"]
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    {
+                        "addressComponents": [
+                            {"longText": "Jersey City", "types": ["locality"]},
+                            {
+                                "longText": "New Jersey",
+                                "types": ["administrative_area_level_1"],
+                            },
+                        ]
+                    },
+                    {
+                        "addressComponents": [
+                            {"longText": "New York", "types": ["locality"]},
+                            {
+                                "longText": "New York",
+                                "types": ["administrative_area_level_1"],
+                            },
+                        ]
+                    },
+                ]
+            },
+        )
+
+    async with _google(handler) as client:
+        assert await google.google_city("brooklyn-id", client=client) == "New York"
+    assert sent["body"]["rankPreference"] == "DISTANCE"
+    assert sent["body"]["includedPrimaryTypes"] == ["locality"]
+    assert sent["mask"] == "places.addressComponents"
+
+
+async def test_city_part_with_no_named_parent_needs_a_city():
+    answer = {
+        "suggestions": [
+            _suggestion(
+                "Brooklyn", "NY, USA", "Brooklyn, NY, USA", ["sublocality", "political"]
+            ),
+            _suggestion(
+                "Manhattan",
+                "New York, NY, USA",
+                "Manhattan, New York, NY, USA",
+                ["sublocality", "political"],
+            ),
+            _suggestion("Austin", "TX, USA", "Austin, TX, USA", ["locality"]),
+        ]
+    }
+    async with _google(lambda request: httpx.Response(200, json=answer)) as client:
+        guesses = await google.google_guesses("b", "US", client=client)
+    assert guesses is not None
+    assert [g.needs_city for g in guesses] == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    "respond",
+    [
+        lambda request: httpx.Response(500),
+        lambda request: httpx.Response(200, json={"addressComponents": []}),
+    ],
+)
+async def test_city_failure_or_no_city_gives_none(respond):
+    async with _google(respond) as client:
+        assert await google.google_city("abc", client=client) is None
+
+
+async def test_city_without_a_key_asks_nobody(monkeypatch):
+    monkeypatch.setattr(settings, "google_cloud_api_key", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("asked Google with no key")
+
+    async with _google(handler) as client:
+        assert await google.google_city("abc", client=client) is None

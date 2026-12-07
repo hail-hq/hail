@@ -147,6 +147,7 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     monkeypatch.setattr(google, "_warned_no_key", True)
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
+    monkeypatch.setattr(number_places, "_city_cache", _TtlCache(10, 600))
     discover = AsyncMock(return_value=([SimpleNamespace(region=None)], []))
     monkeypatch.setattr(number_places, "discover_offers", discover)
 

@@ -11,6 +11,11 @@ Only local numbers belong to a city, so the search is for local numbers.
 It asks for voice and SMS unless told otherwise, the same default as the
 quote tools, so a place shown here quotes the same numbers there.
 
+Google can name a nickname's place by the nickname itself ("NYC, NY, USA"
+for "nyc"), or give a city part with no city (Brooklyn: "NY, USA"). When
+such a place has no stock, Google gives the town or city it is in ("New
+York"), which is checked in the same region: one such lookup per search.
+
 When none of Google's places has stock (or Google gives none: no key,
 Places API (New) off, a failure, no match), the text as typed is checked
 as an exact city name too, as ``POST /numbers/quotes`` does: a carrier can
@@ -45,7 +50,7 @@ from uuid import UUID
 from hailhq.core import telephony_catalog
 from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER
 from hailhq.core.number_offers import PROVIDERS, discover_offers
-from hailhq.core.providers.places.google import google_guesses
+from hailhq.core.providers.places.google import GooglePlace, google_city, google_guesses
 from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberPlace
 
@@ -123,9 +128,11 @@ _stock_cache: _TtlCache[
     tuple[str, tuple[str, ...], str, str | None], frozenset[str | None]
 ] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
 # (country, typed text in lower case with single spaces) -> Google's places
-_google_cache: _TtlCache[tuple[str, str], list[NumberPlace]] = _TtlCache(
+_google_cache: _TtlCache[tuple[str, str], list[GooglePlace]] = _TtlCache(
     _CACHE_MAX, CACHE_TTL_SECONDS
 )
+# Google place id -> its real city name (None: Google named none)
+_city_cache: _TtlCache[str, str | None] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
 _slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 # Checks a search stopped waiting for while they still asked a carrier: kept
 # here so they run to the end and give their slot back.
@@ -172,7 +179,7 @@ def _normal(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-async def _guesses(query: str, country: str) -> tuple[list[NumberPlace], bool]:
+async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:
     """Google's places for ``query`` and whether Google failed, from the
     cache when Google answered the same text in the last 10 minutes. A
     failed answer is not kept."""
@@ -203,6 +210,18 @@ def _typed_name(text: str) -> str:
     if not (text.islower() or text.isupper()):
         return " ".join(words)
     return " ".join("-".join(part(p) for p in w.split("-")) for w in words)
+
+
+async def _real_city(place_id: str) -> str | None:
+    """Google's city name for a place, from the cache when Google answered
+    in the last 10 minutes. A failure is not kept."""
+    hit = _city_cache.get(place_id, _now())
+    if hit is not None:
+        return hit[0]
+    city = await google_city(place_id)
+    if city is not None:
+        _city_cache.put(place_id, city, _now())
+    return city
 
 
 def _unique(places: list[NumberPlace]) -> list[NumberPlace]:
@@ -368,15 +387,45 @@ async def find_number_places(
             results[i] = task.result() if done else _UNCHECKED
         return [r if r is not None else _UNCHECKED for r in results]
 
-    candidates = _unique(guesses)
+    candidates = _unique([g.place for g in guesses])
     # The checks' time starts once Google has answered.
     checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
+    typed_city = _normal(query)
+    # Google named a place by what was typed ("NYC"), or a city part whose
+    # city it did not name (Brooklyn), and it has no stock: check the town
+    # or city Google puts it in ("New York"), in its place in the list. One
+    # such place per search.
+    needs = {
+        (g.place.city, g.place.region, g.place.label): g.place_id
+        for g in guesses
+        if g.place_id and (g.needs_city or _normal(g.place.city) == typed_city)
+    }
+    at = next(
+        (
+            i
+            for i, (c, stock) in enumerate(zip(candidates, checks))
+            if (c.city, c.region, c.label) in needs
+            and not stock.found
+            and not stock.incomplete
+        ),
+        None,
+    )
+    if at is not None:
+        echo = candidates[at]
+        city = await _real_city(needs[(echo.city, echo.region, echo.label)])
+        if city is not None and _normal(city) != _normal(echo.city):
+            real = NumberPlace(city=city, region=echo.region, label=echo.label)
+            if all(
+                _normal(c.city) != _normal(city) or c.region != real.region
+                for c in candidates
+            ):
+                candidates[at] = real
+                checks[at] = (await check([real], _TYPED_DEADLINE_SECONDS))[0]
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
     # writes it when Google knows that name, else by ``_typed_name``. The
     # carriers get that same name, so the place quotes what was checked. It
     # has its own few seconds.
-    typed_city = _normal(query)
     if not any(c.found for c in checks) and not any(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):

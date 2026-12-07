@@ -9,6 +9,7 @@ import pytest
 from hailhq.core import number_places
 from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER
 from hailhq.core.number_places import PlaceSearch, _TtlCache
+from hailhq.core.providers.places.google import GooglePlace
 from hailhq.core.schemas import NumberPlace
 
 NEW_YORK = NumberPlace(city="New York", region="NY", label="New York, NY, USA")
@@ -20,11 +21,19 @@ ST_LOUIS = NumberPlace(city="St. Louis", region="MO", label="St. Louis, MO, USA"
 def _fresh(monkeypatch):
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(4096, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(4096, 600))
+    monkeypatch.setattr(number_places, "_city_cache", _TtlCache(4096, 600))
     monkeypatch.setattr(number_places, "_slots", None)
 
 
-def _google(monkeypatch, places: list[NumberPlace] | None) -> AsyncMock:
-    mock = AsyncMock(return_value=places)
+def _google(
+    monkeypatch, places: list[NumberPlace] | None, ids: list[str | None] | None = None
+) -> AsyncMock:
+    answer = (
+        None
+        if places is None
+        else [GooglePlace(p, ids[i] if ids else None) for i, p in enumerate(places)]
+    )
+    mock = AsyncMock(return_value=answer)
     monkeypatch.setattr(number_places, "google_guesses", mock)
     return mock
 
@@ -459,7 +468,7 @@ async def test_a_slow_google_does_not_use_the_checks_time(monkeypatch):
 
     async def slow_google(query, country):
         await asyncio.sleep(0.15)
-        return [NEW_YORK]
+        return [GooglePlace(NEW_YORK, None)]
 
     monkeypatch.setattr(number_places, "google_guesses", slow_google)
 
@@ -709,3 +718,96 @@ async def test_typed_text_name_is_the_name_the_carriers_get(monkeypatch, typed, 
 
     assert found.places == [NumberPlace(city=shown, region=None, label=shown)]
     assert _cities(discover) == [shown]
+
+
+# --------------------------------------------------------------------------- #
+# A place Google names by the nickname typed
+# --------------------------------------------------------------------------- #
+
+NYC = NumberPlace(city="NYC", region="NY", label="NYC, NY, USA")
+KINGDOM = NumberPlace(city="Kingdom", region="NY", label="Kingdom, NY, USA")
+
+
+async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
+    """Google answers "nyc" with a place named "NYC", which carriers do not
+    list: its real city from Place Details is checked instead, in its place
+    in the list."""
+    _google(monkeypatch, [NYC, KINGDOM], ids=["nyc-id", "kingdom-id"])
+    city = AsyncMock(return_value="New York")
+    monkeypatch.setattr(number_places, "google_city", city)
+    discover = _stock({("New York", "NY"): True, ("Kingdom", "NY"): True})
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch(
+        [
+            NumberPlace(city="New York", region="NY", label="NYC, NY, USA"),
+            KINGDOM,
+        ],
+        False,
+    )
+    city.assert_awaited_once_with("nyc-id")
+
+
+async def test_real_city_is_asked_once_per_ten_minutes(monkeypatch):
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+    city = AsyncMock(return_value="New York")
+    monkeypatch.setattr(number_places, "google_city", city)
+    monkeypatch.setattr(
+        number_places, "discover_offers", _stock({("New York", "NY"): True})
+    )
+    monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(0, 600))
+
+    await number_places.find_number_places(uuid4(), "US", "nyc")
+    await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert city.await_count == 1
+
+
+async def test_place_with_stock_needs_no_real_city(monkeypatch):
+    """Only a nickname place with no stock costs the extra Google call."""
+    austin = NumberPlace(city="Austin", region="TX", label="Austin, TX, USA")
+    _google(monkeypatch, [austin], ids=["austin-id"])
+    city = AsyncMock(return_value="Austin")
+    monkeypatch.setattr(number_places, "google_city", city)
+    monkeypatch.setattr(
+        number_places, "discover_offers", _stock({("Austin", "TX"): True})
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "austin")
+
+    assert found.places == [austin]
+    city.assert_not_awaited()
+
+
+async def test_no_real_city_falls_back_to_the_typed_text(monkeypatch):
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+    monkeypatch.setattr(number_places, "google_city", AsyncMock(return_value=None))
+    discover = _stock({})
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([], False)
+
+
+async def test_city_part_with_no_named_city_is_checked_as_its_city(monkeypatch):
+    """Google gives Brooklyn as "NY, USA" with no city: the city Google puts
+    it in is checked, and the label still names Brooklyn."""
+    brooklyn = NumberPlace(city="Brooklyn", region="NY", label="Brooklyn, NY, USA")
+    answer = [GooglePlace(brooklyn, "brooklyn-id", needs_city=True)]
+    monkeypatch.setattr(number_places, "google_guesses", AsyncMock(return_value=answer))
+    monkeypatch.setattr(
+        number_places, "google_city", AsyncMock(return_value="New York")
+    )
+    monkeypatch.setattr(
+        number_places, "discover_offers", _stock({("New York", "NY"): True})
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "brooklyn ny")
+
+    assert found == PlaceSearch(
+        [NumberPlace(city="New York", region="NY", label="Brooklyn, NY, USA")],
+        False,
+    )
