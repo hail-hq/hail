@@ -1774,9 +1774,11 @@ async def _drop_call_room(
 
 
 # The whole room teardown at shutdown (joining an earlier one, and one
-# retry) ends within this, so the leg records and the usage write after it
-# fit in LiveKit's 10 s shutdown_process_timeout (the answer post wait,
-# ANSWER_POST_SHUTDOWN_WAIT_SECONDS, comes after it).
+# retry) ends within this, so the leg records right after it are written
+# early in LiveKit's 10 s shutdown_process_timeout. The answer and handover
+# post waits (ANSWER_POST_SHUTDOWN_WAIT_SECONDS each) still come before the
+# usage write. A teardown still running then gets the same time again at the
+# very end of shutdown (finish_room_teardown).
 _SHUTDOWN_TEARDOWN_SECONDS = 3.0
 
 
@@ -1801,7 +1803,8 @@ async def drop_handover_leg(
     teardown that ran earlier and could not confirm the hang-up gets one
     more try here while a phone or contact leg may be up. All of it ends
     within ``_SHUTDOWN_TEARDOWN_SECONDS``; a teardown still running then
-    goes on in the background while shutdown continues.
+    goes on in the background while shutdown continues, and
+    ``finish_room_teardown`` waits for it last.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _SHUTDOWN_TEARDOWN_SECONDS
@@ -1854,6 +1857,21 @@ async def drop_handover_leg(
             deadline if earlier is None else min(earlier, deadline)
         )
         await join()
+
+
+async def finish_room_teardown(bridge_state: dict[str, Any], call_id: UUID) -> None:
+    """Last step of shutdown: give a room teardown that outlived
+    ``drop_handover_leg`` its time again, so the job process does not exit
+    under it (its delete retries and phone leg removal would be lost)."""
+    task = bridge_state.get("room_delete_task")
+    if task is None or task.done():
+        return
+    await asyncio.wait({task}, timeout=_SHUTDOWN_TEARDOWN_SECONDS)
+    if not task.done():
+        logger.error("call_id=%s room teardown unfinished at job exit", call_id)
+        return
+    if not task.cancelled() and task.exception() is None:
+        bridge_state["room_disconnected"] = task.result()
 
 
 def handle_sip_disconnect(
@@ -3544,7 +3562,12 @@ async def _run_call(
         try:
             await _shutdown()
         finally:
-            await finish_recording()
+            try:
+                await finish_recording()
+            finally:
+                # Last: a room teardown still running must not die with
+                # the job process.
+                await finish_room_teardown(bridge_state, call_id)
 
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:

@@ -373,3 +373,39 @@ async def test_shutdown_skips_retry_when_legs_left_during_join(monkeypatch):
     agent._start_room_teardown(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: up["value"])
     assert len(calls) == 1
+
+
+async def test_finish_room_teardown_waits_for_a_late_teardown(monkeypatch):
+    """A teardown that outlived the shutdown join still gets to end before
+    the job process exits."""
+    ctx = FakeJobContext()
+    monkeypatch.setattr(agent, "_SHUTDOWN_TEARDOWN_SECONDS", 0.2)
+    release = asyncio.Event()
+
+    async def slow(_ctx, _call_id, deadline=None):
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(agent, "_drop_room", slow)
+    state: dict = {"human": None, "connected": False}
+    agent._start_room_teardown(ctx, state, CALL_ID)
+    await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: True)
+    assert not state["room_delete_task"].done()
+    asyncio.get_running_loop().call_later(0.05, release.set)
+    await agent.finish_room_teardown(state, CALL_ID)
+    assert state["room_disconnected"] is True
+
+
+async def test_finish_room_teardown_is_bounded(monkeypatch):
+    ctx = FakeJobContext()
+    monkeypatch.setattr(agent, "_SHUTDOWN_TEARDOWN_SECONDS", 0.1)
+
+    async def stall(_ctx, _call_id, deadline=None):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent, "_drop_room", stall)
+    state: dict = {"human": None, "connected": False}
+    agent._start_room_teardown(ctx, state, CALL_ID)
+    await asyncio.wait_for(agent.finish_room_teardown(state, CALL_ID), timeout=1.0)
+    state["room_delete_task"].cancel()
+    await asyncio.gather(state["room_delete_task"], return_exceptions=True)
