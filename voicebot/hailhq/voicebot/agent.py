@@ -1773,11 +1773,18 @@ async def _drop_call_room(
     bridge_state["room_disconnected"] = await asyncio.shield(task)
 
 
+# The whole room teardown at shutdown (joining an earlier one, and one
+# retry) ends within this, so the leg records and the usage write after it
+# fit in LiveKit's 10 s shutdown_process_timeout (the answer post wait,
+# ANSWER_POST_SHUTDOWN_WAIT_SECONDS, comes after it).
+_SHUTDOWN_TEARDOWN_SECONDS = 3.0
+
+
 async def drop_handover_leg(
     ctx: JobContext,
     bridge_state: dict[str, Any],
     call_id: UUID,
-    phone_leg_up: bool = False,
+    phone_leg_up: Callable[[], bool] = lambda: False,
 ) -> None:
     """Delete the room at shutdown if no teardown ran yet and a phone leg
     may still be up: a contact leg ringing or connected, a time limit that
@@ -1792,38 +1799,61 @@ async def drop_handover_leg(
     ends here. Sets ``bridge_state["ending"]`` first, so it runs once and
     the disconnect handler ignores the legs leaving because of it. A
     teardown that ran earlier and could not confirm the hang-up gets one
-    more try here, bounded in time, while a phone or contact leg may be up.
+    more try here while a phone or contact leg may be up. All of it ends
+    within ``_SHUTDOWN_TEARDOWN_SECONDS``; a teardown still running then
+    goes on in the background while shutdown continues.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _SHUTDOWN_TEARDOWN_SECONDS
+
+    async def join() -> bool:
+        """True once the hang-up is confirmed or still being tried."""
+        task = _start_room_teardown(ctx, bridge_state, call_id)
+        try:
+            ok = await asyncio.wait_for(
+                asyncio.shield(task), max(0.0, deadline - loop.time())
+            )
+        except TimeoutError:
+            logger.warning(
+                "call_id=%s room teardown still running at shutdown", call_id
+            )
+            return True
+        bridge_state["room_disconnected"] = ok
+        return ok
+
+    def leg_up() -> bool:
+        return phone_leg_up() or handover_leg_open(bridge_state)
+
     # Room deletion can disconnect the worker before its HTTP response
     # arrives. Shutdown must join that request even for an ordinary call.
     if bridge_state.get("room_delete_task") is not None:
-        await _drop_call_room(ctx, bridge_state, call_id)
-        if bridge_state.get("room_disconnected"):
+        # Checked after the join: legs that left during it need no retry.
+        if await join() or not leg_up():
             return
-        if not (phone_leg_up or handover_leg_open(bridge_state)):
+        if deadline - loop.time() < _SIP_REMOVE_RESERVE_SECONDS:
+            logger.error("call_id=%s no time left to retry room teardown", call_id)
             return
-        # The earlier teardown could not confirm the hang-up: one more try.
-        # The paid time is over either way, and a caller left on a silent
-        # line keeps the carrier leg running. Bounded to the time of one
-        # room delete plus the phone leg removal (about 3 s), so the
-        # finalizer and usage write after it have time to run.
+        # The earlier teardown could not confirm the hang-up: one more try
+        # with the time left. The paid time is over either way, and a caller
+        # left on a silent line keeps the carrier leg running.
         logger.warning("call_id=%s retrying room teardown at shutdown", call_id)
         bridge_state["room_delete_task"] = None
-        bridge_state["teardown_deadline"] = (
-            asyncio.get_running_loop().time()
-            + _ROOM_DELETE_TIMEOUT_SECONDS
-            + _SIP_REMOVE_RESERVE_SECONDS
-        )
-        await _drop_call_room(ctx, bridge_state, call_id)
+        bridge_state["teardown_deadline"] = deadline
+        await join()
         return
     if bridge_state.get("ending"):
         return
     if (
         handover_leg_open(bridge_state)
         or bridge_state.get("soft_cap_fired")
-        or phone_leg_up
+        or phone_leg_up()
     ):
-        await _drop_call_room(ctx, bridge_state, call_id)
+        # Keep an earlier deadline (the time limit's) if there is one.
+        earlier = bridge_state.get("teardown_deadline")
+        bridge_state["teardown_deadline"] = (
+            deadline if earlier is None else min(earlier, deadline)
+        )
+        await join()
 
 
 def handle_sip_disconnect(
@@ -3459,7 +3489,7 @@ async def _run_call(
             # Worker shutdown, BYO-LLM give-up or any other end while a
             # contact leg is up: drop both legs, not just the job.
             await drop_handover_leg(
-                ctx, bridge_state, call_id, phone_leg_up=legs.any_up()
+                ctx, bridge_state, call_id, phone_leg_up=legs.any_up
             )
             # Every leg has ended: write them before the slow steps below, so
             # a shutdown timeout cannot lose them.
