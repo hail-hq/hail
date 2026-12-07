@@ -143,6 +143,10 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
         if written is None:
             print(f"document {row.id}: not tagged (model or daily count)")
             outcome["skipped"] += 1
+        elif not written:
+            # Every type got a row meanwhile (a whole-file search or a person).
+            print(f"document {row.id}: already tagged")
+            outcome["skipped"] += 1
         else:
             print(
                 f"document {row.id}: {written.get('brand', 0)} brand(s), "

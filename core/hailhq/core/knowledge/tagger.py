@@ -12,8 +12,8 @@ When it runs:
   reads every part of the file, merges what each part gives, and replaces
   the automatic tags. For very large files, such as spreadsheets with codes
   all the way to the end.
-* The backfill command (``backfill_tags``) tags ready files that have no
-  tag rows yet.
+* The backfill command (``backfill_tags``) tags ready files that miss a
+  tag type and were never sent to the model.
 
 What the model gets (``tag_parts``): the file name, then
 
@@ -44,8 +44,9 @@ workspace's knowledge lock. For each type: if a person set the type on the
 file (a manual row), the type is skipped; else its automatic rows are
 replaced. Brand and serial ID are separate. The start-of-file read (the
 worker and the backfill) only fills a type the file has no row of yet,
-checked under the lock: it never replaces tags from a whole-file search,
-whichever finishes first.
+checked under the lock: it never replaces tags a whole-file search wrote,
+whichever finishes first. (A type the whole-file search found nothing for
+has no row, so a start-of-file read that finishes later may fill it.)
 
 Daily count: each model call is one row in ``agent_send_log`` with
 ``channel = 'knowledge_tag'`` and the document id as ``recipient``, at

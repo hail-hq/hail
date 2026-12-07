@@ -278,7 +278,8 @@ class KnowledgeIngestWorker:
         """Cancel the tag tasks still running and wait for them. A task
         stopped before its model call gives its reserved calls back
         (``tagger.find_and_write_tags``); its file has no automatic tags
-        and the backfill picks it up later."""
+        and the backfill picks it up later. A task stopped during its
+        model call keeps that call counted, so the backfill skips it."""
         tasks = list(self._tag_tasks)
         for task in tasks:
             task.cancel()
@@ -782,6 +783,9 @@ class KnowledgeIngestWorker:
         model call. Only the parts (a few KB) are kept, not the decoded
         file. Never raises: a failure leaves the file ready with no
         automatic tags."""
+        if self._stop.is_set():
+            # Stopping: no need to build parts that no task will send.
+            return
         try:
             if not tagger.tagging_configured():
                 return
