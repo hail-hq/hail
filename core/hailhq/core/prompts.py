@@ -211,12 +211,15 @@ Hail console under Calls, Call settings, then Language and voice.\""""
 # following the LiveKit prompting guide (Identity / Output rules / Sounding
 # natural / Conversational flow / Tools / Guardrails) and tuned for Cartesia
 # TTS: punctuation drives prosody, <spell> reads codes character-by-character,
-# and there are no inline SSML/emotion/sound tags. Tags stay out for three
-# reasons: TTS is a FallbackAdapter that can route to a BYO provider (e.g.
-# ElevenLabs, where SSML needs opt-in parsing) which would read unsupported
-# tags aloud; tags would leak into the stored `conversation_item_added`
-# transcript, which is the LLM's raw text; and the Cartesia sonic-3 docs list
-# no <break>-tag support. Pauses ride on punctuation instead. The no-emoji
+# and there are no inline SSML/emotion/sound tags. Only Cartesia reads <spell>:
+# the voicebot takes the markers out of the text for every other voice in the
+# FallbackAdapter (hailhq.voicebot.spell.WithoutSpellTags), keeping the codes.
+# Other tags stay out for three reasons: TTS is a FallbackAdapter that can
+# route to a BYO provider (e.g. ElevenLabs, where SSML needs opt-in parsing)
+# which would read unsupported tags aloud; tags would leak into the stored
+# `conversation_item_added` transcript, which is the LLM's raw text; and the
+# Cartesia sonic-3 docs list no <break>-tag support. Pauses ride on
+# punctuation instead. The no-emoji
 # rule is the real fix for emoji reaching TTS: the LLM hands its raw text to
 # the TTS engine, so we stop emission at the source.
 VOICE_PREAMBLE = (
@@ -299,8 +302,8 @@ course" and then "No rush".
 - Give information in small steps, and details when they ask or the step \
 needs them. Do not volunteer history, extra requests, or warnings about \
 things they have not raised.
-- Never state a fact, amount, date, or name that they, your instructions, or \
-a tool did not give you.
+- Never state a fact, amount, date, or name that they, your instructions, a \
+tool, or the business's documents did not give you.
 - Briefly summarize the outcome when you finish a topic or end the call.
 {closing}
 
