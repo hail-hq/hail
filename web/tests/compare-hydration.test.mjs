@@ -60,12 +60,15 @@ after(async () => {
   }
 });
 
-test("shared model selections open without hydration errors", async () => {
-  const page = await browser.newPage({ locale: "sv-SE" });
+test("a shared selection hydrates with a different browser locale and day", async () => {
+  const page = await browser.newPage({ locale: "de-DE" });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   try {
     const ids = selected.map((model) => model.model_id).join(",");
+    const later = new Date();
+    later.setUTCDate(later.getUTCDate() + 1);
+    await page.clock.setFixedTime(later);
     await page.goto(`${origin}/costs/compare?m=${encodeURIComponent(ids)}`);
     await page.getByRole("button", { name: "Clear", exact: true }).waitFor();
     assert.match(
