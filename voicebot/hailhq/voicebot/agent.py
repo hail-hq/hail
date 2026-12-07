@@ -1659,7 +1659,9 @@ async def reconcile_sip_rejection(
 _ROOM_DELETE_TIMEOUT_SECONDS = 2.0
 # The limit keeps SAFETY_SECONDS of paid time for the goodbye and the
 # hang-up together. The goodbye gets all but this reserve; the room
-# teardown must end by the same deadline.
+# teardown aims to end by the same deadline. A teardown that starts late
+# (a shutdown near the deadline) can run up to about 2 s past it: hanging
+# up matters more than those seconds.
 _SOFT_CAP_TEARDOWN_RESERVE_SECONDS = 3.0
 _SOFT_CAP_ANNOUNCEMENT_SECONDS = SAFETY_SECONDS - _SOFT_CAP_TEARDOWN_RESERVE_SECONDS
 # Under a deadline, room deletion stops this early so removing the phone
@@ -1677,8 +1679,9 @@ async def _drop_room(
     A missing room/participant already satisfies the requested teardown.
 
     ``deadline`` (event loop time) shortens the tries so teardown ends by
-    it; removing the phone legs always gets at least
-    ``_SIP_REMOVE_RESERVE_SECONDS``.
+    it when it can. The first delete try and the phone leg removal each
+    get at least ``_SIP_REMOVE_RESERVE_SECONDS``, so a teardown that
+    starts late can end up to about 2 s past the deadline.
     """
     loop = asyncio.get_running_loop()
 
