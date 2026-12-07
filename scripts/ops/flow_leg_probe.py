@@ -17,17 +17,17 @@ carrier Hail dials out with.
 It dials your 2 phones into one new room as ``fwd-<id>-1`` and
 ``fwd-<id>-2``. The probe joins the room twice: ``probe-caller`` stands in
 for the caller and plays a steady low tone; ``probe-bot`` stands in for the
-voicebot and plays short high beeps (the prompt) and a ringback tone. Answer
-both phones and follow the prompts in this terminal. It prints PASS or FAIL
-for each check:
+voicebot and plays short high beeps to each phone on its own track (the
+prompt) and a ringback tone. Answer both phones and follow the prompts in
+this terminal. It prints PASS or FAIL for each check:
 
 * ``destination``: each dial with ``destination`` set to the phone's
   country was accepted.
 * ``source_call_id``: the second dial with ``sip_source_call_id`` set to the
   first leg's SIP call id was accepted.
 * ``isolation``: after ``UpdateSubscriptions(subscribe=False)`` the caller
-  holds no target track, and you confirm each phone hears the beeps but not
-  the low tone.
+  holds no target track, and you confirm each phone hears its own beeps but
+  not the low tone, and phone 1 does not hear phone 2.
 * ``ringback``: the caller still receives the ringback track after both
   targets picked up.
 * ``dtmf``: a key pressed on each phone arrives in ``sip_dtmf_received``
@@ -307,7 +307,11 @@ class Probe:
         bot = await self._join("probe-bot")
         bot.on("sip_dtmf_received", lambda ev: self.dtmf.put_nowait(ev))
         caller_sid = await self._publish(caller, "caller-voice", CALLER_TONE_HZ)
-        prompt_sid = await self._publish(bot, "prompt", PROMPT_TONE_HZ, beep=True)
+        # One prompt track per leg, as the voicebot speaks to one leg only.
+        prompts = [
+            await self._publish(bot, f"prompt-{n}", hz, beep=True)
+            for n, hz in ((1, PROMPT_TONE_HZ), (2, PROMPT_TONE_HZ * 3 // 2))
+        ]
         ringback_sid = await self._publish(bot, "ringback", RINGBACK_TONE_HZ)
         legs = [leg_identity(self.run_id, n) for n in (1, 2)]
 
@@ -324,29 +328,37 @@ class Probe:
         self.results.append(Result("destination", True, "both dials accepted"))
         self.results.append(Result("source_call_id", True, "second dial accepted"))
 
-        # Each leg stops hearing the caller and ringback the moment it joins.
-        for identity in legs:
+        # Each leg stops hearing the caller, ringback and the other leg's
+        # prompt the moment it joins.
+        for n, identity in enumerate(legs):
             await self._wait_answered(identity)
-            await self._subscribe(identity, [caller_sid, ringback_sid], False)
+            other_prompt = prompts[1 - n]
+            await self._subscribe(
+                identity, [caller_sid, ringback_sid, other_prompt], False
+            )
         targets = [self._target_track(caller, identity) for identity in legs]
-        await self._subscribe("probe-caller", [*targets, prompt_sid], False)
+        # Neither leg hears the other: two people can pick up at once.
+        await self._subscribe(legs[0], [targets[1]], False)
+        await self._subscribe(legs[1], [targets[0]], False)
+        await self._subscribe("probe-caller", [*targets, *prompts], False)
         await asyncio.sleep(1)
 
         held = [sid for sid in targets if self._subscribed(caller, sid)]
         heard = ask_yes(
             "Do BOTH phones hear short high beeps, and NOT a steady low tone?"
         )
-        self.results.append(
-            Result(
-                "isolation",
-                not held and heard,
-                (
-                    "caller holds a target track"
-                    if held
-                    else ("" if heard else "a phone heard the caller")
-                ),
+        print("Speak into phone 2 now.")
+        crossed = ask_yes("Does phone 1 hear your voice from phone 2?")
+        problem = (
+            "caller holds a target track"
+            if held
+            else (
+                "a phone heard the caller"
+                if not heard
+                else ("phone 1 heard phone 2" if crossed else "")
             )
         )
+        self.results.append(Result("isolation", not problem, problem))
         ringback = await self._loud(caller, ringback_sid, LISTEN_SECONDS)
         self.results.append(
             Result("ringback", ringback, "" if ringback else "caller heard no ringback")

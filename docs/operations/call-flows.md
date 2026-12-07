@@ -15,6 +15,7 @@ only ringback. The voicebot does it with LiveKit track subscriptions:
 - The voicebot publishes a ringback track. Only the caller is subscribed to
   it.
 - The prompt is said on a track only that leg is subscribed to.
+- Two legs that pick up at once never hear each other.
 - `sip_dtmf_received` names the leg that pressed a key.
 - Joining is the same call with `subscribe=True`, both ways.
 
