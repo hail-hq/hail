@@ -221,7 +221,7 @@ a contact's or a member's (owner decisions, 2026-12-01 and 2026-12-02):
   reads the code twice, for phones that cannot get texts. The spoken line
   is one of the voicebot's translated spoken lines; the request names the
   language.
-- The code text and call are charged like any other text and call.
+- The code text and call are free: no credits and no plan texts or minutes are used (owner, 2026-12-04). Only a workspace with credits or a plan can send one, so free signups cannot make Hail send codes. The phone system ownership check call stays billed.
 - The check is per phone, not per contact. A contact whose phone changes
   needs a new check, also a contact that existed before PR 2.
 - Adding a handover contact (`PUT` of an agent's handover contacts)

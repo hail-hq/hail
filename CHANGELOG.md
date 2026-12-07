@@ -7,11 +7,24 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, made by `infra/google`.
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
 
 ### Changed
 
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Charon is Hail's default voice in every language it speaks. Saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
+- The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
+- On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
+
+### Fixed
+
+- Calls through a phone menu: no extra turn right after the greeting.
+- Call recordings are saved and shown again.
 
 ## [0.49.0] (2026-12-03)
 

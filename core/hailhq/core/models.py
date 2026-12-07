@@ -19,6 +19,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -263,7 +264,8 @@ class UsageEvent(Base):
                prices them like the bare UUID.
       * sms:   ``sms:{uuid}:{tier}`` where tier is us/ca/row
                (rows written before the tiered rates shipped are bare
-               ``sms:{uuid}``; the rater must treat those as ``us``)
+               ``sms:{uuid}``; the rater must treat those as ``us``).
+               Phone check code texts and calls are free: they write no row.
       * email: ``email:{uuid}``; forwards use ``email-forward:{id}``
     """
 
@@ -320,6 +322,11 @@ class Suppression(Base):
     bounce or spam complaint on an outbound email
     (``hailhq.core.email_delivery_events``, ``source='bounce'``).
     ``'manual'`` (ops action) is reserved; nothing writes it yet.
+
+    Channel ``'shared_sms'``: a STOP to Hail's shared texting number
+    (``source='shared_stop_keyword'``), always platform-wide. Only texts
+    from that number check it (phone check and trial phone codes); a
+    workspace's own texts never match it.
     """
 
     __tablename__ = "suppressions"
@@ -340,7 +347,7 @@ class Suppression(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "channel IN ('voice','email','sms','all')",
+            "channel IN ('voice','email','sms','all','shared_sms')",
             name="suppressions_channel_check",
         ),
         Index("suppressions_recipient_channel_idx", "recipient", "channel"),
@@ -665,6 +672,237 @@ class AgentHandoverContact(Base):
             unique=True,
             postgresql_where=text("user_id IS NOT NULL"),
         ),
+    )
+
+
+class CallFlow(Base):
+    """One call flow per phone number (spec:
+    docs/superpowers/specs/2026-12-01-call-routing-design.md). The graph is
+    in :class:`CallFlowNode` and :class:`CallFlowEdge`. ``organization_id``
+    carries no FK: organizations live in the website DB.
+    """
+
+    __tablename__ = "call_flows"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    phone_number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("phone_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    # Node positions for the editor; hail does not read it.
+    layout: Mapped[dict] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    show_caller_number: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    recording_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(Text, server_default="en", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+
+
+class CallFlowNode(Base):
+    """A step of a call flow: ``start``, ``agent``, ``ring`` or ``end``."""
+
+    __tablename__ = "call_flow_nodes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The editor's node id, unique inside the flow.
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    ring_seconds: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    answer_check: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("flow_id", "key", name="call_flow_nodes_flow_key_uq"),
+        # Lets an edge point at a node of its own flow only.
+        UniqueConstraint("flow_id", "id", name="call_flow_nodes_flow_id_uq"),
+        CheckConstraint(
+            "kind IN ('start','agent','ring','end')", name="call_flow_nodes_kind_check"
+        ),
+        CheckConstraint(
+            "ring_seconds BETWEEN 10 AND 60",
+            name="call_flow_nodes_ring_seconds_check",
+        ),
+        CheckConstraint(
+            "answer_check IN ('press_1','detect')",
+            name="call_flow_nodes_answer_check_check",
+        ),
+        CheckConstraint(
+            "(agent_id IS NULL OR kind = 'agent')"
+            " AND ((ring_seconds IS NOT NULL AND answer_check IS NOT NULL)"
+            " = (kind = 'ring'))"
+            " AND ((ring_seconds IS NULL AND answer_check IS NULL)"
+            " = (kind <> 'ring'))",
+            name="call_flow_nodes_settings_check",
+        ),
+        Index(
+            "call_flow_nodes_one_start",
+            "flow_id",
+            unique=True,
+            postgresql_where=text("kind = 'start'"),
+        ),
+        Index("call_flow_nodes_agent_idx", "agent_id"),
+    )
+
+
+class CallFlowEdge(Base):
+    """A link between two nodes of one flow. One edge of each kind per node."""
+
+    __tablename__ = "call_flow_edges"
+
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    from_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    to_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        PrimaryKeyConstraint("from_id", "kind", name="call_flow_edges_pkey"),
+        ForeignKeyConstraint(
+            ["flow_id", "from_id"],
+            ["call_flow_nodes.flow_id", "call_flow_nodes.id"],
+            name="call_flow_edges_from_fk",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["flow_id", "to_id"],
+            ["call_flow_nodes.flow_id", "call_flow_nodes.id"],
+            name="call_flow_edges_to_fk",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "kind IN ('next','handover','no_answer','failed')",
+            name="call_flow_edges_kind_check",
+        ),
+        Index("call_flow_edges_to_idx", "to_id"),
+    )
+
+
+class CallFlowTarget(Base):
+    """A phone a ``ring`` node dials: a contact or an org member, exactly
+    one. ``user_id`` carries no FK, as on :class:`AgentHandoverContact`.
+    """
+
+    __tablename__ = "call_flow_targets"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flow_nodes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("contacts.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(contact_id, user_id) = 1",
+            name="call_flow_targets_one_target",
+        ),
+        Index("call_flow_targets_node_idx", "node_id"),
+        Index("call_flow_targets_contact_idx", "contact_id"),
+        # A ring step rings each person once.
+        Index(
+            "call_flow_targets_node_contact_key",
+            "node_id",
+            "contact_id",
+            unique=True,
+            postgresql_where=text("contact_id IS NOT NULL"),
+        ),
+        Index(
+            "call_flow_targets_node_user_key",
+            "node_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("user_id IS NOT NULL"),
+        ),
+    )
+
+
+class PhoneCheck(Base):
+    """Proof a workspace can answer a phone it forwards or hands calls to.
+
+    Only a hash of the code is stored. No route finds a row by its code.
+    """
+
+    __tablename__ = "phone_checks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    phone_e164: Mapped[str] = mapped_column(Text, nullable=False)
+    # The last method used.
+    method: Mapped[str] = mapped_column(Text, nullable=False)
+    code_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    code_expires_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    code_attempts: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    send_log: Mapped[list] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "phone_e164", name="phone_checks_org_phone_uq"
+        ),
+        CheckConstraint(
+            "method IN ('sms','call','existing')", name="phone_checks_method_check"
+        ),
+        CheckConstraint(
+            r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="phone_checks_e164_check"
+        ),
+        # The per-phone code counts filter by phone, across workspaces.
+        Index("phone_checks_phone_idx", "phone_e164"),
     )
 
 
@@ -1244,7 +1482,9 @@ class CallLeg(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("role IN ('call','handover')", name="call_legs_role_check"),
+        CheckConstraint(
+            "role IN ('call','handover','forward')", name="call_legs_role_check"
+        ),
         CheckConstraint(
             "direction IN ('inbound','outbound')", name="call_legs_direction_check"
         ),
@@ -3091,15 +3331,28 @@ class KnowledgeTagValue(Base):
 
 
 class KnowledgeDocumentTag(Base):
-    """One assignment per tag type. A manual clear keeps a row with no value."""
+    """One tag value on a document. A document can hold several values of
+    one type, each once (``knowledge_document_tags_value_uq``, which also
+    serves the lookups of one document's tags).
+
+    Two kinds of rows: a value (``value_key`` set), and a "cleared" row
+    (``value_key`` null, at most one per type: ``..._cleared_uq``) that
+    says a person removed every value of that type. ``is_manual`` is true
+    for a type a person set; the automatic tagging step never writes a
+    type that has a manual row. A cleared row and value rows of one type
+    never sit on one document together: the writers delete a type's rows
+    before they write it again."""
 
     __tablename__ = "knowledge_document_tags"
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
     value_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
@@ -3133,6 +3386,22 @@ class KnowledgeDocumentTag(Base):
             "type",
             "value_key",
             postgresql_where=text("value_key IS NOT NULL"),
+        ),
+        Index(
+            "knowledge_document_tags_value_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            "value_key",
+            unique=True,
+        ),
+        Index(
+            "knowledge_document_tags_cleared_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            unique=True,
+            postgresql_where=text("value_key IS NULL"),
         ),
     )
 

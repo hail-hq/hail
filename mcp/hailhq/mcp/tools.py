@@ -2366,8 +2366,8 @@ _AGENT_DISCLOSURE_LINE = _d(
 )
 _AGENT_LANGUAGE = _d("Spoken language on calls, such as ``es`` for Spanish.")
 _AGENT_VOICE_ID = _d(
-    "Text-to-speech voice ID from the voice provider that serves the call, "
-    "such as an ElevenLabs voice ID."
+    "Text-to-speech voice ID: one of Hail's voices, or a voice from the "
+    "provider of the workspace's own speech key. Any other voice is refused."
 )
 _AGENT_TOOLS = _d(
     "Names of the tools the agent may use during a call or reply. "

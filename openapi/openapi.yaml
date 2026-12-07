@@ -269,9 +269,12 @@ paths:
         - agents
       summary: Delete Agent
       description:
-        "Delete an agent. Numbers that routed calls to it are unregistered
+        "Delete an agent. Its steps in call flows lose their agent, and
+        a
 
-        for inbound and ring out again; numbers that routed texts to it go back
+        number whose call flow can no longer answer is unregistered for inbound
+
+        calls first and rings out again. Numbers that routed texts to it go back
 
         to webhooks only. Addresses it answered stop getting replies."
       operationId: delete_agent_v1_agents__agent_id__delete
@@ -317,12 +320,12 @@ paths:
                 type: integer
         "502":
           description:
-            A number could not be taken off the inbound trunk; nothing
-            was deleted.
+            A number could not be taken off incoming calls; the agent was
+            not deleted. Try again in a few minutes.
         "503":
           description:
-            A number is registered for inbound calls and this server is
-            not configured for them; nothing was deleted.
+            A number must be taken off incoming calls and this server is
+            not set up for them; nothing was deleted.
         "422":
           description: Validation Error
           content:
@@ -2618,18 +2621,24 @@ paths:
       tags:
         - numbers
       summary: Route Number
-      description: "Choose which agent answers this number.
+      description: 'Choose which agent answers this number.
 
 
-        Setting ``voice_agent_id`` registers the number for inbound calls at the
+        Setting ``voice_agent_id`` saves the call flow "the agent answers" and
 
-        carrier and on Hail's LiveKit inbound trunk; ``null`` unregisters it, and
+        registers the number for inbound calls; ``null`` deletes the call flow
 
-        calls ring out again. ``sms_agent_id`` needs the sms capability and sets the
+        and unregisters the number. A number whose call flow is anything other
 
-        number up for SMS at the carrier if that has not happened yet. A field left
+        than one agent answering gets 409 (unless ``voice_agent_id`` is the
 
-        out keeps its value."
+        value the number already shows, which changes nothing): change it
+
+        with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
+
+        capability and sets the number up for SMS at the carrier if that has not
+
+        happened yet. A field left out keeps its value.'
       operationId: route_number_v1_numbers__number_id__patch
       parameters:
         - name: number_id
@@ -2683,10 +2692,16 @@ paths:
                 type: integer
         "404":
           description: The number or the agent does not exist for this organization.
+        "409":
+          description:
+            The number has a call flow other than one agent answering.
+            Change it with PUT /numbers/{number_id}/call-flow.
         "422":
           description: The number lacks the capability the agent would answer on.
         "502":
-          description: The carrier or LiveKit refused to register the number for inbound.
+          description:
+            The number could not be set up or taken off for incoming calls.
+            Try again in a few minutes.
         "503":
           description:
             This server is not configured for inbound calls, or not on
@@ -3230,6 +3245,513 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/{number_id}/call-flow:
+    get:
+      tags:
+        - numbers
+      summary: Get Call Flow
+      description:
+        "The number's call flow: its steps, arrows, people to ring, layout,
+
+        settings and version. Send the version back with your next save."
+      operationId: get_call_flow_v1_numbers__number_id__call_flow_get
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlowOut"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number, or its call flow, does not exist.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    put:
+      tags:
+        - numbers
+      summary: Put Call Flow
+      description: "Replace the number's whole call flow.
+
+
+        Send ``version`` as you last read it, or leave it out to create the
+
+        first flow. A 422 lists every broken rule at once, each with the step's
+
+        key. Saving registers the number for inbound calls while the flow can
+
+        answer, and unregisters it when it cannot. The agent of the
+
+        ``start -> agent`` arrow becomes the number's ``voice_agent_id``."
+      operationId: put_call_flow_v1_numbers__number_id__call_flow_put
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlowIn"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlowOut"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number, or its call flow, does not exist.
+        "409":
+          description:
+            The call flow changed since you read it. Read it again and
+            send its version.
+        "422":
+          description:
+            The flow breaks one or more rules. Each error names the step
+            (its key) in `loc`.
+        "502":
+          description:
+            The number could not be registered or unregistered for inbound
+            calls.
+        "503":
+          description: This server is not configured for inbound calls.
+    delete:
+      tags:
+        - numbers
+      summary: Delete Call Flow
+      description:
+        "Remove the number's call flow. The number is unregistered for
+
+        inbound calls and loses its ``voice_agent_id``. A number with no flow
+
+        and no agent returns 204 and is not changed."
+      operationId: delete_call_flow_v1_numbers__number_id__call_flow_delete
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number does not exist.
+        "502":
+          description:
+            The number could not be registered or unregistered for inbound
+            calls.
+        "503":
+          description: This server is not configured for inbound calls.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/phone-checks:
+    post:
+      tags:
+        - phone-checks
+      summary: Start Phone Check
+      description:
+        "Send a 6-digit code to a phone the workspace wants to forward
+        or hand
+
+        calls to.
+
+
+        `sms` texts the code. `call` places a short call that reads the code
+
+        twice, in `language`, for phones that cannot get texts. It returns
+
+        before the phone rings. If the call fails before the phone can ring,
+
+        and no one has tried the new code yet, the new code is cancelled and
+
+        this send does not count. Any earlier code keeps working.
+
+
+        The code expires in 10 minutes. A new code replaces the old one. Code
+
+        texts and calls are free, but the workspace needs credits or a plan to
+
+        send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+
+
+        `last_send` is `unconfirmed` when the carrier did not answer in time:
+
+        the code may still arrive. Show the code screen as usual, and offer a
+
+        new code if none comes."
+      operationId: start_phone_check_v1_phone_checks_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneCheckCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Too many codes sent, or a code call is already ringing. Try
+            again later. Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "402":
+          description: insufficient credits; top up at https://hail.so/console/billing
+        "403":
+          description:
+            The phone asked not to be contacted, is on a do-not-call list,
+            or is a blocked kind of number, or the workspace cannot send texts or
+            place calls now.
+        "422":
+          description:
+            The phone is not a valid number, is a Hail number, is in a
+            country Hail does not serve, could not be texted, or a text cannot carry
+            a code there (use a call).
+        "502":
+          description: Hail could not send the code text. Any earlier code still works.
+        "503":
+          description:
+            Hail could not place the code call now, or phone checks are
+            not set up on this server.
+    get:
+      tags:
+        - phone-checks
+      summary: List Phone Checks
+      description: "List the workspace's phone checks, newest first.
+
+
+        Cursor-paginated: pass the returned next_cursor to fetch the next page;
+
+        a null next_cursor means there are no more results."
+      operationId: list_phone_checks_v1_phone_checks_get
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Cursor
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/phone-checks/{check_id}/confirm:
+    post:
+      tags:
+        - phone-checks
+      summary: Confirm Phone Check
+      description: "Confirm a phone with the code it received. The phone is then
+
+        verified: Hail may forward or hand calls to it."
+      operationId: confirm_phone_check_v1_phone_checks__check_id__confirm_post
+      parameters:
+        - name: check_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Check Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneCheckConfirm"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: Phone check not found.
+        "422":
+          description:
+            The code is wrong (the message says how many tries are left),
+            or it expired. Ask for a new code.
+  /v1/phone-checks/{check_id}:
+    delete:
+      tags:
+        - phone-checks
+      summary: Stop Phone Check
+      description: "Stop a phone: call flows do not ring it until a new code is
+
+        confirmed. Any open code ends. A number whose call flow can no longer
+
+        answer without this phone stops taking calls."
+      operationId: stop_phone_check_v1_phone_checks__check_id__delete
+      parameters:
+        - name: check_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Check Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: Phone check not found.
         "422":
           description: Validation Error
           content:
@@ -5132,7 +5654,9 @@ paths:
 
         the knowledge base is off too, so a workspace can see and remove its
 
-        files."
+        files. Send `tag_type` and `tag_value` to list only the documents with
+
+        that tag."
       operationId: list_knowledge_documents
       parameters:
         - name: cursor
@@ -5152,6 +5676,37 @@ paths:
             minimum: 1
             default: 50
             title: Limit
+        - name: tag_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - brand
+                  - serial_id
+                type: string
+              - type: "null"
+            description: Only documents with this tag. Send it with `tag_value`.
+            title: Tag Type
+          description: Only documents with this tag. Send it with `tag_value`.
+        - name: tag_value
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                minLength: 1
+                maxLength: 255
+              - type: "null"
+            description:
+              "The tag's value, for example `Northgate Solar` or `NX-3600`.
+              Matches any spelling of it: a brand regardless of case, a serial ID regardless
+              of case, spaces and separators."
+            title: Tag Value
+          description:
+            "The tag's value, for example `Northgate Solar` or `NX-3600`.
+            Matches any spelling of it: a brand regardless of case, a serial ID regardless
+            of case, spaces and separators."
         - name: authorization
           in: header
           required: false
@@ -5391,7 +5946,13 @@ paths:
       tags:
         - knowledge
       summary: Update Knowledge Document Tag
-      description: Set or clear a document's tag without changing its other tags.
+      description:
+        "Set every value of one tag type on a document, without changing
+        its
+
+        other types. An empty list clears the type. From then on Hail never
+
+        changes that type on this document by itself."
       operationId: update_knowledge_document_tag
       parameters:
         - name: document_id
@@ -9257,9 +9818,7 @@ components:
             - type: string
             - type: "null"
           title: Livekit Room
-          description:
-            Name of the LiveKit room hosting this call's media session,
-            if one was created.
+          description: Name of the media room for this call, if one was created.
         initial_prompt:
           anyOf:
             - type: string
@@ -11616,6 +12175,364 @@ components:
         - sha256
       title: FileUploadResponse
       description: "Returned by ``PUT /uploads/{id}``: what Hail stored."
+    FlowEdgeIn:
+      properties:
+        from_key:
+          type: string
+          maxLength: 64
+          title: From Key
+          description: The step this arrow leaves.
+        to_key:
+          type: string
+          maxLength: 64
+          title: To Key
+          description: The step this arrow leads to.
+        kind:
+          type: string
+          enum:
+            - next
+            - handover
+            - no_answer
+            - failed
+          title: Kind
+          description:
+            When the call takes this arrow. `next` leaves `start`. `handover`
+            leaves an `agent` to a `ring` the agent may hand over to. `no_answer`
+            and `failed` leave a ring that forwards the call.
+      additionalProperties: false
+      type: object
+      required:
+        - from_key
+        - to_key
+        - kind
+      title: FlowEdgeIn
+    FlowIn:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeIn"
+          type: array
+          maxItems: 64
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            "Show the caller's number on the phones that ring, not the
+            Hail number. Not available yet: a save with `true` is refused."
+          default: false
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            "Record the whole call. The caller and each person who picks
+            up hear a notice first. Not available yet: a save with `true` is refused."
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Version
+          description:
+            The version you last read. Hail refuses the save if the flow
+            changed since.
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+      title: FlowIn
+    FlowNodeIn:
+      properties:
+        key:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Key
+          description:
+            Name of this step. Unique in the flow. Edges and errors refer
+            to it.
+        kind:
+          type: string
+          enum:
+            - start
+            - agent
+            - ring
+            - end
+          title: Kind
+          description:
+            "What the step does. `start` is where a call enters. `agent`
+            hands the call to a voice agent. `ring` rings phones. `end` hangs up.
+            `ring` steps are not available yet: a save with one is refused."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            The voice agent that answers. Required on `agent` steps, not
+            allowed on others.
+        ring_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Ring Seconds
+          description:
+            How long the phones ring before the call counts as not answered.
+            Only on `ring` steps.
+        answer_check:
+          anyOf:
+            - type: string
+              enum:
+                - press_1
+                - detect
+            - type: "null"
+          title: Answer Check
+          description:
+            "How Hail knows a person picked up, not a voicemail box. `press_1`
+            asks the person to press 1. Only on `ring` steps. Defaults to `press_1`.
+            `detect` is not available yet: a save with it is refused."
+        targets:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Targets
+          description:
+            Who to ring. Each is a contact id, or `member:<id>` for a workspace
+            member. Only on `ring` steps, which need at least one.
+      additionalProperties: false
+      type: object
+      required:
+        - key
+        - kind
+      title: FlowNodeIn
+    FlowNodeOut:
+      properties:
+        key:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Key
+          description:
+            Name of this step. Unique in the flow. Edges and errors refer
+            to it.
+        kind:
+          type: string
+          enum:
+            - start
+            - agent
+            - ring
+            - end
+          title: Kind
+          description:
+            "What the step does. `start` is where a call enters. `agent`
+            hands the call to a voice agent. `ring` rings phones. `end` hangs up.
+            `ring` steps are not available yet: a save with one is refused."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            The voice agent that answers. Required on `agent` steps, not
+            allowed on others.
+        ring_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Ring Seconds
+          description:
+            How long the phones ring before the call counts as not answered.
+            Only on `ring` steps.
+        answer_check:
+          anyOf:
+            - type: string
+              enum:
+                - press_1
+                - detect
+            - type: "null"
+          title: Answer Check
+          description:
+            "How Hail knows a person picked up, not a voicemail box. `press_1`
+            asks the person to press 1. Only on `ring` steps. Defaults to `press_1`.
+            `detect` is not available yet: a save with it is refused."
+        targets:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Targets
+          description:
+            Who to ring. Each is a contact id, or `member:<id>` for a workspace
+            member. Only on `ring` steps, which need at least one.
+        needs_targets:
+          type: boolean
+          title: Needs Targets
+          description:
+            "True on a `ring` step with no one Hail can ring: each person
+            left the workspace, or their phone is not checked. Add or check a person."
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+        - key
+        - kind
+      title: FlowNodeOut
+    FlowOut:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeOut"
+          type: array
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            "Show the caller's number on the phones that ring, not the
+            Hail number. Not available yet: a save with `true` is refused."
+          default: false
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            "Record the whole call. The caller and each person who picks
+            up hear a notice first. Not available yet: a save with `true` is refused."
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          type: integer
+          title: Version
+          description: The flow's version. Send it back with your next save.
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+        - version
+      title: FlowOut
     ForwardTargetListResponse:
       properties:
         items:
@@ -12175,7 +13092,9 @@ components:
             $ref: "#/components/schemas/KnowledgeDocumentTagResponse"
           type: array
           title: Tags
-          description: Assigned tags, ordered by type.
+          description:
+            Assigned tags, ordered by type, then value. A document can
+            have several values of one type.
       type: object
       required:
         - id
@@ -12194,23 +13113,55 @@ components:
         type:
           type: string
           title: Type
-          description: Type of tag, for example `brand`.
+          description: "Type of tag: `brand` or `serial_id`."
         value:
           type: string
           title: Value
           description: The workspace's display spelling of the tag.
+        source:
+          type: string
+          enum:
+            - auto
+            - manual
+          title: Source
+          description:
+            "`auto`: found by Hail. `manual`: this type was set in the
+            console or through the API. Hail never changes a type set that way."
       type: object
       required:
         - type
         - value
+        - source
       title: KnowledgeDocumentTagResponse
     KnowledgeDocumentTagUpdate:
       properties:
         type:
           type: string
-          const: brand
+          enum:
+            - brand
+            - serial_id
           title: Type
-          description: Type of tag to set.
+          description:
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a
+            model or product code, like `NX-3600`)."
+        values:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 255
+                minLength: 1
+              type: array
+              maxItems: 20000
+            - type: "null"
+          title: Values
+          description:
+            "Every value of this type the document should have. It replaces
+            the document's values of this type. Send an empty list (or null) to clear
+            them: the type then stays empty, and Hail does not add values of it to
+            this document by itself. Existing values reuse the workspace's display
+            spelling: a brand regardless of case, a serial ID regardless of case,
+            spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`,
+            not both."
         value:
           anyOf:
             - type: string
@@ -12219,16 +13170,14 @@ components:
             - type: "null"
           title: Value
           description:
-            Tag name. Existing tags reuse the workspace's display spelling
-            regardless of case. Send null to clear the tag. A manual choice overrides
-            automatic tagging.
+            "One value: the same as `values` with just this value. Send
+            null to clear this type. Kept for older clients; prefer `values`."
       additionalProperties: false
       type: object
       required:
         - type
-        - value
       title: KnowledgeDocumentTagUpdate
-      description: Set or clear one type of tag on a document.
+      description: Set the values of one type of tag on a document.
     KnowledgeSearchRequest:
       properties:
         query:
@@ -12990,6 +13939,170 @@ components:
         - key
         - label
       title: PaperworkItem
+    PhoneCheckConfirm:
+      properties:
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+          title: Code
+          description: The 6-digit code the phone received.
+      additionalProperties: false
+      type: object
+      required:
+        - code
+      title: PhoneCheckConfirm
+    PhoneCheckCreate:
+      properties:
+        phone_e164:
+          type: string
+          title: Phone E164
+          description:
+            The phone to check, in E.164 (e.g. +12025550123). Hail sends
+            a 6-digit code to it.
+        method:
+          type: string
+          enum:
+            - sms
+            - call
+          title: Method
+          description: "How the code arrives: 'sms' texts it, 'call' places a
+            short call that reads it twice (for phones that cannot get texts)."
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description: The language the code call speaks.
+          default: en
+      additionalProperties: false
+      type: object
+      required:
+        - phone_e164
+        - method
+      title: PhoneCheckCreate
+    PhoneCheckListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PhoneCheckResponse"
+          type: array
+          title: Items
+          description: The workspace's phone checks in this page, newest first.
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Next Cursor
+          description:
+            Opaque cursor for the next page. Null when there are no more
+            results.
+      type: object
+      required:
+        - items
+      title: PhoneCheckListResponse
+    PhoneCheckResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The phone check's id.
+        phone_e164:
+          type: string
+          title: Phone E164
+          description: The checked phone in E.164.
+        method:
+          type: string
+          enum:
+            - sms
+            - call
+            - existing
+          title: Method
+          description: "How the last code was sent. 'existing': the phone was a
+            handover contact before phone checks, so it needed no code."
+        status:
+          type: string
+          enum:
+            - pending
+            - verified
+            - stopped
+          title: Status
+          description: "'verified': Hail may forward or hand calls to the phone.
+            'pending': waiting for the code. 'stopped': call flows do not ring
+            the phone until a new code is confirmed."
+        verified_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+          title: Verified At
+          description: When the phone was last verified. Null until then.
+        last_send:
+          anyOf:
+            - type: string
+              enum:
+                - sent
+                - unconfirmed
+            - type: "null"
+          title: Last Send
+          description:
+            "The last code send. 'sent': the carrier took the text, or
+            the call was placed. 'unconfirmed': the carrier did not answer in time,
+            so the code may still arrive; offer a new code if none comes. Null when
+            no code send is on record (method 'existing')."
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the first code was sent.
+      type: object
+      required:
+        - id
+        - phone_e164
+        - method
+        - status
+        - verified_at
+        - last_send
+        - created_at
+      title: PhoneCheckResponse
     PhoneNumberListResponse:
       properties:
         items:
@@ -13091,9 +14204,8 @@ components:
           type: boolean
           title: Inbound Registered
           description:
-            True while the number is attached for inbound calls at the
-            carrier and on Hail's LiveKit inbound trunk. Set when voice_agent_id is
-            set.
+            "True while the number is set up to take incoming calls: while
+            its call flow can answer a call."
           default: false
         subject_type:
           anyOf:
@@ -13143,9 +14255,11 @@ components:
             - type: "null"
           title: Voice Agent Id
           description:
-            Agent that answers calls to this number. Setting it registers
-            the number for inbound calls at the carrier and at LiveKit; null unregisters
-            it. The number needs the voice capability.
+            Agent that answers calls to this number. Setting it saves the
+            call flow where this agent answers and registers the number for inbound
+            calls; null deletes the call flow and unregisters it. Refused with 409
+            when the number's call flow is anything else, unless it is the value the
+            number already shows. The number needs the voice capability.
         sms_agent_id:
           anyOf:
             - type: string
@@ -15215,8 +16329,9 @@ components:
           title: Voice Id
           description:
             "Per-call TTS voice override, applied to whichever TTS provider
-            serves the call. Omitted: the organization's or environment's default
-            voice."
+            serves the call. Use one of Hail's voices, or a voice from the provider
+            of the workspace's own speech key; any other voice returns 422. Omitted:
+            the organization's or environment's default voice."
         language:
           anyOf:
             - type: string
@@ -15267,6 +16382,20 @@ components:
             \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
             \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
             \ (English)."
+        voice_provider:
+          anyOf:
+            - type: string
+              enum:
+                - cartesia
+                - elevenlabs
+                - gemini
+                - xai
+                - assemblyai
+            - type: "null"
+          title: Voice Provider
+          description:
+            "Text-to-speech provider that owns voice_id. Omitted: Hail
+            finds it when the voice is saved, from the provider's voice list."
       additionalProperties: false
       type: object
       title: VoiceConfig

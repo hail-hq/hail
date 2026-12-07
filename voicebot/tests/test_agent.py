@@ -16,6 +16,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID
 
 import pytest
@@ -31,6 +32,7 @@ from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
+from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
     PRIVACY_REMINDER,
@@ -1163,7 +1165,7 @@ async def test_a_fit_is_used_after_a_phone_menu_and_with_a_custom_ai_line() -> N
             "first_message": "Hi, thanks for calling.",
             "ai_disclosure_line": "Hello, this is an AI assistant.",
         },
-        generate_opening=False,
+        clear_pickup_turn=False,
         fitted=lambda: "Thanks for calling.",
     )
     assert session.say_calls == [
@@ -1450,16 +1452,20 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
-async def test_speak_greeting_deferred_path_skips_generated_opening() -> None:
-    """``generate_opening=False`` (the deferred IVR path) fires no opening
-    turn: the greeting runs because a person just spoke, and the session's
-    normal turn loop answers them. Disclosure still plays."""
+async def test_speak_greeting_deferred_path_answers_what_the_person_said() -> None:
+    """The deferred IVR path greets because a person just spoke. The
+    opening answers their words through its instructions, so the request
+    ends on those instructions, never on the greeting."""
     session = FakeAnnouncingSession()
 
-    await speak_greeting(session, {}, generate_opening=False)
+    await speak_greeting(
+        session, {}, pickup_transcript="Hello, reception.", clear_pickup_turn=False
+    )
 
     assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
-    assert session.generate_reply_calls == []
+    assert session.generate_reply_calls == [
+        opening_instructions("Hello, reception.", already_introduced=True)
+    ]
 
 
 async def test_speak_greeting_first_message_cannot_precede_disclosure() -> None:
@@ -2883,3 +2889,123 @@ def test_every_tool_line_is_still_in_its_prompt():
     full = "\n".join([*_hail_prompts(None), *email])
     for line in (*TOOL_LINES, *IVR_TOOL_LINES):
         assert line.text.replace("{name}", "Sam Lee") in full, line.text
+
+
+# --- Phone check code call ---------------------------------------------------
+
+PHONE_CHECK_CODE = "482913"
+
+
+class _CodeRoom:
+    """The code call's room with the dialed phone's SIP leg in it."""
+
+    def __init__(self, status: str = SIP_CALL_STATUS_ACTIVE) -> None:
+        self.name = f"hail-{CALL_ID}"
+        self.remote_participants = {
+            "phone": SimpleNamespace(
+                kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+                identity=f"phone-check-{CALL_ID}",
+                attributes={SIP_CALL_STATUS_ATTRIBUTE: status},
+            )
+        }
+        self.handlers: dict[str, list] = {}
+
+    def on(self, event, handler=None):
+        self.handlers.setdefault(event, []).append(handler)
+        return handler
+
+    def off(self, event, handler):
+        self.handlers[event].remove(handler)
+
+
+def _code_ctx(status: str = SIP_CALL_STATUS_ACTIVE, language: str = "fr"):
+    return SimpleNamespace(
+        room=_CodeRoom(status),
+        job=SimpleNamespace(
+            metadata=json.dumps(
+                {
+                    "call_id": str(CALL_ID),
+                    "phone_check_code": PHONE_CHECK_CODE,
+                    "phone_check_language": language,
+                }
+            )
+        ),
+        connect=AsyncMock(),
+        delete_room=AsyncMock(),
+        shutdown=Mock(),
+    )
+
+
+@pytest.fixture()
+def line_session(monkeypatch):
+    """The TTS-only session that says the line, and what else could start."""
+    sess = MagicMock()
+    sess.start = AsyncMock()
+    sess.say = AsyncMock()
+    sess.aclose = AsyncMock()
+    session_cls = MagicMock(return_value=sess)
+    monkeypatch.setattr(agent_mod, "AgentSession", session_cls)
+    monkeypatch.setattr(agent_mod, "build_tts", MagicMock(return_value=object()))
+    org_configs = AsyncMock()
+    monkeypatch.setattr(agent_mod, "resolve_org_configs", org_configs)
+    events = AsyncMock()
+    monkeypatch.setattr(agent_mod, "write_call_event", events)
+    return SimpleNamespace(
+        session=sess, cls=session_cls, org_configs=org_configs, events=events
+    )
+
+
+async def test_phone_check_call_says_the_code_twice_then_hangs_up(line_session):
+    ctx = _code_ctx()
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    spaced = " ".join(PHONE_CHECK_CODE)
+    line = SPOKEN_LINES["fr"].phone_check_code.format(code=spaced)
+    line_session.session.say.assert_awaited_once_with(line, allow_interruptions=False)
+    assert line.count(spaced) == 2
+    # Only a voice for the line: no conversation, no transcript, no events.
+    assert line_session.cls.call_args.kwargs.keys() == {"tts"}
+    assert line_session.session.start.await_args.kwargs["record"] is False
+    line_session.org_configs.assert_not_awaited()
+    line_session.events.assert_not_awaited()
+    ctx.delete_room.assert_awaited_once()
+    ctx.shutdown.assert_called_once_with(reason="phone_check")
+
+
+async def test_phone_check_call_unknown_language_is_english(line_session):
+    ctx = _code_ctx(language="xx")
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    line_session.session.say.assert_awaited_once_with(
+        SPOKEN_LINES["en"].phone_check_code.format(code=" ".join(PHONE_CHECK_CODE)),
+        allow_interruptions=False,
+    )
+
+
+async def test_phone_check_call_not_answered_says_nothing(line_session, monkeypatch):
+    monkeypatch.setattr(agent_mod, "PHONE_CHECK_ANSWER_WAIT_SECONDS", 0.01)
+    ctx = _code_ctx(status="ringing")
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    line_session.session.say.assert_not_awaited()
+    ctx.delete_room.assert_awaited_once()
+    ctx.shutdown.assert_called_once_with(reason="phone_check")
+
+
+async def test_phone_check_call_never_logs_the_code(line_session, caplog):
+    line_session.session.say.side_effect = RuntimeError(
+        f"tts failed on {PHONE_CHECK_CODE}"
+    )
+    ctx = _code_ctx()
+    with caplog.at_level("DEBUG"):
+        await entrypoint(ctx)  # type: ignore[arg-type]
+    for record in caplog.records:
+        text = record.getMessage() + (record.exc_text or "")
+        assert PHONE_CHECK_CODE not in text
+        assert " ".join(PHONE_CHECK_CODE) not in text
+    ctx.delete_room.assert_awaited_once()
+
+
+def test_phone_check_answer_wait_covers_setup_and_ring() -> None:
+    """The wait starts when the voicebot joins, before the API dials: it
+    must cover the call set-up as well as the ring time."""
+    assert agent_mod.PHONE_CHECK_ANSWER_WAIT_SECONDS >= (
+        PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
+    )

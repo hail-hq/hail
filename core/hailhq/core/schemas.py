@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,7 +17,14 @@ from hailhq.core.file_uploads import (
     valid_content_type,
 )
 from hailhq.core.hail_mail import ROLE_MAILBOXES
-from hailhq.core.languages import Language
+from hailhq.core.knowledge.tags import (
+    MAX_TAG_CHARS,
+    MAX_TAG_VALUES_PER_REQUEST,
+    TagType,
+    check_tag_value,
+    unique_tag_values,
+)
+from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
 from hailhq.core.telephony_catalog import catalog_countries
@@ -29,6 +36,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    StringConstraints,
     ValidationInfo,
     computed_field,
     field_validator,
@@ -183,8 +191,10 @@ class VoiceConfig(BaseModel):
         default=None,
         description=(
             "Per-call TTS voice override, applied to whichever TTS "
-            "provider serves the call. Omitted: the organization's or "
-            "environment's default voice."
+            "provider serves the call. Use one of Hail's voices, or a voice "
+            "from the provider of the workspace's own speech key; any other "
+            "voice returns 422. Omitted: the organization's or environment's "
+            "default voice."
         ),
     )
     language: Language | None = Field(
@@ -196,6 +206,22 @@ class VoiceConfig(BaseModel):
             "Omitted: the providers' defaults (English)."
         ),
     )
+    voice_provider: TTSProvider | None = Field(
+        default=None,
+        description=(
+            "Text-to-speech provider that owns voice_id. Omitted: Hail finds "
+            "it when the voice is saved, from the provider's voice list."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _provider_needs_a_voice(self) -> "VoiceConfig":
+        # Clearing the voice clears its provider. Clients that edit the saved
+        # config (CLI `--voice ""`) send the old provider without a voice.
+        # Only a value to clear: assigning marks the field as sent.
+        if not self.voice_id and self.voice_provider is not None:
+            self.voice_provider = None
+        return self
 
 
 class ConsentAttestationMixin(BaseModel):
@@ -239,6 +265,9 @@ RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
+# Call.metadata keys of a phone check code call (hailhq.core.phone_checks);
+# POST /calls rejects them too.
+PHONE_CHECK_METADATA_PREFIX = "phone_check_"
 # Call.metadata key Hail writes when it hides an inbound caller, read back as
 # ``CallResponse.caller_hidden_reason``; POST /calls rejects it.
 CALLER_HIDDEN_META = "caller_hidden_reason"
@@ -348,14 +377,20 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership check calls are found by theirs. A caller
-        # must not be able to plant them.
+        # and retention. Ownership and phone code check calls are found by
+        # theirs. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
             if isinstance(k, str)
             and (
-                k.startswith((RESERVED_CALL_METADATA_PREFIX, PBX_CHECK_METADATA_PREFIX))
+                k.startswith(
+                    (
+                        RESERVED_CALL_METADATA_PREFIX,
+                        PBX_CHECK_METADATA_PREFIX,
+                        PHONE_CHECK_METADATA_PREFIX,
+                    )
+                )
                 or k in ("failure_code", CALLER_HIDDEN_META)
             )
         )
@@ -492,7 +527,7 @@ class CallResponse(BaseModel):
         description="The telephony provider's identifier for this call leg, if assigned."
     )
     livekit_room: str | None = Field(
-        description="Name of the LiveKit room hosting this call's media session, if one was created."
+        description="Name of the media room for this call, if one was created."
     )
     initial_prompt: str | None = Field(
         description="The system_prompt this call was created with, if any."
@@ -768,6 +803,79 @@ class SmsTrialPhoneConfirm(BaseModel):
         # ``[0-9]``: ``\d`` also matches non-ASCII digits.
         pattern=r"^[0-9]{6}$",
         description="The 6-digit code Hail texted to the trial phone.",
+    )
+
+
+PhoneCheckStatus = Literal["pending", "verified", "stopped"]
+
+
+class PhoneCheckCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone_e164: str = Field(
+        description=(
+            "The phone to check, in E.164 (e.g. +12025550123). Hail sends a "
+            "6-digit code to it."
+        )
+    )
+    method: Literal["sms", "call"] = Field(
+        description=(
+            "How the code arrives: 'sms' texts it, 'call' places a short call "
+            "that reads it twice (for phones that cannot get texts)."
+        )
+    )
+    language: Language = Field(
+        default="en", description="The language the code call speaks."
+    )
+
+
+class PhoneCheckConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(
+        # ``[0-9]``: ``\d`` also matches non-ASCII digits.
+        pattern=r"^[0-9]{6}$",
+        description="The 6-digit code the phone received.",
+    )
+
+
+class PhoneCheckResponse(BaseModel):
+    id: UUID = Field(description="The phone check's id.")
+    phone_e164: str = Field(description="The checked phone in E.164.")
+    method: Literal["sms", "call", "existing"] = Field(
+        description=(
+            "How the last code was sent. 'existing': the phone was a handover "
+            "contact before phone checks, so it needed no code."
+        )
+    )
+    status: PhoneCheckStatus = Field(
+        description=(
+            "'verified': Hail may forward or hand calls to the phone. "
+            "'pending': waiting for the code. 'stopped': call flows do not "
+            "ring the phone until a new code is confirmed."
+        )
+    )
+    verified_at: datetime | None = Field(
+        description="When the phone was last verified. Null until then."
+    )
+    last_send: Literal["sent", "unconfirmed"] | None = Field(
+        description=(
+            "The last code send. 'sent': the carrier took the text, or the "
+            "call was placed. 'unconfirmed': the carrier did not answer in "
+            "time, so the code may still arrive; offer a new code if none "
+            "comes. Null when no code send is on record (method 'existing')."
+        )
+    )
+    created_at: datetime = Field(description="When the first code was sent.")
+
+
+class PhoneCheckListResponse(BaseModel):
+    items: list[PhoneCheckResponse] = Field(
+        description="The workspace's phone checks in this page, newest first."
+    )
+    next_cursor: str | None = Field(
+        default=None,
+        description="Opaque cursor for the next page. Null when there are no more results.",
     )
 
 
@@ -1133,8 +1241,8 @@ class PhoneNumberResponse(BaseModel):
     inbound_registered: bool = Field(
         default=False,
         description=(
-            "True while the number is attached for inbound calls at the carrier "
-            "and on Hail's LiveKit inbound trunk. Set when voice_agent_id is set."
+            "True while the number is set up to take incoming calls: while its "
+            "call flow can answer a call."
         ),
     )
     subject_type: Literal["person", "business"] | None = Field(
@@ -1412,9 +1520,12 @@ class PhoneNumberRoutingUpdate(BaseModel):
     voice_agent_id: UUID | None = Field(
         default=None,
         description=(
-            "Agent that answers calls to this number. Setting it registers the "
-            "number for inbound calls at the carrier and at LiveKit; null "
-            "unregisters it. The number needs the voice capability."
+            "Agent that answers calls to this number. Setting it saves the call "
+            "flow where this agent answers and registers the number for inbound "
+            "calls; null deletes the call flow and unregisters it. Refused with "
+            "409 when the number's call flow is anything else, unless it is the "
+            "value the number already shows. The number needs the voice "
+            "capability."
         ),
     )
     sms_agent_id: UUID | None = Field(
@@ -4741,34 +4852,77 @@ class KnowledgeUploadComplete(BaseModel):
 
 
 class KnowledgeDocumentTagUpdate(BaseModel):
-    """Set or clear one type of tag on a document."""
+    """Set the values of one type of tag on a document."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["brand"] = Field(description="Type of tag to set.")
-    value: str | None = Field(
-        min_length=1,
-        max_length=255,
+    type: TagType = Field(
         description=(
-            "Tag name. Existing tags reuse the workspace's display spelling regardless "
-            "of case. Send null to clear the tag. A manual choice overrides automatic tagging."
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a model "
+            "or product code, like `NX-3600`)."
+        )
+    )
+    values: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]]
+        | None
+    ) = Field(
+        default=None,
+        max_length=MAX_TAG_VALUES_PER_REQUEST,
+        description=(
+            "Every value of this type the document should have. "
+            "It replaces the document's values of this type. Send an empty "
+            "list (or null) to clear them: the type then stays empty, and Hail does "
+            "not add values of it to this document by itself. Existing values reuse the workspace's "
+            "display spelling: a brand regardless of case, a serial ID "
+            "regardless of case, spaces and separators (`NX 3600` is "
+            "`NX-3600`). Send `values` or `value`, not both."
+        ),
+    )
+    value: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_TAG_CHARS,
+        description=(
+            "One value: the same as `values` with just this value. Send null "
+            "to clear this type. Kept for older clients; prefer `values`."
         ),
     )
 
-    @field_validator("value")
-    @classmethod
-    def _value_printable(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value or not value.isprintable():
-            raise ValueError("tag value must be printable and not blank")
-        return value
+    @model_validator(mode="after")
+    def _one_field(self) -> "KnowledgeDocumentTagUpdate":
+        sent = {"value", "values"} & self.model_fields_set
+        if len(sent) != 1:
+            raise ValueError("send either values or value")
+        if "values" in sent and self.values is None:
+            # Null clears, like `value: null`.
+            self.values = []
+        return self
+
+    @model_validator(mode="after")
+    def _check_values(self) -> "KnowledgeDocumentTagUpdate":
+        if self.values is not None:
+            self.values = [check_tag_value(self.type, v) for v in self.values]
+        if self.value is not None:
+            self.value = check_tag_value(self.type, self.value)
+        return self
+
+    def tag_values(self) -> list[tuple[str, str]]:
+        """``(key, display value)`` for each value to set, first spelling of
+        each key only. Empty: clear the type."""
+        values = self.values if self.values is not None else [self.value]
+        return unique_tag_values(self.type, [v for v in values if v is not None])
 
 
 class KnowledgeDocumentTagResponse(BaseModel):
-    type: str = Field(description="Type of tag, for example `brand`.")
+    type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
+    source: Literal["auto", "manual"] = Field(
+        description=(
+            "`auto`: found by Hail. `manual`: this type was set in the "
+            "console or through the API. Hail never changes a type set "
+            "that way."
+        ),
+    )
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -4796,7 +4950,8 @@ class KnowledgeDocumentResponse(BaseModel):
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
     tags: list[KnowledgeDocumentTagResponse] = Field(
-        default_factory=list, description="Assigned tags, ordered by type."
+        default_factory=list,
+        description="Assigned tags, ordered by type, then value. A document can have several values of one type.",
     )
 
 
@@ -4841,4 +4996,132 @@ class KnowledgeSearchResult(BaseModel):
 class KnowledgeSearchResponse(BaseModel):
     results: list[KnowledgeSearchResult] = Field(
         description="The best pieces, best first. Empty when nothing matches well."
+    )
+
+
+class FlowNodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, data: Any) -> Any:
+        # A GET body can be sent back as is: ``needs_targets`` is read only.
+        # FlowNodeOut declares it, so it keeps it.
+        if (
+            isinstance(data, dict)
+            and "needs_targets" in data
+            and "needs_targets" not in cls.model_fields
+        ):
+            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        return data
+
+    key: str = Field(
+        min_length=1,
+        max_length=64,
+        description="Name of this step. Unique in the flow. Edges and errors refer to it.",
+    )
+    kind: Literal["start", "agent", "ring", "end"] = Field(
+        description=(
+            "What the step does. `start` is where a call enters. `agent` hands the "
+            "call to a voice agent. `ring` rings phones. `end` hangs up. "
+            "`ring` steps are not available yet: a save with one is refused."
+        )
+    )
+    agent_id: UUID | None = Field(
+        default=None,
+        description="The voice agent that answers. Required on `agent` steps, not allowed on others.",
+    )
+    ring_seconds: int | None = Field(
+        default=None,
+        description="How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+    )
+    answer_check: Literal["press_1", "detect"] | None = Field(
+        default=None,
+        description=(
+            "How Hail knows a person picked up, not a voicemail box. `press_1` asks the "
+            "person to press 1. Only on `ring` steps. Defaults to `press_1`. "
+            "`detect` is not available yet: a save with it is refused."
+        ),
+    )
+    targets: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
+            "Only on `ring` steps, which need at least one."
+        ),
+    )
+
+
+class FlowEdgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    from_key: str = Field(max_length=64, description="The step this arrow leaves.")
+    to_key: str = Field(max_length=64, description="The step this arrow leads to.")
+    kind: Literal["next", "handover", "no_answer", "failed"] = Field(
+        description=(
+            "When the call takes this arrow. `next` leaves `start`. `handover` leaves an "
+            "`agent` to a `ring` the agent may hand over to. `no_answer` and `failed` "
+            "leave a ring that forwards the call."
+        )
+    )
+
+
+class FlowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    nodes: list[FlowNodeIn] = Field(max_length=64, description="The steps of the flow.")
+    edges: list[FlowEdgeIn] = Field(
+        max_length=256, description="The arrows between steps."
+    )
+    layout: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Where the console draws each step. Hail does not read it.",
+    )
+
+    @field_validator("layout")
+    @classmethod
+    def _layout_size(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v, default=str)) > 32 * 1024:
+            raise ValueError("The layout is too large. Send less drawing data.")
+        return v
+
+    show_caller_number: bool = Field(
+        default=False,
+        description=(
+            "Show the caller's number on the phones that ring, not the Hail number. "
+            "Not available yet: a save with `true` is refused."
+        ),
+    )
+    recording_enabled: bool = Field(
+        default=False,
+        description=(
+            "Record the whole call. The caller and each person who picks up hear a "
+            "notice first. Not available yet: a save with `true` is refused."
+        ),
+    )
+    language: Language = Field(
+        default="en",
+        description="The language of the lines the flow speaks itself, such as the answer check.",
+    )
+    version: int | None = Field(
+        default=None,
+        description="The version you last read. Hail refuses the save if the flow changed since.",
+    )
+
+
+class FlowNodeOut(FlowNodeIn):
+    needs_targets: bool = Field(
+        default=False,
+        description=(
+            "True on a `ring` step with no one Hail can ring: each person left the "
+            "workspace, or their phone is not checked. Add or check a person."
+        ),
+    )
+
+
+class FlowOut(FlowIn):
+    nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
+    version: int = Field(
+        description="The flow's version. Send it back with your next save."
     )
