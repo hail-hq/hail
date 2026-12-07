@@ -91,7 +91,11 @@ from hailhq.core.providers.llm.bedrock import bedrock_client, is_bedrock_client
 from hailhq.core.providers.llm.openai_api import is_openai_api
 from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import default_voice_owner
+from hailhq.core.voice_catalog import (
+    default_voice_owner,
+    house_default_voice,
+    house_key,
+)
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents import (
     AgentSession,
@@ -777,24 +781,6 @@ def _org_tts(
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
 
 
-def _house_key(provider: str) -> str:
-    """Hail's own key for a Cartesia or ElevenLabs voice ("" when unset)."""
-    return (
-        settings.cartesia_api_key if provider == "cartesia" else settings.eleven_api_key
-    )
-
-
-def _default_voice(provider: str) -> str | None:
-    """Hail's configured voice for ``provider``."""
-    if provider in TTS_PRESET_MODELS:
-        return tts_preset(provider)[0] or None
-    if provider == "cartesia":
-        return settings.cartesia_voice_id or None
-    if provider == "elevenlabs":
-        return settings.elevenlabs_voice_id or None
-    return None
-
-
 def build_tts(
     org: ResolvedLayer | None = None,
     voice_id_override: str | None = None,
@@ -836,7 +822,7 @@ def build_tts(
         # voices, not BYO. The agent's or call's voice leads; the row's voice
         # is the default; Hail's other voices back it up in every case.
         if not voice_id_override:
-            voice_id_override = org.params.get("voice_id") or _default_voice(
+            voice_id_override = org.params.get("voice_id") or house_default_voice(
                 org.provider
             )
             voice_provider = org.provider if voice_id_override else None
@@ -914,7 +900,7 @@ def build_tts(
             voice
             for voice in approved_voices(language)
             if voice.provider in tts_providers_for(language)
-            and _house_key(voice.provider)
+            and house_key(voice.provider)
         ),
         None,
     )

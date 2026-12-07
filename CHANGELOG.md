@@ -7,12 +7,28 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, made by `infra/google`.
+
+## [0.50.0] (2026-12-07)
+
+Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per
+knowledge base document, and call flows and phone checks in the API.
+
+Component versions cut alongside this release:
+**`cli-v0.43.2`** (Homebrew + GitHub Releases), MCP registry **0.7.2**. The SDK is unchanged.
+Two database migrations: knowledge base tags hold several values, and new call flow and phone check tables.
+
+### Added
+
+- Call flows: `GET`, `PUT` and `DELETE /v1/numbers/{id}/call-flow` set what happens to a number's incoming calls.
+- Phone checks: `POST /v1/phone-checks` confirms a phone with a 6-digit code, by text or by call.
+- Knowledge base: a document holds several values of each tag type, including the new `serial_id` type (a model or product code). `GET /v1/knowledge/documents` takes `tag_type` and `tag_value`.
 - Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
 - Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
 - `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
 
 ### Changed
 
+- `PATCH /v1/numbers/{id}` with `voice_agent_id` answers 409 when the number has a call flow with more steps than one agent.
 - Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
 - Charon is Hail's default voice in every language it speaks. Saved voices stay.
