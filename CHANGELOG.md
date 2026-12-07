@@ -11,6 +11,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender, without switching back and forth.
 
 ## [0.51.0] (2026-12-07)
 
@@ -58,10 +60,9 @@ Two database migrations: knowledge base tags hold several values, and new call f
 - One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
 - Charon is Hail's default voice in every language it speaks. Saved voices stay.
 - A voice that is not one of Hail's voices needs your own key for its voice provider.
-- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender, without switching back and forth.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
-- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
 
 ### Fixed
 
