@@ -8,7 +8,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useSearchParams } from "next/navigation";
 import posthog from "posthog-js";
 import {
   LLMCompareTable,
@@ -27,11 +26,12 @@ type Props = {
   llm: LLMRow[];
   stt: STTRow[];
   tts: TTSRow[];
-  renderedOn: string;
+  renderedAt: number;
 };
 
-const currentDay = () => new Date().toISOString().slice(0, 10);
 const noSubscription = () => () => {};
+const readLinkedModels = () =>
+  new URLSearchParams(window.location.search).get("m") ?? "";
 const STT_MODES = [
   "batch-standard",
   "batch-realtime",
@@ -47,8 +47,7 @@ function parseIds(raw: string | null, knownIds: Map<string, string>): string[] {
   return [...new Set(filtered)].slice(0, MAX_COMPARE);
 }
 
-export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
-  const searchParams = useSearchParams();
+export function CompareModels({ llm, stt, tts, renderedAt }: Props) {
   // Deep-linked ?m= ids are validated against the real catalog before they
   // ever reach state, so a garbage id can never occupy one of the
   // MAX_COMPARE slots and silently block later adds.
@@ -82,7 +81,7 @@ export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
   // The CDN's first HTML is shared by all query strings.
   const linked = useSyncExternalStore(
     noSubscription,
-    () => searchParams.get("m") ?? "",
+    readLinkedModels,
     () => null,
   );
   const linkedIds = useMemo(
@@ -148,13 +147,9 @@ export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
     setIds([]);
   }, []);
 
-  // Hydrate with the date from the HTML, then show the browser's current day.
-  const today = useSyncExternalStore(
-    noSubscription,
-    currentDay,
-    () => renderedOn,
-  );
-  const asOf = new Date(today + "T00:00:00Z");
+  // Match the static response during hydration, then use the browser clock.
+  const asOf = linked === null ? new Date(renderedAt) : new Date();
+  const today = asOf.toISOString().slice(0, 10);
 
   return (
     <>
@@ -280,6 +275,7 @@ export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
             label="LLMs"
             models={llm}
             currentIds={currentIds}
+            disabled={linked === null}
             onAdd={add}
           />
           <ModelGroup
@@ -287,6 +283,7 @@ export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
             label="Speech-to-Text"
             models={stt}
             currentIds={currentIds}
+            disabled={linked === null}
             onAdd={add}
           />
           <ModelGroup
@@ -294,6 +291,7 @@ export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
             label="Text-to-Speech"
             models={tts}
             currentIds={currentIds}
+            disabled={linked === null}
             onAdd={add}
           />
         </div>
@@ -307,12 +305,14 @@ function ModelGroup({
   label,
   models,
   currentIds,
+  disabled,
   onAdd,
 }: {
   category: ComparisonCategory;
   label: string;
   models: ComparisonModel[];
   currentIds: string[];
+  disabled: boolean;
   onAdd: (id: string) => void;
 }) {
   const available = models.filter(
@@ -329,7 +329,7 @@ function ModelGroup({
             data-model-key={comparisonKey(category, m)}
             type="button"
             className="add-pill"
-            disabled={currentIds.length >= MAX_COMPARE}
+            disabled={disabled || currentIds.length >= MAX_COMPARE}
             onClick={() => {
               posthog.capture("model_added_to_compare", {
                 model_id: m.model_id,

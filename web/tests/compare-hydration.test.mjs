@@ -66,6 +66,17 @@ test("includes the comparison picker in the static HTML", async () => {
   const html = await response.text();
   assert.match(html, /<section class="costs-model-picker"/);
   assert.match(html, /<button[^>]*class="add-pill"/);
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  try {
+    await page.goto(`${origin}/costs/compare?m=gemini-2.5-pro`);
+    assert.equal(await page.locator(".costs-model-picker").isVisible(), true);
+    assert.equal(
+      await page.locator("button.add-pill").first().isDisabled(),
+      true,
+    );
+  } finally {
+    await page.close();
+  }
 });
 
 test("a shared selection hydrates with a different browser locale and day", async () => {
@@ -234,8 +245,26 @@ test("does not guess a product when a stale mode link could match either variant
     await page.goto(
       `${origin}/costs/compare?m=${encodeURIComponent(ambiguous)}`,
     );
+    await page.waitForURL(`${origin}/costs/compare`);
+    assert.equal(await page.locator(".compare-model-name").count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("shows the staleness warning during the 30th day", async () => {
+  const page = await browser.newPage();
+  try {
+    const model = selected[0];
+    const thirtyAndAHalfDays = 30.5 * 24 * 60 * 60 * 1000;
+    await page.clock.setFixedTime(
+      new Date(Date.parse(model.last_verified) + thirtyAndAHalfDays),
+    );
+    await page.goto(
+      `${origin}/costs/compare?m=${encodeURIComponent(model.model_id)}`,
+    );
     await page
-      .getByText("No models selected", { exact: true })
+      .getByText("Stale 30d", { exact: true })
       .waitFor({ timeout: 3000 });
   } finally {
     await page.close();
