@@ -2849,9 +2849,10 @@ paths:
 
         place comes back with that city (`city` "New York" for Brooklyn), and
 
-        `label` still names the part. In the US and Canada every place has a
+        `label` still names the part. In the US and Canada a place has a
 
-        `region`. When none of the matching places has stock, the
+        `region` when its numbers name one. When none of the matching places has stock,
+        the
 
         text as typed is checked as an exact city name too, since a carrier can
 

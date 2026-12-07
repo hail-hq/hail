@@ -3534,8 +3534,10 @@ def register_tools(
             *_rules(NumberQuoteRequest, "city"),
             _d(
                 "City name as carriers list it, such as ``Austin``. A "
-                "``find_number_places`` place's ``city`` and ``region`` match "
-                "this input and ``region``. Omitted: any city."
+                "nickname or a borough (``NYC``) matches no city here: "
+                "``find_number_places`` turns it into places whose ``city`` "
+                "and ``region`` match this input and ``region``. Omitted: "
+                "any city."
             ),
         ] = None,
         region: Annotated[
@@ -3768,8 +3770,7 @@ def register_tools(
         ``quote_numbers``. Stock is checked for the ``capabilities`` given.
         Searches local numbers only: they are the numbers that belong to a
         city. Returns ``places``: up to 5, best match first, each with
-        ``city``, ``region`` (a US state or Canadian province code; null
-        elsewhere) and ``label`` (the place in words, to show the person),
+        ``city``, ``region`` (a US state or Canadian province code, or null) and ``label`` (the place in words, to show the person),
         and ``incomplete``. When the place lookup names the city a borough
         belongs to, the place has that city (``city`` New York for Brooklyn)
         and ``label`` still names the borough. ``incomplete=true`` means the

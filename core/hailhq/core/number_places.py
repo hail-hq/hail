@@ -17,11 +17,13 @@ as an exact city name too, as ``POST /numbers/quotes`` does: a carrier can
 list a city under another spelling ("Saint Louis" for "St. Louis"). In the
 US and Canada a place found that way gets its state or province from the
 offers, one place per state ("Austin, TX" and "Austin, MN"); with no known
-state in its offers it is left out, so every place there has a region.
+state in its offers it stays as it is, with no region (a quote takes a city
+alone).
 
-The answer is ``incomplete`` when Google failed, a carrier failed for a
-place, or a place could not be checked in time: the list may be short. No
-key is not a failure.
+The answer is ``incomplete`` when Google failed, a place could not be
+checked in time, or a carrier failed where it could change the answer: a
+place with no stock, or a US or Canada place with no region whose regions
+it might add. No key is not a failure.
 
 Load stays bounded while people type: Google answers and stock answers are
 kept for 10 minutes, and at most 16 stock checks ask the carriers at once
@@ -132,9 +134,9 @@ _unwaited: set[asyncio.Task[_Stock]] = set()
 
 class PlaceSearch(NamedTuple):
     places: list[NumberPlace]
-    # True when Google failed, a carrier failed or did not answer for any
-    # place (also one that showed stock), or a place could not be checked
-    # in time: the list may be short. Try again.
+    # True when Google failed, a place could not be checked in time, or a
+    # carrier failed where it could change the answer (see the module
+    # docstring): the list may be short. Try again.
     incomplete: bool
 
 
@@ -212,9 +214,10 @@ async def _in_stock(
 ) -> _Stock:
     """Whether some carrier has a local number in this place, and in which
     regions. ``asking`` is set once a slot is held and the carriers are
-    asked. A carrier that fails makes the answer incomplete, even when
-    another found numbers (its regions may be missing); such an answer is
-    not remembered, so the next search asks again."""
+    asked. A carrier that fails makes the answer incomplete unless another
+    found numbers and the failed one could add nothing: the place has a
+    region already, or its country's numbers have none. An incomplete
+    answer is not remembered, so the next search asks again."""
     key = _stock_key(country, capabilities, place)
     slots = _carrier_slots()
     await slots.acquire()
@@ -246,9 +249,11 @@ async def _in_stock(
     finally:
         slots.release()
     regions = frozenset(o.region for o in offers)
-    if not unavailable:
+    settled = bool(regions) and (place.region is not None or country not in REGIONS)
+    incomplete = bool(unavailable) and not settled
+    if not incomplete:
         _stock_cache.put(key, regions, _now())
-    return _Stock(regions, bool(unavailable))
+    return _Stock(regions, incomplete)
 
 
 def _forget(task: asyncio.Task[_Stock]) -> None:
@@ -262,12 +267,14 @@ def _with_regions(place: NumberPlace, stock: _Stock, country: str) -> list[Numbe
     """A place found with no region, in a country whose numbers have one
     (US, Canada), becomes one place per region its offers are in: "Austin"
     is "Austin, TX" and "Austin, MN". With no known region in its offers it
-    is left out: a quote there needs a region. Other places stay as they
+    stays as it is: a quote takes a city alone. Other places stay as they
     are."""
     known = REGIONS.get(country)
     if place.region is not None or not known:
         return [place]
     regions = sorted(r for r in stock.regions if r in known)
+    if not regions:
+        return [place]
     return [
         NumberPlace(city=place.city, region=r, label=f"{place.city}, {r}")
         for r in regions

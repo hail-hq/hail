@@ -244,11 +244,11 @@ async def test_unavailable_carrier_with_no_stock_is_incomplete_and_not_kept(
     assert number_places._stock_cache.stored_keys() == []
 
 
-async def test_stock_found_with_one_carrier_failing_is_incomplete_and_not_kept(
+async def test_stock_found_in_a_set_region_with_one_carrier_failing_is_complete(
     monkeypatch,
 ):
-    """The failed carrier may have numbers in other regions: the answer is
-    incomplete and not kept, so the next search asks again."""
+    """The place has its region already: a failed carrier cannot change the
+    answer, so it is complete and kept."""
     _google(monkeypatch, [NEW_YORK])
     discover = _stock({("New York", "NY"): True}, unavailable=["didww"])
     monkeypatch.setattr(number_places, "discover_offers", discover)
@@ -256,7 +256,25 @@ async def test_stock_found_with_one_carrier_failing_is_incomplete_and_not_kept(
     first = await number_places.find_number_places(uuid4(), "US", "nyc")
     second = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    assert first == second == PlaceSearch([NEW_YORK], True)
+    assert first == second == PlaceSearch([NEW_YORK], False)
+    assert discover.await_count == 1
+
+
+async def test_stock_found_with_no_region_and_one_carrier_failing_is_incomplete(
+    monkeypatch,
+):
+    """With no region yet, the failed carrier may have numbers in other
+    states: the answer is incomplete and not kept, so the next search asks
+    again."""
+    _google(monkeypatch, [])
+    discover = AsyncMock(return_value=([_offer("TX")], ["didww"]))
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    first = await number_places.find_number_places(uuid4(), "US", "Austin")
+    second = await number_places.find_number_places(uuid4(), "US", "Austin")
+
+    austin = NumberPlace(city="Austin", region="TX", label="Austin, TX")
+    assert first == second == PlaceSearch([austin], True)
     assert discover.await_count == 2
     assert number_places._stock_cache.stored_keys() == []
 
@@ -508,10 +526,8 @@ async def test_typed_text_with_no_offer_region_keeps_none(monkeypatch):
 
 
 @pytest.mark.parametrize("country", ["US", "CA"])
-async def test_us_or_canada_place_with_no_known_region_is_left_out(
-    monkeypatch, country
-):
-    """A quote there needs a region: a place with none is not usable."""
+async def test_us_or_canada_place_with_no_known_region_keeps_none(monkeypatch, country):
+    """A quote takes a city alone: the place stays, with no region."""
     _google(monkeypatch, [])
     monkeypatch.setattr(
         number_places,
@@ -521,7 +537,8 @@ async def test_us_or_canada_place_with_no_known_region_is_left_out(
 
     found = await number_places.find_number_places(uuid4(), country, "Springfield")
 
-    assert found == PlaceSearch([], False)
+    springfield = NumberPlace(city="Springfield", region=None, label="Springfield")
+    assert found == PlaceSearch([springfield], False)
 
 
 async def test_one_place_per_state_stops_at_five(monkeypatch):

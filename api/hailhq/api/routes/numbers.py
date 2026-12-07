@@ -750,8 +750,8 @@ async def find_number_places(
     /numbers/quotes with `number_type: local` and the same `capabilities`.
     When the place lookup names the city a part of a city belongs to, the
     place comes back with that city (`city` "New York" for Brooklyn), and
-    `label` still names the part. In the US and Canada every place has a
-    `region`. When none of the matching places has stock, the
+    `label` still names the part. In the US and Canada a place has a
+    `region` when its numbers name one. When none of the matching places has stock, the
     text as typed is checked as an exact city name too, since a carrier can
     list a city under another spelling. No match is an empty `places` list,
     not an error. `incomplete: true` means the place lookup or a carrier did
