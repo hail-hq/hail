@@ -13,6 +13,7 @@ from hailhq.voicebot.spell import (
     group_spelled_codes,
     group_spelled_stream,
     number_region,
+    without_tags,
 )
 from livekit.agents import Agent, APIConnectionError, APIConnectOptions
 from livekit.agents import tts as agents_tts
@@ -248,6 +249,33 @@ def _voice(stream=None):
     return voice
 
 
+@pytest.mark.parametrize(
+    "text, spoken",
+    [
+        # Grouped digits, letters and mixed codes: one character at a time,
+        # the commas between groups kept.
+        (
+            "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>.",
+            "Call 2 0 1, 5 5 5, 0 1 3 4.",
+        ),
+        ("Code <spell>AB1</spell>, <spell>2CD</spell>.", "Code A B 1, 2 C D."),
+        ("Pin <spell>4821</spell>.", "Pin 4 8 2 1."),
+        # The spelled part of an email address.
+        (
+            "<spell>sle</spell>, <spell>e42</spell> at northgate dental dot com",
+            "s l e, e 4 2 at northgate dental dot com",
+        ),
+        # A country code keeps its plus.
+        ("<spell>+44</spell>, <spell>207</spell>", "+4 4, 2 0 7"),
+        # Other characters are part of what is said: only the markers go.
+        ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and AB-12"),
+        ("Done <spell>X", "Done X"),
+    ],
+)
+def test_a_voice_without_spell_tags_gets_codes_one_character_at_a_time(text, spoken):
+    assert without_tags(group_spelled_codes(text)) == spoken
+
+
 def test_a_voice_without_spell_tags_streams_the_codes_and_commas_only():
     stream = _Recorder()
     voice = WithoutSpellTags(_voice(stream))
@@ -257,7 +285,7 @@ def test_a_voice_without_spell_tags_streams_the_codes_and_commas_only():
     out.flush()
     out.push_text("Thanks.")
     out.end_input()
-    assert "".join(stream.pushed) == "Call 201, 555, 0134. <Thanks."
+    assert "".join(stream.pushed) == "Call 2 0 1, 5 5 5, 0 1 3 4. <Thanks."
     assert not any("spell" in text for text in stream.pushed)
     assert stream.calls == ["flush", "end"]
     assert voice.label == "elevenlabs"
@@ -307,5 +335,5 @@ async def test_a_backup_voice_gets_the_text_without_spell_tags():
     assert frames
     # Its recovery check after the failure gets the same text.
     assert cartesia.heard and set(cartesia.heard) == {text}
-    assert backup.heard == ["Call 201, 555, 0134."]
+    assert backup.heard == ["Call 2 0 1, 5 5 5, 0 1 3 4."]
     await chain.aclose()

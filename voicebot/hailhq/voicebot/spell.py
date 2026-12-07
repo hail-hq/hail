@@ -15,7 +15,8 @@ an at sign) are left as written, since those characters are part of what is
 said.
 
 Only Cartesia reads the tags: every other voice gets the text without them
-(:class:`WithoutSpellTags`), with the grouping commas kept.
+(:class:`WithoutSpellTags`), each letter-and-digit code written one character
+at a time (201 as 2 0 1), with the grouping commas kept.
 """
 
 from __future__ import annotations
@@ -203,9 +204,17 @@ async def group_spelled_stream(
         yield group_spelled_codes(_balanced(buf), region)
 
 
+def _one_by_one(match: re.Match[str]) -> str:
+    plus, code = match.group(1), match.group(2).replace(" ", "")
+    return plus + " ".join(code)
+
+
 def without_tags(text: str) -> str:
-    """``text`` without the tag markers; the codes and commas stay."""
-    return _TAG.sub("", text)
+    """``text`` for a voice that does not read the tags: a code of letters
+    and digits is written one character at a time, so the voice says 201 as
+    two, zero, one; the commas between groups stay. A code with other
+    characters (a dot, a dash) and unpaired markers lose only the markers."""
+    return _TAG.sub("", _CODE_TAG.sub(_one_by_one, text))
 
 
 class WithoutSpellTags(agents_tts.TTS):
@@ -267,8 +276,9 @@ class WithoutSpellTags(agents_tts.TTS):
 
 
 class _StreamWithoutTags:
-    """The wrapped voice's stream, given its text without tag markers. A
-    marker split across two chunks is held until it is whole."""
+    """The wrapped voice's stream, given its text through
+    :func:`without_tags`. A tag split across chunks is held until it is
+    whole."""
 
     def __init__(self, stream: agents_tts.SynthesizeStream) -> None:
         self._stream = stream
@@ -276,15 +286,16 @@ class _StreamWithoutTags:
 
     def push_text(self, text: str) -> None:
         text = self._held + text
-        cut = len(text) - _tag_start(text)
+        # A code is spelled out only once its close tag is here.
+        cut = _ready(text)
         self._held = text[cut:]
         if out := without_tags(text[:cut]):
             self._stream.push_text(out)
 
     def _release(self) -> None:
-        if self._held:
-            self._stream.push_text(self._held)
-            self._held = ""
+        if out := without_tags(self._held):
+            self._stream.push_text(out)
+        self._held = ""
 
     def flush(self) -> None:
         self._release()

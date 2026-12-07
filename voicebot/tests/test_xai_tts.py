@@ -62,7 +62,8 @@ class _Failed(agents_tts.ChunkedStream):
 
 async def test_a_backup_xai_voice_streams_the_reply_without_spell_tags(monkeypatch):
     """The first voice fails mid-call: the xAI backup in the same chain gets
-    the streamed reply without <spell> markers, the codes and commas kept."""
+    the streamed reply without <spell> markers, each code one character at a
+    time, the commas kept."""
     pcm = b"\x01\x00" * 480
     socket = _fake_socket(pcm)
     session = SimpleNamespace(ws_connect=AsyncMock(return_value=socket))
@@ -85,7 +86,7 @@ async def test_a_backup_xai_voice_streams_the_reply_without_spell_tags(monkeypat
     assert any("<spell>" in text for text in down.heard)
     messages = [json.loads(call.args[0]) for call in socket.send_str.await_args_list]
     sent = "".join(message.get("delta", "") for message in messages)
-    assert sent == "Your code is 201, 555."
+    assert sent == "Your code is 2 0 1, 5 5 5."
 
 
 async def test_xai_sends_intact_text_and_plays_provider_audio(monkeypatch):
