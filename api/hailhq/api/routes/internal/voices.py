@@ -269,8 +269,9 @@ async def speak_workspace_line(
         left = deadline - time.monotonic()
         if left <= 0:
             break
-        sample = PreviewIn(language=language, provider=provider, voice_id=voice_id)
         try:
+            # A saved voice id that fails PreviewIn's checks is skipped too.
+            sample = PreviewIn(language=language, provider=provider, voice_id=voice_id)
             # A call moves to its next voice when one fails: so does playback.
             audio = await asyncio.wait_for(
                 _audio(sample, _model(provider), body.text, _lines, _LINE_CAP), left

@@ -583,7 +583,9 @@ def playback_voices(
     Matches the voicebot's ``build_tts`` on Hail's keys: the saved voice
     leads; with none, Charon where Gemini speaks the language, else the
     language's first approved voice; Hail's default voices follow. A
-    workspace voice on its own key is not played (it would spend that key).
+    workspace voice on its own key is not played (it would spend that key),
+    unless its provider cannot speak the language and fallback is on: then
+    the call speaks Hail's voices, and so does playback.
     """
     allowed = tts_providers_for(language)
     if row_provider is not None and row_has_own_key:
@@ -592,8 +594,10 @@ def playback_voices(
                 "Playback is not available for a voice on your own provider key."
             )
         # Its provider cannot speak the language and fallback is on: the call
-        # speaks Hail's voices, and so does playback.
+        # speaks Hail's voices, and so does playback. Like build_tts, one of
+        # Hail's own voices goes to its own provider.
         row_provider, row_params = None, None
+        voice_provider = configured_house_voice_provider(voice_id) or voice_provider
     voice_provider = voice_provider or default_voice_owner(voice_id)
     if row_provider is not None and not voice_id:
         voice_id = (row_params or {}).get("voice_id") or house_default_voice(

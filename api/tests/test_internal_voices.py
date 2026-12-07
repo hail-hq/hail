@@ -522,8 +522,11 @@ async def test_workspace_line_plays_hails_voices_when_the_own_key_cannot_speak(
     row = _row("elevenlabs", {"language": "th"}, key=b"stored", fallback=True)
     app, _ = _workspace_app(monkeypatch, row)
     with respx.mock:
-        respx.post("https://api.cartesia.ai/tts/bytes").mock(
+        synthesis = respx.post("https://api.cartesia.ai/tts/bytes").mock(
             return_value=httpx.Response(200, content=b"RIFF-th")
         )
         response = await _post(app, _workspace_line())
     assert response.status_code == 200
+    # Hail's Cartesia default speaks, in the row's language.
+    played = json.loads(synthesis.calls[0].request.content)
+    assert (played["voice"], played["language"]) == ("house-default", "th")
