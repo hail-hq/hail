@@ -25,7 +25,7 @@ from hailhq.core.models import (
     OrganizationMember,
     User,
 )
-from hailhq.core.phone_checks import verified_phones
+from hailhq.core.phone_checks import is_hail_number, verified_phones
 from hailhq.core.telephony_catalog import sells_in
 from sqlalchemy import Exists, delete, exists, select
 from sqlalchemy.exc import ProgrammingError
@@ -470,21 +470,94 @@ async def load_handover(
     return out
 
 
+async def dial_check(
+    db: AsyncSession,
+    org_id: UUID,
+    person: HandoverPerson,
+    *,
+    via_pbx: bool,
+    need_phone_check: bool,
+) -> str | None:
+    """None when Hail may dial ``person`` now; else the reason code. Run
+    before every forward or handover dial, on the person's current phone.
+
+    An extension on a connected (``via_pbx``) call passes at once: the
+    customer's phone system dials it. ``need_phone_check`` (call flow
+    targets, and agent contacts while ``HANDOVER_PHONE_CHECK_ENABLED``)
+    adds the Hail number and phone check rules of the call flow save."""
+    if via_pbx and pbx_extension(person.extension):
+        return None
+    phone = person.phone_e164
+    if not phone:
+        return "no_phone"
+    if need_phone_check:
+        if await is_hail_number(db, phone):
+            return "hail_number"
+        if phone not in await verified_phones(db, org_id, {phone}):
+            return "unchecked_phone"
+    # Any carrier, as on save: the second leg dials a person, not a number
+    # the call's carrier sells.
+    country = country_of(phone)
+    try:
+        sold = country is not None and sells_in(country)
+    except Exception:  # e.g. a missing catalog file
+        sold = False
+    if not sold:
+        return "country_not_sold"
+    gate = await check_handover_allowed(db, org_id, phone)
+    if not gate.allowed:
+        return gate.reason or "gate"
+    return None
+
+
+async def _flow_people(
+    db: AsyncSession, agent_id: UUID, flow_targets: list[str]
+) -> list[dict]:
+    """The people of a call flow ring, in its order, in the shape of
+    :func:`load_handover` rows. Resolved in the agent's workspace."""
+    org_id = await db.scalar(select(Agent.organization_id).where(Agent.id == agent_id))
+    if org_id is None:
+        return []
+    people = await resolve_people(db, org_id, flow_targets)
+    rows = []
+    for wire in flow_targets:
+        person = people.get(wire)
+        if person is None:
+            continue
+        rows.append(
+            {
+                "contact_id": person.contact_id,
+                "name": person.name,
+                "phone_e164": person.phone_e164,
+                "email": person.email,
+                "extension": person.extension,
+                "note": "",
+            }
+        )
+    return rows
+
+
 async def handover_targets(
     db: AsyncSession,
     agent_id: UUID | None,
     on_call_e164: str | None = None,
     *,
     via_pbx: bool = False,
+    flow_targets: list[str] | None = None,
 ) -> list[dict]:
     """Dispatch-metadata shape. No numbers. Labels unique per call, across
     contacts and members. A person whose number is ``on_call_e164`` (the
     other party on the call) is flagged ``on_call``. On a connected call
     (``via_pbx``) a contact with only an extension is offered too, and an
-    extension on the line is flagged."""
+    extension on the line is flagged. With ``flow_targets`` (a call flow's
+    handover ring) the people are those, in that order, not the agent's
+    handover contacts, and have no note."""
     if agent_id is None:
         return []
-    rows = (await load_handover(db, [agent_id])).get(agent_id, [])
+    if flow_targets is not None:
+        rows = await _flow_people(db, agent_id, flow_targets)
+    else:
+        rows = (await load_handover(db, [agent_id])).get(agent_id, [])
     seen: dict[str, int] = {}
     targets = []
     for row in rows:

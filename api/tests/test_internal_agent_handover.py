@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,6 +23,7 @@ from hailhq.core.models import (
     Contact,
     Email,
     EmailDomain,
+    PhoneCheck,
     PhoneNumber,
     SipConnection,
     Sms,
@@ -1068,7 +1070,8 @@ async def _block_reason(s, call) -> str:
 @pytest.fixture()
 def gate_mock(monkeypatch):
     mock = AsyncMock(return_value=GateResult(allowed=True))
-    monkeypatch.setattr(f"{AGENT_MODULE}.check_handover_allowed", mock)
+    # The dial-time checks run in core (hailhq.core.handover.dial_check).
+    monkeypatch.setattr("hailhq.core.handover.check_handover_allowed", mock)
     return mock
 
 
@@ -1120,7 +1123,7 @@ async def test_handover_refuses_an_extension_longer_than_six(
         str(contact.id), "Support line", None, None, "9011442079460000"
     )
 
-    async def linked(_db, _call, _wire_id):
+    async def linked(_db, _call, _wire_id, _flow_targets=None):
         return long
 
     monkeypatch.setattr(f"{AGENT_MODULE}._linked_person", linked)
@@ -1247,3 +1250,179 @@ def test_pbx_caller_id_refuses_other_digits(value):
     from hailhq.api.routes.internal.agent import _PBX_CALLER_ID
 
     assert not _PBX_CALLER_ID.fullmatch(value)
+
+
+# --- call flow handover ring targets ---------------------------------------
+
+
+async def _flow_target(s, call, phone="+14155550161", *, checked=True, email=None):
+    """A contact of the call's workspace that the agent does not link."""
+    person = Contact(
+        organization_id=call.organization_id,
+        name="Kai Park",
+        phone_e164=phone,
+        email=email,
+    )
+    s.add(person)
+    if checked:
+        now = datetime.now(timezone.utc)
+        s.add(
+            PhoneCheck(
+                organization_id=call.organization_id,
+                phone_e164=phone,
+                method="sms",
+                verified_at=now,
+            )
+        )
+    await s.commit()
+    return person
+
+
+async def test_handover_route_dials_flow_target_not_linked_to_agent(
+    client, async_session, add_phone_number
+):
+    call, linked = await _seed(async_session, add_phone_number)
+    person = await _flow_target(async_session, call)
+    data = (
+        await _post(
+            client,
+            "/internal/agent/handover",
+            {
+                "call_id": str(call.id),
+                "contact_id": str(person.id),
+                "flow_targets": [str(person.id)],
+            },
+        )
+    ).json()
+    assert data["ok"] is True
+    assert data["to_e164"] == "+14155550161"
+    # With a flow's targets, the agent's own contacts are not offered.
+    data = (
+        await _post(
+            client,
+            "/internal/agent/handover",
+            {
+                "call_id": str(call.id),
+                "contact_id": str(linked.id),
+                "flow_targets": [str(person.id)],
+            },
+        )
+    ).json()
+    assert data["ok"] is False
+
+
+async def test_handover_route_refuses_flow_target_without_phone_check(
+    client, async_session, add_phone_number
+):
+    call, _ = await _seed(async_session, add_phone_number)
+    person = await _flow_target(async_session, call, checked=False)
+    data = (
+        await _post(
+            client,
+            "/internal/agent/handover",
+            {
+                "call_id": str(call.id),
+                "contact_id": str(person.id),
+                "flow_targets": [str(person.id)],
+            },
+        )
+    ).json()
+    assert data["ok"] is False
+    assert data.get("trunk_id") is None
+    assert await _block_reason(async_session, call) == "unchecked_phone"
+
+
+async def test_handover_route_agent_contact_without_check_still_dials(
+    client, async_session, add_phone_number
+):
+    # HANDOVER_PHONE_CHECK_ENABLED is off: an agent's own contact needs none.
+    call, contact = await _seed(async_session, add_phone_number)
+    data = (await _post_handover(client, call, contact)).json()
+    assert data["ok"] is True
+
+
+async def test_flow_target_of_other_workspace_refused(
+    client, async_session, add_phone_number
+):
+    call, _ = await _seed(async_session, add_phone_number)
+    foreign = Contact(
+        organization_id=uuid.uuid4(), name="Kai Park", phone_e164="+14155550161"
+    )
+    async_session.add(foreign)
+    await async_session.commit()
+    data = (
+        await _post(
+            client,
+            "/internal/agent/handover",
+            {
+                "call_id": str(call.id),
+                "contact_id": str(foreign.id),
+                "flow_targets": [str(foreign.id)],
+            },
+        )
+    ).json()
+    assert data["ok"] is False
+    assert data.get("trunk_id") is None
+
+
+async def test_handover_sms_and_email_reach_flow_target(
+    client, async_session, add_phone_number, sms_mock, email_mock
+):
+    call, linked = await _seed(async_session, add_phone_number)
+    await approve_us_sms(async_session, call.organization_id)
+    person = await _flow_target(async_session, call, email="kai@a.test")
+    await _with_sender(async_session, call, linked, email="sam@a.test")
+    payload = {**_sms_payload(call, person), "flow_targets": [str(person.id)]}
+    r = await _post(client, "/internal/agent/handover-sms", payload)
+    assert r.json() == {"sms": "sent"}
+    r = await _post(client, "/internal/agent/handover-email", payload)
+    assert r.json() == {"email": "sent"}
+    [sms] = (await async_session.execute(select(Sms))).scalars().all()
+    assert sms.to_e164 == "+14155550161"
+    [email] = (await async_session.execute(select(Email))).scalars().all()
+    assert email.to_addresses == ["kai@a.test"]
+
+
+async def test_handover_notice_on_call_without_agent_uses_call_workspace(
+    client, async_session, add_phone_number, sms_mock
+):
+    # A forward ring runs before any agent: the call has none.
+    call, _ = await _seed(async_session, add_phone_number)
+    call.agent_id = None
+    await approve_us_sms(async_session, call.organization_id)
+    person = await _flow_target(async_session, call)
+    payload = {**_sms_payload(call, person), "flow_targets": [str(person.id)]}
+    r = await _post(client, "/internal/agent/handover-sms", payload)
+    assert r.json() == {"sms": "sent"}
+
+
+async def test_handover_result_records_flow_target(
+    client, async_session, add_phone_number
+):
+    call, _ = await _seed(async_session, add_phone_number)
+    person = await _flow_target(async_session, call)
+    payload = {
+        "tool_invocation_id": str(uuid.uuid4()),
+        "call_id": str(call.id),
+        "contact_id": str(person.id),
+        "outcome": "no_answer",
+        "sip_status": 480,
+        "ring_ms": 20000,
+        "flow_targets": [str(person.id)],
+    }
+    r = await _post(client, "/internal/agent/handover-result", payload)
+    assert r.json() == {"ok": True}
+    ev = (
+        await async_session.execute(
+            select(CallEvent).where(
+                CallEvent.call_id == call.id, CallEvent.kind == "handover"
+            )
+        )
+    ).scalar_one()
+    assert ev.payload["contact_id"] == str(person.id)
+    assert ev.payload["name"] == "Kai Park"
+    # Without the flow's list the agent does not link this person.
+    payload = {**payload, "tool_invocation_id": str(uuid.uuid4())}
+    del payload["flow_targets"]
+    r = await _post(client, "/internal/agent/handover-result", payload)
+    assert r.json() == {"ok": False}

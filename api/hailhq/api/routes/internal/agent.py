@@ -82,10 +82,10 @@ from hailhq.core.call_allowance import (
     plan_minutes_left,
     plan_split,
 )
+from hailhq.core.call_flows import MAX_RING_TARGETS
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import (
     check_email_allowed,
-    check_handover_allowed,
     check_sms_allowed,
     normalize_recipient,
 )
@@ -123,14 +123,17 @@ from hailhq.core.forward_targets import normalize_address
 from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
+    HANDOVER_PHONE_CHECK_ENABLED,
     ON_CALL_LINE,
     HandoverPerson,
     country_of,
+    dial_check,
     handover_limit,
     handover_sms_text,
     has_answered_handover,
     load_handover,
     pbx_extension,
+    resolve_people,
 )
 from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
 from hailhq.core.models import (
@@ -158,7 +161,6 @@ from hailhq.core.sms_trial import (
 )
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
-from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.text_agent import (
     AGENT_CAPS_SKIP,
     CARRIER_REJECTED_SKIP,
@@ -1978,10 +1980,19 @@ _PBX_CALLER_ID = re.compile(r"\+[1-9][0-9]{1,14}|[0-9]{1,6}")
 HandoverWireId = Annotated[str, AfterValidator(normalize_contact_id)]
 
 
+# The people of a call flow's ring, from the call's job metadata. When set,
+# they replace the agent's own handover contacts for this call.
+FlowTargets = Annotated[
+    list[HandoverWireId] | None,
+    Field(max_length=MAX_RING_TARGETS),
+]
+
+
 class AgentHandoverRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call_id: UUID
     contact_id: HandoverWireId
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverResponse(BaseModel):
@@ -2015,6 +2026,7 @@ class AgentHandoverResultRequest(BaseModel):
     sms: str | None = Field(default=None, max_length=48)
     # What became of the email to the contact (``/handover-email``).
     email: str | None = Field(default=None, max_length=48)
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverNoticeRequest(BaseModel):
@@ -2026,6 +2038,7 @@ class AgentHandoverNoticeRequest(BaseModel):
     call_id: UUID
     contact_id: HandoverWireId
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverSmsResponse(BaseModel):
@@ -2061,10 +2074,17 @@ async def _handover_result_event(
 
 
 async def _linked_person(
-    db: AsyncSession, call: Call, wire_id: str
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
 ) -> HandoverPerson | None:
     """The contact or org member behind ``wire_id``, if the call's agent
-    still links it and it still belongs to the call's org."""
+    still links it and it still belongs to the call's org. With
+    ``flow_targets`` (a call flow's ring) the person must be in that list
+    instead, and in the call's org; the call needs no agent."""
+    if flow_targets is not None:
+        if wire_id not in flow_targets:
+            return None
+        people = await resolve_people(db, call.organization_id, [wire_id])
+        return people.get(wire_id)
     if call.agent_id is None:
         return None
     agent = await db.get(Agent, call.agent_id)
@@ -2082,9 +2102,14 @@ async def _linked_person(
     return None
 
 
-async def _link_row_exists(db: AsyncSession, call: Call, wire_id: str) -> bool:
+async def _link_row_exists(
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
+) -> bool:
     """True if the call's agent has a handover link row for ``wire_id``,
-    even for a member who has since left the org."""
+    even for a member who has since left the org. With ``flow_targets``:
+    true when ``wire_id`` is in that list (the call's flow snapshot)."""
+    if flow_targets is not None:
+        return wire_id in flow_targets
     if call.agent_id is None:
         return False
     kind, value = parse_contact_id(wire_id)
@@ -2125,7 +2150,7 @@ async def agent_handover(
     number = await db.get(PhoneNumber, number_id) if number_id else None
     if number is None:
         return await _deny_handover(call, body, "carrier_route_failed")
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return deny
     via_pbx = call.provider == PBX
@@ -2145,19 +2170,17 @@ async def agent_handover(
             "contact_is_on_call",
             spoken=ON_CALL_LINE.format(name=contact.name),
         )
-    if extension is None:
-        # Any carrier, as on save: the second leg dials a person, not a
-        # number the call's carrier sells.
-        country = country_of(target)
-        try:
-            sold = country is not None and sells_in(country)
-        except Exception:  # e.g. a missing catalog file
-            sold = False
-        if not sold:
-            return await _deny_handover(call, body, "country_not_sold")
-        gate = await check_handover_allowed(db, call.organization_id, target)
-        if not gate.allowed:
-            return await _deny_handover(call, body, gate.reason or "gate")
+    refused = await dial_check(
+        db,
+        call.organization_id,
+        contact,
+        via_pbx=via_pbx,
+        need_phone_check=(
+            body.flow_targets is not None or HANDOVER_PHONE_CHECK_ENABLED
+        ),
+    )
+    if refused is not None:
+        return await _deny_handover(call, body, refused)
     try:
         trunk_id, headers = await voice_route(db, number)
     except Exception:  # an unset trunk, a deleted connection, a DB error
@@ -2361,7 +2384,7 @@ async def _notice_start(
         return "failed" if prior.status in failed_statuses else "sent"
     if call.status != "in_progress":
         return "skipped:call_ended"
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return "skipped:no_contact"
     # A second dial to the same person on this call sends nothing more. Not
@@ -2648,8 +2671,10 @@ async def agent_handover_result(
         return {"ok": False}
     # The dial already happened. Record it even if the person left the org
     # since: the link row still exists, only the name is gone.
-    contact = await _linked_person(db, call, body.contact_id)
-    if contact is None and not await _link_row_exists(db, call, body.contact_id):
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
+    if contact is None and not await _link_row_exists(
+        db, call, body.contact_id, body.flow_targets
+    ):
         return {"ok": False}
     recorded = await _handover_result_event(db, call.id, body.tool_invocation_id)
     if recorded is not None:
