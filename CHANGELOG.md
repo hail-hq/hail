@@ -20,6 +20,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
 - On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
 
+### Fixed
+
+- Call recordings are saved and shown again.
+
 ## [0.49.0] (2026-12-03)
 
 Excel files and long tables in the knowledge base are searchable, down to one row.
