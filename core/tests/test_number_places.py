@@ -464,14 +464,15 @@ async def test_a_slow_google_does_not_use_the_checks_time(monkeypatch):
 @pytest.mark.parametrize(
     ("google", "city"),
     [
-        ([], "austin"),
+        # Typed all in lower case, Google gives no place: title case.
+        ([], "Austin"),
         # Google knows the name: its casing is used.
         (
             [NumberPlace(city="Austin", region="TX", label="Austin, TX, USA")],
             "Austin",
         ),
     ],
-    ids=["typed-casing", "google-casing"],
+    ids=["typed-lower-case", "google-casing"],
 )
 async def test_typed_text_in_the_us_gets_one_place_per_state(monkeypatch, google, city):
     _google(monkeypatch, google)
@@ -558,7 +559,7 @@ async def test_typed_text_has_its_own_time(monkeypatch):
     finish.set()
 
     assert found == PlaceSearch(
-        [NumberPlace(city="nyc", region="NY", label="nyc, NY")], True
+        [NumberPlace(city="Nyc", region="NY", label="Nyc, NY")], True
     )
 
 

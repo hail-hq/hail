@@ -132,9 +132,9 @@ _unwaited: set[asyncio.Task[_Stock]] = set()
 
 class PlaceSearch(NamedTuple):
     places: list[NumberPlace]
-    # True when Google failed, or a place that showed no stock could not be
-    # checked in full (a carrier did not answer, or the search ran out of
-    # time): the list may be short. Try again.
+    # True when Google failed, a carrier failed or did not answer for any
+    # place (also one that showed stock), or a place could not be checked
+    # in time: the list may be short. Try again.
     incomplete: bool
 
 
@@ -349,13 +349,15 @@ async def find_number_places(
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It goes to the carriers
     # as typed; a place found that way is named as Google writes it when
-    # Google knows that name. It has its own few seconds.
+    # Google knows that name, else in title case when typed all in one case
+    # ("austin" is shown as "Austin"). It has its own few seconds.
     typed_city = _normal(query)
     if not any(c.found for c in checks) and not any(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):
+        shown = query.title() if query.islower() or query.isupper() else query
         name = next(
-            (c.city for c in candidates if _normal(c.city) == typed_city), query
+            (c.city for c in candidates if _normal(c.city) == typed_city), shown
         )
         typed = NumberPlace(city=query, region=None, label=name)
         stock = (await check([typed], _TYPED_DEADLINE_SECONDS))[0]

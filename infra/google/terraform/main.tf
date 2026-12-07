@@ -47,6 +47,11 @@ resource "google_project_service" "apis" {
 resource "time_sleep" "apis_ready" {
   create_duration = "60s"
   depends_on      = [google_project_service.apis]
+  # Wait again when the list changes, so a newly added API is ready before
+  # the key's restrictions name it.
+  triggers = {
+    apis = join(",", sort(var.apis))
+  }
 }
 
 # Google keeps a deleted key id for 30 days: after a destroy, change `name`
