@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from hailhq.core import voice_genders
 from hailhq.core.approved_voices import APPROVED_VOICES
 from hailhq.core.config import Settings
 from hailhq.core.provider_config import TTS_PRESET_MODELS
-from hailhq.core import voice_genders
 from hailhq.core.voice_genders import (
     PRESET_BACKUP_VOICES,
     PRESET_VOICE_GENDERS,
