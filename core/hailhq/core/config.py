@@ -1,3 +1,5 @@
+import logging
+import os
 import re
 from uuid import UUID
 
@@ -502,3 +504,12 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# Renamed keys Hail no longer reads, and their new names. Docker exports the
+# whole .env to each container, so a key left under its old name shows here.
+_RENAMED_KEYS = {"GOOGLE_API_KEY": "GEMINI_API_KEY"}
+for _old, _new in _RENAMED_KEYS.items():
+    if os.environ.get(_old):
+        logging.getLogger(__name__).warning(
+            "%s is set but Hail no longer reads it: rename it %s in .env", _old, _new
+        )

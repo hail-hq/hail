@@ -354,21 +354,27 @@ async def find_number_places(
     # The checks' time starts once Google has answered.
     checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
     # The exact text as typed, unless a place already checked is that same
-    # city with no region (in any case or spacing). It goes to the carriers
-    # as typed; a place found that way is named as Google writes it when
-    # Google knows that name, else in title case when typed all in one case
-    # ("austin" is shown as "Austin"). It has its own few seconds.
+    # city with no region (in any case or spacing). It is named as Google
+    # writes it when Google knows that name; else text typed all in lower
+    # case gets a capital at the start of each word ("lee's summit" is
+    # "Lee's Summit"), and other text stays as typed ("NYC"). The carriers
+    # get that same name, so the place quotes what was checked. It has its
+    # own few seconds.
     typed_city = _normal(query)
     if not any(c.found for c in checks) and not any(
         _normal(c.city) == typed_city and c.region is None for c in candidates
     ):
-        shown = query.title() if query.islower() or query.isupper() else query
+        shown = (
+            " ".join(w[:1].upper() + w[1:] for w in query.split())
+            if query.islower()
+            else query
+        )
         name = next(
             (c.city for c in candidates if _normal(c.city) == typed_city), shown
         )
-        typed = NumberPlace(city=query, region=None, label=name)
+        typed = NumberPlace(city=name, region=None, label=name)
         stock = (await check([typed], _TYPED_DEADLINE_SECONDS))[0]
-        candidates.append(NumberPlace(city=name, region=None, label=name))
+        candidates.append(typed)
         checks.append(stock)
     places = [
         found

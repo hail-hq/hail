@@ -11,11 +11,11 @@ terraform {
 }
 
 variable "project" {
-  description = "Google Cloud project id (GOOGLE_CLOUD_PROJECT in .env). It needs billing on."
+  description = "Google Cloud project id: terragrunt apply -var project=<id>. It needs billing on."
   type        = string
   validation {
     condition     = length(var.project) > 0
-    error_message = "Set GOOGLE_CLOUD_PROJECT in .env to the Google Cloud project id."
+    error_message = "Pass the Google Cloud project id: terragrunt apply -var project=<id>."
   }
 }
 

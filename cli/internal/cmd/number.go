@@ -499,8 +499,8 @@ func newNumberPlacesCmd(opts *Options) *cobra.Command {
 It calls GET /numbers/places. A city, a nickname (NYC) or a part of a city
 (Brooklyn), 2 to 64 characters, becomes up to 5 places, best match first,
 each with a local number that has every --capability in stock now. Each
-line shows the city, the region (a US state or Canadian province; empty
-elsewhere) and the place in words. Pass the city and region to
+line shows the city, the region (a US state or Canadian province, or
+empty) and the place in words. Pass the city and region to
 "hail numbers quotes --type local --city <city> --region <region>". When
 the region is empty, leave out --region. Ask quotes for the same channels:
 both by default, --voice-only for --capability voice, --sms-only for

@@ -159,6 +159,22 @@ def test_llm_org_anthropic(captured_plugins) -> None:
     assert kw["model"] == "claude-sonnet-4-6"
 
 
+def test_org_gemini_model_without_its_own_key_gets_the_house_key(
+    captured_plugins, monkeypatch
+) -> None:
+    """The plugin would read an environment variable Hail does not set, so
+    the house Gemini key is passed by name."""
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
+    org = ResolvedLayer(
+        provider="google",
+        api_key=None,
+        params={"model": "gemini-3-flash"},
+        fallback_enabled=False,
+    )
+    build_llm(None, org)
+    assert captured_plugins["google"][0].kwargs["api_key"] == "house-gemini"
+
+
 def test_per_call_llm_beats_org_config(captured_plugins) -> None:
     org = ResolvedLayer(
         provider="google",

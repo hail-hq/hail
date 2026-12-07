@@ -584,9 +584,13 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
         return anthropic_plugin.LLM(**kwargs)
     if org.provider == "google":
         kwargs = {"model": model}
+        # Always pass the key: the plugin would otherwise read an environment
+        # variable Hail does not set.
         if org.api_key is not None:
             kwargs["api_key"] = org.api_key
-        elif not settings.gemini_api_key:
+        elif settings.gemini_api_key:
+            kwargs["api_key"] = settings.gemini_api_key
+        else:
             raise ProviderKeyError("no org or house google key available")
         return google_plugin.LLM(**kwargs)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")

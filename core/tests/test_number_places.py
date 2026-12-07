@@ -239,8 +239,8 @@ async def test_unavailable_carrier_with_no_stock_is_incomplete_and_not_kept(
     second = await number_places.find_number_places(uuid4(), "US", "nyc")
 
     assert first == second == PlaceSearch([], True)
-    # New York, then "nyc" as typed, both times: nothing was kept.
-    assert _cities(discover) == ["New York", "nyc"] * 2
+    # New York, then the typed text ("Nyc"), both times: nothing was kept.
+    assert _cities(discover) == ["New York", "Nyc"] * 2
     assert number_places._stock_cache.stored_keys() == []
 
 
@@ -633,13 +633,11 @@ async def test_cache_key_is_the_city_sent_to_the_carriers(monkeypatch):
     found_upper = await number_places.find_number_places(uuid4(), "PT", "Lisbon")
     found_lower = await number_places.find_number_places(uuid4(), "PT", "lisbon")
 
-    # "lisbon" was sent as typed and has its own answer, not "Lisbon"'s.
-    assert found_upper.places and not found_lower.places
-    assert _cities(discover) == ["Lisbon", "lisbon"]
-    assert {k[2] for k in number_places._stock_cache.stored_keys()} == {
-        "Lisbon",
-        "lisbon",
-    }
+    # "lisbon" is sent as "Lisbon", so the second search reads the first
+    # one's answer.
+    assert found_upper.places == found_lower.places != []
+    assert _cities(discover) == ["Lisbon"]
+    assert {k[2] for k in number_places._stock_cache.stored_keys()} == {"Lisbon"}
 
 
 async def test_google_answer_is_kept_for_ten_minutes(monkeypatch):
@@ -688,3 +686,24 @@ def test_ttl_cache_drops_the_oldest_and_expired_entries():
     assert cache.stored_keys() == ["b", "e"]
     assert cache.get("b", now=15) is None
     assert cache.stored_keys() == ["e"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        ("lee's summit", "Lee's Summit"),
+        ("NYC", "NYC"),
+        ("Saint Louis", "Saint Louis"),
+    ],
+)
+async def test_typed_text_name_is_the_name_the_carriers_get(monkeypatch, typed, shown):
+    """Lower case gets a capital at the start of each word only; other text
+    stays as typed. The carriers are asked for the name that comes back."""
+    _google(monkeypatch, [])
+    discover = AsyncMock(return_value=([_offer()], []))
+    monkeypatch.setattr(number_places, "discover_offers", discover)
+
+    found = await number_places.find_number_places(uuid4(), "GB", typed)
+
+    assert found.places == [NumberPlace(city=shown, region=None, label=shown)]
+    assert _cities(discover) == [shown]
