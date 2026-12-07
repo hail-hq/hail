@@ -124,7 +124,10 @@ HANDOVER_BACKSTOP_SECONDS = 12 * 60 * 60
 # The one definition of "a handover contact answered": a call_events row with
 # kind HANDOVER_EVENT_KIND and payload outcome HANDOVER_ANSWERED. The SQL and
 # ORM forms below and the voicebot's result post all read these two values.
+# A call flow forward ring that connected a person (FORWARD_EVENT_KIND)
+# counts the same: the call runs until someone hangs up.
 HANDOVER_EVENT_KIND = "handover"
+FORWARD_EVENT_KIND = "forward"
 HANDOVER_ANSWERED = "answered"
 
 # SQL: true when call ``c`` has a handover the contact answered. Shared with
@@ -133,7 +136,7 @@ HANDOVER_ANSWERED = "answered"
 ANSWERED_HANDOVER_SQL = f"""EXISTS (
                 SELECT 1 FROM call_events e
                  WHERE e.call_id = c.id
-                   AND e.kind = '{HANDOVER_EVENT_KIND}'
+                   AND e.kind IN ('{HANDOVER_EVENT_KIND}', '{FORWARD_EVENT_KIND}')
                    AND e.payload->>'outcome' = '{HANDOVER_ANSWERED}'
               )"""
 
@@ -142,7 +145,7 @@ def answered_handover_exists() -> Exists:
     """ORM form of :data:`ANSWERED_HANDOVER_SQL` for a query over ``Call``."""
     return exists().where(
         CallEvent.call_id == Call.id,
-        CallEvent.kind == HANDOVER_EVENT_KIND,
+        CallEvent.kind.in_((HANDOVER_EVENT_KIND, FORWARD_EVENT_KIND)),
         CallEvent.payload["outcome"].astext == HANDOVER_ANSWERED,
     )
 

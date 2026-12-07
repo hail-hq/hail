@@ -16470,6 +16470,7 @@ components:
         - call.busy
         - call.no_answer
         - call.transferred
+        - call.forwarded
         - call.summarized
       title: WebhookEventType
     WebhookSubscriptionCreate:

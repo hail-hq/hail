@@ -1,6 +1,10 @@
 """Carrier legs of a call and what each carrier charged for them.
 
-The voicebot calls :func:`record_call_legs` when a call ends. The api runs
+The voicebot calls :func:`record_call_legs` when a call ends. A call flow
+forward ring also writes a ``forward`` row at each dial
+(:func:`open_live_leg`) and closes it when that dial ends
+(:func:`close_live_leg`), so loop guard 2 (:func:`phone_on_live_forward`)
+sees which phones are on a live forward leg. The api runs
 :func:`fetch_leg_costs` every few minutes: it reads each pending leg's call
 record at its carrier and stores the cost. Carriers write those records a
 few minutes after the call, so a leg is asked about again every
@@ -23,8 +27,10 @@ from hailhq.core.carrier_routing import PBX, carrier
 from hailhq.core.db import session_scope
 from hailhq.core.models import Call, CallLeg
 from hailhq.core.providers.voice.base import CarrierNotConfigured, LegCost, LegRef
-from sqlalchemy import func, or_, select, update
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +46,7 @@ BATCH = 200
 class LegRecord:
     """One SIP participant of a call, as the voicebot saw it."""
 
-    role: Literal["call", "handover"]
+    role: Literal["call", "handover", "forward"]
     direction: Literal["inbound", "outbound"]
     sip_call_id: str | None
     carrier_call_id: str | None
@@ -48,6 +54,9 @@ class LegRecord:
     joined_at: datetime
     answered_at: datetime | None
     left_at: datetime | None
+    # The ``forward`` row :func:`open_live_leg` wrote at dial time: updated,
+    # not inserted.
+    row_id: UUID | None = None
 
 
 def _priceable(provider: str, leg: LegRecord) -> bool:
@@ -72,6 +81,7 @@ async def record_call_legs(call_id: UUID, legs: list[LegRecord]) -> None:
                 return
             now = datetime.now(timezone.utc)
             rows = []
+            live: list[tuple[UUID, dict]] = []
             for leg in legs:
                 row = {
                     "call_id": call_id,
@@ -99,17 +109,96 @@ async def record_call_legs(call_id: UUID, legs: list[LegRecord]) -> None:
                     row["cost_status"] = (
                         "pending" if _priceable(provider, leg) else "missing"
                     )
-                rows.append(row)
-            stmt = insert(CallLeg).values(rows)
-            await session.execute(
-                stmt.on_conflict_do_nothing(
-                    index_elements=["call_id", "sip_call_id"],
-                    index_where=CallLeg.sip_call_id.is_not(None),
+                if leg.row_id is not None:
+                    live.append((leg.row_id, row))
+                else:
+                    rows.append(row)
+            for row_id, row in live:
+                values = {
+                    k: v for k, v in row.items() if k not in ("call_id", "provider")
+                }
+                await session.execute(
+                    update(CallLeg)
+                    .where(CallLeg.id == row_id, CallLeg.call_id == call_id)
+                    .values(**values)
                 )
-            )
+            if rows:
+                stmt = insert(CallLeg).values(rows)
+                await session.execute(
+                    stmt.on_conflict_do_nothing(
+                        index_elements=["call_id", "sip_call_id"],
+                        index_where=CallLeg.sip_call_id.is_not(None),
+                    )
+                )
             await session.commit()
     except Exception:
         logger.warning("call_id=%s could not record call legs", call_id, exc_info=True)
+
+
+async def open_live_leg(call_id: UUID, to_e164: str) -> UUID | None:
+    """Write a ``forward`` leg at dial time, open (``left_at`` NULL) and
+    never priced (``missing``) until :func:`record_call_legs` fills it in at
+    call end. Returns its id; None when it could not be written (fails open:
+    the dial goes on, only loop guard 2 misses this phone)."""
+    try:
+        async with session_scope() as session:
+            provider = await session.scalar(
+                select(Call.provider).where(Call.id == call_id)
+            )
+            if provider is None:
+                return None
+            row = CallLeg(
+                call_id=call_id,
+                role="forward",
+                provider=provider,
+                direction="outbound",
+                to_e164=to_e164,
+                joined_at=datetime.now(timezone.utc),
+                cost_status="missing",
+            )
+            session.add(row)
+            await session.commit()
+            return row.id
+    except Exception:
+        logger.warning(
+            "call_id=%s could not open a forward leg", call_id, exc_info=True
+        )
+        return None
+
+
+async def close_live_leg(row_id: UUID) -> None:
+    """Mark a ``forward`` leg ended now, the moment its dial ends (lost the
+    race, rang out, refused, hung up), so a later call may ring that phone
+    while this call goes on. Fails open."""
+    try:
+        async with session_scope() as session:
+            await session.execute(
+                update(CallLeg)
+                .where(CallLeg.id == row_id, CallLeg.left_at.is_(None))
+                .values(left_at=datetime.now(timezone.utc))
+            )
+            await session.commit()
+    except Exception:
+        logger.warning("leg %s could not be closed", row_id, exc_info=True)
+
+
+async def phone_on_live_forward(db: AsyncSession, phone_e164: str) -> bool:
+    """Loop guard 2: ``phone_e164`` is on a live forward leg of any
+    workspace. A row of a call that has ended (a crashed worker's, closed by
+    the sweeper) does not count."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    CallLeg.role == "forward",
+                    CallLeg.to_e164 == phone_e164,
+                    CallLeg.left_at.is_(None),
+                    CallLeg.call_id == Call.id,
+                    Call.status.not_in(TERMINAL_CALL_STATUSES),
+                )
+            )
+        )
+    )
 
 
 async def fetch_leg_costs(now: datetime | None = None) -> int:

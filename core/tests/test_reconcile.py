@@ -309,15 +309,33 @@ async def test_sweep_handles_multiple_calls_in_one_pass(async_session):
     assert set(swept) == {a.id, b.id}
 
 
-async def _add_handover(session, call_id: uuid.UUID, outcome: str) -> None:
+async def _add_handover(
+    session, call_id: uuid.UUID, outcome: str, kind: str = "handover"
+) -> None:
     session.add(
         CallEvent(
             call_id=call_id,
-            kind="handover",
+            kind=kind,
             payload={"contact_id": str(uuid.uuid4()), "outcome": outcome},
         )
     )
     await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_answered_forward_lifts_time_limit_in_sweeps(async_session):
+    """A connected call flow forward ring lifts the time limit too."""
+    now = datetime.now(timezone.utc)
+    call = await _make_call(
+        async_session,
+        status="in_progress",
+        started_at=now - timedelta(seconds=600),
+        max_duration_seconds=300,
+    )
+    await _add_handover(async_session, call.id, "answered", kind="forward")
+    swept = await sweep_stale_calls(async_session, grace_seconds=120)
+    await async_session.commit()
+    assert call.id not in swept
 
 
 @pytest.mark.asyncio

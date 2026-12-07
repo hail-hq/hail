@@ -2241,6 +2241,7 @@ const (
 	CallBusy                WebhookEventType = "call.busy"
 	CallCompleted           WebhookEventType = "call.completed"
 	CallFailed              WebhookEventType = "call.failed"
+	CallForwarded           WebhookEventType = "call.forwarded"
 	CallNoAnswer            WebhookEventType = "call.no_answer"
 	CallReceived            WebhookEventType = "call.received"
 	CallSummarized          WebhookEventType = "call.summarized"
@@ -2270,6 +2271,8 @@ func (e WebhookEventType) Valid() bool {
 	case CallCompleted:
 		return true
 	case CallFailed:
+		return true
+	case CallForwarded:
 		return true
 	case CallNoAnswer:
 		return true
