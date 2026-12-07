@@ -183,7 +183,8 @@ def _assert_only_chain_voices_were_set_up(chain, built) -> None:
     # Each voice set up holds a connection to its provider: one left out of
     # the chain would never be closed.
     instances = getattr(chain, "_tts_instances", [chain])
-    assert [id(i) for i in built] == [id(i) for i in instances]
+    assert len(built) == len(instances)
+    assert {id(i) for i in built} == {id(i) for i in instances}
 
 
 @pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
@@ -213,6 +214,15 @@ def test_a_voice_that_cannot_start_the_call_sets_up_only_the_chain(
 
     monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", broken)
     chain = build_tts(language=language)
+    _assert_only_chain_voices_were_set_up(chain, prod_like)
+
+
+def test_a_voice_of_no_known_provider_sets_up_only_its_chain(prod_like, monkeypatch):
+    # Only Gemini speaks, and the chosen voice names no provider: the chain
+    # starts on another Gemini voice, and only that voice is set up.
+    monkeypatch.setattr(settings, "cartesia_api_key", "")
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+    chain = build_tts(voice_id_override="Kore", language="en")
     _assert_only_chain_voices_were_set_up(chain, prod_like)
 
 

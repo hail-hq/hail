@@ -1128,30 +1128,34 @@ def build_tts(
         )
     ):
         gender = voice_gender(voice_provider, voice_id_override)
+    speakers = _house_tts(
+        voice_id_override,
+        language,
+        override_provider=override_provider,
+        voice_provider=voice_provider,
+        gender=gender,
+    )
     voices = _Voices()
-    speakers = voices.start(
-        _house_tts(
+    started = voice_id_override or tts_preset("gemini")[0]
+    if (
+        gender
+        and speakers
+        and (
+            (speakers[0].voice or "").casefold() != started.casefold()
+            or voices.build(speakers[0]) is None
+        )
+    ):
+        # The chosen voice could not be set up, so another voice starts the
+        # call: its backups follow the default order. Only the chosen voice
+        # was set up to find out, so no voice of the first plan is left over.
+        gender = None
+        speakers = _house_tts(
             voice_id_override,
             language,
             override_provider=override_provider,
             voice_provider=voice_provider,
-            gender=gender,
         )
-    )
-    started = voice_id_override or tts_preset("gemini")[0]
-    lead_voice = speakers[0].voice if speakers else None
-    if gender and lead_voice and lead_voice.casefold() != started.casefold():
-        # The chosen voice could not be set up, so another voice starts the
-        # call: its backups follow the default order.
-        gender = None
-        speakers = voices.start(
-            _house_tts(
-                voice_id_override,
-                language,
-                override_provider=override_provider,
-                voice_provider=voice_provider,
-            )
-        )
+    speakers = voices.start(speakers)
     if inherited and first is not None and gemini_leads and speakers:
         # Charon leads; an approved voice of its gender backs it up, made for
         # the language where one exists.
