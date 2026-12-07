@@ -1792,7 +1792,7 @@ async def drop_handover_leg(
     ends here. Sets ``bridge_state["ending"]`` first, so it runs once and
     the disconnect handler ignores the legs leaving because of it. A
     teardown that ran earlier and could not confirm the hang-up gets one
-    more full try here.
+    more try here, bounded in time, while a phone or contact leg may be up.
     """
     # Room deletion can disconnect the worker before its HTTP response
     # arrives. Shutdown must join that request even for an ordinary call.
@@ -1802,11 +1802,11 @@ async def drop_handover_leg(
             return
         if not (phone_leg_up or handover_leg_open(bridge_state)):
             return
-        # The earlier teardown could not confirm the hang-up: one more full
-        # try. The paid time is over either way, and a caller left on a
-        # silent line keeps the carrier leg running. Bounded to one room
-        # delete plus the phone leg removal, so the finalizer and usage
-        # write after it still run inside the job's shutdown timeout.
+        # The earlier teardown could not confirm the hang-up: one more try.
+        # The paid time is over either way, and a caller left on a silent
+        # line keeps the carrier leg running. Bounded to the time of one
+        # room delete plus the phone leg removal (about 3 s), so the
+        # finalizer and usage write after it have time to run.
         logger.warning("call_id=%s retrying room teardown at shutdown", call_id)
         bridge_state["room_delete_task"] = None
         bridge_state["teardown_deadline"] = (

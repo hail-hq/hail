@@ -288,7 +288,7 @@ async def test_teardown_near_deadline_gets_one_real_try(monkeypatch):
 @pytest.mark.parametrize("first_ok", [True, False])
 async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
     """A teardown that could not confirm the hang-up (the time limit's,
-    say) gets one more full try at shutdown; a confirmed one does not."""
+    say) gets one more bounded try at shutdown; a confirmed one does not."""
     ctx = FakeJobContext()
     results = iter([first_ok, True])
     calls = []
@@ -300,7 +300,9 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
     monkeypatch.setattr(agent, "_drop_room", drop)
     state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
     await agent._drop_call_room(ctx, state, CALL_ID)
+    before = asyncio.get_running_loop().time()
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=True)
+    after = asyncio.get_running_loop().time()
     assert calls[0] == 1.0
     if first_ok:
         assert len(calls) == 1
@@ -309,9 +311,8 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
         # shutdown timeout.
         assert len(calls) == 2
         assert calls[1] is not None
-        assert calls[1] - asyncio.get_running_loop().time() <= (
-            agent._ROOM_DELETE_TIMEOUT_SECONDS + agent._SIP_REMOVE_RESERVE_SECONDS
-        )
+        budget = agent._ROOM_DELETE_TIMEOUT_SECONDS + agent._SIP_REMOVE_RESERVE_SECONDS
+        assert before + budget <= calls[1] <= after + budget
     assert state["room_disconnected"] is True
 
 
