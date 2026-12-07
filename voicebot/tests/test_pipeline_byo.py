@@ -396,7 +396,11 @@ def test_explicit_charon_works_when_gemini_is_the_only_house_provider(
             "gemini",
             "voice_name",
             ["elevenlabs", "cartesia", "xai"],
-            "E5vwBa1swCEXshQFkLEu",
+            next(
+                v.voice_id
+                for v in approved_voices.APPROVED_VOICES["en"]
+                if v.gender == "male"
+            ),
         ),
         # Hail does not know this voice's gender: the order stays.
         (

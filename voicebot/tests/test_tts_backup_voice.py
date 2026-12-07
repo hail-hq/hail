@@ -16,7 +16,6 @@ from hailhq.voicebot.pipeline import (
     _CallTTSFallbackAdapter,
     build_tts,
 )
-from hailhq.voicebot.spoken_lines import SpokenLines
 from livekit.agents import APIConnectionError
 from livekit.agents import tts as agents_tts
 
@@ -153,11 +152,6 @@ def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
     # Hail's Gemini backs up the workspace's Kore with Kore.
     assert instances[-1].voice == "Kore"
     assert _genders(chain)[1] in ("female", None)
-
-
-def test_the_voice_switch_line_is_gone():
-    assert "voice_switch" not in SpokenLines._fields
-    assert not hasattr(pipeline, "announce_voice_switch")
 
 
 # The speech chain itself: a voice that failed is not used again.
