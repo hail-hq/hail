@@ -16,7 +16,11 @@ from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.secret_cipher import generate_key
-from hailhq.core.voice_catalog import default_voice_owner, preset_voice_owner
+from hailhq.core.voice_catalog import (
+    default_voice_owner,
+    playback_voices,
+    preset_voice_owner,
+)
 from hailhq.voicebot import pipeline
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
@@ -91,6 +95,7 @@ def captured_plugins(monkeypatch):
             label = name
 
             def __init__(self, **kwargs):
+                self.kwargs = kwargs
                 calls.setdefault(name, []).append(Captured(kwargs))
 
             def on(self, *args, **kwargs):
@@ -978,3 +983,63 @@ def test_charon_leads_with_the_approved_voice_as_first_backup(
     labels = [item.label for item in chain._tts_instances]
     assert labels[:2] == ["gemini", "elevenlabs"]
     assert "es-voice" in [c.kwargs["voice_id"] for c in captured_plugins["elevenlabs"]]
+
+
+def _spoken(instance) -> tuple[str, str]:
+    kwargs = instance.kwargs
+    voice = kwargs.get("voice") or kwargs.get("voice_id") or kwargs.get("voice_name")
+    return instance.label, voice
+
+
+@pytest.mark.parametrize(
+    ("row", "voice", "provider", "language", "gemini"),
+    [
+        (None, None, None, "en", True),
+        (None, None, None, "es", True),
+        (None, None, None, "es", False),
+        (None, None, None, "uk", True),
+        (None, "picked-voice", "cartesia", "en", True),
+        (None, "picked-voice", None, "fr", True),
+        (None, "Charon", "gemini", "de", True),
+        (("cartesia", {"voice_id": "row-voice"}), None, None, "en", True),
+        (("cartesia", {"voice_id": "row-voice"}), "rex", "xai", "en", True),
+        (("gemini", {"voice_id": "Charon"}), None, None, "it", True),
+        (None, "picked-voice", "elevenlabs", "gu", True),
+        (("elevenlabs", {"voice_id": "row-voice"}), None, None, "gu", True),
+        (None, "picked-voice", "cartesia", "en", False),
+        (None, "rex", "xai", "uk", True),
+        (None, "Charon", "gemini", "uk", True),
+    ],
+)
+def test_playback_starts_with_the_voice_a_call_starts_with(
+    monkeypatch, captured_plugins, row, voice, provider, language, gemini
+):
+    monkeypatch.setattr(settings, "xai_api_key", "house-xai")
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(settings, "elevenlabs_voice_id", "eleven-house-voice")
+    monkeypatch.setattr(
+        settings, "google_cloud_project", "hail-speech" if gemini else ""
+    )
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "es": (
+                ApprovedVoice(provider="elevenlabs", voice_id="es-voice", reason="r"),
+            )
+        },
+    )
+    org = ResolvedLayer(row[0], None, row[1], False) if row else None
+
+    tts = build_tts(org, voice, language, voice_provider=provider)
+    first = tts._tts_instances[0] if hasattr(tts, "_tts_instances") else tts
+
+    planned = playback_voices(
+        row[0] if row else None,
+        row[1] if row else None,
+        False,
+        voice,
+        provider,
+        language,
+    )
+    assert planned[0] == _spoken(first)
