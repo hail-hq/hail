@@ -129,26 +129,18 @@ Hail uses two Google keys, one per API family:
   Google binds new Gemini keys to a service account, so this key calls Gemini only.
 - `GOOGLE_CLOUD_API_KEY`: every other Google Cloud API, today the number place
   search (Places API (New)). Optional: without it, place search matches
-  exact city names. The `infra/google` stack creates it.
+  exact city names.
 
-The stack also turns on each API the key may call. It keeps its state in the same S3 bucket
-and lock table as `infra/terraform` (`HAIL_TERRAFORM_STATE_BUCKET`,
-`HAIL_TERRAFORM_LOCK_TABLE`), so it needs AWS credentials too.
+To make `GOOGLE_CLOUD_API_KEY` ([Google's setup guide](https://developers.google.com/maps/documentation/places/web-service/get-api-key)):
 
-```bash
-# Once: sign in to Google Cloud (opens a browser)
-gcloud auth login --update-adc
+1. In the Google Cloud console, pick a project with billing on and turn on
+   **Places API (New)** in the API Library.
+2. Open **APIs & Services > Credentials**, click **Create credentials > API key**,
+   and allow only **Places API (New)**.
+3. Put the key in `GOOGLE_CLOUD_API_KEY` in `.env` and restart the API.
 
-# Set HAIL_TERRAFORM_GOOGLE_PROJECT in .env to your project id (not
-# GOOGLE_CLOUD_PROJECT: that one switches Gemini speech to Vertex AI), then:
-cd infra/google
-terragrunt apply
-terragrunt output -raw key   # paste into GOOGLE_CLOUD_API_KEY in .env
-```
-
-To let the key call another Google Cloud API, add its service name to the
-`apis` list in `infra/google/terraform/main.tf` and apply again. The key stays
-the same.
+To let the key call another Google Cloud API later, turn that API on and add it
+to the key's allowed APIs. The key stays the same.
 
 ### Authentication
 
