@@ -1,7 +1,13 @@
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import { CopyableCode } from "./copyable-code";
 import { isStale, daysSince } from "@/lib/staleness";
-import { formatCloning, langs, priceLabel, rowPrice, ttsPrice } from "@/lib/format";
+import {
+  formatCloning,
+  langs,
+  priceLabel,
+  rowPrice,
+  ttsPrice,
+} from "@/lib/format";
 import { compareHrefRemove } from "@/lib/url";
 import { TableWrap } from "./table-wrap";
 import {
@@ -13,9 +19,9 @@ import {
 type Cell = React.ReactNode;
 type CompareRow = { label: string; cells: Cell[]; emphasis?: boolean };
 
-function StaleMaybe({ d }: { d: string }) {
-  return isStale(d) ? (
-    <span className="stale-pill">Stale {daysSince(d)}d</span>
+function StaleMaybe({ date, asOf }: { date: string; asOf?: Date }) {
+  return isStale(date, 30, asOf) ? (
+    <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
   ) : null;
 }
 
@@ -94,10 +100,12 @@ export function LLMCompareTable({
   models,
   currentIds,
   removable = true,
+  asOf,
 }: {
   models: LLMRow[];
   currentIds: string[];
   removable?: boolean;
+  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -115,11 +123,11 @@ export function LLMCompareTable({
     },
     {
       label: "Context window",
-      cells: models.map((m) => m.context_window.toLocaleString()),
+      cells: models.map((m) => m.context_window.toLocaleString("en-US")),
     },
     {
       label: "Output cap",
-      cells: models.map((m) => m.max_output_tokens.toLocaleString()),
+      cells: models.map((m) => m.max_output_tokens.toLocaleString("en-US")),
     },
     {
       label: "Modalities",
@@ -146,7 +154,7 @@ export function LLMCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe d={m.last_verified} />
+          <StaleMaybe date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },
@@ -174,10 +182,12 @@ export function STTCompareTable({
   models,
   currentIds,
   removable = true,
+  asOf,
 }: {
   models: STTRow[];
   currentIds: string[];
   removable?: boolean;
+  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -206,7 +216,7 @@ export function STTCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe d={m.last_verified} />
+          <StaleMaybe date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },
@@ -234,10 +244,12 @@ export function TTSCompareTable({
   models,
   currentIds,
   removable = true,
+  asOf,
 }: {
   models: TTSRow[];
   currentIds: string[];
   removable?: boolean;
+  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -254,7 +266,7 @@ export function TTSCompareTable({
       label: "Voice count",
       cells: models.map((m) => {
         const c = m.voices_count ?? m.voice_count;
-        return c !== undefined ? c.toLocaleString() : "—";
+        return c !== undefined ? c.toLocaleString("en-US") : "—";
       }),
     },
     { label: "Languages", cells: models.map((m) => langs(m.languages)) },
@@ -281,7 +293,7 @@ export function TTSCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe d={m.last_verified} />
+          <StaleMaybe date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },

@@ -7,6 +7,8 @@ import { pageMetadata } from "../../../../shared/site-metadata";
 import { JsonLd } from "../../../../shared/JsonLd";
 import { collectionSchema } from "../../../../shared/structured-data";
 
+export const dynamic = "force-static";
+
 export const metadata = pageMetadata({
   title: "Compare AI model costs | hail.so",
   description:
@@ -39,7 +41,12 @@ export default function ComparePage() {
       </header>
 
       <Suspense fallback={null}>
-        <CompareModels llm={llm.models} stt={stt.models} tts={tts.models} />
+        <CompareModels
+          llm={llm.models}
+          stt={stt.models}
+          tts={tts.models}
+          renderedOn={new Date().toISOString().slice(0, 10)}
+        />
       </Suspense>
 
       <section className="costs-popular">

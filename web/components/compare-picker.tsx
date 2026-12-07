@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import posthog from "posthog-js";
 import {
@@ -16,7 +23,21 @@ import {
   type ComparisonModel,
 } from "@/lib/comparison-key";
 
-type Props = { llm: LLMRow[]; stt: STTRow[]; tts: TTSRow[] };
+type Props = {
+  llm: LLMRow[];
+  stt: STTRow[];
+  tts: TTSRow[];
+  renderedOn: string;
+};
+
+const currentDay = () => new Date().toISOString().slice(0, 10);
+const noSubscription = () => () => {};
+const STT_MODES = [
+  "batch-standard",
+  "batch-realtime",
+  "streaming-standard",
+  "streaming-realtime",
+];
 
 function parseIds(raw: string | null, knownIds: Map<string, string>): string[] {
   const filtered = (raw ?? "")
@@ -26,13 +47,14 @@ function parseIds(raw: string | null, knownIds: Map<string, string>): string[] {
   return [...new Set(filtered)].slice(0, MAX_COMPARE);
 }
 
-export function CompareModels({ llm, stt, tts }: Props) {
+export function CompareModels({ llm, stt, tts, renderedOn }: Props) {
   const searchParams = useSearchParams();
   // Deep-linked ?m= ids are validated against the real catalog before they
   // ever reach state, so a garbage id can never occupy one of the
   // MAX_COMPARE slots and silently block later adds.
   const knownIds = useMemo(() => {
     const known = new Map<string, string>();
+    const singleProducts = new Map<string, string | null>();
     const groups: [ComparisonCategory, ComparisonModel[]][] = [
       ["llm", llm],
       ["stt", stt],
@@ -44,12 +66,32 @@ export function CompareModels({ llm, stt, tts }: Props) {
         known.set(key, key);
         // Existing bare-ID links keep selecting the original first catalog match.
         if (!known.has(model.model_id)) known.set(model.model_id, key);
+        if (category === "stt") {
+          const product = key.slice(0, key.lastIndexOf(":"));
+          singleProducts.set(product, singleProducts.has(product) ? null : key);
+        }
       }
+    // Capability corrections can change a mode. Reuse older keys only
+    // when the provider and model ID identify a single catalog product.
+    for (const [product, key] of singleProducts) {
+      if (!key) continue;
+      for (const mode of STT_MODES) known.set(`${product}:${mode}`, key);
+    }
     return known;
   }, [llm, stt, tts]);
-  const [ids, setIds] = useState<string[]>(() =>
-    parseIds(searchParams.get("m"), knownIds),
+  // The CDN's first HTML is shared by all query strings.
+  const linked = useSyncExternalStore(
+    noSubscription,
+    () => searchParams.get("m") ?? "",
+    () => null,
   );
+  const linkedIds = useMemo(
+    () => parseIds(linked, knownIds),
+    [linked, knownIds],
+  );
+  const [selection, setIds] = useState<string[] | null>(null);
+  const ids = selection ?? linkedIds;
+  const capturedArrival = useRef(false);
 
   const selectedLLM = ids
     .map((id) => llm.find((m) => comparisonKey("llm", m) === id))
@@ -65,14 +107,17 @@ export function CompareModels({ llm, stt, tts }: Props) {
 
   // Keep the URL shareable without triggering a navigation or a server render.
   useEffect(() => {
+    if (linked === null) return;
     const href = compareHref(ids);
     if (window.location.pathname + window.location.search !== href) {
       window.history.replaceState(null, "", href);
     }
-  }, [ids]);
+  }, [ids, linked]);
 
-  // One event per page view that arrives with a selection, not per add/remove.
+  // One event per arrival with a selection.
   useEffect(() => {
+    if (linked === null || capturedArrival.current) return;
+    capturedArrival.current = true;
     if (ids.length === 0) return;
     posthog.capture("compare_viewed", {
       model_count: ids.length,
@@ -84,21 +129,32 @@ export function CompareModels({ llm, stt, tts }: Props) {
       ),
       model_keys: ids,
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ids, linked, selectedLLM, selectedSTT, selectedTTS]);
 
-  const add = useCallback((id: string) => {
-    setIds((prev) =>
-      prev.includes(id) || prev.length >= MAX_COMPARE ? prev : [...prev, id],
-    );
-  }, []);
+  const add = useCallback(
+    (id: string) => {
+      setIds((previous) => {
+        const current = previous ?? linkedIds;
+        return current.includes(id) || current.length >= MAX_COMPARE
+          ? current
+          : [...current, id];
+      });
+    },
+    [linkedIds],
+  );
 
   const clear = useCallback(() => {
     posthog.capture("compare_cleared");
     setIds([]);
   }, []);
 
-  const today = new Date().toISOString().slice(0, 10);
+  // Hydrate with the date from the HTML, then show the browser's current day.
+  const today = useSyncExternalStore(
+    noSubscription,
+    currentDay,
+    () => renderedOn,
+  );
+  const asOf = new Date(today + "T00:00:00Z");
 
   return (
     <>
@@ -160,7 +216,11 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedLLM.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <LLMCompareTable models={selectedLLM} currentIds={currentIds} />
+            <LLMCompareTable
+              models={selectedLLM}
+              currentIds={currentIds}
+              asOf={asOf}
+            />
           </div>
         </section>
       )}
@@ -176,7 +236,11 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedSTT.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <STTCompareTable models={selectedSTT} currentIds={currentIds} />
+            <STTCompareTable
+              models={selectedSTT}
+              currentIds={currentIds}
+              asOf={asOf}
+            />
           </div>
         </section>
       )}
@@ -192,7 +256,11 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedTTS.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <TTSCompareTable models={selectedTTS} currentIds={currentIds} />
+            <TTSCompareTable
+              models={selectedTTS}
+              currentIds={currentIds}
+              asOf={asOf}
+            />
           </div>
         </section>
       )}

@@ -60,6 +60,14 @@ after(async () => {
   }
 });
 
+test("includes the comparison picker in the static HTML", async () => {
+  const response = await fetch(`${origin}/costs/compare?m=gemini-2.5-pro`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<section class="costs-model-picker"/);
+  assert.match(html, /<button[^>]*class="add-pill"/);
+});
+
 test("a shared selection hydrates with a different browser locale and day", async () => {
   const page = await browser.newPage({ locale: "de-DE" });
   const errors = [];
@@ -193,6 +201,42 @@ test("legacy bare model IDs still select the original product", async () => {
       await page.locator(".compare-model-name").allTextContents(),
       ["Universal-3.5 Pro"],
     );
+  } finally {
+    await page.close();
+  }
+});
+
+test("an older mode link still resolves the sole product for that provider ID", async () => {
+  const page = await browser.newPage();
+  try {
+    const outdated = "stt:Speechmatics:oak-1:batch-standard";
+    await page.goto(
+      `${origin}/costs/compare?m=${encodeURIComponent(outdated)}`,
+    );
+    await page
+      .getByRole("button", { name: "Clear", exact: true })
+      .waitFor({ timeout: 3000 });
+    assert.deepEqual(
+      await page.locator(".compare-model-name").allTextContents(),
+      ["Speechmatics Oak 1 Medical"],
+    );
+    const current = new URL(page.url()).searchParams.get("m");
+    assert.equal(current, "stt:Speechmatics:oak-1:streaming-realtime");
+  } finally {
+    await page.close();
+  }
+});
+
+test("does not guess a product when a stale mode link could match either variant", async () => {
+  const page = await browser.newPage();
+  try {
+    const ambiguous = "stt:AssemblyAI:universal-3-5-pro:streaming-standard";
+    await page.goto(
+      `${origin}/costs/compare?m=${encodeURIComponent(ambiguous)}`,
+    );
+    await page
+      .getByText("No models selected", { exact: true })
+      .waitFor({ timeout: 3000 });
   } finally {
     await page.close();
   }
