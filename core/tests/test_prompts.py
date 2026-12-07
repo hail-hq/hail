@@ -182,7 +182,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "287a58895b7cae1b517557768d70c0eb236e744a2ba1f40d908169f3286cffa3"
+        "b2e1e6e4e1a446fbe8703c5c6f94fd2f3d77c371298b1e295cfdb9e4e3b360c0"
     )
 
 
@@ -395,13 +395,13 @@ def test_email_reply_with_every_tool_is_unchanged():
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "owners and admins can use Upload files on the Documents page" in help_text
+    assert "owners and admins can use Upload files on the Knowledge base page" in help_text
     assert (
         "ask an owner or admin to help upload files and update the agent" in help_text
     )
     assert "press Reload on that page first" in help_text
     assert "If the read error persists after Reload" in help_text
-    assert "Documents or its controls are missing" in help_text
+    assert "Knowledge base or its controls are missing" in help_text
     assert "an owner or admin can contact Hail support to check access" in help_text
     # Sold with plans now, not turned on by support: off or full is fixed
     # under the plan.

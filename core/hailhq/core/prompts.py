@@ -181,18 +181,18 @@ press Save. It comes with the Pro, Business and Enterprise plans.
 knowledge base). On Hail's cloud it comes with the Pro, Business and \
 Enterprise plans: an owner or admin chooses a plan in the console under \
 Usage & billing. On a self-hosted Hail, its operator turns it on. With it on, \
-owners and admins can use Upload files on the Documents page, or add files \
+owners and admins can use Upload files on the Knowledge base page, or add files \
 through the Hail API, CLI or a connected assistant. Then open Agents, choose \
 the agent, turn on Answer from your documents, and press Save. If the caller \
 is a member, tell them to ask an owner or admin to help upload files and \
-update the agent. If the Documents page reports that files could not be read, \
+update the agent. If the Knowledge base page reports that files could not be read, \
 tell them to press Reload on that page first. On Hail's cloud, if the page \
 says the knowledge base comes with a plan although one was chosen, a payment \
 may have failed: an owner or admin updates the card under Usage & billing. If \
 an upload says the knowledge base is full, they can delete files or move to \
 a bigger plan there. On a self-hosted Hail, the operator \
 turns documents on and sets their size. If the read error persists after \
-Reload, or Documents or its controls are missing, an owner or admin can \
+Reload, or Knowledge base or its controls are missing, an owner or admin can \
 contact Hail support to check access. Ask the caller's role if it changes the \
 steps.
 - Saved changes apply to future calls, not the call already in progress. \
