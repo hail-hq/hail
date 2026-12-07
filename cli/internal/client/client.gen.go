@@ -4423,6 +4423,15 @@ type KnowledgeSearchResult struct {
 	Text string `json:"text"`
 }
 
+// KnowledgeTagFindResponse Answer of “POST /knowledge/documents/{id}/tags/find“.
+type KnowledgeTagFindResponse struct {
+	// DocumentId The document Hail is reading.
+	DocumentId openapi_types.UUID `json:"document_id"`
+
+	// Parts How many parts of the file Hail reads. When it is done, the document's automatic tags are replaced: poll `GET /v1/knowledge/documents/{id}` to see them.
+	Parts int `json:"parts"`
+}
+
 // KnowledgeUploadComplete Body of “POST /knowledge/uploads/{id}/complete“.
 type KnowledgeUploadComplete struct {
 	// Name Display name. Omitted: the upload's filename.
@@ -6306,6 +6315,11 @@ type UpdateKnowledgeDocumentTagParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// FindKnowledgeDocumentTagsParams defines parameters for FindKnowledgeDocumentTags.
+type FindKnowledgeDocumentTagsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // SearchKnowledgeParams defines parameters for SearchKnowledge.
 type SearchKnowledgeParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -7415,6 +7429,9 @@ type ClientInterface interface {
 
 	UpdateKnowledgeDocumentTag(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// FindKnowledgeDocumentTags request
+	FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SearchKnowledgeWithBody request with any body
 	SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -8399,6 +8416,18 @@ func (c *Client) UpdateKnowledgeDocumentTagWithBody(ctx context.Context, documen
 
 func (c *Client) UpdateKnowledgeDocumentTag(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateKnowledgeDocumentTagRequest(c.Server, documentId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFindKnowledgeDocumentTagsRequest(c.Server, documentId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -12555,6 +12584,55 @@ func NewUpdateKnowledgeDocumentTagRequestWithBody(server string, documentId open
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewFindKnowledgeDocumentTagsRequest generates requests for FindKnowledgeDocumentTags
+func NewFindKnowledgeDocumentTagsRequest(server string, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "document_id", documentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents/%s/tags/find", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	if params != nil {
 
@@ -17296,6 +17374,9 @@ type ClientWithResponsesInterface interface {
 
 	UpdateKnowledgeDocumentTagWithResponse(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateKnowledgeDocumentTagResponse, error)
 
+	// FindKnowledgeDocumentTagsWithResponse request
+	FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error)
+
 	// SearchKnowledgeWithBodyWithResponse request with any body
 	SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error)
 
@@ -18659,6 +18740,29 @@ func (r UpdateKnowledgeDocumentTagResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateKnowledgeDocumentTagResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type FindKnowledgeDocumentTagsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *KnowledgeTagFindResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r FindKnowledgeDocumentTagsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FindKnowledgeDocumentTagsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -20960,6 +21064,15 @@ func (c *ClientWithResponses) UpdateKnowledgeDocumentTagWithResponse(ctx context
 		return nil, err
 	}
 	return ParseUpdateKnowledgeDocumentTagResponse(rsp)
+}
+
+// FindKnowledgeDocumentTagsWithResponse request returning *FindKnowledgeDocumentTagsResponse
+func (c *ClientWithResponses) FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error) {
+	rsp, err := c.FindKnowledgeDocumentTags(ctx, documentId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFindKnowledgeDocumentTagsResponse(rsp)
 }
 
 // SearchKnowledgeWithBodyWithResponse request with arbitrary body returning *SearchKnowledgeResponse
@@ -23381,6 +23494,39 @@ func ParseUpdateKnowledgeDocumentTagResponse(rsp *http.Response) (*UpdateKnowled
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseFindKnowledgeDocumentTagsResponse parses an HTTP response from a FindKnowledgeDocumentTagsWithResponse call
+func ParseFindKnowledgeDocumentTagsResponse(rsp *http.Response) (*FindKnowledgeDocumentTagsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FindKnowledgeDocumentTagsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest KnowledgeTagFindResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

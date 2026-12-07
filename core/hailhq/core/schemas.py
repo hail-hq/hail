@@ -4934,6 +4934,19 @@ class KnowledgeDocumentResponse(BaseModel):
     )
 
 
+class KnowledgeTagFindResponse(BaseModel):
+    """Answer of ``POST /knowledge/documents/{id}/tags/find``."""
+
+    document_id: UUID = Field(description="The document Hail is reading.")
+    parts: int = Field(
+        description=(
+            "How many parts of the file Hail reads. When it is done, the "
+            "document's automatic tags are replaced: poll "
+            "`GET /v1/knowledge/documents/{id}` to see them."
+        )
+    )
+
+
 class KnowledgeDocumentListResponse(BaseModel):
     items: list[KnowledgeDocumentResponse] = Field(
         description="Documents in this page, newest first."
