@@ -68,6 +68,11 @@ from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
 from hailhq.core.models import Call, CallEvent, UsageEvent
+from hailhq.core.phone_checks import (
+    PHONE_CHECK_LINE_SECONDS,
+    PHONE_CHECK_RING_SECONDS,
+    PHONE_CHECK_SETUP_SECONDS,
+)
 from hailhq.core.pool import CALL_META_FROM_POOL, release_pool_reservation
 from hailhq.core.prompts import (
     VOICE_PREAMBLE,
@@ -86,6 +91,7 @@ from hailhq.core.sip_connections import (
     CHECK_CODE_SECONDS,
     CHECK_RING_SECONDS,
     CHECK_SEND_DELAY_SECONDS,
+    CHECK_SETUP_SECONDS,
     PBX_CHECK_LINE_SECONDS,
     carrier_caller,
     check_outcomes,
@@ -141,7 +147,7 @@ from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_t
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError
-from livekit.agents.voice import AgentSession, ConversationItemAddedEvent
+from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
@@ -266,6 +272,8 @@ class SpeechSanitizingAgent(Agent):
         self.knowledge = knowledge
         self._held_words: list[str] = []
         self.phone_menu: PhoneMenu | None = None
+        # The turn the phone menu is classifying (see on_user_turn_completed).
+        self.menu_turn: Any = None
         self.speech_length = SpeechLength()
 
     def release_opening(self) -> str | None:
@@ -295,35 +303,45 @@ class SpeechSanitizingAgent(Agent):
             # The explicit introduction owns the first turn, including when a
             # recipient says hello while classification is still pending.
             if new_message is not None:
-                # StopResponse drops the turn, so keep the words here. The
-                # opening and later replies answer them, and the transcript
-                # records them.
                 if text := (new_message.text_content or "").strip():
                     self._held_words.append(text)
-                chat_ctx = self.chat_ctx.copy()
-                chat_ctx.items.append(new_message)
-                await self.update_chat_ctx(chat_ctx)
-                self.session.emit(
-                    "conversation_item_added",
-                    ConversationItemAddedEvent(item=new_message),
-                )
+                self.keep_turn(new_message)
             raise StopResponse()
         if self.phone_menu is not None and self.phone_menu.active:
             self.release_opening()
-            category = await self.phone_menu.observe(
-                (new_message.text_content or "") if new_message is not None else ""
-            )
+            # The greeting keeps this turn if the words are a person's.
+            self.menu_turn = new_message
+            try:
+                category = await self.phone_menu.observe(
+                    (new_message.text_content or "") if new_message is not None else ""
+                )
+            finally:
+                self.menu_turn = None
             # Discard a preemptive reply made before classification completed.
             self.release_opening()
             if category in (AMDCategory.MACHINE_VM, AMDCategory.MACHINE_UNAVAILABLE):
                 raise StopResponse()
             if category == AMDCategory.HUMAN:
-                # The SDK copied turn_ctx before this hook, so it lacks the
-                # greeting just spoken. Add it, or the reply introduces us again.
-                known = {item.id for item in turn_ctx.items}
-                turn_ctx.items.extend(
-                    item for item in self.chat_ctx.copy().items if item.id not in known
-                )
+                # The greeting kept these words and was just said after them,
+                # and the opening (when the call has no first message)
+                # answers them. A reply here would come after the agent's own
+                # greeting with nothing new to answer: Claude 4.6 and later
+                # reject that request, and other models add a second turn the
+                # person did not ask for.
+                raise StopResponse()
+
+    def keep_turn(self, message: Any) -> None:
+        """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
+        does not answer (``skip_reply`` in agent_activity.py): in the
+        agent's history, placed by time, and in the session's history and
+        transcript. Later replies answer it. Private in livekit-agents
+        1.8.10; test_ivr.py fails if it moves."""
+        if message is None or self._chat_ctx.get_by_id(message.id) is not None:
+            return
+        self._chat_ctx.insert(message)
+        # No activity once the session closed (a hang-up): nothing to report.
+        if self._activity is not None:
+            self._activity.session._conversation_item_added(message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
@@ -1285,7 +1303,7 @@ async def speak_greeting(
     metadata: dict[str, Any],
     pickup_transcript: str | None = None,
     *,
-    generate_opening: bool = True,
+    clear_pickup_turn: bool = True,
     on_opened: Callable[[], str | None] | None = None,
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
@@ -1320,25 +1338,25 @@ async def speak_greeting(
     model produces it, so it can't be joined into the literal disclosure
     string. Call this right after ``session.start()``.
 
-    ``generate_opening=False`` skips that generated turn. It exists for
-    the deferred IVR path (:func:`arm_deferred_greeting`), where the
-    greeting fires *because* a person just spoke: there the session's
-    normal turn loop already answers that utterance, so an injected
-    opening would race it and its "they have not said anything yet"
-    premise would be false. A greeting after the bounded wait has no such
-    turn, so it keeps the generated opening.
+    ``clear_pickup_turn=False`` keeps the turn the person may be starting.
+    It is for the deferred IVR path (:func:`arm_deferred_greeting`), where
+    the greeting fires *because* a person just finished speaking: their
+    words come in ``pickup_transcript``, and the agent's completed-turn hook
+    stops the turn loop's own reply to that turn, so the greeting and the
+    opening answer it. A turn that ends while the greeting plays waits for
+    that hook and gets its own reply after the opening.
     """
     disclosure, built_in_line = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
-    if generate_opening and not inbound:
+    if clear_pickup_turn and not inbound:
         # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
         # "Hello?". If that turn ends after this opening starts, it cuts the
         # opening off, so drop the unfinished turn. Its words reach the
         # generated opening only through pickup_transcript (AMD's transcript,
         # or after a one-word pickup the words the session heard so far). A first_message opening does not answer them. Not
-        # when a person just spoke on the menu path (generate_opening=False):
-        # there the turn loop answers them.
+        # when a person just spoke on the menu path (clear_pickup_turn=False):
+        # their finished turn is already in pickup_transcript.
         try:
             session.clear_user_turn()
         except RuntimeError:
@@ -1390,7 +1408,7 @@ async def speak_greeting(
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
     # calling") and would tell the caller the agent called them.
-    if generate_opening and not inbound:
+    if not inbound:
         session.generate_reply(
             instructions=opening_instructions(
                 " ".join(filter(None, (pickup_transcript, heard))),
@@ -1430,19 +1448,25 @@ def arm_deferred_greeting(
     """
 
     async def greet(text: str) -> None:
+        if text:
+            # The person spoke first: their words go before the greeting, so
+            # the opening's request has them (the knowledge base looks up
+            # the last thing the person said).
+            agent.keep_turn(agent.menu_turn)
         agent._opening_pending = True
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
         try:
-            # Empty text means the wait ran out. The turn loop answered no
-            # speech then, so the opening answers it and anything said over
-            # the greeting.
+            # Text is what the person just said; empty text means the wait
+            # ran out. Either way the opening answers it and anything said
+            # over the greeting, like the opening of any other call. The
+            # completed-turn hook stops the turn loop's own reply.
             await speak_greeting(
                 session,
                 metadata,
-                pickup_transcript=None if text else agent.phone_menu.unconfirmed,
-                generate_opening=not text,
+                pickup_transcript=text or agent.phone_menu.unconfirmed,
+                clear_pickup_turn=not text,
                 on_opened=agent.release_opening,
                 language=language,
                 fitted=fitted,
@@ -1992,13 +2016,15 @@ async def collect_check_digits(
     return "".join(digits)
 
 
-async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
-    """Say the ownership check line in ``language`` (English when unknown) in
-    Hail's house voice (no STT or LLM). Best effort, at most
-    ``PBX_CHECK_LINE_SECONDS``; errors are logged."""
+async def say_fixed_line(
+    ctx: JobContext, line: str, language: str | None, seconds: float
+) -> None:
+    """Say ``line`` once in Hail's house voice for ``language`` (no STT or
+    LLM, no recording). Best effort, at most ``seconds``. Errors are logged
+    by type only: a line may hold a code."""
     session: AgentSession | None = None
     try:
-        async with asyncio.timeout(PBX_CHECK_LINE_SECONDS):
+        async with asyncio.timeout(seconds):
             session = AgentSession(tts=build_tts(language=language))
             await session.start(
                 agent=Agent(instructions=""),
@@ -2007,17 +2033,61 @@ async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
                 room_options=room_io.RoomOptions(audio_input=False, text_input=False),
                 session_host=False,
             )
-            await session.say(
-                spoken_lines(language).pbx_check, allow_interruptions=False
-            )
-    except Exception:
-        logger.warning("check line not played in room %s", ctx.room.name, exc_info=True)
+            await session.say(line, allow_interruptions=False)
+    except Exception as exc:
+        logger.warning(
+            "fixed line not played in room %s (%s)", ctx.room.name, type(exc).__name__
+        )
     finally:
         if session is not None:
             try:
                 await asyncio.wait_for(session.aclose(), timeout=2)
-            except Exception:
-                logger.warning("check line session did not close", exc_info=True)
+            except Exception as exc:
+                logger.warning(
+                    "fixed line session did not close (%s)", type(exc).__name__
+                )
+
+
+async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
+    """Say the ownership check line in ``language`` (English when unknown).
+    Best effort, at most ``PBX_CHECK_LINE_SECONDS``."""
+    await say_fixed_line(
+        ctx, spoken_lines(language).pbx_check, language, PBX_CHECK_LINE_SECONDS
+    )
+
+
+# Phone check code call: how long the dialed phone may take to answer,
+# timed from when the voicebot joins, before the API dials.
+PHONE_CHECK_ANSWER_WAIT_SECONDS = PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
+
+
+async def say_phone_check_code(
+    ctx: JobContext, call_id: UUID, code: str, language: str | None
+) -> None:
+    """The phone check code call: once the phone answers, say the code line
+    (it reads the code twice), then hang up. No conversation, transcript or
+    call event; the API closes the call (free, never billed). Never logs
+    the code."""
+    try:
+        if await _check_leg_answered(ctx.room, PHONE_CHECK_ANSWER_WAIT_SECONDS):
+            line = spoken_lines(language).phone_check_code.format(code=" ".join(code))
+            await say_fixed_line(ctx, line, language, PHONE_CHECK_LINE_SECONDS)
+        else:
+            logger.info("phone check call %s: not answered", call_id)
+    except Exception as exc:
+        logger.warning(
+            "phone check call %s: line not said (%s)", call_id, type(exc).__name__
+        )
+    finally:
+        try:
+            await ctx.delete_room()
+        except Exception as exc:
+            logger.warning(
+                "phone check call %s: room not deleted (%s)",
+                call_id,
+                type(exc).__name__,
+            )
+        ctx.shutdown(reason="phone_check")
 
 
 async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
@@ -2044,8 +2114,9 @@ async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
 # second send could never help. It waits CHECK_ARRIVAL_WAIT_SECONDS for
 # "arrived", then CHECK_SEND_DELAY_SECONDS (both in core: the API derives
 # its result wait from them).
-# How long the dialed leg may take to answer.
-CHECK_ANSWER_WAIT_SECONDS = CHECK_RING_SECONDS + 5
+# How long the dialed leg may take to answer, timed from when the voicebot
+# joins, before the API dials.
+CHECK_ANSWER_WAIT_SECONDS = CHECK_SETUP_SECONDS + CHECK_RING_SECONDS
 # How often to look for "arrived".
 CHECK_ARRIVAL_POLL_SECONDS = 0.25
 
@@ -2874,6 +2945,18 @@ async def _run_call(
         await send_check_code(ctx, metadata["call_id"], metadata["pbx_check_send"])
         return
 
+    if metadata.get("phone_check_code"):
+        # Phone check code call: only the code line. The API closes the call
+        # (free); no session, no transcript, no event, no webhook.
+        language = metadata.get("phone_check_language")
+        await say_phone_check_code(
+            ctx,
+            metadata["call_id"],
+            str(metadata["phone_check_code"]),
+            language if isinstance(language, str) else None,
+        )
+        return
+
     inbound = metadata.get("direction") == "inbound"
     # The caller's SIP leg as first seen: it may leave before the leg
     # tracker exists, and the carrier bills it anyway.
@@ -3589,6 +3672,8 @@ __all__ = [
     "parse_metadata",
     "play_check_line",
     "prewarm",
+    "say_fixed_line",
+    "say_phone_check_code",
     "send_check_code",
     "soft_cap_announce_and_hangup",
     "speak_greeting",

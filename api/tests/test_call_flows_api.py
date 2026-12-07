@@ -1,0 +1,886 @@
+"""Call flow routes: GET/PUT/DELETE /numbers/{id}/call-flow."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from hailhq.api.connected_numbers import create_connection
+from hailhq.api.main import app
+from hailhq.api.routes import call_flows as call_flows_routes
+from hailhq.api.routes import calls as calls_routes
+from hailhq.api.routes.call_flows import (
+    AGENT_NO_CALLS,
+    FLOW_CHANGED,
+    NO_VOICE,
+    PBX_ONLY_AGENT,
+    check_targets,
+)
+from hailhq.api.routes.numbers import REGISTRATION_FAILED
+from hailhq.core import call_flows, carrier_routing
+from hailhq.core.call_flows import (
+    BAD_TARGET_ID,
+    FOREIGN_AGENT,
+    FOREIGN_TARGET,
+    NOT_AVAILABLE_YET,
+    NOT_AVAILABLE_YET_SETTING,
+)
+from hailhq.core.compliance_gate import GateResult
+from hailhq.core.config import settings
+from hailhq.core.db import get_session
+from hailhq.core.models import Agent, AuditLog, Contact, PhoneCheck, PhoneNumber
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.secret_cipher import generate_key
+from hailhq.core.testing.fixtures import seed_member
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .conftest import insert_org_and_key
+
+CONTACT_PHONE = "+14155550111"
+MEMBER_PHONE = "+14155550122"
+
+
+@pytest.fixture()
+async def org(async_session: AsyncSession):
+    org_id, _key, plain = await insert_org_and_key(async_session)
+    return org_id, {"Authorization": f"Bearer {plain}"}
+
+
+@pytest.fixture()
+def inbound_hooks(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Twilio inbound configured, carrier hooks mocked."""
+    monkeypatch.setattr(settings, "livekit_twilio_sip_inbound_trunk_id", "ST_in_tw")
+    attach, detach = AsyncMock(), AsyncMock()
+    monkeypatch.setitem(
+        carrier_routing.CARRIERS,
+        "twilio",
+        dataclasses.replace(
+            carrier_routing.CARRIERS["twilio"],
+            attach_inbound=attach,
+            detach_inbound=detach,
+        ),
+    )
+    return {"attach": attach, "detach": detach}
+
+
+async def _seed_number(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    capabilities=("voice", "sms"),
+    e164: str = "+14155550100",
+    state: str = "active",
+) -> PhoneNumber:
+    pn = PhoneNumber(
+        organization_id=org_id,
+        e164=e164,
+        country_code="US",
+        number_type="local",
+        capabilities=list(capabilities),
+        provider="twilio",
+        provider_resource_id="PN_test",
+        provisioning_state=state,
+    )
+    session.add(pn)
+    await session.commit()
+    await session.refresh(pn)
+    return pn
+
+
+async def _agent(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    voice_enabled: bool = True,
+    status: str = "live",
+) -> uuid.UUID:
+    agent = Agent(
+        organization_id=org_id,
+        name=f"Front desk {uuid.uuid4().hex[:6]}",
+        system_prompt="Help the caller.",
+        first_message="Hi.",
+        ai_disclosure=False,
+        ai_disclosure_line="AI for {org}.",
+        voice_config={"voice_id": "v9"},
+        tools=["end_call"],
+        max_duration_seconds=900,
+        voice_enabled=voice_enabled,
+        status=status,
+    )
+    session.add(agent)
+    await session.commit()
+    return agent.id
+
+
+def _template(agent_id, version=None) -> dict:
+    body = call_flows.agent_flow(agent_id).model_dump(mode="json")
+    body["version"] = version
+    return body
+
+
+def _end_flow(version=None) -> dict:
+    return {
+        "nodes": [{"key": "start", "kind": "start"}, {"key": "end", "kind": "end"}],
+        "edges": [{"from_key": "start", "to_key": "end", "kind": "next"}],
+        "version": version,
+    }
+
+
+def _remove_livekit_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``get_livekit_optional`` return None, as on a server with no
+    LiveKit settings."""
+    app.dependency_overrides.pop(calls_routes.get_livekit_optional, None)
+    monkeypatch.setattr(settings, "livekit_url", "")
+    monkeypatch.setattr(settings, "livekit_api_key", "")
+    monkeypatch.setattr(settings, "livekit_api_secret", "")
+
+
+def _per_request_sessions(session_factory):
+    """Give each request its own session, so two requests run in two
+    transactions and the database locks are what order them."""
+
+    async def per_request_session():
+        async with session_factory() as s:
+            yield s
+
+    saved = app.dependency_overrides[get_session]
+    app.dependency_overrides[get_session] = per_request_session
+    return lambda: app.dependency_overrides.__setitem__(get_session, saved)
+
+
+def _msgs(r: httpx.Response) -> list[str]:
+    return [d["msg"] for d in r.json()["detail"]]
+
+
+async def _number_row(session: AsyncSession, number_id) -> PhoneNumber:
+    session.expire_all()
+    return await session.get(PhoneNumber, number_id)
+
+
+async def _audits(session: AsyncSession, org_id, action: str) -> list[AuditLog]:
+    return list(
+        (
+            await session.execute(
+                select(AuditLog).where(
+                    AuditLog.organization_id == org_id, AuditLog.action == action
+                )
+            )
+        ).scalars()
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET and PUT
+# ---------------------------------------------------------------------------
+
+
+async def test_get_without_flow_is_404(client, org, async_session) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    r = await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
+    assert r.status_code == 404
+    r = await client.get(f"/v1/numbers/{uuid.uuid4()}/call-flow", headers=headers)
+    assert r.status_code == 404
+
+
+async def test_put_template_then_get(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow",
+        json=_template(agent),
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 1
+    inbound_hooks["attach"].assert_awaited_once()
+    livekit_mock.add_inbound_number.assert_awaited_once()
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == agent
+    assert row.inbound_registered_at is not None
+
+    got = await client.get(f"/v1/numbers/{number_id}/call-flow", headers=headers)
+    assert got.status_code == 200
+    assert got.json() == r.json()
+    assert {n["key"]: n["agent_id"] for n in got.json()["nodes"]} == {
+        "start": None,
+        "agent": str(agent),
+    }
+    # The bare path works too.
+    assert (
+        await client.get(f"/numbers/{number_id}/call-flow", headers=headers)
+    ).status_code == 200
+
+    logs = await _audits(async_session, org_id, "number.call_flow.update")
+    assert len(logs) == 1
+    assert logs[0].resource_id == number_id
+    assert logs[0].payload["version"] == 1
+    assert logs[0].payload["voice_agent_id"] == str(agent)
+
+
+async def test_get_body_can_be_sent_back(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    assert (
+        await client.put(url, json=_template(agent), headers=headers)
+    ).status_code == 200
+    got = (await client.get(url, headers=headers)).json()
+    assert all("needs_targets" in node for node in got["nodes"])
+    r = await client.put(url, json=got, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "where", ["flow", "node", "edge"], ids=["flow", "node", "edge"]
+)
+async def test_misspelled_field_is_refused(
+    client, org, async_session, inbound_hooks, where
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    body = _template(agent)
+    if where == "flow":
+        body["show_caller_numbr"] = True
+    elif where == "node":
+        body["nodes"][1]["agentid"] = str(agent)
+    else:
+        body["edges"][0]["knd"] = "next"
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert (
+        await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
+    ).status_code == 404
+
+
+async def test_ring_put_skips_the_people_checks(
+    client, org, async_session, inbound_hooks, monkeypatch
+) -> None:
+    """Ring steps are refused for now: the per-person lookups do not run."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
+    async_session.add(contact)
+    await async_session.commit()
+    people_checks = AsyncMock(return_value=[])
+    monkeypatch.setattr(call_flows_routes, "check_targets", people_checks)
+    body = _ring_flow([str(contact.id)]).model_dump(mode="json")
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert NOT_AVAILABLE_YET in _msgs(r)
+    people_checks.assert_not_awaited()
+
+
+def test_delete_declares_only_its_own_errors() -> None:
+    op = app.openapi()["paths"]["/v1/numbers/{number_id}/call-flow"]["delete"]
+    responses = op["responses"]
+    assert responses["404"]["description"] == "The number does not exist."
+    assert "rules" not in responses.get("422", {}).get("description", "")
+    assert {"502", "503"} <= set(responses)
+
+
+@pytest.mark.parametrize("setting", ["show_caller_number", "recording_enabled"])
+async def test_settings_not_available_yet(
+    client, org, async_session, inbound_hooks, setting
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    body = _template(agent)
+    body[setting] = True
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert NOT_AVAILABLE_YET_SETTING in _msgs(r)
+    assert (
+        await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
+    ).status_code == 404
+
+
+async def test_start_end_unregisters_and_clears_agent(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow",
+        json=_template(agent),
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow", json=_end_flow(1), headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 2
+    inbound_hooks["detach"].assert_awaited_once()
+    livekit_mock.remove_inbound_number.assert_awaited()
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+
+
+async def test_ring_node_is_not_available_yet(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
+    async_session.add(contact)
+    await async_session.commit()
+    body = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {
+                "key": "ring",
+                "kind": "ring",
+                "ring_seconds": 20,
+                "targets": [str(contact.id)],
+            },
+        ],
+        "edges": [{"from_key": "start", "to_key": "ring", "kind": "next"}],
+    }
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert {
+        "loc": ["body", "nodes", "ring"],
+        "msg": NOT_AVAILABLE_YET,
+        "type": "value_error",
+    } in r.json()["detail"]
+
+
+async def test_several_broken_rules_give_several_errors(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    body = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            # No agent, and no way in.
+            {"key": "desk", "kind": "agent"},
+            {"key": "end", "kind": "end"},
+        ],
+        "edges": [{"from_key": "start", "to_key": "end", "kind": "next"}],
+        "recording_enabled": True,
+    }
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert len(detail) >= 3
+    locs = [d["loc"] for d in detail]
+    assert ["body", "nodes", "desk"] in locs
+    assert ["body"] in locs
+    assert all(d["type"] == "value_error" for d in detail)
+
+
+async def test_version_conflicts_are_409(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    # A version for a flow that does not exist.
+    r = await client.put(url, json=_end_flow(1), headers=headers)
+    assert r.status_code == 409
+    assert r.json()["detail"] == FLOW_CHANGED
+
+    assert (await client.put(url, json=_end_flow(), headers=headers)).status_code == 200
+    # Create again over an existing flow.
+    r = await client.put(url, json=_end_flow(), headers=headers)
+    assert r.status_code == 409
+    assert (
+        await client.put(url, json=_end_flow(1), headers=headers)
+    ).status_code == 200
+    # A stale version.
+    r = await client.put(url, json=_end_flow(1), headers=headers)
+    assert r.status_code == 409
+    assert r.json()["detail"] == FLOW_CHANGED
+    assert (await client.get(url, headers=headers)).json()["version"] == 2
+
+
+@pytest.mark.parametrize("existing", [True, False])
+async def test_concurrent_puts_with_one_version(
+    client, org, async_session, inbound_hooks, session_factory, existing
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    version = None
+    if existing:
+        r = await client.put(url, json=_end_flow(), headers=headers)
+        assert r.status_code == 200
+        version = 1
+    restore = _per_request_sessions(session_factory)
+    try:
+        r1, r2 = await asyncio.gather(
+            client.put(url, json=_end_flow(version), headers=headers),
+            client.put(url, json=_end_flow(version), headers=headers),
+        )
+    finally:
+        restore()
+    assert sorted([r1.status_code, r2.status_code]) == [200, 409], (r1.text, r2.text)
+    got = await client.get(url, headers=headers)
+    assert got.json()["version"] == (2 if existing else 1)
+
+
+async def test_registration_failure_rolls_back(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number_id}/call-flow"
+    assert (await client.put(url, json=_end_flow(), headers=headers)).status_code == 200
+    before = (await client.get(url, headers=headers)).json()
+
+    livekit_mock.add_inbound_number.side_effect = RuntimeError("refused")
+    r = await client.put(url, json=_template(agent, 1), headers=headers)
+    assert r.status_code == 502, r.text
+    assert r.json()["detail"] == REGISTRATION_FAILED
+
+    assert (await client.get(url, headers=headers)).json() == before
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+    # Only the first save is on record.
+    assert len(await _audits(async_session, org_id, "number.call_flow.update")) == 1
+
+
+async def test_no_livekit_is_503_and_saves_nothing(
+    client, org, async_session, inbound_hooks, monkeypatch
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    _remove_livekit_settings(monkeypatch)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=_template(agent), headers=headers)
+    assert r.status_code == 503, r.text
+    assert (await client.get(url, headers=headers)).status_code == 404
+    # Nothing to register: a start -> end flow saves without LiveKit.
+    assert (await client.put(url, json=_end_flow(), headers=headers)).status_code == 200
+
+
+async def test_paused_agent_saves_and_registers(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id, status="paused")
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow",
+        json=_template(agent),
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == agent
+    assert row.inbound_registered_at is not None
+
+
+async def test_agent_of_another_workspace_is_refused(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    other_org, _k, _p = await insert_org_and_key(
+        async_session, org_slug="other", org_name="Other"
+    )
+    foreign = await _agent(async_session, other_org)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_template(foreign),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert {
+        "loc": ["body", "nodes", "agent"],
+        "msg": FOREIGN_AGENT,
+        "type": "value_error",
+    } in r.json()["detail"]
+    inbound_hooks["attach"].assert_not_awaited()
+
+
+async def test_number_of_another_workspace_is_404(
+    client, org, async_session, inbound_hooks
+) -> None:
+    _org_id, headers = org
+    other_org, _k, _p = await insert_org_and_key(
+        async_session, org_slug="other", org_name="Other"
+    )
+    number = await _seed_number(async_session, other_org)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    assert (await client.get(url, headers=headers)).status_code == 404
+    assert (await client.put(url, json=_end_flow(), headers=headers)).status_code == 404
+    assert (await client.delete(url, headers=headers)).status_code == 404
+
+
+async def test_agent_without_calls_is_refused(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id, voice_enabled=False)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_template(agent),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert {
+        "loc": ["body", "nodes", "agent"],
+        "msg": AGENT_NO_CALLS,
+        "type": "value_error",
+    } in r.json()["detail"]
+
+
+async def test_number_without_voice_is_refused(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id, capabilities=("sms",))
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=_end_flow(), headers=headers
+    )
+    assert r.status_code == 422, r.text
+    assert {"loc": ["body"], "msg": NO_VOICE, "type": "value_error"} in r.json()[
+        "detail"
+    ]
+
+
+async def test_released_number_is_refused(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id, state="released")
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=_end_flow(), headers=headers
+    )
+    assert r.status_code == 422, r.text
+
+
+async def test_phone_system_number_takes_only_an_agent(
+    client, org, async_session, livekit_mock, monkeypatch
+) -> None:
+    org_id, headers = org
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    livekit_mock.create_pbx_inbound_trunk.return_value = "ST_in"
+    livekit_mock.create_pbx_outbound_trunk.return_value = "ST_out"
+    conn, _password = await create_connection(
+        async_session,
+        livekit_mock,
+        organization_id=org_id,
+        label="Main office",
+        default_region="US",
+        pbx_host="pbx.example.com",
+    )
+    number = PhoneNumber(
+        organization_id=org_id,
+        e164="+14155550100",
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="pbx",
+        sip_connection_id=conn.id,
+        provisioning_state="active",
+    )
+    async_session.add(number)
+    await async_session.commit()
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number_id}/call-flow"
+
+    r = await client.put(url, json=_end_flow(), headers=headers)
+    assert r.status_code == 422, r.text
+    assert {"loc": ["body"], "msg": PBX_ONLY_AGENT, "type": "value_error"} in r.json()[
+        "detail"
+    ]
+
+    r = await client.put(url, json=_template(agent), headers=headers)
+    assert r.status_code == 200, r.text
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == agent
+    assert row.inbound_registered_at is not None
+
+
+# ---------------------------------------------------------------------------
+# DELETE
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_unregisters(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number_id}/call-flow"
+    assert (
+        await client.put(url, json=_template(agent), headers=headers)
+    ).status_code == 200
+
+    r = await client.delete(url, headers=headers)
+    assert r.status_code == 204, r.text
+    inbound_hooks["detach"].assert_awaited_once()
+    assert (await client.get(url, headers=headers)).status_code == 404
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+    logs = await _audits(async_session, org_id, "number.call_flow.delete")
+    assert len(logs) == 1 and logs[0].resource_id == number_id
+
+    # Again: nothing to delete, nothing written.
+    assert (await client.delete(url, headers=headers)).status_code == 204
+    assert len(await _audits(async_session, org_id, "number.call_flow.delete")) == 1
+
+
+async def test_delete_clears_an_agent_with_no_flow_row(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """A number whose agent was written without a flow row (an older API
+    during a deploy) still answers calls: DELETE clears and unregisters it."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    number.voice_agent_id = await _agent(async_session, org_id)
+    number.inbound_registered_at = datetime.now(timezone.utc)
+    await async_session.commit()
+
+    r = await client.delete(f"/v1/numbers/{number_id}/call-flow", headers=headers)
+    assert r.status_code == 204, r.text
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id is None
+    assert row.inbound_registered_at is None
+
+
+async def test_failed_save_after_registering_undoes_the_carrier_step(
+    client, org, async_session, inbound_hooks, livekit_mock, monkeypatch
+) -> None:
+    """The carrier step runs before the commit. When the save fails after
+    it, the carrier is put back, so the number does not answer calls the
+    database knows nothing about."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+
+    async def _gone(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(call_flows_routes, "load_flow", _gone)
+    r = await client.put(
+        f"/v1/numbers/{number_id}/call-flow", json=_template(agent), headers=headers
+    )
+    assert r.status_code == 500, r.text
+    inbound_hooks["attach"].assert_awaited_once()
+    inbound_hooks["detach"].assert_awaited_once()
+    livekit_mock.remove_inbound_number.assert_awaited()
+    row = await _number_row(async_session, number_id)
+    assert row.inbound_registered_at is None
+    assert row.voice_agent_id is None
+
+
+async def test_delete_failure_keeps_the_flow(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    number_id = number.id
+    agent = await _agent(async_session, org_id)
+    url = f"/v1/numbers/{number_id}/call-flow"
+    assert (
+        await client.put(url, json=_template(agent), headers=headers)
+    ).status_code == 200
+    inbound_hooks["detach"].side_effect = RuntimeError("carrier down")
+    r = await client.delete(url, headers=headers)
+    assert r.status_code == 502, r.text
+    assert (await client.get(url, headers=headers)).status_code == 200
+    row = await _number_row(async_session, number_id)
+    assert row.voice_agent_id == agent
+    assert row.inbound_registered_at is not None
+
+
+# ---------------------------------------------------------------------------
+# check_targets: the per-person save checks. Unreachable through the route
+# while ring steps are refused, so called directly.
+# ---------------------------------------------------------------------------
+
+
+def _ring_flow(targets: list[str]) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="ring", kind="ring", ring_seconds=20, targets=targets),
+        ],
+        edges=[FlowEdgeIn(from_key="start", to_key="ring", kind="next")],
+    )
+
+
+async def _contact(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    phone: str | None = CONTACT_PHONE,
+    extension: str | None = None,
+) -> Contact:
+    row = Contact(
+        organization_id=org_id, name="Sam Lee", phone_e164=phone, extension=extension
+    )
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def _verify(session: AsyncSession, org_id: uuid.UUID, phone: str) -> None:
+    session.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164=phone,
+            method="sms",
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    await session.commit()
+
+
+async def test_check_targets_accepts_verified_people(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id)
+    member = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await _verify(async_session, org_id, CONTACT_PHONE)
+    await _verify(async_session, org_id, MEMBER_PHONE)
+    flow = _ring_flow([str(contact.id), f"member:{member}"])
+    assert await check_targets(async_session, org_id, flow) == []
+
+
+async def test_check_targets_extension_skips_phone_checks(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    assert (
+        await check_targets(async_session, org_id, _ring_flow([str(contact.id)])) == []
+    )
+
+
+async def test_check_targets_unverified_phone(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id)
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert [e.key for e in errs] == ["ring"]
+    assert errs[0].msg == "Confirm Sam Lee's phone with a code first."
+
+
+async def test_check_targets_stopped_check_does_not_count(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id)
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164=CONTACT_PHONE,
+            method="sms",
+            verified_at=now,
+            stopped_at=now,
+        )
+    )
+    await async_session.commit()
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert [e.msg for e in errs] == ["Confirm Sam Lee's phone with a code first."]
+
+
+async def test_check_targets_foreign_and_bad_ids(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    other, _k2, _p2 = await insert_org_and_key(
+        async_session, org_slug="other", org_name="Other"
+    )
+    foreign = await _contact(async_session, other)
+    errs = await check_targets(
+        async_session, org_id, _ring_flow([str(foreign.id), "not-an-id"])
+    )
+    assert sorted(e.msg for e in errs) == sorted([FOREIGN_TARGET, BAD_TARGET_ID])
+    assert {e.key for e in errs} == {"ring"}
+
+
+async def test_check_targets_no_phone(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = Contact(organization_id=org_id, name="Sam Lee", email="sam@example.com")
+    async_session.add(contact)
+    await async_session.commit()
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert len(errs) == 1 and "no phone" in errs[0].msg
+
+
+async def test_check_targets_country_not_sold(async_session, monkeypatch) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id)
+    await _verify(async_session, org_id, CONTACT_PHONE)
+    monkeypatch.setattr(call_flows_routes, "sells_in", lambda country: False)
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert len(errs) == 1 and "country" in errs[0].msg
+
+    def _missing_catalog(country):
+        raise FileNotFoundError("catalog")
+
+    monkeypatch.setattr(call_flows_routes, "sells_in", _missing_catalog)
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert len(errs) == 1 and "country" in errs[0].msg
+
+
+async def test_check_targets_compliance_gate(async_session, monkeypatch) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id)
+    await _verify(async_session, org_id, CONTACT_PHONE)
+
+    async def _deny(db, organization_id, to_e164):
+        return GateResult(allowed=False, reason="suppressed")
+
+    monkeypatch.setattr(call_flows_routes, "check_handover_allowed", _deny)
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert len(errs) == 1 and "cannot be called" in errs[0].msg
+
+
+async def test_check_targets_hail_number(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    other, _k2, _p2 = await insert_org_and_key(
+        async_session, org_slug="other", org_name="Other"
+    )
+    await _seed_number(async_session, other, e164=CONTACT_PHONE)
+    contact = await _contact(async_session, org_id)
+    await _verify(async_session, org_id, CONTACT_PHONE)
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert len(errs) == 1 and "Hail number" in errs[0].msg

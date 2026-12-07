@@ -1,5 +1,6 @@
 import hashlib
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -8,6 +9,7 @@ import respx
 from fastapi import FastAPI
 from hailhq.api.routes.internal import voices
 from hailhq.core.config import settings
+from hailhq.core.db import get_session
 
 from .test_internal_dsar import _signed, internal_secret_set  # noqa: F401
 
@@ -387,3 +389,144 @@ async def test_line_provider_failure_returns_retryable_error(voice_app):
             assert response.status_code == 503
             assert response.json()["detail"] == "This line could not play. Try again."
     assert voices._lines == {}
+
+
+def _workspace_app(monkeypatch, row, agent=None):
+    """The workspace-line route with a stubbed saved speech row and agent."""
+    voices._lines.clear()
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
+    monkeypatch.setattr(settings, "eleven_api_key", "")
+    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "google_cloud_project", "")
+    monkeypatch.setattr(settings, "xai_api_key", "")
+    monkeypatch.setattr(settings, "assemblyai_api_key", "")
+    monkeypatch.setattr(
+        voices,
+        "load_org_provider_configs",
+        AsyncMock(return_value={"tts": row} if row else {}),
+    )
+    session = AsyncMock()
+    session.scalar.return_value = agent
+    app = FastAPI()
+    app.include_router(voices.router)
+
+    async def stub_db():
+        yield session
+
+    app.dependency_overrides[get_session] = stub_db
+    return app, session
+
+
+def _row(provider="cartesia", params=None, key=None, fallback=False):
+    return SimpleNamespace(
+        provider=provider,
+        params=params or {},
+        encrypted_api_key=key,
+        fallback_enabled=fallback,
+    )
+
+
+def _workspace_line(**extra) -> bytes:
+    body = {
+        "organization_id": "00000000-0000-4000-8000-000000000001",
+        "text": "Hi, this is the front desk.",
+        **extra,
+    }
+    return json.dumps(body).encode()
+
+
+async def _post(app, body):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        return await client.post(
+            "/internal/voices/workspace-line", content=body, headers=_signed(body)
+        )
+
+
+async def test_workspace_line_plays_the_saved_voice(monkeypatch):
+    agent = SimpleNamespace(
+        voice_config={"voice_id": "agent-voice", "voice_provider": "cartesia"}
+    )
+    app, _ = _workspace_app(monkeypatch, _row(params={"voice_id": "row-voice"}), agent)
+    with respx.mock:
+        synthesis = respx.post("https://api.cartesia.ai/tts/bytes").mock(
+            return_value=httpx.Response(200, content=b"RIFF-row")
+        )
+        response = await _post(app, _workspace_line())
+        assert response.status_code == 200
+        assert response.content == b"RIFF-row"
+        assert json.loads(synthesis.calls[0].request.content)["voice"] == "row-voice"
+        # An agent's saved voice wins over the workspace voice.
+        agent_id = "00000000-0000-4000-8000-000000000002"
+        response = await _post(app, _workspace_line(agent_id=agent_id))
+        assert json.loads(synthesis.calls[1].request.content)["voice"] == "agent-voice"
+
+
+async def test_workspace_line_never_plays_a_voice_the_caller_names(monkeypatch):
+    app, _ = _workspace_app(monkeypatch, None)
+    response = await _post(
+        app, _workspace_line(voice_id="any-voice", voice_provider="cartesia")
+    )
+    assert response.status_code == 422
+
+
+async def test_workspace_line_needs_the_organizations_own_agent(monkeypatch):
+    app, session = _workspace_app(monkeypatch, None, agent=None)
+    agent_id = "00000000-0000-4000-8000-000000000002"
+    response = await _post(app, _workspace_line(agent_id=agent_id))
+    assert response.status_code == 404
+    query = str(session.scalar.await_args.args[0])
+    assert "organization_id" in query
+
+
+async def test_workspace_line_moves_to_the_next_voice_when_one_fails(monkeypatch):
+    agent = SimpleNamespace(
+        voice_config={"voice_id": "gone-voice", "voice_provider": "cartesia"}
+    )
+    app, _ = _workspace_app(monkeypatch, None, agent)
+    agent_id = "00000000-0000-4000-8000-000000000002"
+    with respx.mock:
+        synthesis = respx.post("https://api.cartesia.ai/tts/bytes").mock(
+            side_effect=[httpx.Response(500), httpx.Response(200, content=b"RIFF-ok")]
+        )
+        response = await _post(app, _workspace_line(agent_id=agent_id))
+    assert response.status_code == 200
+    voices_tried = [json.loads(c.request.content)["voice"] for c in synthesis.calls]
+    assert voices_tried == ["gone-voice", "house-default"]
+
+
+async def test_workspace_line_does_not_spend_the_workspaces_own_key(monkeypatch):
+    app, _ = _workspace_app(monkeypatch, _row(key=b"stored"))
+    response = await _post(app, _workspace_line())
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Playback is not available for a voice on your own provider key."
+    )
+
+
+async def test_workspace_line_with_no_voice_for_the_language(monkeypatch):
+    app, _ = _workspace_app(monkeypatch, None)
+    monkeypatch.setattr(settings, "cartesia_api_key", "")
+    response = await _post(app, _workspace_line())
+    assert response.status_code == 409
+    assert response.json()["detail"] == "No voice is available for this language."
+
+
+async def test_workspace_line_plays_hails_voices_when_the_own_key_cannot_speak(
+    monkeypatch,
+):
+    # Own ElevenLabs key, fallback on, a language ElevenLabs does not speak:
+    # calls speak Hail's voices, so playback does too.
+    row = _row("elevenlabs", {"language": "th"}, key=b"stored", fallback=True)
+    app, _ = _workspace_app(monkeypatch, row)
+    with respx.mock:
+        synthesis = respx.post("https://api.cartesia.ai/tts/bytes").mock(
+            return_value=httpx.Response(200, content=b"RIFF-th")
+        )
+        response = await _post(app, _workspace_line())
+    assert response.status_code == 200
+    # Hail's Cartesia default speaks, in the row's language.
+    played = json.loads(synthesis.calls[0].request.content)
+    assert (played["voice"], played["language"]) == ("house-default", "th")

@@ -687,6 +687,372 @@ func (e FileUploadResponsePurpose) Valid() bool {
 	}
 }
 
+// Defines values for FlowEdgeInKind.
+const (
+	FlowEdgeInKindFailed   FlowEdgeInKind = "failed"
+	FlowEdgeInKindHandover FlowEdgeInKind = "handover"
+	FlowEdgeInKindNext     FlowEdgeInKind = "next"
+	FlowEdgeInKindNoAnswer FlowEdgeInKind = "no_answer"
+)
+
+// Valid indicates whether the value is a known member of the FlowEdgeInKind enum.
+func (e FlowEdgeInKind) Valid() bool {
+	switch e {
+	case FlowEdgeInKindFailed:
+		return true
+	case FlowEdgeInKindHandover:
+		return true
+	case FlowEdgeInKindNext:
+		return true
+	case FlowEdgeInKindNoAnswer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowInLanguage.
+const (
+	FlowInLanguageAr FlowInLanguage = "ar"
+	FlowInLanguageBg FlowInLanguage = "bg"
+	FlowInLanguageBn FlowInLanguage = "bn"
+	FlowInLanguageCs FlowInLanguage = "cs"
+	FlowInLanguageDa FlowInLanguage = "da"
+	FlowInLanguageDe FlowInLanguage = "de"
+	FlowInLanguageEl FlowInLanguage = "el"
+	FlowInLanguageEn FlowInLanguage = "en"
+	FlowInLanguageEs FlowInLanguage = "es"
+	FlowInLanguageFi FlowInLanguage = "fi"
+	FlowInLanguageFr FlowInLanguage = "fr"
+	FlowInLanguageGu FlowInLanguage = "gu"
+	FlowInLanguageHe FlowInLanguage = "he"
+	FlowInLanguageHi FlowInLanguage = "hi"
+	FlowInLanguageHr FlowInLanguage = "hr"
+	FlowInLanguageHu FlowInLanguage = "hu"
+	FlowInLanguageId FlowInLanguage = "id"
+	FlowInLanguageIt FlowInLanguage = "it"
+	FlowInLanguageJa FlowInLanguage = "ja"
+	FlowInLanguageKn FlowInLanguage = "kn"
+	FlowInLanguageKo FlowInLanguage = "ko"
+	FlowInLanguageMr FlowInLanguage = "mr"
+	FlowInLanguageMs FlowInLanguage = "ms"
+	FlowInLanguageNl FlowInLanguage = "nl"
+	FlowInLanguageNo FlowInLanguage = "no"
+	FlowInLanguagePl FlowInLanguage = "pl"
+	FlowInLanguagePt FlowInLanguage = "pt"
+	FlowInLanguageRo FlowInLanguage = "ro"
+	FlowInLanguageRu FlowInLanguage = "ru"
+	FlowInLanguageSk FlowInLanguage = "sk"
+	FlowInLanguageSv FlowInLanguage = "sv"
+	FlowInLanguageTa FlowInLanguage = "ta"
+	FlowInLanguageTe FlowInLanguage = "te"
+	FlowInLanguageTh FlowInLanguage = "th"
+	FlowInLanguageTl FlowInLanguage = "tl"
+	FlowInLanguageTr FlowInLanguage = "tr"
+	FlowInLanguageUk FlowInLanguage = "uk"
+	FlowInLanguageVi FlowInLanguage = "vi"
+	FlowInLanguageZh FlowInLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the FlowInLanguage enum.
+func (e FlowInLanguage) Valid() bool {
+	switch e {
+	case FlowInLanguageAr:
+		return true
+	case FlowInLanguageBg:
+		return true
+	case FlowInLanguageBn:
+		return true
+	case FlowInLanguageCs:
+		return true
+	case FlowInLanguageDa:
+		return true
+	case FlowInLanguageDe:
+		return true
+	case FlowInLanguageEl:
+		return true
+	case FlowInLanguageEn:
+		return true
+	case FlowInLanguageEs:
+		return true
+	case FlowInLanguageFi:
+		return true
+	case FlowInLanguageFr:
+		return true
+	case FlowInLanguageGu:
+		return true
+	case FlowInLanguageHe:
+		return true
+	case FlowInLanguageHi:
+		return true
+	case FlowInLanguageHr:
+		return true
+	case FlowInLanguageHu:
+		return true
+	case FlowInLanguageId:
+		return true
+	case FlowInLanguageIt:
+		return true
+	case FlowInLanguageJa:
+		return true
+	case FlowInLanguageKn:
+		return true
+	case FlowInLanguageKo:
+		return true
+	case FlowInLanguageMr:
+		return true
+	case FlowInLanguageMs:
+		return true
+	case FlowInLanguageNl:
+		return true
+	case FlowInLanguageNo:
+		return true
+	case FlowInLanguagePl:
+		return true
+	case FlowInLanguagePt:
+		return true
+	case FlowInLanguageRo:
+		return true
+	case FlowInLanguageRu:
+		return true
+	case FlowInLanguageSk:
+		return true
+	case FlowInLanguageSv:
+		return true
+	case FlowInLanguageTa:
+		return true
+	case FlowInLanguageTe:
+		return true
+	case FlowInLanguageTh:
+		return true
+	case FlowInLanguageTl:
+		return true
+	case FlowInLanguageTr:
+		return true
+	case FlowInLanguageUk:
+		return true
+	case FlowInLanguageVi:
+		return true
+	case FlowInLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeInAnswerCheck.
+const (
+	FlowNodeInAnswerCheckDetect FlowNodeInAnswerCheck = "detect"
+	FlowNodeInAnswerCheckPress1 FlowNodeInAnswerCheck = "press_1"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeInAnswerCheck enum.
+func (e FlowNodeInAnswerCheck) Valid() bool {
+	switch e {
+	case FlowNodeInAnswerCheckDetect:
+		return true
+	case FlowNodeInAnswerCheckPress1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeInKind.
+const (
+	FlowNodeInKindAgent FlowNodeInKind = "agent"
+	FlowNodeInKindEnd   FlowNodeInKind = "end"
+	FlowNodeInKindRing  FlowNodeInKind = "ring"
+	FlowNodeInKindStart FlowNodeInKind = "start"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeInKind enum.
+func (e FlowNodeInKind) Valid() bool {
+	switch e {
+	case FlowNodeInKindAgent:
+		return true
+	case FlowNodeInKindEnd:
+		return true
+	case FlowNodeInKindRing:
+		return true
+	case FlowNodeInKindStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeOutAnswerCheck.
+const (
+	FlowNodeOutAnswerCheckDetect FlowNodeOutAnswerCheck = "detect"
+	FlowNodeOutAnswerCheckPress1 FlowNodeOutAnswerCheck = "press_1"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeOutAnswerCheck enum.
+func (e FlowNodeOutAnswerCheck) Valid() bool {
+	switch e {
+	case FlowNodeOutAnswerCheckDetect:
+		return true
+	case FlowNodeOutAnswerCheckPress1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeOutKind.
+const (
+	FlowNodeOutKindAgent FlowNodeOutKind = "agent"
+	FlowNodeOutKindEnd   FlowNodeOutKind = "end"
+	FlowNodeOutKindRing  FlowNodeOutKind = "ring"
+	FlowNodeOutKindStart FlowNodeOutKind = "start"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeOutKind enum.
+func (e FlowNodeOutKind) Valid() bool {
+	switch e {
+	case FlowNodeOutKindAgent:
+		return true
+	case FlowNodeOutKindEnd:
+		return true
+	case FlowNodeOutKindRing:
+		return true
+	case FlowNodeOutKindStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowOutLanguage.
+const (
+	FlowOutLanguageAr FlowOutLanguage = "ar"
+	FlowOutLanguageBg FlowOutLanguage = "bg"
+	FlowOutLanguageBn FlowOutLanguage = "bn"
+	FlowOutLanguageCs FlowOutLanguage = "cs"
+	FlowOutLanguageDa FlowOutLanguage = "da"
+	FlowOutLanguageDe FlowOutLanguage = "de"
+	FlowOutLanguageEl FlowOutLanguage = "el"
+	FlowOutLanguageEn FlowOutLanguage = "en"
+	FlowOutLanguageEs FlowOutLanguage = "es"
+	FlowOutLanguageFi FlowOutLanguage = "fi"
+	FlowOutLanguageFr FlowOutLanguage = "fr"
+	FlowOutLanguageGu FlowOutLanguage = "gu"
+	FlowOutLanguageHe FlowOutLanguage = "he"
+	FlowOutLanguageHi FlowOutLanguage = "hi"
+	FlowOutLanguageHr FlowOutLanguage = "hr"
+	FlowOutLanguageHu FlowOutLanguage = "hu"
+	FlowOutLanguageId FlowOutLanguage = "id"
+	FlowOutLanguageIt FlowOutLanguage = "it"
+	FlowOutLanguageJa FlowOutLanguage = "ja"
+	FlowOutLanguageKn FlowOutLanguage = "kn"
+	FlowOutLanguageKo FlowOutLanguage = "ko"
+	FlowOutLanguageMr FlowOutLanguage = "mr"
+	FlowOutLanguageMs FlowOutLanguage = "ms"
+	FlowOutLanguageNl FlowOutLanguage = "nl"
+	FlowOutLanguageNo FlowOutLanguage = "no"
+	FlowOutLanguagePl FlowOutLanguage = "pl"
+	FlowOutLanguagePt FlowOutLanguage = "pt"
+	FlowOutLanguageRo FlowOutLanguage = "ro"
+	FlowOutLanguageRu FlowOutLanguage = "ru"
+	FlowOutLanguageSk FlowOutLanguage = "sk"
+	FlowOutLanguageSv FlowOutLanguage = "sv"
+	FlowOutLanguageTa FlowOutLanguage = "ta"
+	FlowOutLanguageTe FlowOutLanguage = "te"
+	FlowOutLanguageTh FlowOutLanguage = "th"
+	FlowOutLanguageTl FlowOutLanguage = "tl"
+	FlowOutLanguageTr FlowOutLanguage = "tr"
+	FlowOutLanguageUk FlowOutLanguage = "uk"
+	FlowOutLanguageVi FlowOutLanguage = "vi"
+	FlowOutLanguageZh FlowOutLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the FlowOutLanguage enum.
+func (e FlowOutLanguage) Valid() bool {
+	switch e {
+	case FlowOutLanguageAr:
+		return true
+	case FlowOutLanguageBg:
+		return true
+	case FlowOutLanguageBn:
+		return true
+	case FlowOutLanguageCs:
+		return true
+	case FlowOutLanguageDa:
+		return true
+	case FlowOutLanguageDe:
+		return true
+	case FlowOutLanguageEl:
+		return true
+	case FlowOutLanguageEn:
+		return true
+	case FlowOutLanguageEs:
+		return true
+	case FlowOutLanguageFi:
+		return true
+	case FlowOutLanguageFr:
+		return true
+	case FlowOutLanguageGu:
+		return true
+	case FlowOutLanguageHe:
+		return true
+	case FlowOutLanguageHi:
+		return true
+	case FlowOutLanguageHr:
+		return true
+	case FlowOutLanguageHu:
+		return true
+	case FlowOutLanguageId:
+		return true
+	case FlowOutLanguageIt:
+		return true
+	case FlowOutLanguageJa:
+		return true
+	case FlowOutLanguageKn:
+		return true
+	case FlowOutLanguageKo:
+		return true
+	case FlowOutLanguageMr:
+		return true
+	case FlowOutLanguageMs:
+		return true
+	case FlowOutLanguageNl:
+		return true
+	case FlowOutLanguageNo:
+		return true
+	case FlowOutLanguagePl:
+		return true
+	case FlowOutLanguagePt:
+		return true
+	case FlowOutLanguageRo:
+		return true
+	case FlowOutLanguageRu:
+		return true
+	case FlowOutLanguageSk:
+		return true
+	case FlowOutLanguageSv:
+		return true
+	case FlowOutLanguageTa:
+		return true
+	case FlowOutLanguageTe:
+		return true
+	case FlowOutLanguageTh:
+		return true
+	case FlowOutLanguageTl:
+		return true
+	case FlowOutLanguageTr:
+		return true
+	case FlowOutLanguageUk:
+		return true
+	case FlowOutLanguageVi:
+		return true
+	case FlowOutLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ForwardTargetResponsePendingReason.
 const (
 	AccountUnverified ForwardTargetResponsePendingReason = "account_unverified"
@@ -981,6 +1347,213 @@ func (e OptionVerificationSubjectType) Valid() bool {
 	case OptionVerificationSubjectTypeBusiness:
 		return true
 	case OptionVerificationSubjectTypePerson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckCreateLanguage.
+const (
+	PhoneCheckCreateLanguageAr PhoneCheckCreateLanguage = "ar"
+	PhoneCheckCreateLanguageBg PhoneCheckCreateLanguage = "bg"
+	PhoneCheckCreateLanguageBn PhoneCheckCreateLanguage = "bn"
+	PhoneCheckCreateLanguageCs PhoneCheckCreateLanguage = "cs"
+	PhoneCheckCreateLanguageDa PhoneCheckCreateLanguage = "da"
+	PhoneCheckCreateLanguageDe PhoneCheckCreateLanguage = "de"
+	PhoneCheckCreateLanguageEl PhoneCheckCreateLanguage = "el"
+	PhoneCheckCreateLanguageEn PhoneCheckCreateLanguage = "en"
+	PhoneCheckCreateLanguageEs PhoneCheckCreateLanguage = "es"
+	PhoneCheckCreateLanguageFi PhoneCheckCreateLanguage = "fi"
+	PhoneCheckCreateLanguageFr PhoneCheckCreateLanguage = "fr"
+	PhoneCheckCreateLanguageGu PhoneCheckCreateLanguage = "gu"
+	PhoneCheckCreateLanguageHe PhoneCheckCreateLanguage = "he"
+	PhoneCheckCreateLanguageHi PhoneCheckCreateLanguage = "hi"
+	PhoneCheckCreateLanguageHr PhoneCheckCreateLanguage = "hr"
+	PhoneCheckCreateLanguageHu PhoneCheckCreateLanguage = "hu"
+	PhoneCheckCreateLanguageId PhoneCheckCreateLanguage = "id"
+	PhoneCheckCreateLanguageIt PhoneCheckCreateLanguage = "it"
+	PhoneCheckCreateLanguageJa PhoneCheckCreateLanguage = "ja"
+	PhoneCheckCreateLanguageKn PhoneCheckCreateLanguage = "kn"
+	PhoneCheckCreateLanguageKo PhoneCheckCreateLanguage = "ko"
+	PhoneCheckCreateLanguageMr PhoneCheckCreateLanguage = "mr"
+	PhoneCheckCreateLanguageMs PhoneCheckCreateLanguage = "ms"
+	PhoneCheckCreateLanguageNl PhoneCheckCreateLanguage = "nl"
+	PhoneCheckCreateLanguageNo PhoneCheckCreateLanguage = "no"
+	PhoneCheckCreateLanguagePl PhoneCheckCreateLanguage = "pl"
+	PhoneCheckCreateLanguagePt PhoneCheckCreateLanguage = "pt"
+	PhoneCheckCreateLanguageRo PhoneCheckCreateLanguage = "ro"
+	PhoneCheckCreateLanguageRu PhoneCheckCreateLanguage = "ru"
+	PhoneCheckCreateLanguageSk PhoneCheckCreateLanguage = "sk"
+	PhoneCheckCreateLanguageSv PhoneCheckCreateLanguage = "sv"
+	PhoneCheckCreateLanguageTa PhoneCheckCreateLanguage = "ta"
+	PhoneCheckCreateLanguageTe PhoneCheckCreateLanguage = "te"
+	PhoneCheckCreateLanguageTh PhoneCheckCreateLanguage = "th"
+	PhoneCheckCreateLanguageTl PhoneCheckCreateLanguage = "tl"
+	PhoneCheckCreateLanguageTr PhoneCheckCreateLanguage = "tr"
+	PhoneCheckCreateLanguageUk PhoneCheckCreateLanguage = "uk"
+	PhoneCheckCreateLanguageVi PhoneCheckCreateLanguage = "vi"
+	PhoneCheckCreateLanguageZh PhoneCheckCreateLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckCreateLanguage enum.
+func (e PhoneCheckCreateLanguage) Valid() bool {
+	switch e {
+	case PhoneCheckCreateLanguageAr:
+		return true
+	case PhoneCheckCreateLanguageBg:
+		return true
+	case PhoneCheckCreateLanguageBn:
+		return true
+	case PhoneCheckCreateLanguageCs:
+		return true
+	case PhoneCheckCreateLanguageDa:
+		return true
+	case PhoneCheckCreateLanguageDe:
+		return true
+	case PhoneCheckCreateLanguageEl:
+		return true
+	case PhoneCheckCreateLanguageEn:
+		return true
+	case PhoneCheckCreateLanguageEs:
+		return true
+	case PhoneCheckCreateLanguageFi:
+		return true
+	case PhoneCheckCreateLanguageFr:
+		return true
+	case PhoneCheckCreateLanguageGu:
+		return true
+	case PhoneCheckCreateLanguageHe:
+		return true
+	case PhoneCheckCreateLanguageHi:
+		return true
+	case PhoneCheckCreateLanguageHr:
+		return true
+	case PhoneCheckCreateLanguageHu:
+		return true
+	case PhoneCheckCreateLanguageId:
+		return true
+	case PhoneCheckCreateLanguageIt:
+		return true
+	case PhoneCheckCreateLanguageJa:
+		return true
+	case PhoneCheckCreateLanguageKn:
+		return true
+	case PhoneCheckCreateLanguageKo:
+		return true
+	case PhoneCheckCreateLanguageMr:
+		return true
+	case PhoneCheckCreateLanguageMs:
+		return true
+	case PhoneCheckCreateLanguageNl:
+		return true
+	case PhoneCheckCreateLanguageNo:
+		return true
+	case PhoneCheckCreateLanguagePl:
+		return true
+	case PhoneCheckCreateLanguagePt:
+		return true
+	case PhoneCheckCreateLanguageRo:
+		return true
+	case PhoneCheckCreateLanguageRu:
+		return true
+	case PhoneCheckCreateLanguageSk:
+		return true
+	case PhoneCheckCreateLanguageSv:
+		return true
+	case PhoneCheckCreateLanguageTa:
+		return true
+	case PhoneCheckCreateLanguageTe:
+		return true
+	case PhoneCheckCreateLanguageTh:
+		return true
+	case PhoneCheckCreateLanguageTl:
+		return true
+	case PhoneCheckCreateLanguageTr:
+		return true
+	case PhoneCheckCreateLanguageUk:
+		return true
+	case PhoneCheckCreateLanguageVi:
+		return true
+	case PhoneCheckCreateLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckCreateMethod.
+const (
+	PhoneCheckCreateMethodCall PhoneCheckCreateMethod = "call"
+	PhoneCheckCreateMethodSms  PhoneCheckCreateMethod = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckCreateMethod enum.
+func (e PhoneCheckCreateMethod) Valid() bool {
+	switch e {
+	case PhoneCheckCreateMethodCall:
+		return true
+	case PhoneCheckCreateMethodSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseLastSend.
+const (
+	PhoneCheckResponseLastSendSent        PhoneCheckResponseLastSend = "sent"
+	PhoneCheckResponseLastSendUnconfirmed PhoneCheckResponseLastSend = "unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseLastSend enum.
+func (e PhoneCheckResponseLastSend) Valid() bool {
+	switch e {
+	case PhoneCheckResponseLastSendSent:
+		return true
+	case PhoneCheckResponseLastSendUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseMethod.
+const (
+	PhoneCheckResponseMethodCall     PhoneCheckResponseMethod = "call"
+	PhoneCheckResponseMethodExisting PhoneCheckResponseMethod = "existing"
+	PhoneCheckResponseMethodSms      PhoneCheckResponseMethod = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseMethod enum.
+func (e PhoneCheckResponseMethod) Valid() bool {
+	switch e {
+	case PhoneCheckResponseMethodCall:
+		return true
+	case PhoneCheckResponseMethodExisting:
+		return true
+	case PhoneCheckResponseMethodSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseStatus.
+const (
+	PhoneCheckResponseStatusPending  PhoneCheckResponseStatus = "pending"
+	PhoneCheckResponseStatusStopped  PhoneCheckResponseStatus = "stopped"
+	PhoneCheckResponseStatusVerified PhoneCheckResponseStatus = "verified"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseStatus enum.
+func (e PhoneCheckResponseStatus) Valid() bool {
+	switch e {
+	case PhoneCheckResponseStatusPending:
+		return true
+	case PhoneCheckResponseStatusStopped:
+		return true
+	case PhoneCheckResponseStatusVerified:
 		return true
 	default:
 		return false
@@ -1484,127 +2057,127 @@ func (e VerificationResponseStep) Valid() bool {
 
 // Defines values for VoiceConfigLanguage.
 const (
-	Ar VoiceConfigLanguage = "ar"
-	Bg VoiceConfigLanguage = "bg"
-	Bn VoiceConfigLanguage = "bn"
-	Cs VoiceConfigLanguage = "cs"
-	Da VoiceConfigLanguage = "da"
-	De VoiceConfigLanguage = "de"
-	El VoiceConfigLanguage = "el"
-	En VoiceConfigLanguage = "en"
-	Es VoiceConfigLanguage = "es"
-	Fi VoiceConfigLanguage = "fi"
-	Fr VoiceConfigLanguage = "fr"
-	Gu VoiceConfigLanguage = "gu"
-	He VoiceConfigLanguage = "he"
-	Hi VoiceConfigLanguage = "hi"
-	Hr VoiceConfigLanguage = "hr"
-	Hu VoiceConfigLanguage = "hu"
-	Id VoiceConfigLanguage = "id"
-	It VoiceConfigLanguage = "it"
-	Ja VoiceConfigLanguage = "ja"
-	Kn VoiceConfigLanguage = "kn"
-	Ko VoiceConfigLanguage = "ko"
-	Mr VoiceConfigLanguage = "mr"
-	Ms VoiceConfigLanguage = "ms"
-	Nl VoiceConfigLanguage = "nl"
-	No VoiceConfigLanguage = "no"
-	Pl VoiceConfigLanguage = "pl"
-	Pt VoiceConfigLanguage = "pt"
-	Ro VoiceConfigLanguage = "ro"
-	Ru VoiceConfigLanguage = "ru"
-	Sk VoiceConfigLanguage = "sk"
-	Sv VoiceConfigLanguage = "sv"
-	Ta VoiceConfigLanguage = "ta"
-	Te VoiceConfigLanguage = "te"
-	Th VoiceConfigLanguage = "th"
-	Tl VoiceConfigLanguage = "tl"
-	Tr VoiceConfigLanguage = "tr"
-	Uk VoiceConfigLanguage = "uk"
-	Vi VoiceConfigLanguage = "vi"
-	Zh VoiceConfigLanguage = "zh"
+	VoiceConfigLanguageAr VoiceConfigLanguage = "ar"
+	VoiceConfigLanguageBg VoiceConfigLanguage = "bg"
+	VoiceConfigLanguageBn VoiceConfigLanguage = "bn"
+	VoiceConfigLanguageCs VoiceConfigLanguage = "cs"
+	VoiceConfigLanguageDa VoiceConfigLanguage = "da"
+	VoiceConfigLanguageDe VoiceConfigLanguage = "de"
+	VoiceConfigLanguageEl VoiceConfigLanguage = "el"
+	VoiceConfigLanguageEn VoiceConfigLanguage = "en"
+	VoiceConfigLanguageEs VoiceConfigLanguage = "es"
+	VoiceConfigLanguageFi VoiceConfigLanguage = "fi"
+	VoiceConfigLanguageFr VoiceConfigLanguage = "fr"
+	VoiceConfigLanguageGu VoiceConfigLanguage = "gu"
+	VoiceConfigLanguageHe VoiceConfigLanguage = "he"
+	VoiceConfigLanguageHi VoiceConfigLanguage = "hi"
+	VoiceConfigLanguageHr VoiceConfigLanguage = "hr"
+	VoiceConfigLanguageHu VoiceConfigLanguage = "hu"
+	VoiceConfigLanguageId VoiceConfigLanguage = "id"
+	VoiceConfigLanguageIt VoiceConfigLanguage = "it"
+	VoiceConfigLanguageJa VoiceConfigLanguage = "ja"
+	VoiceConfigLanguageKn VoiceConfigLanguage = "kn"
+	VoiceConfigLanguageKo VoiceConfigLanguage = "ko"
+	VoiceConfigLanguageMr VoiceConfigLanguage = "mr"
+	VoiceConfigLanguageMs VoiceConfigLanguage = "ms"
+	VoiceConfigLanguageNl VoiceConfigLanguage = "nl"
+	VoiceConfigLanguageNo VoiceConfigLanguage = "no"
+	VoiceConfigLanguagePl VoiceConfigLanguage = "pl"
+	VoiceConfigLanguagePt VoiceConfigLanguage = "pt"
+	VoiceConfigLanguageRo VoiceConfigLanguage = "ro"
+	VoiceConfigLanguageRu VoiceConfigLanguage = "ru"
+	VoiceConfigLanguageSk VoiceConfigLanguage = "sk"
+	VoiceConfigLanguageSv VoiceConfigLanguage = "sv"
+	VoiceConfigLanguageTa VoiceConfigLanguage = "ta"
+	VoiceConfigLanguageTe VoiceConfigLanguage = "te"
+	VoiceConfigLanguageTh VoiceConfigLanguage = "th"
+	VoiceConfigLanguageTl VoiceConfigLanguage = "tl"
+	VoiceConfigLanguageTr VoiceConfigLanguage = "tr"
+	VoiceConfigLanguageUk VoiceConfigLanguage = "uk"
+	VoiceConfigLanguageVi VoiceConfigLanguage = "vi"
+	VoiceConfigLanguageZh VoiceConfigLanguage = "zh"
 )
 
 // Valid indicates whether the value is a known member of the VoiceConfigLanguage enum.
 func (e VoiceConfigLanguage) Valid() bool {
 	switch e {
-	case Ar:
+	case VoiceConfigLanguageAr:
 		return true
-	case Bg:
+	case VoiceConfigLanguageBg:
 		return true
-	case Bn:
+	case VoiceConfigLanguageBn:
 		return true
-	case Cs:
+	case VoiceConfigLanguageCs:
 		return true
-	case Da:
+	case VoiceConfigLanguageDa:
 		return true
-	case De:
+	case VoiceConfigLanguageDe:
 		return true
-	case El:
+	case VoiceConfigLanguageEl:
 		return true
-	case En:
+	case VoiceConfigLanguageEn:
 		return true
-	case Es:
+	case VoiceConfigLanguageEs:
 		return true
-	case Fi:
+	case VoiceConfigLanguageFi:
 		return true
-	case Fr:
+	case VoiceConfigLanguageFr:
 		return true
-	case Gu:
+	case VoiceConfigLanguageGu:
 		return true
-	case He:
+	case VoiceConfigLanguageHe:
 		return true
-	case Hi:
+	case VoiceConfigLanguageHi:
 		return true
-	case Hr:
+	case VoiceConfigLanguageHr:
 		return true
-	case Hu:
+	case VoiceConfigLanguageHu:
 		return true
-	case Id:
+	case VoiceConfigLanguageId:
 		return true
-	case It:
+	case VoiceConfigLanguageIt:
 		return true
-	case Ja:
+	case VoiceConfigLanguageJa:
 		return true
-	case Kn:
+	case VoiceConfigLanguageKn:
 		return true
-	case Ko:
+	case VoiceConfigLanguageKo:
 		return true
-	case Mr:
+	case VoiceConfigLanguageMr:
 		return true
-	case Ms:
+	case VoiceConfigLanguageMs:
 		return true
-	case Nl:
+	case VoiceConfigLanguageNl:
 		return true
-	case No:
+	case VoiceConfigLanguageNo:
 		return true
-	case Pl:
+	case VoiceConfigLanguagePl:
 		return true
-	case Pt:
+	case VoiceConfigLanguagePt:
 		return true
-	case Ro:
+	case VoiceConfigLanguageRo:
 		return true
-	case Ru:
+	case VoiceConfigLanguageRu:
 		return true
-	case Sk:
+	case VoiceConfigLanguageSk:
 		return true
-	case Sv:
+	case VoiceConfigLanguageSv:
 		return true
-	case Ta:
+	case VoiceConfigLanguageTa:
 		return true
-	case Te:
+	case VoiceConfigLanguageTe:
 		return true
-	case Th:
+	case VoiceConfigLanguageTh:
 		return true
-	case Tl:
+	case VoiceConfigLanguageTl:
 		return true
-	case Tr:
+	case VoiceConfigLanguageTr:
 		return true
-	case Uk:
+	case VoiceConfigLanguageUk:
 		return true
-	case Vi:
+	case VoiceConfigLanguageVi:
 		return true
-	case Zh:
+	case VoiceConfigLanguageZh:
 		return true
 	default:
 		return false
@@ -1940,28 +2513,28 @@ func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	Failed      ListSmsV1SmsGetParamsStatus = "failed"
-	Queued      ListSmsV1SmsGetParamsStatus = "queued"
-	Received    ListSmsV1SmsGetParamsStatus = "received"
-	Sent        ListSmsV1SmsGetParamsStatus = "sent"
-	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
+	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
+	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
+	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
+	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case Delivered:
+	case ListSmsV1SmsGetParamsStatusDelivered:
 		return true
-	case Failed:
+	case ListSmsV1SmsGetParamsStatusFailed:
 		return true
-	case Queued:
+	case ListSmsV1SmsGetParamsStatusQueued:
 		return true
-	case Received:
+	case ListSmsV1SmsGetParamsStatusReceived:
 		return true
-	case Sent:
+	case ListSmsV1SmsGetParamsStatusSent:
 		return true
-	case Undelivered:
+	case ListSmsV1SmsGetParamsStatusUndelivered:
 		return true
 	default:
 		return false
@@ -2320,7 +2893,7 @@ type CallResponse struct {
 	// InitialPrompt The system_prompt this call was created with, if any.
 	InitialPrompt *string `json:"initial_prompt"`
 
-	// LivekitRoom Name of the LiveKit room hosting this call's media session, if one was created.
+	// LivekitRoom Name of the media room for this call, if one was created.
 	LivekitRoom *string `json:"livekit_room"`
 
 	// OrganizationId Organization that placed or received this call.
@@ -3389,6 +3962,132 @@ type FileUploadResponse struct {
 // FileUploadResponsePurpose What the file is for.
 type FileUploadResponsePurpose string
 
+// FlowEdgeIn defines model for FlowEdgeIn.
+type FlowEdgeIn struct {
+	// FromKey The step this arrow leaves.
+	FromKey string `json:"from_key"`
+
+	// Kind When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.
+	Kind FlowEdgeInKind `json:"kind"`
+
+	// ToKey The step this arrow leads to.
+	ToKey string `json:"to_key"`
+}
+
+// FlowEdgeInKind When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.
+type FlowEdgeInKind string
+
+// FlowIn defines model for FlowIn.
+type FlowIn struct {
+	// Edges The arrows between steps.
+	Edges []FlowEdgeIn `json:"edges"`
+
+	// Language The language of the lines the flow speaks itself, such as the answer check.
+	Language *FlowInLanguage `json:"language,omitempty"`
+
+	// Layout Where the console draws each step. Hail does not read it.
+	Layout *map[string]interface{} `json:"layout,omitempty"`
+
+	// Nodes The steps of the flow.
+	Nodes []FlowNodeIn `json:"nodes"`
+
+	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
+
+	// Version The version you last read. Hail refuses the save if the flow changed since.
+	Version *int `json:"version,omitempty"`
+}
+
+// FlowInLanguage The language of the lines the flow speaks itself, such as the answer check.
+type FlowInLanguage string
+
+// FlowNodeIn defines model for FlowNodeIn.
+type FlowNodeIn struct {
+	// AgentId The voice agent that answers. Required on `agent` steps, not allowed on others.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+	AnswerCheck *FlowNodeInAnswerCheck `json:"answer_check,omitempty"`
+
+	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
+	Key string `json:"key"`
+
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	Kind FlowNodeInKind `json:"kind"`
+
+	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
+	RingSeconds *int `json:"ring_seconds,omitempty"`
+
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	Targets *[]string `json:"targets,omitempty"`
+}
+
+// FlowNodeInAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+type FlowNodeInAnswerCheck string
+
+// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+type FlowNodeInKind string
+
+// FlowNodeOut defines model for FlowNodeOut.
+type FlowNodeOut struct {
+	// AgentId The voice agent that answers. Required on `agent` steps, not allowed on others.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+	AnswerCheck *FlowNodeOutAnswerCheck `json:"answer_check,omitempty"`
+
+	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
+	Key string `json:"key"`
+
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	Kind FlowNodeOutKind `json:"kind"`
+
+	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
+	NeedsTargets *bool `json:"needs_targets,omitempty"`
+
+	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
+	RingSeconds *int `json:"ring_seconds,omitempty"`
+
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	Targets *[]string `json:"targets,omitempty"`
+}
+
+// FlowNodeOutAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+type FlowNodeOutAnswerCheck string
+
+// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+type FlowNodeOutKind string
+
+// FlowOut defines model for FlowOut.
+type FlowOut struct {
+	// Edges The arrows between steps.
+	Edges []FlowEdgeIn `json:"edges"`
+
+	// Language The language of the lines the flow speaks itself, such as the answer check.
+	Language *FlowOutLanguage `json:"language,omitempty"`
+
+	// Layout Where the console draws each step. Hail does not read it.
+	Layout *map[string]interface{} `json:"layout,omitempty"`
+
+	// Nodes The steps of the flow.
+	Nodes []FlowNodeOut `json:"nodes"`
+
+	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
+
+	// Version The flow's version. Send it back with your next save.
+	Version int `json:"version"`
+}
+
+// FlowOutLanguage The language of the lines the flow speaks itself, such as the answer check.
+type FlowOutLanguage string
+
 // ForwardTargetListResponse defines model for ForwardTargetListResponse.
 type ForwardTargetListResponse struct {
 	// Items Every forward address ever configured for this organization.
@@ -4006,6 +4705,72 @@ type PaperworkItem struct {
 	Label string `json:"label"`
 }
 
+// PhoneCheckConfirm defines model for PhoneCheckConfirm.
+type PhoneCheckConfirm struct {
+	// Code The 6-digit code the phone received.
+	Code string `json:"code"`
+}
+
+// PhoneCheckCreate defines model for PhoneCheckCreate.
+type PhoneCheckCreate struct {
+	// Language The language the code call speaks.
+	Language *PhoneCheckCreateLanguage `json:"language,omitempty"`
+
+	// Method How the code arrives: 'sms' texts it, 'call' places a short call that reads it twice (for phones that cannot get texts).
+	Method PhoneCheckCreateMethod `json:"method"`
+
+	// PhoneE164 The phone to check, in E.164 (e.g. +12025550123). Hail sends a 6-digit code to it.
+	PhoneE164 string `json:"phone_e164"`
+}
+
+// PhoneCheckCreateLanguage The language the code call speaks.
+type PhoneCheckCreateLanguage string
+
+// PhoneCheckCreateMethod How the code arrives: 'sms' texts it, 'call' places a short call that reads it twice (for phones that cannot get texts).
+type PhoneCheckCreateMethod string
+
+// PhoneCheckListResponse defines model for PhoneCheckListResponse.
+type PhoneCheckListResponse struct {
+	// Items The workspace's phone checks in this page, newest first.
+	Items []PhoneCheckResponse `json:"items"`
+
+	// NextCursor Opaque cursor for the next page. Null when there are no more results.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// PhoneCheckResponse defines model for PhoneCheckResponse.
+type PhoneCheckResponse struct {
+	// CreatedAt When the first code was sent.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The phone check's id.
+	Id openapi_types.UUID `json:"id"`
+
+	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
+
+	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+	Method PhoneCheckResponseMethod `json:"method"`
+
+	// PhoneE164 The checked phone in E.164.
+	PhoneE164 string `json:"phone_e164"`
+
+	// Status 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
+	Status PhoneCheckResponseStatus `json:"status"`
+
+	// VerifiedAt When the phone was last verified. Null until then.
+	VerifiedAt *time.Time `json:"verified_at"`
+}
+
+// PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+type PhoneCheckResponseLastSend string
+
+// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+type PhoneCheckResponseMethod string
+
+// PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
+type PhoneCheckResponseStatus string
+
 // PhoneNumberListResponse defines model for PhoneNumberListResponse.
 type PhoneNumberListResponse struct {
 	// Items Numbers in this page.
@@ -4029,7 +4794,7 @@ type PhoneNumberResponse struct {
 	// Id Unique identifier for this number.
 	Id openapi_types.UUID `json:"id"`
 
-	// InboundRegistered True while the number is attached for inbound calls at the carrier and on Hail's LiveKit inbound trunk. Set when voice_agent_id is set.
+	// InboundRegistered True while the number is set up to take incoming calls: while its call flow can answer a call.
 	InboundRegistered *bool `json:"inbound_registered,omitempty"`
 
 	// IsDedicated True if this number is owned by the organization. False for shared-pool numbers.
@@ -4075,7 +4840,7 @@ type PhoneNumberRoutingUpdate struct {
 	// SmsAgentId Agent that answers texts to this number. The number needs the sms capability. Null: texts only reach your webhooks.
 	SmsAgentId *openapi_types.UUID `json:"sms_agent_id,omitempty"`
 
-	// VoiceAgentId Agent that answers calls to this number. Setting it registers the number for inbound calls at the carrier and at LiveKit; null unregisters it. The number needs the voice capability.
+	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the value the number already shows. The number needs the voice capability.
 	VoiceAgentId *openapi_types.UUID `json:"voice_agent_id,omitempty"`
 }
 
@@ -5630,8 +6395,45 @@ type RouteNumberV1NumbersNumberIdPatchParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams defines parameters for DeleteCallFlowV1NumbersNumberIdCallFlowDelete.
+type DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetCallFlowV1NumbersNumberIdCallFlowGetParams defines parameters for GetCallFlowV1NumbersNumberIdCallFlowGet.
+type GetCallFlowV1NumbersNumberIdCallFlowGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutParams defines parameters for PutCallFlowV1NumbersNumberIdCallFlowPut.
+type PutCallFlowV1NumbersNumberIdCallFlowPutParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // EnableSmsV1NumbersNumberIdEnableSmsPostParams defines parameters for EnableSmsV1NumbersNumberIdEnableSmsPost.
 type EnableSmsV1NumbersNumberIdEnableSmsPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListPhoneChecksV1PhoneChecksGetParams defines parameters for ListPhoneChecksV1PhoneChecksGet.
+type ListPhoneChecksV1PhoneChecksGetParams struct {
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// StartPhoneCheckV1PhoneChecksPostParams defines parameters for StartPhoneCheckV1PhoneChecksPost.
+type StartPhoneCheckV1PhoneChecksPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// StopPhoneCheckV1PhoneChecksCheckIdDeleteParams defines parameters for StopPhoneCheckV1PhoneChecksCheckIdDelete.
+type StopPhoneCheckV1PhoneChecksCheckIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams defines parameters for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost.
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -6014,6 +6816,15 @@ type QuoteNumbersV1NumbersQuotesPostJSONRequestBody = NumberQuoteRequest
 
 // RouteNumberV1NumbersNumberIdPatchJSONRequestBody defines body for RouteNumberV1NumbersNumberIdPatch for application/json ContentType.
 type RouteNumberV1NumbersNumberIdPatchJSONRequestBody = PhoneNumberRoutingUpdate
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody defines body for PutCallFlowV1NumbersNumberIdCallFlowPut for application/json ContentType.
+type PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody = FlowIn
+
+// StartPhoneCheckV1PhoneChecksPostJSONRequestBody defines body for StartPhoneCheckV1PhoneChecksPost for application/json ContentType.
+type StartPhoneCheckV1PhoneChecksPostJSONRequestBody = PhoneCheckCreate
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody defines body for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost for application/json ContentType.
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody = PhoneCheckConfirm
 
 // UpsertProviderJSONRequestBody defines body for UpsertProvider for application/json ContentType.
 type UpsertProviderJSONRequestBody = ProviderConfigUpsert
@@ -6665,8 +7476,35 @@ type ClientInterface interface {
 
 	RouteNumberV1NumbersNumberIdPatch(ctx context.Context, numberId openapi_types.UUID, params *RouteNumberV1NumbersNumberIdPatchParams, body RouteNumberV1NumbersNumberIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteCallFlowV1NumbersNumberIdCallFlowDelete request
+	DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetCallFlowV1NumbersNumberIdCallFlowGet request
+	GetCallFlowV1NumbersNumberIdCallFlowGet(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutCallFlowV1NumbersNumberIdCallFlowPutWithBody request with any body
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	PutCallFlowV1NumbersNumberIdCallFlowPut(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// EnableSmsV1NumbersNumberIdEnableSmsPost request
 	EnableSmsV1NumbersNumberIdEnableSmsPost(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPhoneChecksV1PhoneChecksGet request
+	ListPhoneChecksV1PhoneChecksGet(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StartPhoneCheckV1PhoneChecksPostWithBody request with any body
+	StartPhoneCheckV1PhoneChecksPostWithBody(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	StartPhoneCheckV1PhoneChecksPost(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StopPhoneCheckV1PhoneChecksCheckIdDelete request
+	StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody request with any body
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListProviders request
 	ListProviders(ctx context.Context, params *ListProvidersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7847,8 +8685,128 @@ func (c *Client) RouteNumberV1NumbersNumberIdPatch(ctx context.Context, numberId
 	return c.Client.Do(req)
 }
 
+func (c *Client) DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCallFlowV1NumbersNumberIdCallFlowGet(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(c.Server, numberId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutCallFlowV1NumbersNumberIdCallFlowPut(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest(c.Server, numberId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) EnableSmsV1NumbersNumberIdEnableSmsPost(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListPhoneChecksV1PhoneChecksGet(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPhoneChecksV1PhoneChecksGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartPhoneCheckV1PhoneChecksPostWithBody(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartPhoneCheckV1PhoneChecksPost(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartPhoneCheckV1PhoneChecksPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(c.Server, checkId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(c.Server, checkId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest(c.Server, checkId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -12489,6 +13447,166 @@ func NewRouteNumberV1NumbersNumberIdPatchRequestWithBody(server string, numberId
 	return req, nil
 }
 
+// NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest generates requests for DeleteCallFlowV1NumbersNumberIdCallFlowDelete
+func NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest(server string, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest generates requests for GetCallFlowV1NumbersNumberIdCallFlowGet
+func NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest(server string, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest calls the generic PutCallFlowV1NumbersNumberIdCallFlowPut builder with application/json body
+func NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest(server string, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(server, numberId, params, "application/json", bodyReader)
+}
+
+// NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody generates requests for PutCallFlowV1NumbersNumberIdCallFlowPut with any type of body
+func NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(server string, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest generates requests for EnableSmsV1NumbersNumberIdEnableSmsPost
 func NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(server string, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams) (*http.Request, error) {
 	var err error
@@ -12519,6 +13637,252 @@ func NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(server string, numberId o
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListPhoneChecksV1PhoneChecksGetRequest generates requests for ListPhoneChecksV1PhoneChecksGet
+func NewListPhoneChecksV1PhoneChecksGetRequest(server string, params *ListPhoneChecksV1PhoneChecksGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewStartPhoneCheckV1PhoneChecksPostRequest calls the generic StartPhoneCheckV1PhoneChecksPost builder with application/json body
+func NewStartPhoneCheckV1PhoneChecksPostRequest(server string, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewStartPhoneCheckV1PhoneChecksPostRequestWithBody generates requests for StartPhoneCheckV1PhoneChecksPost with any type of body
+func NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(server string, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest generates requests for StopPhoneCheckV1PhoneChecksCheckIdDelete
+func NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(server string, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "check_id", checkId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest calls the generic ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost builder with application/json body
+func NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest(server string, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(server, checkId, params, "application/json", bodyReader)
+}
+
+// NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody generates requests for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost with any type of body
+func NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(server string, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "check_id", checkId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks/%s/confirm", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -15993,8 +17357,35 @@ type ClientWithResponsesInterface interface {
 
 	RouteNumberV1NumbersNumberIdPatchWithResponse(ctx context.Context, numberId openapi_types.UUID, params *RouteNumberV1NumbersNumberIdPatchParams, body RouteNumberV1NumbersNumberIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*RouteNumberV1NumbersNumberIdPatchResponse, error)
 
+	// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse request
+	DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error)
+
+	// GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse request
+	GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error)
+
+	// PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse request with any body
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error)
+
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error)
+
 	// EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse request
 	EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error)
+
+	// ListPhoneChecksV1PhoneChecksGetWithResponse request
+	ListPhoneChecksV1PhoneChecksGetWithResponse(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*ListPhoneChecksV1PhoneChecksGetResponse, error)
+
+	// StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse request with any body
+	StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error)
+
+	StartPhoneCheckV1PhoneChecksPostWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error)
+
+	// StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse request
+	StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error)
+
+	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with any body
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error)
+
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error)
 
 	// ListProvidersWithResponse request
 	ListProvidersWithResponse(ctx context.Context, params *ListProvidersParams, reqEditors ...RequestEditorFn) (*ListProvidersResponse, error)
@@ -17612,6 +19003,73 @@ func (r RouteNumberV1NumbersNumberIdPatchResponse) StatusCode() int {
 	return 0
 }
 
+type DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetCallFlowV1NumbersNumberIdCallFlowGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *FlowOut
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCallFlowV1NumbersNumberIdCallFlowGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCallFlowV1NumbersNumberIdCallFlowGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PutCallFlowV1NumbersNumberIdCallFlowPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *FlowOut
+}
+
+// Status returns HTTPResponse.Status
+func (r PutCallFlowV1NumbersNumberIdCallFlowPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutCallFlowV1NumbersNumberIdCallFlowPutResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type EnableSmsV1NumbersNumberIdEnableSmsPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -17629,6 +19087,96 @@ func (r EnableSmsV1NumbersNumberIdEnableSmsPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r EnableSmsV1NumbersNumberIdEnableSmsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListPhoneChecksV1PhoneChecksGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPhoneChecksV1PhoneChecksGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPhoneChecksV1PhoneChecksGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type StartPhoneCheckV1PhoneChecksPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *PhoneCheckResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r StartPhoneCheckV1PhoneChecksPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StartPhoneCheckV1PhoneChecksPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -19613,6 +21161,41 @@ func (c *ClientWithResponses) RouteNumberV1NumbersNumberIdPatchWithResponse(ctx 
 	return ParseRouteNumberV1NumbersNumberIdPatchResponse(rsp)
 }
 
+// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse request returning *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse
+func (c *ClientWithResponses) DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error) {
+	rsp, err := c.DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx, numberId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse(rsp)
+}
+
+// GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse request returning *GetCallFlowV1NumbersNumberIdCallFlowGetResponse
+func (c *ClientWithResponses) GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error) {
+	rsp, err := c.GetCallFlowV1NumbersNumberIdCallFlowGet(ctx, numberId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse(rsp)
+}
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse request with arbitrary body returning *PutCallFlowV1NumbersNumberIdCallFlowPutResponse
+func (c *ClientWithResponses) PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	rsp, err := c.PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx, numberId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp)
+}
+
+func (c *ClientWithResponses) PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	rsp, err := c.PutCallFlowV1NumbersNumberIdCallFlowPut(ctx, numberId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp)
+}
+
 // EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse request returning *EnableSmsV1NumbersNumberIdEnableSmsPostResponse
 func (c *ClientWithResponses) EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error) {
 	rsp, err := c.EnableSmsV1NumbersNumberIdEnableSmsPost(ctx, numberId, params, reqEditors...)
@@ -19620,6 +21203,58 @@ func (c *ClientWithResponses) EnableSmsV1NumbersNumberIdEnableSmsPostWithRespons
 		return nil, err
 	}
 	return ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp)
+}
+
+// ListPhoneChecksV1PhoneChecksGetWithResponse request returning *ListPhoneChecksV1PhoneChecksGetResponse
+func (c *ClientWithResponses) ListPhoneChecksV1PhoneChecksGetWithResponse(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*ListPhoneChecksV1PhoneChecksGetResponse, error) {
+	rsp, err := c.ListPhoneChecksV1PhoneChecksGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPhoneChecksV1PhoneChecksGetResponse(rsp)
+}
+
+// StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse request with arbitrary body returning *StartPhoneCheckV1PhoneChecksPostResponse
+func (c *ClientWithResponses) StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	rsp, err := c.StartPhoneCheckV1PhoneChecksPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) StartPhoneCheckV1PhoneChecksPostWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	rsp, err := c.StartPhoneCheckV1PhoneChecksPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp)
+}
+
+// StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse request returning *StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse
+func (c *ClientWithResponses) StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error) {
+	rsp, err := c.StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx, checkId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp)
+}
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with arbitrary body returning *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse
+func (c *ClientWithResponses) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	rsp, err := c.ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx, checkId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	rsp, err := c.ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx, checkId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp)
 }
 
 // ListProvidersWithResponse request returning *ListProvidersResponse
@@ -22205,6 +23840,91 @@ func ParseRouteNumberV1NumbersNumberIdPatchResponse(rsp *http.Response) (*RouteN
 	return response, nil
 }
 
+// ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse parses an HTTP response from a DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse call
+func ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse(rsp *http.Response) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse parses an HTTP response from a GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse call
+func ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse(rsp *http.Response) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCallFlowV1NumbersNumberIdCallFlowGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FlowOut
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse parses an HTTP response from a PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse call
+func ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp *http.Response) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutCallFlowV1NumbersNumberIdCallFlowPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FlowOut
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse parses an HTTP response from a EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse call
 func ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp *http.Response) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -22232,6 +23952,124 @@ func ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp *http.Response) (*
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListPhoneChecksV1PhoneChecksGetResponse parses an HTTP response from a ListPhoneChecksV1PhoneChecksGetWithResponse call
+func ParseListPhoneChecksV1PhoneChecksGetResponse(rsp *http.Response) (*ListPhoneChecksV1PhoneChecksGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPhoneChecksV1PhoneChecksGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStartPhoneCheckV1PhoneChecksPostResponse parses an HTTP response from a StartPhoneCheckV1PhoneChecksPostWithResponse call
+func ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp *http.Response) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StartPhoneCheckV1PhoneChecksPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse parses an HTTP response from a StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse call
+func ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp *http.Response) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse parses an HTTP response from a ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse call
+func ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp *http.Response) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	}
 

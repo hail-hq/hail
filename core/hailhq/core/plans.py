@@ -31,8 +31,8 @@ from hailhq.core.models import (
     PhoneNumber,
     PlanAllowance,
 )
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import (
     Text,
     and_,
@@ -281,8 +281,8 @@ _LIVE_PHONE_CALLS_SQL = text(f"""
     SELECT count(*) FROM calls c
      WHERE c.organization_id = :org
        AND c.transport = 'phone'
-       -- A phone system ownership check is Hail's own call.
-       AND c.metadata ->> :check_key IS NULL
+       -- A check call (phone system ownership, phone code) is Hail's own.
+       AND NOT jsonb_exists_any(c.metadata, CAST(:check_keys AS text[]))
        AND (CAST(:caller AS text) IS NULL
             OR (c.direction = 'inbound' AND c.from_e164 = :caller))
        AND c.status NOT IN :terminal_statuses
@@ -303,14 +303,14 @@ async def live_phone_calls(
 ) -> int:
     """The workspace's phone calls in progress, in and out (queued to
     answered), or only the calls in from ``caller``. Browser test calls and
-    phone system ownership checks do not count."""
+    check calls (phone system ownership, phone code) do not count."""
     return (
         await db.execute(
             _LIVE_PHONE_CALLS_SQL,
             {
                 "org": organization_id,
                 "caller": caller,
-                "check_key": CHECK_CALL_META,
+                "check_keys": list(CHECK_CALL_KEYS),
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "grace_s": settings.hail_pool_release_grace_seconds,
