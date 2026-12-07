@@ -413,7 +413,7 @@ async def voice_catalogue(language: str, *, include_direct: bool = False) -> dic
 def _gemini_list_key() -> str:
     # The list needs a Gemini API key. Calls on a Cloud project may not speak
     # every listed voice, so those keep the saved default only.
-    return "" if settings.google_cloud_project else settings.google_api_key.strip()
+    return "" if settings.google_cloud_project else settings.gemini_api_key.strip()
 
 
 # Providers whose voices a list can name. Any other provider's voices

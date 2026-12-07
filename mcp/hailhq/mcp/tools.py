@@ -142,7 +142,14 @@ from hailhq.mcp.hail_client import (
     PreviewShapeError,
 )
 from hailhq.mcp.output_schemas import OUTPUT_SCHEMAS
-from pydantic import BaseModel, Field, StrictBool, ValidationError, WithJsonSchema
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    ValidationError,
+    WithJsonSchema,
+)
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
@@ -795,6 +802,21 @@ async def list_numbers(
 ) -> dict[str, Any]:
     try:
         return _without_carrier(await client.list_numbers(limit=limit, cursor=cursor))
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def find_number_places(
+    *,
+    client: HailClient,
+    country_code: str,
+    query: str,
+    capabilities: list[str] | None = None,
+) -> dict[str, Any]:
+    try:
+        return await client.find_number_places(
+            country_code=country_code, query=query, capabilities=capabilities
+        )
     except HailAPIError as exc:
         return _format_api_error(exc)
 
@@ -2124,6 +2146,11 @@ async def _actor_for(client: HailClient, cache_key: str | None = None):
 # Input descriptions. Each lands on its parameter's JSON schema, where clients
 # and directories show it. Shared text lives here; one-off text sits inline.
 # --------------------------------------------------------------------------- #
+
+
+def _unique_list(value: Any) -> Any:
+    """Repeats dropped before the length check, as the API does."""
+    return list(dict.fromkeys(value)) if isinstance(value, list) else value
 
 
 def _d(text: str) -> Any:
@@ -3535,7 +3562,13 @@ def register_tools(
         city: Annotated[
             str | None,
             *_rules(NumberQuoteRequest, "city"),
-            _d("City name as carriers list it, such as ``Austin``. Omitted: any city."),
+            _d(
+                "City name as carriers list it, such as ``Austin``. A "
+                "nickname or a borough (``NYC``) matches no city here: "
+                "``find_number_places`` turns it into places whose ``city`` "
+                "and ``region`` match this input and ``region``. Omitted: "
+                "any city."
+            ),
         ] = None,
         region: Annotated[
             str | None,
@@ -3721,6 +3754,69 @@ def register_tools(
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await list_numbers(client=client, limit=limit, cursor=cursor)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="find_number_places",
+        title="Find places with numbers",
+        annotations=ToolAnnotations(
+            title="Find places with numbers",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def find_number_places_tool(
+        ctx: Context,
+        country_code: Annotated[
+            str,
+            Field(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$"),
+            _COUNTRY_CODE,
+        ],
+        query: Annotated[
+            str,
+            Field(min_length=2, max_length=64),
+            _d(
+                "What the person typed: a city, a nickname such as ``NYC``, or "
+                "a part of a city such as ``Brooklyn``."
+            ),
+        ],
+        capabilities: Annotated[
+            list[Capability] | None,
+            BeforeValidator(_unique_list),
+            Field(min_length=1, max_length=2),
+            _d(
+                "Channels the local number must support. Repeats count once. "
+                "Omitted: ``voice`` and ``sms``, the same default as "
+                "``quote_numbers``. Stock is checked for these capabilities."
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Turn what a person typed (a city, a nickname like NYC, a borough) into places where Hail has numbers in stock.
+
+        A place's ``city`` and ``region`` match the city and region inputs of
+        ``quote_numbers``. Stock is checked for the ``capabilities`` given.
+        Searches local numbers only: they are the numbers that belong to a
+        city. Returns ``places``: up to 5, best match first, each with
+        ``city``, ``region`` (a US state or Canadian province code, or null) and ``label`` (the place in words, to show the person),
+        and ``incomplete``. When the place lookup names the city a borough
+        belongs to, the place has that city (``city`` New York for Brooklyn)
+        and ``label`` still names the borough. ``incomplete=true`` means the
+        place lookup or a carrier did not answer, so the list may be short:
+        the same search a moment later can find more. An empty list with ``incomplete=false`` means no
+        matching place has local numbers in stock now. Nothing is bought or
+        held. A bad input (such as a country without local numbers) returns
+        an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await find_number_places(
+                    client=client,
+                    country_code=country_code,
+                    query=query,
+                    capabilities=capabilities,
+                )
         except RuntimeError as exc:
             return {"error": str(exc)}
 

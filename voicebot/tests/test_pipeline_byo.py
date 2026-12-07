@@ -42,7 +42,7 @@ def house_keys(monkeypatch):
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-voice")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    monkeypatch.setattr(settings, "google_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "xai_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")
@@ -157,6 +157,22 @@ def test_llm_org_anthropic(captured_plugins) -> None:
     kw = captured_plugins["anthropic"][0].kwargs
     assert kw["api_key"] == "org-anthropic"
     assert kw["model"] == "claude-sonnet-4-6"
+
+
+def test_org_gemini_model_without_its_own_key_gets_the_house_key(
+    captured_plugins, monkeypatch
+) -> None:
+    """The plugin would read an environment variable Hail does not set, so
+    the house Gemini key is passed by name."""
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
+    org = ResolvedLayer(
+        provider="google",
+        api_key=None,
+        params={"model": "gemini-3-flash"},
+        fallback_enabled=False,
+    )
+    build_llm(None, org)
+    assert captured_plugins["google"][0].kwargs["api_key"] == "house-gemini"
 
 
 def test_per_call_llm_beats_org_config(captured_plugins) -> None:
@@ -495,7 +511,7 @@ def test_gemini_only_host_names_the_language_it_cannot_speak(monkeypatch):
 
 
 def test_preset_only_host_that_cannot_build_its_speech_says_so(monkeypatch):
-    monkeypatch.setattr(settings, "google_api_key", "house-gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://gemini.example.test")
 

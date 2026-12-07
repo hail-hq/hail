@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, a Google Cloud key that can call Places API (New).
+
+### Changed
+
+- `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+
 ## [0.51.0] (2026-12-07)
 
 Hail tags each knowledge base file with its brands and serial IDs, and you can set them yourself from the API, MCP, CLI and SDK.

@@ -10,6 +10,7 @@ we test directly.
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 import re
 from uuid import uuid4
@@ -2122,6 +2123,90 @@ async def test_list_number_regions_returns_the_api_list(client: HailClient) -> N
         return_value=httpx.Response(200, json={"regions": [region]})
     )
     assert await tools.list_number_regions(client=client) == {"regions": [region]}
+
+
+@respx.mock
+async def test_find_number_places_sends_the_search(
+    client: HailClient, tools_by_name
+) -> None:
+    place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": False})
+    )
+    result = await tools.find_number_places(
+        client=client,
+        country_code="US",
+        query="nyc",
+        capabilities=["voice", "voice", "sms"],
+    )
+    assert result == {"places": [place], "incomplete": False}
+    params = route.calls[0].request.url.params
+    assert params["country_code"] == "US"
+    assert params["query"] == "nyc"
+    # Local numbers only; repeats are sent once.
+    assert "number_type" not in params
+    assert params.get_list("capabilities") == ["voice", "sms"]
+    validator = Draft202012Validator(tools_by_name["find_number_places"].output_schema)
+    assert validator.is_valid(result)
+    assert not validator.is_valid({"places": [place]})
+
+
+@respx.mock
+async def test_find_number_places_passes_on_incomplete(client: HailClient) -> None:
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [], "incomplete": True})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="GB", query="manchester"
+    )
+    assert result == {"places": [], "incomplete": True}
+    assert "capabilities" not in route.calls[0].request.url.params
+
+
+async def test_find_number_places_tool_counts_repeated_capabilities_once(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("hailhq.core.config.settings.hail_auth_url", "")
+    monkeypatch.setattr("hailhq.core.config.settings.hail_api_key", "hl_live_test")
+    # Imported here: building the app at import needs the auth settings above.
+    import hailhq.mcp.server as srv
+
+    srv = importlib.reload(srv)
+    seen = {}
+
+    async def fake(self, **kw):
+        seen.update(kw)
+        return {"places": [], "incomplete": False}
+
+    monkeypatch.setattr("hailhq.mcp.hail_client.HailClient.find_number_places", fake)
+    await srv.mcp_app.call_tool(
+        "find_number_places",
+        {
+            "country_code": "US",
+            "query": "nyc",
+            "capabilities": ["voice", "voice", "sms"],
+        },
+    )
+    assert seen["capabilities"] == ["voice", "sms"]
+
+
+@respx.mock
+async def test_find_number_places_maps_api_errors(client: HailClient) -> None:
+    detail = [
+        {
+            "loc": ["query", "country_code"],
+            "msg": "we don't offer local numbers in ZZ yet",
+            "type": "value_error",
+        }
+    ]
+    respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="ZZ", query="nyc"
+    )
+    assert "error" in result
+    assert "ZZ" in result["error"]
 
 
 @respx.mock
