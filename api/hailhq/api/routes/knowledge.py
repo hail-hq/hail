@@ -661,7 +661,8 @@ async def _find_in_background(
             session_scope, org, document_id, parts, reserved, keep=WORKER_RESERVE
         )
     except asyncio.CancelledError:
-        # A restart while it reads: its calls stay counted, no tags change.
+        # A restart while it reads: the calls already sent stay counted,
+        # the others are given back, and no tags change.
         logger.warning(
             "knowledge: whole-file tags for document %s stopped by a restart",
             document_id,
