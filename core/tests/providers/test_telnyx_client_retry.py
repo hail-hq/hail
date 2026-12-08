@@ -1,4 +1,5 @@
-"""A Telnyx read refused for too many requests is asked once more."""
+"""A Telnyx read that asks for it is asked once more after a short rate
+limit wait."""
 
 from __future__ import annotations
 
@@ -28,36 +29,61 @@ def no_wait(monkeypatch):
     return waits
 
 
-async def test_read_is_asked_again_after_the_named_wait(no_wait):
+@pytest.mark.parametrize(
+    "headers", [{"x-ratelimit-reset": "0.2"}, {"retry-after": "0.2"}]
+)
+async def test_read_is_asked_again_after_the_named_wait(no_wait, headers):
     seen: list[str] = []
     client = _client(
-        [
-            httpx.Response(429, headers={"x-ratelimit-reset": "0.2"}),
-            httpx.Response(200, json={"data": []}),
-        ],
+        [httpx.Response(429, headers=headers), httpx.Response(200, json={"data": []})],
         seen,
     )
-    assert await client.request("GET", "/available_phone_numbers") == {"data": []}
+    answer = await client.request(
+        "GET", "/available_phone_numbers", retry_rate_limit=True
+    )
+    assert answer == {"data": []}
     assert seen == ["GET", "GET"]
     assert no_wait == [0.2]
 
 
-async def test_wait_is_capped_and_a_second_refusal_raises(no_wait):
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"retry-after": "30"},
+        # Retry-After comes first: its long wait wins over a short reset.
+        {"retry-after": "30", "x-ratelimit-reset": "0.2"},
+        {},
+    ],
+)
+async def test_a_long_or_unnamed_wait_is_not_asked_again(no_wait, headers):
     seen: list[str] = []
+    client = _client([httpx.Response(429, headers=headers)], seen)
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.request("GET", "/available_phone_numbers", retry_rate_limit=True)
+    assert seen == ["GET"]
+    assert no_wait == []
+
+
+async def test_a_second_refusal_raises(no_wait):
+    seen: list[str] = []
+    retry = {"retry-after": "0.1"}
     client = _client(
-        [httpx.Response(429, headers={"retry-after": "30"}), httpx.Response(429)],
-        seen,
+        [httpx.Response(429, headers=retry), httpx.Response(429, headers=retry)], seen
     )
     with pytest.raises(httpx.HTTPStatusError):
-        await client.request("GET", "/available_phone_numbers")
+        await client.request("GET", "/available_phone_numbers", retry_rate_limit=True)
     assert seen == ["GET", "GET"]
-    assert no_wait == [telnyx._RATE_LIMIT_WAIT_SECONDS]
 
 
-async def test_a_change_is_never_asked_again(no_wait):
+async def test_only_a_read_that_asks_for_it_is_retried(no_wait):
     seen: list[str] = []
-    client = _client([httpx.Response(429)], seen)
+    retry = {"retry-after": "0.1"}
+    client = _client(
+        [httpx.Response(429, headers=retry), httpx.Response(429, headers=retry)], seen
+    )
     with pytest.raises(httpx.HTTPStatusError):
-        await client.request("POST", "/number_orders", json={})
-    assert seen == ["POST"]
+        await client.request("GET", "/brands")
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.request("POST", "/number_orders", json={}, retry_rate_limit=True)
+    assert seen == ["GET", "POST"]
     assert no_wait == []

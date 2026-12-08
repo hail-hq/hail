@@ -41,22 +41,22 @@ async def close_http_client() -> None:
         await client.aclose()
 
 
-# A read Telnyx refused for too many requests (429) is asked once more after
-# the wait Telnyx names, at most this long. Mutations are never retried.
+# A read Telnyx refused for too many requests (429) can be asked once more
+# when Telnyx names a wait this short or shorter. Mutations are never retried.
 _RATE_LIMIT_WAIT_SECONDS = 1.0
 
 
-def _rate_limit_wait(response: httpx.Response) -> float:
-    """Seconds to wait before asking again: Telnyx's ``x-ratelimit-reset`` or
-    ``Retry-After``, at most ``_RATE_LIMIT_WAIT_SECONDS``."""
-    for header in ("x-ratelimit-reset", "retry-after"):
+def _rate_limit_wait(response: httpx.Response) -> float | None:
+    """Seconds Telnyx asks to wait (``Retry-After``, else
+    ``x-ratelimit-reset``: seconds until the limit resets), or None when it
+    names none or a longer wait: asking sooner would be refused again."""
+    for header in ("retry-after", "x-ratelimit-reset"):
         try:
             seconds = float(response.headers.get(header, ""))
         except ValueError:
             continue
-        if seconds >= 0:
-            return min(seconds, _RATE_LIMIT_WAIT_SECONDS)
-    return _RATE_LIMIT_WAIT_SECONDS / 2
+        return seconds if 0 <= seconds <= _RATE_LIMIT_WAIT_SECONDS else None
+    return None
 
 
 class TelnyxClient:
@@ -69,8 +69,17 @@ class TelnyxClient:
         self.client = client
 
     async def request(
-        self, method: str, path: str, *, timeout: float = 20, **kwargs
+        self,
+        method: str,
+        path: str,
+        *,
+        timeout: float = 20,
+        retry_rate_limit: bool = False,
+        **kwargs,
     ) -> dict:
+        """``retry_rate_limit``: a GET refused for too many requests is
+        asked once more after the short wait Telnyx names."""
+
         async def send() -> httpx.Response:
             return await (self.client or get_http_client()).request(
                 method,
@@ -82,9 +91,11 @@ class TelnyxClient:
             )
 
         response = await send()
-        if response.status_code == 429 and method.upper() == "GET":
-            await asyncio.sleep(_rate_limit_wait(response))
-            response = await send()
+        if retry_rate_limit and response.status_code == 429 and method.upper() == "GET":
+            wait = _rate_limit_wait(response)
+            if wait is not None:
+                await asyncio.sleep(wait)
+                response = await send()
         response.raise_for_status()
         return response.json() if response.content else {}
 

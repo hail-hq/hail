@@ -198,28 +198,38 @@ def _normal(text: str) -> str:
 
 
 def _plain(text: str) -> str:
-    """``_normal`` with accents removed: "San José" reads "san jose"."""
-    return "".join(
-        c
-        for c in unicodedata.normalize("NFKD", _normal(text))
-        if not unicodedata.combining(c)
-    )
+    """Text for matching: no accents, no case, and punctuation read as a
+    space ("Winston-Salem" and "St. Louis" read "winston salem", "st
+    louis"; "Łódź" reads "lodz")."""
+    folded = unicodedata.normalize("NFKD", text.casefold().translate(_LETTERS))
+    letters = "".join(c for c in folded if not unicodedata.combining(c))
+    return " ".join("".join(c if c.isalnum() else " " for c in letters).split())
+
+
+# Letters NFKD does not split into a base letter and an accent.
+_LETTERS = str.maketrans({"ł": "l", "ø": "o", "æ": "ae", "ß": "ss", "đ": "d", "ħ": "h"})
 
 
 def _matches(place: NumberPlace, query: str) -> bool:
-    """Whether the place's name holds what was typed at the start of a word:
-    "new y" and "york" match New York; "nyc" does not match Kingdom, a guess
-    Google adds for a word it does not know."""
-    name, typed = _plain(place.city), _plain(query)
-    return bool(typed) and (name.startswith(typed) or f" {typed}" in f" {name}")
+    """Whether the place's name or label holds what was typed at the start
+    of a word: "new y" and "york" match New York, "brooklyn" matches the
+    borough labeled "Brooklyn, New York"; "nyc" does not match Kingdom."""
+    typed = _plain(query)
+    return bool(typed) and any(
+        f" {_plain(text)}".find(f" {typed}") >= 0 for text in (place.city, place.label)
+    )
 
 
 def _closest(places: list[GooglePlace], query: str) -> list[GooglePlace]:
-    """Google's places that match what was typed, when any does. Google adds
-    loose guesses after its matches ("Fire Island" for "nyc"); they are kept
-    only when nothing matches, so a typo ("chicgo") still finds Chicago."""
-    matching = [g for g in places if _matches(g.place, query)]
-    return matching or places
+    """Google's places, without its loose guesses after an echo. When
+    Google's first place only repeats a word it does not know ("NYC",
+    "Philly"), the places after it that do not hold the typed text are
+    guesses ("Kingdom", "Fire Island" for "nyc"): they are dropped. When
+    its first place is a real one ("New Orleans" for "nola", or Chicago for
+    "chicgo"), every place stays."""
+    if not places or _normal(places[0].place.city) != _normal(query):
+        return places
+    return [places[0], *(g for g in places[1:] if _matches(g.place, query))]
 
 
 async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:

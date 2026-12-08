@@ -743,10 +743,10 @@ async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
     assert "Kingdom" not in _cities(discover)
 
 
-async def test_loose_guesses_are_dropped_when_a_place_matches(monkeypatch):
-    """Google adds places that do not hold the typed text after its
-    matches. With a match, they are not checked or shown, even when the
-    match has no stock."""
+async def test_loose_guesses_after_an_echo_are_dropped(monkeypatch):
+    """Google's first place only repeats "nyc": the places after it that do
+    not hold the typed text are guesses. They are not checked or shown, even
+    when the real city has no stock."""
     fire_island = NumberPlace(
         city="Fire Island", region="NY", label="Fire Island, NY, USA"
     )
@@ -765,6 +765,43 @@ async def test_loose_guesses_are_dropped_when_a_place_matches(monkeypatch):
     assert "Fire Island" not in _cities(discover)
 
 
+async def test_places_after_a_real_first_place_all_stay(monkeypatch):
+    """Google's first place is a real one ("New Orleans" for "nola"): every
+    place stays, matching or not."""
+    new_orleans = NumberPlace(
+        city="New Orleans", region="LA", label="New Orleans, LA, USA"
+    )
+    nolanville = NumberPlace(
+        city="Nolanville", region="TX", label="Nolanville, TX, USA"
+    )
+    _google(monkeypatch, [new_orleans, nolanville])
+    monkeypatch.setattr(
+        number_places,
+        "discover_stock",
+        _stock({("New Orleans", "LA"): True, ("Nolanville", "TX"): True}),
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "nola")
+
+    assert found == PlaceSearch([new_orleans, nolanville], False)
+
+
+async def test_a_matching_place_after_an_echo_stays(monkeypatch):
+    """A borough Google labels with its name stays after an echo."""
+    brooklyn = NumberPlace(
+        city="New York", region="NY", label="Brooklyn, New York, NY, USA"
+    )
+    echo = NumberPlace(city="Brooklyn", region=None, label="Brooklyn")
+    _google(monkeypatch, [echo, brooklyn])
+    monkeypatch.setattr(
+        number_places, "discover_stock", _stock({("New York", "NY"): True})
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "brooklyn")
+
+    assert found == PlaceSearch([brooklyn], False)
+
+
 async def test_loose_guesses_stay_when_nothing_matches(monkeypatch):
     """A typo matches no name: Google's guesses are all there is."""
     chicago = NumberPlace(city="Chicago", region="IL", label="Chicago, IL, USA")
@@ -779,20 +816,25 @@ async def test_loose_guesses_stay_when_nothing_matches(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("typed", "name", "matches"),
+    ("typed", "name", "label", "matches"),
     [
-        ("nyc", "NYC", True),
-        ("new y", "New York", True),
-        ("york", "New York", True),
-        ("san jose", "San José", True),
-        ("  NEW   york ", "New York", True),
-        ("nyc", "Kingdom", False),
-        ("ork", "New York", False),
-        ("", "New York", False),
+        ("nyc", "NYC", "NYC, NY, USA", True),
+        ("new y", "New York", "New York, NY, USA", True),
+        ("york", "New York", "New York, NY, USA", True),
+        ("san jose", "San José", "San José, CA, USA", True),
+        ("  NEW   york ", "New York", "New York, NY, USA", True),
+        ("winston salem", "Winston-Salem", "Winston-Salem, NC, USA", True),
+        ("st louis", "St. Louis", "St. Louis, MO, USA", True),
+        ("coeur d alene", "Coeur d'Alene", "Coeur d'Alene, ID, USA", True),
+        ("lodz", "Łódź", "Łódź, Poland", True),
+        ("brooklyn", "New York", "Brooklyn, New York, NY, USA", True),
+        ("nyc", "Kingdom", "Kingdom, NY, USA", False),
+        ("ork", "New York", "New York, NY, USA", False),
+        ("", "New York", "New York, NY, USA", False),
     ],
 )
-def test_a_place_matches_typed_text_at_the_start_of_a_word(typed, name, matches):
-    place = NumberPlace(city=name, region=None, label=name)
+def test_a_place_matches_typed_text_at_the_start_of_a_word(typed, name, label, matches):
+    place = NumberPlace(city=name, region=None, label=label)
     assert number_places._matches(place, typed) is matches
 
 
