@@ -67,13 +67,17 @@ E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 CARRIER_NAMES = ("twilio", "telnyx", "didww")
 SAMPLE_RATE = 48000
 FRAME_MS = 20
-CALLER_TONE_HZ = 220
-PROMPT_TONE_HZ = 880
+# Phone lines carry about 300 to 3400 Hz, so every tone a phone must hear
+# sits inside that band (a 220 Hz tone is cut and never reaches the phone).
+CALLER_TONE_HZ = 600
+PROMPT_TONE_HZ = 1200
 RINGBACK_TONE_HZ = 440
 PICKUP_SECONDS = 45
 DTMF_SECONDS = 20
 JOIN_LIMIT_SECONDS = 1.0
 LISTEN_SECONDS = 3.0
+# Peak of the played tones, about 4 dB under full scale: loud on a phone.
+TONE_AMPLITUDE = 20000
 # A received frame louder than this (RMS of 16-bit samples) carries a tone.
 TONE_RMS = 300.0
 CHECKS = ("destination", "source_call_id", "isolation", "ringback", "dtmf", "join")
@@ -157,7 +161,7 @@ def tone_samples(hz: int, start: int, count: int, *, beep: bool = False) -> list
     for i in range(start, start + count):
         on = not beep or (i % SAMPLE_RATE) < SAMPLE_RATE * 3 // 10
         value = math.sin(2 * math.pi * hz * i / SAMPLE_RATE) if on else 0.0
-        out.append(int(value * 8000))
+        out.append(int(value * TONE_AMPLITUDE))
     return out
 
 
