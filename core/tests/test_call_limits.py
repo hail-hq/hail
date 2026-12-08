@@ -31,6 +31,8 @@ def test_handover_backstop_is_not_extended():
     # A handover leg is never extended: extend_call refuses after an answer.
     assert handover_call_backstop(1800) == 1885
     assert handover_call_backstop(0) is None
+    # A call flow ring step: 60 s of ringing plus the 10 s key window.
+    assert handover_call_backstop(1800, 70) == 1925
 
 
 @pytest.mark.parametrize(

@@ -8,6 +8,8 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from hailhq.core.call_flows import ANSWER_KEY_SECONDS
+from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
 from hailhq.voicebot import answer_check, forward_ring
@@ -283,6 +285,17 @@ async def test_forward_sets_destination_country(world):
     assert req.play_dialtone is False
     assert req.wait_until_answered is True
     assert req.participant_identity == forward_identity(CALL_ID, 1)
+
+
+async def test_forward_leg_has_native_limit(world):
+    # Ring (20 s) plus the key window, then the handover limit: the carrier
+    # ends the leg even if the worker is gone.
+    ctx = _ctx(dial=asyncio.TimeoutError())
+    await _ring(ctx, world, _node(A), approved=(A,), handover_seconds=1800)
+    [req] = [c.args[0] for c in ctx.api.sip.create_sip_participant.call_args_list]
+    assert req.max_call_duration.seconds == handover_call_backstop(
+        1800, 20 + ANSWER_KEY_SECONDS
+    )
 
 
 async def test_forward_without_country_sets_no_destination(world, monkeypatch):

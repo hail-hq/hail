@@ -25,7 +25,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 from google.protobuf.duration_pb2 import Duration
+from hailhq.core.call_flows import ANSWER_KEY_SECONDS
 from hailhq.core.call_legs import close_live_leg
+from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.db import session_scope
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute, approve_forward
@@ -202,6 +204,7 @@ async def run_forward_ring(
     vad: Any = None,
     api: Any = None,
     approve: Callable[..., Any] | None = None,
+    handover_seconds: int = 0,
 ) -> RingResult:
     """Ring every target of ``node`` at once; join the first that passes
     the answer check.
@@ -277,6 +280,11 @@ async def run_forward_ring(
     results: dict[str, tuple[str, int | None, int]] = {}
 
     ring_seconds = int(node.ring_seconds or 30)
+    # The leg's native limit: the ring, the key window, then the handover
+    # limit once connected (``handover_seconds``, 0 for none).
+    native_limit = handover_call_backstop(
+        handover_seconds, ring_seconds + ANSWER_KEY_SECONDS
+    )
 
     def _request(
         identity: str, route: ForwardRoute, seconds: int, *, show: bool
@@ -295,6 +303,9 @@ async def run_forward_ring(
             wait_until_answered=True,
             ringing_timeout=Duration(seconds=seconds),
             play_dialtone=False,
+            max_call_duration=(
+                Duration(seconds=native_limit) if native_limit is not None else None
+            ),
         )
         if route.country:
             # Upper case: LiveKit refuses a lower case country.

@@ -250,6 +250,10 @@ async def walk_until_agent(
             org_cfgs=org_cfgs,
             vad=vad,
             api=api,
+            handover_seconds=int(
+                metadata.get("handover_max_duration_seconds")
+                or HANDOVER_DEFAULT_MAX_SECONDS
+            ),
         )
         if state.get("ending"):
             return None

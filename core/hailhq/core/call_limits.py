@@ -71,12 +71,17 @@ def outbound_call_backstop(
     return ceil(seconds)
 
 
-def handover_call_backstop(handover_seconds: int) -> int | None:
+def handover_call_backstop(
+    handover_seconds: int, ring_seconds: float = HANDOVER_RING_SECONDS
+) -> int | None:
+    """The native limit of a dialed person's leg. ``ring_seconds`` is the
+    longest time before that person is connected: a call flow ring step
+    rings longer than the agent's own handover and adds the key window."""
     if handover_seconds <= 0:
         return None
     return ceil(
         handover_seconds
-        + HANDOVER_RING_SECONDS
+        + ring_seconds
         + HANDOVER_SILENCE_SECONDS
         + HANDOVER_SETTLE_SECONDS
         + SIP_HANGUP_GRACE_SECONDS
