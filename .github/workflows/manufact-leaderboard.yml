@@ -16,7 +16,7 @@ jobs:
     steps:
       # Set MANUFACT_API_KEY as a repository secret from the workspace that verified Hail.
       - name: Manufact Leaderboard
-        uses: mcp-use/manufact-leaderboard@7be8df6cf631942674bdd3affb26bf234e86f67b # v1.0.0
+        uses: mcp-use/manufact-leaderboard@v1
         with:
           api-key: ${{ secrets.MANUFACT_API_KEY }}
           url: "https://mcp.hail.so/"
