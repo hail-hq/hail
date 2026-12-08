@@ -55,7 +55,9 @@ def _rate_limit_wait(response: httpx.Response) -> float | None:
             seconds = float(response.headers.get(header, ""))
         except ValueError:
             continue
-        return seconds if 0 <= seconds <= _RATE_LIMIT_WAIT_SECONDS else None
+        if seconds < 0:
+            continue
+        return seconds if seconds <= _RATE_LIMIT_WAIT_SECONDS else None
     return None
 
 

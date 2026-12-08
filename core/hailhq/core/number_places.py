@@ -207,29 +207,30 @@ def _plain(text: str) -> str:
 
 
 # Letters NFKD does not split into a base letter and an accent.
-_LETTERS = str.maketrans({"ł": "l", "ø": "o", "æ": "ae", "ß": "ss", "đ": "d", "ħ": "h"})
+_LETTERS = str.maketrans(
+    {
+        "ł": "l",
+        "ø": "o",
+        "æ": "ae",
+        "œ": "oe",
+        "ß": "ss",
+        "đ": "d",
+        "ð": "d",
+        "þ": "th",
+        "ħ": "h",
+        "ı": "i",
+    }
+)
 
 
-def _matches(place: NumberPlace, query: str) -> bool:
-    """Whether the place's name or label holds what was typed at the start
-    of a word: "new y" and "york" match New York, "brooklyn" matches the
-    borough labeled "Brooklyn, New York"; "nyc" does not match Kingdom."""
-    typed = _plain(query)
-    return bool(typed) and any(
-        f" {_plain(text)}".find(f" {typed}") >= 0 for text in (place.city, place.label)
-    )
-
-
-def _closest(places: list[GooglePlace], query: str) -> list[GooglePlace]:
-    """Google's places, without its loose guesses after an echo. When
-    Google's first place only repeats a word it does not know ("NYC",
-    "Philly"), the places after it that do not hold the typed text are
-    guesses ("Kingdom", "Fire Island" for "nyc"): they are dropped. When
-    its first place is a real one ("New Orleans" for "nola", or Chicago for
-    "chicgo"), every place stays."""
-    if not places or _normal(places[0].place.city) != _normal(query):
-        return places
-    return [places[0], *(g for g in places[1:] if _matches(g.place, query))]
+def _matches(place: NumberPlace, text: str) -> bool:
+    """Whether the place's own name holds ``text`` at the start of a word:
+    "new y" and "york" match New York, "brooklyn" matches the borough
+    labeled "Brooklyn, New York, NY, USA"; "nyc" does not match Kingdom.
+    The label's first part only: its region and country are not names."""
+    typed = _plain(text)
+    names = (place.city, place.label.split(",")[0])
+    return bool(typed) and any(f" {_plain(n)}".find(f" {typed}") >= 0 for n in names)
 
 
 async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:
@@ -397,7 +398,6 @@ async def find_number_places(
         return PlaceSearch([], False)
 
     guesses, google_failed = await _guesses(query, country)
-    guesses = _closest(guesses, query)
 
     async def check(places: list[NumberPlace], seconds: float) -> list[_Stock]:
         """Checks ``places`` at once, waiting at most ``seconds``. A cached
@@ -572,6 +572,18 @@ async def find_number_places(
     if at is not None and real is not None:
         candidates[at] = real
         checks[at] = real_stock
+        # Google repeated a word it did not know ("NYC") and named its real
+        # city: the other places it gave are loose guesses ("Kingdom",
+        # "Fire Island" for "nyc") unless they hold the typed word or the
+        # real city's name. They are not shown. When Google names no city,
+        # every place stays.
+        kept = [
+            i
+            for i, c in enumerate(candidates)
+            if i == at or _matches(c, query) or _matches(c, real.city)
+        ]
+        candidates = [candidates[i] for i in kept]
+        checks = [checks[i] for i in kept]
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
     # writes it when Google knows that name, else by ``_typed_name``. The

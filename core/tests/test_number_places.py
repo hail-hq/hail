@@ -740,13 +740,12 @@ async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
         [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
     )
     city.assert_awaited_once_with("nyc-id")
-    assert "Kingdom" not in _cities(discover)
 
 
 async def test_loose_guesses_after_an_echo_are_dropped(monkeypatch):
-    """Google's first place only repeats "nyc": the places after it that do
-    not hold the typed text are guesses. They are not checked or shown, even
-    when the real city has no stock."""
+    """Google repeated "nyc" and named its real city: the other places that
+    hold neither the typed word nor the real city's name are guesses. They
+    are not shown, even when the real city has no stock."""
     fire_island = NumberPlace(
         city="Fire Island", region="NY", label="Fire Island, NY, USA"
     )
@@ -762,7 +761,6 @@ async def test_loose_guesses_after_an_echo_are_dropped(monkeypatch):
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
     assert found == PlaceSearch([], False)
-    assert "Fire Island" not in _cities(discover)
 
 
 async def test_places_after_a_real_first_place_all_stay(monkeypatch):
@@ -786,20 +784,51 @@ async def test_places_after_a_real_first_place_all_stay(monkeypatch):
     assert found == PlaceSearch([new_orleans, nolanville], False)
 
 
-async def test_a_matching_place_after_an_echo_stays(monkeypatch):
-    """A borough Google labels with its name stays after an echo."""
-    brooklyn = NumberPlace(
-        city="New York", region="NY", label="Brooklyn, New York, NY, USA"
+async def test_a_place_named_like_the_real_city_stays(monkeypatch):
+    """After "nyc" became New York, a place that holds the real city's name
+    stays; a loose guess does not."""
+    mills = NumberPlace(
+        city="New York Mills", region="MN", label="New York Mills, MN, USA"
     )
-    echo = NumberPlace(city="Brooklyn", region=None, label="Brooklyn")
-    _google(monkeypatch, [echo, brooklyn])
+    _google(monkeypatch, [NYC, mills, KINGDOM], ids=["nyc-id", "mills-id", "k-id"])
     monkeypatch.setattr(
-        number_places, "discover_stock", _stock({("New York", "NY"): True})
+        number_places,
+        "google_city",
+        AsyncMock(return_value=GoogleCity("New York", False)),
+    )
+    monkeypatch.setattr(
+        number_places,
+        "discover_stock",
+        _stock(
+            {
+                ("New York", "NY"): True,
+                ("New York Mills", "MN"): True,
+                ("Kingdom", "NY"): True,
+            }
+        ),
     )
 
-    found = await number_places.find_number_places(uuid4(), "US", "brooklyn")
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
-    assert found == PlaceSearch([brooklyn], False)
+    assert found == PlaceSearch(
+        [NumberPlace(city="New York", region="NY", label="NYC, NY, USA"), mills],
+        False,
+    )
+
+
+async def test_every_place_stays_when_google_names_no_city(monkeypatch):
+    """With no real city named, nothing says the other places are guesses."""
+    _google(monkeypatch, [NYC, KINGDOM], ids=["nyc-id", "kingdom-id"])
+    monkeypatch.setattr(
+        number_places, "google_city", AsyncMock(return_value=GoogleCity(None, False))
+    )
+    monkeypatch.setattr(
+        number_places, "discover_stock", _stock({("Kingdom", "NY"): True})
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([KINGDOM], False)
 
 
 async def test_loose_guesses_stay_when_nothing_matches(monkeypatch):
@@ -827,8 +856,11 @@ async def test_loose_guesses_stay_when_nothing_matches(monkeypatch):
         ("st louis", "St. Louis", "St. Louis, MO, USA", True),
         ("coeur d alene", "Coeur d'Alene", "Coeur d'Alene, ID, USA", True),
         ("lodz", "Łódź", "Łódź, Poland", True),
+        ("diyarbakir", "Diyarbakır", "Diyarbakır, Türkiye", True),
         ("brooklyn", "New York", "Brooklyn, New York, NY, USA", True),
         ("nyc", "Kingdom", "Kingdom, NY, USA", False),
+        # The label's region and country are not names.
+        ("ny", "Kingdom", "Kingdom, NY, USA", False),
         ("ork", "New York", "New York, NY, USA", False),
         ("", "New York", "New York, NY, USA", False),
     ],
