@@ -56,7 +56,9 @@ def _spellings(provider: str, names: list[str]) -> list[str]:
     for name in names:
         title = name.title()
         tries = [title]
-        if provider == "twilio" and not title.casefold().endswith(" zone"):
+        if provider == "twilio" and not {"zone", "zn"} & set(
+            carrier_places.plain(title).split()
+        ):
             tries.append(f"{title} Zone")
         out.extend(t for t in tries if t not in out)
     return out
@@ -99,23 +101,38 @@ async def _city_search(
         return CityAnswers(results, [])
 
     async def again(p: str) -> list[T]:
-        for place in _spellings(p, names):
-            try:
-                found = await search(p, place)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning(
-                    "Carrier search under another place name failed: provider=%s",
-                    p,
-                    exc_info=True,
-                )
-                continue
-            if found:
-                return found
+        """The other names one at a time (one name's spellings at once),
+        stopping at the first that finds numbers. When every search failed,
+        the last failure: the carrier did not answer for these names."""
+        failure: BaseException | None = None
+        answered = False
+        for name in names:
+            answers = await asyncio.gather(
+                *(search(p, place) for place in _spellings(p, [name])),
+                return_exceptions=True,
+            )
+            for answer in answers:
+                if isinstance(answer, asyncio.CancelledError):
+                    raise answer
+                if isinstance(answer, BaseException):
+                    logger.warning(
+                        "Carrier search under another place name failed: "
+                        "provider=%s",
+                        p,
+                        exc_info=answer,
+                    )
+                    failure = answer
+                    continue
+                answered = True
+                if answer:
+                    return answer
+        if not answered and failure is not None:
+            raise failure
         return []
 
-    retried = await asyncio.gather(*(again(asked[i]) for i in empty))
+    retried = await asyncio.gather(
+        *(again(asked[i]) for i in empty), return_exceptions=True
+    )
     for i, result in zip(empty, retried):
         results[i] = result
     return CityAnswers(results, [])
@@ -206,16 +223,15 @@ async def discover_offers(
             count,
         )
 
-    results = (
-        await _city_search(
-            asked,
-            country,
-            city,
-            region,
-            search,
-            has_digits=bool(e164 or area_code or contains or ends_with),
-        )
-    ).results
+    answers = await _city_search(
+        asked,
+        country,
+        city,
+        region,
+        search,
+        has_digits=bool(e164 or area_code or contains or ends_with),
+    )
+    results = answers.results
     offers, unavailable = [], []
     for provider, result in zip(asked, results):
         if isinstance(result, asyncio.CancelledError):
@@ -244,6 +260,9 @@ async def discover_offers(
             continue
         seen.add(key)
         kept.append(o)
+    # Not known to be final: the names carriers use for the city could not
+    # be read. Counted as not answered, so the caller can offer a retry.
+    unavailable.extend(p for p in answers.unsure if p not in unavailable)
     return rank_offers(kept), unavailable
 
 

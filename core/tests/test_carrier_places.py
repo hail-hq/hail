@@ -70,6 +70,16 @@ async def test_a_carrier_with_the_city_s_own_name_has_no_other(monkeypatch, plac
     assert await places.other_names("US", "NJ", "Union") == []
 
 
+async def test_an_own_name_with_no_numbers_does_not_count(monkeypatch, places):
+    _telnyx(monkeypatch, places, [[("NEW YORK", 0), ("NEW YORK CITY", 70)]])
+    assert await places.other_names("US", "NY", "New York") == ["NEW YORK CITY"]
+
+
+async def test_a_town_named_with_hyphens_is_not_two_places(monkeypatch, places):
+    _telnyx(monkeypatch, places, [[("HASTINGS-ON-HUDSON", 9)]])
+    assert await places.other_names("US", "NY", "Hastings") == []
+
+
 async def test_other_words_after_the_name_are_another_town(monkeypatch, places):
     _telnyx(monkeypatch, places, [[("YORK HAVEN", 9), ("YORKTOWN", 2)]])
     assert await places.other_names("US", "PA", "York") == []

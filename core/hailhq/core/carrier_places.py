@@ -82,8 +82,9 @@ def _stands_for(city: str, name: str) -> bool:
         return False
     if all(w in _SAME_PLACE_WORDS or w.isdigit() for w in have[len(want) :]):
         return True
-    # "OTTAWA-HULL": a rate center named for the city and another place.
-    return "-" in name and plain(name.split("-")[0]) == plain(city)
+    # "OTTAWA-HULL": a rate center named for the city and one other place.
+    # "HASTINGS-ON-HUDSON" is one town's name, not two places.
+    return name.count("-") == 1 and plain(name.split("-")[0]) == plain(city)
 
 
 async def other_names(country: str, region: str | None, city: str) -> list[str] | None:
@@ -98,7 +99,7 @@ async def other_names(country: str, region: str | None, city: str) -> list[str] 
     if names is None:
         return None
     want = plain(city)
-    if any(plain(name) == want for name in names):
+    if any(plain(name) == want and count > 0 for name, count in names.items()):
         return []
     found = sorted(
         (-count, name) for name, count in names.items() if _stands_for(city, name)
@@ -113,7 +114,14 @@ async def _state_names(country: str, region: str) -> dict[str, int] | None:
         return hit[1]
     loop = asyncio.get_running_loop()
     task = _reading.get(key)
-    if task is None or task.done() or task.get_loop() is not loop:
+    if task is not None and not task.done() and task.get_loop() is not loop:
+        # A read left by an earlier event loop: stop it, read again here.
+        try:
+            task.cancel()
+        except RuntimeError:
+            pass  # Its loop is closed: nothing left to stop.
+        task = None
+    if task is None or task.done():
         task = loop.create_task(_read(country, region))
         _reading[key] = task
     done, _ = await asyncio.wait([task], timeout=_WAIT_SECONDS)

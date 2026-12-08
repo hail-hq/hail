@@ -359,3 +359,60 @@ async def test_a_number_with_no_state_counts_only_where_states_do_not_apply(
     )
 
     assert regions == kept
+
+
+async def test_every_other_name_search_failing_fails_the_carrier(monkeypatch):
+    """No search under another name answered: the carrier did not answer,
+    so an empty answer is not kept as final."""
+    monkeypatch.setattr(
+        number_offers.carrier_places,
+        "other_names",
+        AsyncMock(return_value=["NEW YORK CITY"]),
+    )
+    calls = _stub_stock(monkeypatch)
+
+    async def twilio(country, kind, caps, city=None, region=None, count=None):
+        if city != "New York":
+            raise RuntimeError("rate limited")
+        return []
+
+    calls["twilio"].side_effect = twilio
+
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], providers=["twilio"], city="New York", region="NY"
+    )
+
+    assert (regions, unavailable) == ([], ["twilio"])
+    # Both spellings of the one name were asked, at once.
+    assert [c.kwargs["city"] for c in calls["twilio"].await_args_list] == [
+        "New York",
+        "New York City",
+        "New York City Zone",
+    ]
+
+
+async def test_a_quote_with_unknown_other_names_offers_a_retry(monkeypatch):
+    """The quote counts carriers as not answered, as the place search does,
+    so a place shown in stock does not quote a final "no numbers"."""
+    monkeypatch.setattr(
+        number_offers.carrier_places, "other_names", AsyncMock(return_value=None)
+    )
+    _stub_carriers(monkeypatch)
+
+    offers, unavailable = await number_offers.discover_offers(
+        uuid4(), "US", "local", ["voice"], city="New York", region="NY"
+    )
+
+    assert offers == []
+    assert sorted(unavailable) == ["didww", "telnyx", "twilio"]
+
+
+def test_a_zoned_name_gets_no_second_zone():
+    assert number_offers._spellings("twilio", ["MONTREAL ZONE 2"]) == [
+        "Montreal Zone 2"
+    ]
+    assert number_offers._spellings("twilio", ["NEW YORK CITY"]) == [
+        "New York City",
+        "New York City Zone",
+    ]
+    assert number_offers._spellings("telnyx", ["NEW YORK CITY"]) == ["New York City"]
