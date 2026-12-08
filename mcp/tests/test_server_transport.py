@@ -137,6 +137,7 @@ async def test_public_mcp_manifest_matches_registry(monkeypatch, resource):
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
         response = await c.get("/.well-known/mcp.json")
         head = await c.head("/.well-known/mcp.json")
+        options = await c.options("/.well-known/mcp.json")
 
     registry = Path(__file__).resolve().parents[1] / "server.json"
     assert response.status_code == 200
@@ -144,6 +145,8 @@ async def test_public_mcp_manifest_matches_registry(monkeypatch, resource):
     assert response.content == registry.read_bytes()
     assert head.status_code == 200
     assert head.headers["content-length"] == response.headers["content-length"]
+    assert options.status_code == 405
+    assert set(options.headers["allow"].split(", ")) == {"GET", "HEAD"}
 
 
 @pytest.mark.asyncio
@@ -660,7 +663,7 @@ async def test_self_host_does_not_serve_manufact_verification(monkeypatch, oauth
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("oauth", [False, True])
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST"])
 async def test_glama_file_claim_is_not_served(monkeypatch, oauth, method):
     srv = _boot(monkeypatch, oauth=oauth)
     transport = httpx.ASGITransport(app=srv.app)
