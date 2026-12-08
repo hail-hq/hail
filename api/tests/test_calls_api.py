@@ -2038,11 +2038,13 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert md["ai_disclosure"] is True
     assert md["system_prompt"] == "Screen the candidate."
 
-    # voice_config merges key by key: a request that sets only a language
-    # keeps the agent's voice; a voice_id on the request wins.
-    for voice_config, voice_id in (
-        ({"language": "de"}, "v9"),
-        ({"language": "de", "voice_id": "v-request"}, "v-request"),
+    # voice_config merges key by key: a request that keeps the agent's
+    # language keeps its voice; a new language or a voice_id on the request
+    # does not.
+    for voice_config, voice_id, language in (
+        ({"language": "en"}, "v9", "en"),
+        ({"language": "de"}, None, "de"),
+        ({"language": "de", "voice_id": "v-request"}, "v-request", "de"),
     ):
         resp = await client.post(
             "/calls",
@@ -2057,7 +2059,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
         assert resp.status_code == 201, resp.text
         md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
         assert md["voice_config"]["voice_id"] == voice_id
-        assert md["voice_config"]["language"] == "de"
+        assert md["voice_config"]["language"] == language
 
     # Another org's agent (or a random id) is not found.
     resp = await client.post(
@@ -2070,12 +2072,12 @@ async def test_post_calls_with_agent_id_fills_defaults(
         headers=headers,
     )
     assert resp.status_code == 404
-    assert livekit_mock.create_room.await_count == 4
+    assert livekit_mock.create_room.await_count == 5
 
 
 def test_agent_voice_config_merges_key_by_key() -> None:
-    """A request voice_config sets only the keys it sends; with no agent
-    voice_config the request's stays as it is."""
+    """A request voice_config sets only the keys it sends. The agent's voice
+    stays only while the request names no voice and keeps the language."""
 
     def agent(voice_config):
         return SimpleNamespace(
@@ -2092,33 +2094,34 @@ def test_agent_voice_config_merges_key_by_key() -> None:
             to="+14155559999", recipient_consent=True, agent_id=uuid.uuid4(), **extra
         )
 
-    saved = {"voice_id": "v9", "language": "fr"}
-    merged = apply_agent_defaults(call(voice_config={"language": "de"}), agent(saved))
-    assert (merged.voice_config.voice_id, merged.voice_config.language) == ("v9", "de")
-    merged = apply_agent_defaults(call(voice_config={"voice_id": None}), agent(saved))
-    assert (merged.voice_config.voice_id, merged.voice_config.language) == (None, "fr")
-    merged = apply_agent_defaults(call(), agent(saved))
-    assert (merged.voice_config.voice_id, merged.voice_config.language) == ("v9", "fr")
-    merged = apply_agent_defaults(call(voice_config={"language": "de"}), agent(None))
-    assert (merged.voice_config.voice_id, merged.voice_config.language) == (None, "de")
-    # A voice and its provider go together.
-    with_provider = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
-    merged = apply_agent_defaults(
-        call(voice_config={"language": "de"}), agent(with_provider)
-    )
-    assert merged.voice_config.voice_provider == "cartesia"
-    merged = apply_agent_defaults(
-        call(voice_config={"voice_id": "other"}), agent(with_provider)
-    )
-    assert (merged.voice_config.voice_id, merged.voice_config.voice_provider) == (
+    def merged(voice_config, saved):
+        out = apply_agent_defaults(call(voice_config=voice_config), agent(saved))
+        vc = out.voice_config
+        return vc.voice_id, vc.voice_provider, vc.language
+
+    saved = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
+    # Same language: the agent's voice stays, with its provider.
+    assert merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
+    assert merged({}, saved) == ("v9", "cartesia", "fr")
+    # A new language: the voice was chosen for the old one, so it goes.
+    assert merged({"language": "de"}, saved) == (None, None, "de")
+    # A new voice without a provider drops the agent's provider.
+    assert merged({"voice_id": "other"}, saved) == ("other", None, "fr")
+    assert merged({"voice_id": "other", "voice_provider": "elevenlabs"}, saved) == (
         "other",
-        None,
+        "elevenlabs",
+        "fr",
     )
-    merged = apply_agent_defaults(
-        call(voice_config={"voice_id": "other", "voice_provider": "elevenlabs"}),
-        agent(with_provider),
-    )
-    assert merged.voice_config.voice_provider == "elevenlabs"
+    # A provider alone never pairs with the agent's voice.
+    assert merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
+    assert merged({"voice_id": None}, saved) == (None, None, "fr")
+    # No saved language means English.
+    english = {"voice_id": "v9", "voice_provider": "cartesia"}
+    assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    # No request voice_config: the agent's whole voice_config.
+    out = apply_agent_defaults(call(), agent(saved))
+    assert out.voice_config.voice_id == "v9"
+    assert merged({"language": "de"}, None) == (None, None, "de")
 
 
 async def test_post_calls_rejects_a_paused_agent(

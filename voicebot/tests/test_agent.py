@@ -2837,6 +2837,51 @@ async def test_a_stalled_query_and_a_stalled_close_never_hold_up_the_call(
 async def test_a_slow_directory_lookup_leaves_the_member_check_its_share(
     monkeypatch,
 ):
+    """The member check runs on a fresh session: the cut-off query may still
+    hold the first session's connection."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    sessions = []
+
+    class Session:
+        def __init__(self):
+            self.busy = False
+
+        async def execute(self, _stmt):
+            if self.busy:
+                raise RuntimeError("another operation is in progress")
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        session = Session()
+        sessions.append(session)
+        yield session
+
+    async def slow_find(session, _org, _number):
+        session.busy = True
+        await asyncio.Event().wait()
+
+    async def member(session, _org, _number):
+        await session.execute(None)
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", slow_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.1)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert len(sessions) == 2
+
+
+async def test_a_failed_directory_lookup_skips_the_member_check(monkeypatch):
+    """Only a lookup cut off by its deadline gets the member check; an error
+    means no setup steps."""
+
     class Result:
         def one_or_none(self):
             return ("org", "inbound", "+12025550123", "+12025550100")
@@ -2849,18 +2894,15 @@ async def test_a_slow_directory_lookup_leaves_the_member_check_its_share(
     async def scope():
         yield Session()
 
-    async def slow_find(_session, _org, _number):
-        await asyncio.Event().wait()
+    async def broken_find(_session, _org, _number):
+        raise RuntimeError("directory table gone")
 
-    async def member(_session, _org, _number):
-        return True
-
+    member = AsyncMock(return_value=True)
     monkeypatch.setattr(agent_mod, "session_scope", scope)
-    monkeypatch.setattr(agent_mod, "find_by_phone", slow_find)
+    monkeypatch.setattr(agent_mod, "find_by_phone", broken_find)
     monkeypatch.setattr(agent_mod, "has_member_phone", member)
-    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.1)
-    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+    member.assert_not_awaited()
 
 
 async def test_cancelling_the_line_lookup_cancels_its_task(monkeypatch):

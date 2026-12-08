@@ -15,7 +15,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
 - Calls: only workspace members on the line hear how to change the agent's setup; other callers get a short apology.
 - Calls: the agent stays in the call's language and says it cannot switch, instead of offering to.
-- A call with `agent_id` that sends only part of `voice_config` keeps the agent's other voice settings.
+- A call with `agent_id` that sends only part of `voice_config` keeps the agent's other settings, and its voice while the language stays the same.
 
 ### Fixed
 

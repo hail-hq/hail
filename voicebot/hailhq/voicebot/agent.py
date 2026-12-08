@@ -516,8 +516,8 @@ async def _line_number(session: Any, call_id: UUID) -> tuple[UUID, str] | None:
 
 
 async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
-    """Who is on the line, in one database session: their directory entry
-    when their number is in the org's directory, and whether they are a
+    """Who is on the line: their directory entry when their number is in
+    the org's directory, and whether they are a
     workspace member (their number is a member's profile number, which
     decides who hears setup steps).
 
@@ -526,7 +526,8 @@ async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
     left to close its session on its own: a session close against a dead
     database is shielded and can wait for long, and the call must not. The
     directory lookup stops early enough to leave the member check its own
-    ``_MEMBER_CHECK_SECONDS``. A failure or a timeout gives no setup steps
+    ``_MEMBER_CHECK_SECONDS``, on a fresh session when the directory lookup
+    was cut off. A failure or a timeout gives no setup steps
     (a customer must never hear them; a member can retry the call), but
     keeps an entry already found (the name section and STT keyterms)."""
     found: dict[str, Any] = {}
@@ -534,23 +535,30 @@ async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
     lookup_deadline = loop.time() + _OTHER_PARTY_TIMEOUT_SECONDS - _MEMBER_CHECK_SECONDS
 
     async def look_up() -> None:
-        async with session_scope() as session:
-            try:
+        try:
+            async with session_scope() as session:
                 async with asyncio.timeout_at(lookup_deadline):
                     line = await _line_number(session, call_id)
                     if line is None:
                         return
                     found["line"] = line
                     found["entry"] = await find_by_phone(session, *line)
-            except TimeoutError:
-                if "line" not in found:
-                    raise
-                # The directory was slow: the member check still runs.
-                logger.warning("call_id=%s directory lookup timed out", call_id)
-            entry = found.get("entry")
-            if entry is not None and entry.source == "member":
-                found["member"] = True
+                entry = found["entry"]
+                if entry is not None and entry.source == "member":
+                    found["member"] = True
+                    return
+                found["member"] = await has_member_phone(session, *line)
                 return
+        except Exception:
+            # Only a directory lookup cut off by its deadline still gets the
+            # member check; anything else is a failed lookup.
+            cut_off = loop.time() >= lookup_deadline
+            if "line" not in found or "entry" in found or not cut_off:
+                raise
+            logger.warning("call_id=%s directory lookup timed out", call_id)
+        # The cut-off query may still hold that session's connection, so the
+        # member check opens its own.
+        async with session_scope() as session:
             found["member"] = await has_member_phone(session, *found["line"])
 
     task = asyncio.create_task(look_up(), name="line_party")

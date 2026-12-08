@@ -1096,3 +1096,12 @@ def test_a_voice_id_that_is_not_plain_never_reaches_a_provider(
     )
     build_tts(org, voice_id_override=None)
     assert captured_plugins["cartesia"][-1].kwargs.get("voice") != bad
+    # A bad call voice falls back to the workspace's own voice.
+    own = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": "brand-voice"},
+        fallback_enabled=False,
+    )
+    build_tts(own, voice_id_override=bad)
+    assert captured_plugins["cartesia"][-1].kwargs["voice"] == "brand-voice"

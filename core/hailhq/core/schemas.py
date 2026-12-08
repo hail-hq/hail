@@ -419,8 +419,8 @@ class CallCreate(ConsentAttestationMixin):
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
             "explicitly on this request wins. voice_config merges key by "
-            "key: a request that sets only language keeps the agent's "
-            "voice_id. Satisfies the system_prompt "
+            "key: a request that keeps the agent's language and names no "
+            "voice keeps the agent's voice. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),

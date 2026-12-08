@@ -810,7 +810,11 @@ def _house_tts(
         if not override_provider and voice_provider in TTS_PRESET_MODELS
         else None
     )
-    unscoped_voice = None if override_provider or preset else voice_id_override
+    # Cartesia and ElevenLabs take the id as given: one that is not a plain
+    # voice id is never sent, and Hail's backup voices speak instead.
+    unscoped_voice = (
+        None if override_provider or preset else _plain_or_warn(voice_id_override)
+    )
     defaults = {
         "cartesia": settings.cartesia_voice_id,
         "elevenlabs": settings.elevenlabs_voice_id,
@@ -826,8 +830,6 @@ def _house_tts(
     elevenlabs_voice = unscoped_voice or backups["elevenlabs"] or defaults["elevenlabs"]
 
     def legacy_tts(provider: str, voice: str) -> _Speaker:
-        voice = _plain_or_warn(voice) or defaults[provider] or ""
-
         def make() -> agents_tts.TTS:
             if provider == "cartesia":
                 kwargs: dict[str, Any] = {
@@ -977,8 +979,11 @@ def _provider_tts(
     voice = voice_id_override or org.params.get("voice_id")
     if org.provider in ("cartesia", "elevenlabs"):
         # Cartesia and ElevenLabs take the id as given, ElevenLabs in its URL
-        # path: a value that is not a plain voice id is never sent.
-        voice = _plain_or_warn(voice)
+        # path: a value that is not a plain voice id is never sent, and the
+        # workspace's own voice speaks instead.
+        voice = _plain_or_warn(voice_id_override) or _plain_or_warn(
+            org.params.get("voice_id")
+        )
     if org.provider == "cartesia":
         kwargs: dict[str, Any] = {
             "model": org.params.get("model") or settings.cartesia_model
