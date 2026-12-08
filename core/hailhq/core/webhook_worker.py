@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
+import logfire
 from hailhq.core.http_post import describe_send_error
 from hailhq.core.models import WebhookDelivery, WebhookSubscription
 from hailhq.core.telemetry import operation, telemetry_enabled
@@ -162,8 +163,10 @@ class WebhookWorker:
 
     async def tick(self) -> int:
         """Claim and dispatch one batch. Returns the number claimed."""
-        async with self._session_factory() as session:
-            claimed = await self._claim_batch(session)
+        # Skip traces for the queue check, which runs every second when idle.
+        with logfire.suppress_instrumentation():
+            async with self._session_factory() as session:
+                claimed = await self._claim_batch(session)
         if not claimed:
             return 0
         tasks: list[asyncio.Task] = []

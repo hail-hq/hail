@@ -1,13 +1,58 @@
 """Check the export boundary with the payload shapes emitted by LiveKit/MCP."""
 
 import logging
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.core import telemetry
+from hailhq.core.db import session_scope
+from hailhq.core.outbound_worker import OutboundForwardWorker
+from hailhq.core.webhook_worker import WebhookWorker
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import Event, ReadableSpan
+from opentelemetry.sdk.trace import Event, ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlags
+from sqlalchemy import text
+
+
+@pytest.mark.parametrize("worker_type", ["webhook", "email-forward"])
+async def test_idle_queue_poll_does_not_export_sql_spans(db, worker_type):
+    memory = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(
+        SimpleSpanProcessor(telemetry.PrivateSpanExporter(memory))
+    )
+    instrumentor = SQLAlchemyInstrumentor()
+    instrumentor.instrument(
+        engine=db.sync_engine, tracer_provider=provider, skip_dep_check=True
+    )
+    try:
+        if worker_type == "webhook":
+            worker = WebhookWorker(
+                session_factory=session_scope, http_post=AsyncMock(), decrypt=Mock()
+            )
+        else:
+            worker = OutboundForwardWorker(
+                session_factory=session_scope,
+                provider_factory=Mock(),
+                s3_factory=Mock(),
+            )
+        assert await worker.tick() == 0
+        poll_spans = [span.name for span in memory.get_finished_spans()]
+
+        memory.clear()
+        async with session_scope() as session:
+            assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+        assert [span.name for span in memory.get_finished_spans()] == [
+            "CONNECT",
+            "SELECT",
+        ]
+        assert poll_spans == []
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
 
 
 @pytest.mark.parametrize("resource_override", [False, True])

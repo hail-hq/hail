@@ -120,8 +120,10 @@ the discovery spans (`ping`, `tools/list`, `prompts/list`, `resources/list`,
 `resources/templates/list`), `GET /` (the event stream), `/.well-known/*`,
 `POST /` envelopes and `DELETE /` session closes (kept when the status is
 400 or more), and 404s on unknown paths (scanners) are not exported;
-`tools/call` is. Empty SMS claims
-are suppressed. SQL spans retain operation, timing, parent trace, and error status.
+`tools/call` is. Queue checks for SMS replies, email replies, webhook deliveries,
+and email forwards suppress SQL spans. Delivery traces and worker error logs
+remain visible. Exported SQL spans retain operation, timing, parent trace, and
+error status.
 SQL text and parameters stay private, including display messages and parent-span errors.
 
 The lock has SQLAlchemy 2.1.6, Logfire/Logfire SDK 5.6.0, and SQLAlchemy

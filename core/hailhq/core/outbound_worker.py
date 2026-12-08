@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
 from hailhq.core.agent_caps import agent_outbound_halted
 from hailhq.core.billing import INSUFFICIENT_FUNDS, FundsCheck
 from hailhq.core.email_delivery_events import record_sent_event
@@ -169,7 +170,9 @@ class OutboundForwardWorker:
                     .limit(1)
                     .with_for_update(skip_locked=True)
                 )
-                row = (await session.execute(stmt)).scalar_one_or_none()
+                # Skip traces for the queue check and its connection checkout.
+                with logfire.suppress_instrumentation():
+                    row = (await session.execute(stmt)).scalar_one_or_none()
                 if row is None:
                     return processed
                 outcome = await self._send_one(session, row)
