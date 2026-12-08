@@ -45,8 +45,8 @@ _CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?: [^\W_]+)*)</spell>")
 # grouping it would split one name (sle, e42).
 # The words people say for the at sign in the call languages (Wikipedia,
 # "At sign", names in other languages, read 2026-12-08). Many say the
-# English "at". A word here only keeps a code whole, so a word that also
-# means something else (French "et") costs nothing worse than no groups.
+# English "at". Many are ordinary words too ("at the front desk", French
+# "et"), so a domain must follow: a word or two, then a dot.
 _AT_WORDS = (
     "at",
     "ät",
@@ -81,16 +81,53 @@ _AT_WORDS = (
 )
 # Scripts without spaces between words: no space needs to follow these.
 _AT_WORDS_JOINED = ("アットマーク", "アット", "艾特", "골뱅이")
+# The spoken "dot" of a domain in the call languages; "." also counts.
+_DOT_WORDS = (
+    "dot",
+    "punto",
+    "point",
+    "punkt",
+    "punt",
+    "punct",
+    "ponto",
+    "pont",
+    "tečka",
+    "bodka",
+    "kropka",
+    "piste",
+    "prikk",
+    "nokta",
+    "titik",
+    "točka",
+    "точка",
+    "τελεία",
+    "נקודה",
+    "نقطة",
+    "डॉट",
+    "ドット",
+    "点",
+    "닷",
+    "점",
+)
+# A domain: one to four words or spelled codes, then a dot.
+_ITEM = r"(?:<spell>[^<]*</spell>|[^\W_]+)"
+_DOMAIN = (
+    rf"{_ITEM}(?:[\s-]+{_ITEM}){{0,3}}?"
+    r"(?:\s+(?:" + "|".join(re.escape(w) for w in _DOT_WORDS) + r")(?![^\W_])"
+    r"|\.(?=[^\W_]))"
+)
 _EMAIL_AFTER = re.compile(
-    r"\s*(?:@|"
-    + "|".join(re.escape(w) + r"\s" for w in _AT_WORDS)
-    + "|"
+    r"\s*(?:@|(?:"
+    + "|".join(re.escape(w) for w in _AT_WORDS)
+    + rf")\s+{_DOMAIN}|(?:"
     + "|".join(re.escape(w) for w in _AT_WORDS_JOINED)
-    + ")",
+    + rf")\s*{_DOMAIN})",
     re.IGNORECASE,
 )
-# What ``_EMAIL_AFTER`` can match, for text that may still grow into it.
+# The at sign and its words, for text that may still grow into an address.
 _EMAIL_AFTER_FORMS = ("@", *(w + " " for w in _AT_WORDS), *_AT_WORDS_JOINED)
+# Words a domain can take before its dot; more means ordinary speech.
+_DOMAIN_WORDS = 4
 
 
 def _may_become_email_after(tail: str) -> bool:
@@ -100,9 +137,18 @@ def _may_become_email_after(tail: str) -> bool:
     if len(tail) - len(text) > 2:
         return False
     text = text.lower()
-    return any(
-        len(text) < len(form) and form.startswith(text) for form in _EMAIL_AFTER_FORMS
-    )
+    for form in _EMAIL_AFTER_FORMS:
+        if len(text) < len(form) and form.startswith(text):
+            return True  # the at sign or its word, not complete yet
+        if form != "@" and text.startswith(form):
+            # The word came: wait for the domain's dot, until the words
+            # run past a domain's or a sentence ends.
+            rest = text[len(form) :]
+            return (
+                len(rest.split()) <= _DOMAIN_WORDS + 1
+                and re.search(r"[.!?。,;:](?:\s|$)", rest.rstrip(".")) is None
+            )
+    return False
 
 
 def digit_groups(digits: str) -> list[str]:

@@ -107,9 +107,10 @@ class ToolContext:
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
     inbound_email_id: uuid.UUID | None = None
-    # Hold: stay quiet until the other party speaks again. None outside a
-    # live session.
-    hold: Callable[[], Awaitable[None]] | None = None
+    # Hold: stay quiet until the other party speaks again. Returns whether
+    # the hold started (not during a phone menu). None outside a live
+    # session.
+    hold: Callable[[], Awaitable[bool]] | None = None
     # The call's time limit; None outside a call or on a call without one.
     time_limit: TimeLimit | None = None
 

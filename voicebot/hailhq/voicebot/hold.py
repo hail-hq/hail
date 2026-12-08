@@ -32,8 +32,10 @@ holding, conversation recovery is paused and nothing prompts the agent:
   recording, so a "yes" over car noise is answered. Music starts a hold
   only after the agent finished its first turn (the greeting), never while
   it talks, and not while a phone menu plays. This hold ends after
-  ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
-  that call, so steady noise cannot keep a call open until its time limit.
+  ``AUTO_HOLD_SECONDS`` (two minutes, as a requested hold checks in) with
+  a check-in, so the silence prompts run again; music that goes on starts
+  a new one. Wind or speech too far off to transcribe never leaves the
+  caller unanswered for longer.
 - When a person speaks right after music with no pause in the audio, the
   voice detector hears one long burst, and LiveKit ends a turn only after
   the burst ends. A final transcript of at least ``COMMIT_LETTERS`` letters
@@ -87,9 +89,11 @@ MUSIC_AUDIO_SHARE = 0.5
 # A prompt put off while the agent talks is dropped after this long: by then
 # it no longer fits the conversation.
 PENDING_SECONDS = 10.0
-# A hold that music started (nobody asked) ends after this long: steady noise
-# must not keep a call open until its time limit.
-AUTO_HOLD_SECONDS = 600.0
+# A hold that music started (nobody asked) ends after this long with a
+# check-in, the same time a requested hold checks in after: wordless audio
+# that is not music (wind, a far-off voice) must not keep the agent quiet
+# for longer.
+AUTO_HOLD_SECONDS = HOLD_SECONDS
 # A final transcript with at least this many letters or digits, after music
 # in the same burst, ends the turn: a person is talking.
 COMMIT_LETTERS = 10
@@ -155,8 +159,6 @@ class Hold:
         # A menu's "please hold" is not a person's, and a hold would keep
         # its next prompt as a recording instead of pressing a key.
         self.can_hold: Callable[[], bool] = lambda: True
-        # Set once a music hold timed out: music starts no more holds.
-        self._auto_spent = False
         self._music = False
         self._last_audio = clock()
         # One VAD burst of audio, and the stretch of bursts it belongs to.
@@ -208,13 +210,14 @@ class Hold:
                 if task is not None:
                     task.cancel()
 
-    async def start(self) -> None:
+    async def start(self) -> bool:
         """The ``wait_for_other_party`` tool: hold from now, unless a phone
-        menu plays."""
+        menu plays. Returns whether the hold started."""
         if not self.can_hold():
             logger.info("call_id=%s no hold during a phone menu", self._call_id)
-            return
+            return False
         self._begin()
+        return self.active
 
     def start_for_music(self) -> None:
         """Music on the line, and nobody asked the agent to wait: hold
@@ -430,7 +433,7 @@ class Hold:
             self._decide()
 
     def may_auto_hold(self) -> bool:
-        if self._closed or self._auto_spent or not self._agent_spoke:
+        if self._closed or not self._agent_spoke:
             return False
         if self._session.agent_state == "speaking":
             return False
@@ -501,7 +504,6 @@ class Hold:
             and self._clock() - self._started_at >= AUTO_HOLD_SECONDS
         ):
             logger.info("call_id=%s music hold timed out; checking in", self._call_id)
-            self._auto_spent = True
             self._prompt(AUTO_CHECK_IN)
             return
         if self._burst_started is not None:

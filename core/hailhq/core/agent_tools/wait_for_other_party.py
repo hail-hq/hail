@@ -22,10 +22,15 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
     return True
 
 
-async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> None:
-    """Returns None: no reply turn, so the agent stays silent."""
-    if ctx.hold is not None:
-        await ctx.hold()
+NOT_STARTED = "Not on hold: this is a phone menu. Keep going through it."
+
+
+async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> str | None:
+    """Returns None: no reply turn, so the agent stays silent. During a
+    phone menu no hold starts, and the model is told to go on."""
+    if ctx.hold is not None and not await ctx.hold():
+        return NOT_STARTED
+    return None
 
 
 SPEC = ToolSpec(

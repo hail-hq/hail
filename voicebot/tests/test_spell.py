@@ -89,11 +89,30 @@ def test_short_codes_and_codes_with_other_characters_stay(code):
         "<spell>slee42</spell>@northgate.com",
         "Write to <spell>samlee2024</spell> At northgate dental dot com.",
         "Escriba a <spell>slee42</spell> arroba northgate punto com.",
-        "<spell>slee42</spell>アットマークnorthgate",
+        "<spell>slee42</spell>アットマークnorthgate.com",
+        "<spell>slee42</spell> at <spell>nd42</spell> dot com",
     ],
 )
 def test_the_part_of_an_email_address_before_the_at_is_read_whole(text):
     assert group_spelled_codes(text) == text
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        " at the front desk.",
+        " at the front desk, and bring it.",
+        " et votre rendez-vous est confirmé.",
+        " di oggi.",
+    ],
+)
+async def test_a_code_before_an_ordinary_at_word_is_grouped(after):
+    """An at-word without a domain after it is ordinary speech."""
+    grouped = "<spell>QX7</spell>, <spell>R2M</spell>" + after
+    assert group_spelled_codes("<spell>QX7R2M</spell>" + after) == grouped
+    parts = ["Code <spell>QX7R2M</spell>", after[:4], after[4:]]
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "Code " + grouped
 
 
 def test_a_code_followed_by_other_words_is_still_grouped():

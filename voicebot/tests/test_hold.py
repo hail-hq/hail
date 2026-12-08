@@ -80,7 +80,7 @@ async def settle():
 
 
 async def test_wait_tool_starts_the_hold_and_asks_for_no_reply():
-    started = AsyncMock()
+    started = AsyncMock(return_value=True)
     ctx = ToolContext(
         call_id=None, organization_id=None, api=None, hangup=None, send_dtmf=None
     )
@@ -294,12 +294,23 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
 async def test_no_hold_starts_while_a_phone_menu_plays():
     held = Hold(Session())
     held.can_hold = lambda: False
-    await held.start()
+    assert await held.start() is False
     assert not held.active
     held.can_hold = lambda: True
-    await held.start()
+    assert await held.start() is True
     assert held.active
     await held.aclose()
+
+
+async def test_the_wait_tool_tells_the_model_when_no_hold_started():
+    ctx = ToolContext(
+        call_id=None, organization_id=None, api=None, hangup=None, send_dtmf=None
+    )
+    ctx.hold = AsyncMock(return_value=False)
+    result = await WAIT_SPEC.execute(ctx, {})
+    assert result == "Not on hold: this is a phone menu. Keep going through it."
+    ctx.hold = AsyncMock(return_value=True)
+    assert await WAIT_SPEC.execute(ctx, {}) is None
 
 
 async def test_a_menu_prompt_is_not_kept_by_a_hold():
@@ -803,16 +814,19 @@ async def test_talk_outside_a_hold_starts_no_hold(line):
     await held.aclose()
 
 
-async def test_a_music_hold_checks_in_once_and_music_starts_no_more(line):
+async def test_a_music_hold_checks_in_after_two_minutes_and_music_restarts_it(line):
+    """Wordless audio (wind, a far-off voice) keeps the agent quiet for two
+    minutes at most: then it checks in and the silence prompts run again.
+    Music that goes on starts a new hold."""
     held, session, now, _ = line
     allow_music_holds(held, session)
     held.start_for_music()
     # Music plays on (a burst in progress keeps the silence clock at zero).
     session.emit("user_state_changed", new_state="speaking")
-    now[0] = AUTO_HOLD_SECONDS - 1
+    now[0] = HOLD_SECONDS - 1
     held.check()
     session.generate_reply.assert_not_called()
-    now[0] = AUTO_HOLD_SECONDS
+    now[0] = HOLD_SECONDS
     held.check()
     session.generate_reply.assert_called_once_with(
         instructions=AUTO_CHECK_IN, tool_choice="none"
@@ -821,10 +835,7 @@ async def test_a_music_hold_checks_in_once_and_music_starts_no_more(line):
     session.emit("user_state_changed", new_state="listening")
     burst(session, now, MUSIC_SECONDS + 1)
     await settle()
-    assert not held.active
-    # The tool still holds.
-    await held.start()
-    assert held.active and not held.auto
+    assert held.active and held.auto
     await held.aclose()
 
 
