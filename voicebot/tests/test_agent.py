@@ -3009,3 +3009,158 @@ def test_phone_check_answer_wait_covers_setup_and_ring() -> None:
     assert agent_mod.PHONE_CHECK_ANSWER_WAIT_SECONDS >= (
         PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
     )
+
+
+# --- a call flow's handover ring ----------------------------------------------
+
+
+@pytest.fixture()
+def flow_check(monkeypatch):
+    """The answer check's outside world: the key press verdict, no speech
+    synthesis, a call that is not recorded."""
+    from hailhq.voicebot import answer_check
+
+    seen: dict[str, Any] = {"press_1": [], "passes": True}
+
+    async def press_1(_room, _audio, leg, **kw):
+        seen["press_1"].append((leg, kw))
+        return seen["passes"]
+
+    async def synthesize(_text, _language):
+        return []
+
+    async def not_recorded(_call_id):
+        return False
+
+    monkeypatch.setattr(answer_check, "press_1", press_1)
+    monkeypatch.setattr(answer_check, "synthesize", synthesize)
+    monkeypatch.setattr(agent_mod, "is_recorded", not_recorded)
+    return seen
+
+
+def _ring_route(to: str = "+14155550120", **over) -> BridgeRoute:
+    kwargs = {"ring_seconds": 45, "answer_check": "press_1"}
+    kwargs.update(over)
+    return BridgeRoute(to, "+14155550100", "ST_x", None, "Sam", **kwargs)
+
+
+async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    assert out.outcome == "answered"
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.ringing_timeout.seconds == 45
+    # The leg is held apart: the answer check plays its own ringback.
+    assert req.play_dialtone is False
+
+
+async def test_handover_ring_press_1_connects(flow_check) -> None:
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(
+        ctx,
+        session,  # type: ignore[arg-type]
+        CALL_ID,
+        state,
+        language="de",
+        caller_e164="+14155550199",
+    )(_ring_route())
+    leg = f"human-{CALL_ID}-1"
+    assert out.outcome == "answered" and state["connected"] is True
+    ((checked, kw),) = flow_check["press_1"]
+    assert checked == leg
+    assert kw["caller_e164"] == "+14155550199" and kw["language"] == "de"
+    assert kw["recording"] is False
+    # Held apart, then joined: the leg's subscriptions were changed.
+    changed = [
+        c.args[0].identity for c in ctx.api.room.update_subscriptions.await_args_list
+    ]
+    assert leg in changed
+    ctx.api.room.remove_participant.assert_not_awaited()
+    assert session.input.enabled == [False] and session.output.enabled == [False]
+
+
+async def test_handover_ring_no_key_gives_caller_back(flow_check) -> None:
+    flow_check["passes"] = False
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    answered: list[int] = []
+
+    async def _post(ring_ms: int) -> None:
+        answered.append(ring_ms)
+
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route(on_answered=_post)
+    )
+    assert out.outcome == "no_answer"
+    req = ctx.api.room.remove_participant.await_args.args[0]
+    assert req.identity == f"human-{CALL_ID}-1"
+    assert answered == []
+    # The agent takes the caller back.
+    assert session.input.enabled == [False, True]
+    assert session.output.enabled == [False, True]
+    assert state["human"] is None and state["connected"] is False
+
+
+async def test_handover_ring_tells_the_person_the_call_is_recorded(
+    flow_check, monkeypatch
+) -> None:
+    async def recorded(_call_id):
+        return True
+
+    monkeypatch.setattr(agent_mod, "is_recorded", recorded)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    ((_, kw),) = flow_check["press_1"]
+    assert kw["recording"] is True
+
+
+async def test_agent_own_contacts_keep_silence_check(flow_check) -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    watch, seen = _watch(True)
+    out = await make_agent_bridge(
+        ctx, FakeBridgeSession(), CALL_ID, state, watch=watch  # type: ignore[arg-type]
+    )(BridgeRoute("+14155550120", "+14155550100", "ST_x", None, "Sam"))
+    assert out.outcome == "answered"
+    assert seen == [f"human-{CALL_ID}-1"] and flow_check["press_1"] == []
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.ringing_timeout.seconds == 30 and req.play_dialtone is True
+    ctx.api.room.update_subscriptions.assert_not_awaited()
+
+
+async def test_pbx_agent_still_hands_over_to_extension() -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("201", "+14155550100", "ST_pbx", None, "Front desk")
+    )
+    assert out.outcome == "answered"
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.sip_call_to == "201"
+    # An extension has no country.
+    assert not req.HasField("destination")
+
+
+async def test_handover_dial_sets_destination_country() -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+14155550120", "+14155550100", "ST_x", None, "Sam")
+    )
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.destination.country == "US"
+
+
+def test_late_leg_watch_outlasts_the_longest_ring() -> None:
+    from hailhq.core.call_flows import RING_SECONDS
+
+    assert agent_mod.LATE_LEG_WATCH_SECONDS == RING_SECONDS[1] + 10

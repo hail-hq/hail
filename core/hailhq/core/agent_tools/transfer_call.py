@@ -150,6 +150,14 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     if not targets:
         return None
     by_label = {t["label"]: t["contact_id"] for t in targets}
+    # A call flow's handover ring: its targets replace the agent's own
+    # contacts, so every post names them and the API checks against them.
+    ring = metadata.get("handover_ring")
+    if not isinstance(ring, dict) or not isinstance(ring.get("targets"), list):
+        ring = None
+    flow: dict[str, Any] = (
+        {"flow_targets": [str(t) for t in ring["targets"]]} if ring else {}
+    )
     # The other party on this call: listed so the agent can explain, never
     # dialed (it would ring the phone already in use).
     on_call = {t["label"] for t in targets if t.get("on_call")}
@@ -217,6 +225,7 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
                 "ring_ms": ring_ms,
                 "sms": _notice_state(sms) if sms is not None else None,
                 "email": _notice_state(email) if email is not None else None,
+                **flow,
             }
 
         async def _settle_notices(body: dict) -> None:
@@ -253,7 +262,7 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
 
         route = await ctx.api.post(
             "/internal/agent/handover",
-            {"call_id": str(ctx.call_id), "contact_id": contact_id},
+            {"call_id": str(ctx.call_id), "contact_id": contact_id, **flow},
         )
         if not route.get("ok"):
             ringing[0] = None
@@ -264,6 +273,7 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
             "call_id": str(ctx.call_id),
             "contact_id": contact_id,
             "reason": reason,
+            **flow,
         }
         sms = _hold(
             ctx.call_id, asyncio.create_task(_notify_contact(ctx, "sms", notice))
@@ -284,6 +294,8 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
                         name=_spoken(label),
                         max_seconds=route.get("max_seconds"),
                         on_answered=on_answered,
+                        ring_seconds=ring.get("ring_seconds") if ring else None,
+                        answer_check=ring.get("answer_check") if ring else None,
                     )
                 )
             except Exception:

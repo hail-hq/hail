@@ -43,12 +43,13 @@ from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
+from hailhq.core.call_flows import RING_SECONDS
 from hailhq.core.call_legs import record_call_legs
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone
 from hailhq.core.disclosure import after_greeting_text, disclosure_text
-from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
+from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
     CheckArrived,
@@ -104,7 +105,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
-from hailhq.voicebot import text_watch
+from hailhq.voicebot import answer_check, text_watch
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     MACHINE_IVR_CATEGORY,
@@ -136,7 +137,7 @@ from hailhq.voicebot.pipeline import (
     resolve_org_configs,
     stt_takes_keyterms,
 )
-from hailhq.voicebot.recording import start_recording, stop_recording
+from hailhq.voicebot.recording import is_recorded, start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
 from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS
@@ -152,6 +153,7 @@ from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
+    Destination,
     SipCallError,
 )
 from livekit.plugins import silero
@@ -674,6 +676,10 @@ def make_agent_bridge(
     on_cap_fired: Callable[[], None] | None = None,
     watch: Callable[[str], Awaitable[bool]] | None = None,
     language: str | None = None,
+    *,
+    caller_e164: str | None = None,
+    org_cfgs: dict | None = None,
+    vad: Any = None,
 ) -> Callable[[BridgeRoute], Awaitable[BridgeOutcome]]:
     """Build the bridge handle wired into the ``transfer_call`` agent tool.
 
@@ -706,6 +712,14 @@ def make_agent_bridge(
     pins ``ringing_timeout`` and sizes the HTTP timeout from it). The
     contact's SIP participant joins the room when the trunk accepts the
     INVITE, so it can be removed while it rings.
+
+    A call flow's handover ring (``route.answer_check`` set) rings for the
+    step's ``ring_seconds`` and runs its answer check
+    (:mod:`hailhq.voicebot.answer_check`) instead of the silence watch: the
+    contact's leg is held apart from the moment it joins, the caller hears
+    ringback, and only a person who passes the check is connected.
+    ``caller_e164``, ``org_cfgs`` and ``vad`` feed that check; the person
+    is told when the call is recorded.
     """
 
     async def _bridge(route: BridgeRoute) -> BridgeOutcome:
@@ -714,6 +728,66 @@ def make_agent_bridge(
             # identity is fixed, so a second dial would collide with the first.
             logger.info("call_id=%s handover already in progress", call_id)
             return BridgeOutcome("failed", None, 0)
+        if route.answer_check is None:
+            return await _dial(route, None)
+        audio = answer_check.LegAudio(
+            ctx,
+            call_id,
+            _caller_identity(ctx, [], call_id),
+            lambda identity: is_handover_leg(identity, call_id),
+        )
+        recording = route.answer_check == "press_1" and await is_recorded(call_id)
+        if route.answer_check == "press_1":
+            prompt, notice = answer_check.prompt_text(
+                caller_e164, language, recording=recording
+            )
+            if notice is not None:
+                audio.prepare(notice, language)
+            audio.prepare(prompt, language)
+        audio.watch()
+        await audio.start_ringback()
+        try:
+            return await _dial(route, audio, recording)
+        finally:
+            await audio.aclose()
+
+    async def _passes(
+        route: BridgeRoute,
+        audio: answer_check.LegAudio,
+        identity: str,
+        recording: bool,
+    ) -> bool:
+        """The call flow's answer check on a picked-up leg; raises HoldError
+        when the leg cannot be held apart."""
+        await audio.hold_apart(identity)
+        if route.answer_check == "detect":
+            verdict = await answer_check.detect(
+                ctx.room, call_id, identity, org_cfgs=org_cfgs, language=language
+            )
+            if verdict == "machine":
+                return False
+            if verdict == "no_verdict" and vad is not None:
+                return await contact_speaks(
+                    ctx.room, identity, vad, HANDOVER_SILENCE_SECONDS
+                )
+            return True
+        return await answer_check.press_1(
+            ctx.room,
+            audio,
+            identity,
+            caller_e164=caller_e164,
+            language=language,
+            recording=recording,
+        )
+
+    async def _dial(
+        route: BridgeRoute,
+        audio: answer_check.LegAudio | None,
+        recording: bool = False,
+    ) -> BridgeOutcome:
+        hold_failed: set[str] = set()
+        if audio is not None:
+            audio.on_hold_failed = hold_failed.add
         bridge_state["attempt"] = bridge_state.get("attempt", 0) + 1
         identity = human_identity(call_id, bridge_state["attempt"])
         bridge_state["human"] = identity
@@ -735,22 +809,27 @@ def make_agent_bridge(
                 outcome = "cancelled"
             return BridgeOutcome(outcome, code, _ring_ms())  # type: ignore[arg-type]
 
-        dial = asyncio.ensure_future(
-            ctx.api.sip.create_sip_participant(
-                CreateSIPParticipantRequest(
-                    sip_trunk_id=route.trunk_id,
-                    sip_call_to=route.to_e164,
-                    sip_number=route.from_e164,
-                    room_name=ctx.room.name,
-                    participant_identity=identity,
-                    participant_name=route.name,
-                    headers=route.headers or {},
-                    wait_until_answered=True,
-                    ringing_timeout=Duration(seconds=HANDOVER_RING_SECONDS),
-                    play_dialtone=True,
-                )
-            )
+        request = CreateSIPParticipantRequest(
+            sip_trunk_id=route.trunk_id,
+            sip_call_to=route.to_e164,
+            sip_number=route.from_e164,
+            room_name=ctx.room.name,
+            participant_identity=identity,
+            participant_name=route.name,
+            headers=route.headers or {},
+            wait_until_answered=True,
+            ringing_timeout=Duration(
+                seconds=int(route.ring_seconds or HANDOVER_RING_SECONDS)
+            ),
+            # A held-apart leg's dial tone would not reach the caller: the
+            # answer check plays its own ringback.
+            play_dialtone=audio is None,
         )
+        country = country_of(route.to_e164) if route.to_e164.startswith("+") else None
+        if country:
+            # Upper case: LiveKit refuses a lower case country.
+            request.destination.CopyFrom(Destination(country=country.upper()))
+        dial = asyncio.ensure_future(ctx.api.sip.create_sip_participant(request))
         bridge_state["dial_task"] = dial
         try:
             await dial
@@ -806,7 +885,18 @@ def make_agent_bridge(
             logger.info("call_id=%s handover cancelled at pickup", call_id)
             return await _give_back("cancelled")
         spoke = True
-        if watch is not None:
+        if audio is not None:
+            try:
+                spoke = await _passes(route, audio, identity, recording)
+            except answer_check.HoldError:
+                logger.warning("call_id=%s handover leg not held apart", call_id)
+                return await _give_back("failed")
+            except Exception:
+                logger.exception("call_id=%s handover answer check failed", call_id)
+                spoke = False
+            if identity in hold_failed:
+                return await _give_back("failed")
+        elif watch is not None:
             try:
                 spoke = await watch(identity)
             except Exception:
@@ -820,6 +910,15 @@ def make_agent_bridge(
         if not spoke:
             logger.info("call_id=%s handover contact line silent, dropping", call_id)
             return await _give_back("no_answer")
+        if audio is not None:
+            # Passed: the caller and the person hear each other now.
+            await audio.stop_ringback()
+            await audio.drop_prompt(identity)
+            try:
+                await audio.join(identity)
+            except answer_check.HoldError:
+                logger.warning("call_id=%s handover leg not joined", call_id)
+                return await _give_back("failed")
         # Connected, but a leg that hangs up within HANDOVER_SETTLE_SECONDS
         # was a recording: the disconnect handler leaves it to this handle.
         bridge_state["connected"] = True
@@ -898,8 +997,9 @@ def make_agent_bridge(
 
 
 # How long after a cancel the bridge keeps watching for a ringing leg that
-# could not be removed: past the ring timeout, so a late pickup is caught.
-LATE_LEG_WATCH_SECONDS = HANDOVER_RING_SECONDS + 10
+# could not be removed: past the longest ring (a call flow step's maximum),
+# so a late pickup is caught.
+LATE_LEG_WATCH_SECONDS = max(HANDOVER_RING_SECONDS, RING_SECONDS[1]) + 10
 
 
 def make_bridge_cancel(
@@ -3243,6 +3343,9 @@ async def _run_call(
             on_cap_fired=_on_soft_cap_fired,
             language=language,
             watch=lambda identity: _contact_spoke(ctx, session, identity),
+            caller_e164=metadata.get("from_e164") if inbound else None,
+            org_cfgs=org_cfgs,
+            vad=vad,
         ),
         spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
         cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),

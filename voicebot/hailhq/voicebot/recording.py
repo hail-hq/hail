@@ -20,6 +20,18 @@ from livekit import api
 logger = logging.getLogger(__name__)
 
 
+async def is_recorded(call_id: UUID) -> bool:
+    """True when this call is set to be recorded (a person who picks up a
+    forward or handover ring is told). False on any read error."""
+    try:
+        async with session_scope() as db:
+            call = await db.get(Call, call_id)
+            return bool(call and (call.metadata_ or {}).get("recording_enabled"))
+    except Exception:
+        logger.exception("call_id=%s recording state unreadable", call_id)
+        return False
+
+
 async def start_recording(call_id: UUID, room_name: str, lkapi) -> None:
     """One Egress per call. Never retry a full quota or ambiguous start."""
     info: api.EgressInfo | None = None

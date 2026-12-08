@@ -44,6 +44,12 @@ class BridgeRoute:
     # that records the answer; the bridge runs it in the background so a slow
     # API never delays the connect.
     on_answered: Callable[[int], Awaitable[None]] | None = None
+    # A call flow's handover ring: how long the phone rings, and the check
+    # the person passes before the caller is connected
+    # (hailhq.voicebot.answer_check). None: the agent's own handover
+    # contacts (the default ring and the silence check).
+    ring_seconds: int | None = None
+    answer_check: Literal["press_1", "detect"] | None = None
 
 
 @dataclass(frozen=True)
