@@ -19,7 +19,6 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-import logfire
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
@@ -44,6 +43,7 @@ from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import EmailAttachment
 from hailhq.core.telemetry import observe_email_reply, operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_context,
@@ -267,7 +267,7 @@ async def reply_once(api: AgentApiClient) -> bool:
     model writes. A transient error puts the email back for a later retry; the
     reply route is idempotent per ``email_id``.
     """
-    with logfire.suppress_instrumentation():
+    with db_queue_poll():
         async with session_scope() as db:
             claimed = await claim_pending_reply(db)
     if claimed is None:

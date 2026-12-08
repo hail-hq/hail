@@ -235,8 +235,8 @@ async def test_org_lock_takes_the_same_key_as_before(session_factory) -> None:
 
 
 @pytest.mark.parametrize("semconv", ["", "database", "database/dup"])
-def test_queries_from_every_pool_export_private_spans(database_url, semconv):
-    """A dependency mismatch or a later pool must not silently lose query spans."""
+def test_failed_queries_from_every_pool_export_private_spans(database_url, semconv):
+    """The API exports a private error span from each pool and skips routine SQL."""
     import os
     import subprocess
     import sys
@@ -282,13 +282,13 @@ async def run():
 asyncio.run(run())
 telemetry.flush_telemetry()
 spans = memory.get_finished_spans()
-queries = [s for s in spans if s.instrumentation_scope.name == "opentelemetry.instrumentation.sqlalchemy" and s.name.startswith("SELECT")]
-assert len(queries) == 12, [(s.name, dict(s.attributes)) for s in spans]
+queries = [s for s in spans if s.instrumentation_scope.name == "opentelemetry.instrumentation.sqlalchemy"]
+assert len(queries) == 6, [(s.name, dict(s.attributes)) for s in spans]
+assert all(s.name == "SELECT" and s.status.status_code == StatusCode.ERROR for s in queries)
 parents = {s.context.span_id for s in spans if s.name.startswith("test.")}
 assert {s.parent.span_id for s in queries} == parents
 assert all(s.end_time > s.start_time for s in queries)
 assert all(s.attributes.get("db.system", s.attributes.get("db.system.name")) == "postgresql" for s in queries)
-assert sum(s.status.status_code == StatusCode.ERROR for s in queries) == 6
 for span in spans:
     exported = str((span.name, span.attributes, span.events, span.status.description))
     assert "PRIVATE-SQL" not in exported, exported

@@ -23,6 +23,7 @@ from hailhq.api.number_orders import (
     retry_unreleased_numbers,
     sync_sms_setup,
 )
+from hailhq.api.public_verification import register_verification_files
 from hailhq.api.ratelimit import GeneralRateLimitMiddleware
 from hailhq.api.routes import agents as agents_routes
 from hailhq.api.routes import call_flows as call_flows_routes
@@ -600,3 +601,4 @@ def healthz() -> dict[str, str]:
 
 app.include_router(browser_sessions.router)
 app.include_router(oauth_callback_routes.router)
+register_verification_files(app)
