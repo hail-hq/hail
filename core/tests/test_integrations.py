@@ -16,6 +16,7 @@ from hailhq.core.agent_tools.registry import (
     integration_tools,
     known_tool_names,
 )
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
 from hailhq.core.integrations import catalog, nango, zendesk
 from hailhq.core.integrations.store import Person
@@ -785,6 +786,47 @@ async def test_a_failed_ticket_request_answers_by_what_may_have_happened(
         None, {"subject": "Late order", "description": "My order is late."}
     )
     assert out == getattr(zendesk_tools, expected)
+
+
+async def test_an_error_after_the_ticket_was_sent_may_have_opened_it(
+    fake, connected
+) -> None:
+    """Any error once the ticket request went out (not only a timeout or a
+    Nango error) may come after Zendesk saved it: not a refusal."""
+    connected(Person(phone="+14155550100"))
+    fake({**SEARCH_SAM, ("POST", "/api/v2/tickets.json"): RuntimeError("bad")})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.MAYBE_OPENED
+    assert not isinstance(out, Refusal)
+
+
+async def test_an_error_after_the_note_was_sent_may_have_added_it(
+    fake, connected
+) -> None:
+    connected(Person(phone="+14155550100"))
+    fake(
+        {
+            **SEARCH_SAM,
+            ("GET", "/api/v2/tickets/41.json"): {
+                "ticket": {"id": 41, "requester_id": 7}
+            },
+            ("PUT", "/api/v2/tickets/41.json"): RuntimeError("bad"),
+        }
+    )
+    out = await _tool("zendesk_update_ticket")(None, {"ticket_id": 41, "note": "Hi"})
+    assert out == zendesk_tools.MAYBE_NOTED
+    assert not isinstance(out, Refusal)
+
+
+async def test_an_error_before_any_write_is_a_refusal(fake, connected) -> None:
+    connected(Person(phone="+14155550100"))
+    fake({("GET", "/api/v2/search.json"): RuntimeError("bad")})
+    out = await _tool("zendesk_create_ticket")(
+        None, {"subject": "Late order", "description": "My order is late."}
+    )
+    assert out == zendesk_tools.FAILED and isinstance(out, Refusal)
 
 
 async def test_an_exact_match_wins_over_many_loose_hits(fake) -> None:

@@ -73,6 +73,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
 from livekit.api import SipCallError
@@ -1461,6 +1462,126 @@ async def test_tool_call_event_records_arguments(
                 "calls": [{"name": "send_dtmf", "args": {"digits": "2"}}],
             },
         )
+    ]
+
+
+def _record_run(
+    session: Any, call_id: str, name: str, arguments: str, outcome: dict
+) -> None:
+    """A wrapped tool run as the tool wrapper records it."""
+    context = SimpleNamespace(
+        session=session,
+        function_call=SimpleNamespace(call_id=call_id, name=name, arguments=arguments),
+    )
+    tools_record_outcome(context, outcome)
+
+
+async def test_tool_call_event_records_how_each_call_went(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each call says whether it worked: the wrapper's record for Hail's own
+    tools (with the times it acted), the output's error flag for a
+    framework tool Hail does not wrap."""
+    recorded: list[tuple[str, dict]] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    _record_run(session, "c1", "send_dtmf", '{"digits": "2"}', {"ok": False})
+    _record_run(
+        session,
+        "c2",
+        "send_dtmf",
+        '{"digits": "9#"}',
+        {"ok": True, "started_at": 10.0, "ended_at": 10.9},
+    )
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "2"}', call_id="c1"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "9#"}', call_id="c2"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["4"]}', call_id="c3"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["x"]}', call_id="c4"
+                ),
+            ],
+            function_call_outputs=[
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=True),
+            ],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0][1]["calls"] == [
+        {"name": "send_dtmf", "args": {"digits": "2"}, "ok": False},
+        {
+            "name": "send_dtmf",
+            "args": {"digits": "9#"},
+            "ok": True,
+            "started_at": 10.0,
+            "ended_at": 10.9,
+        },
+        {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
+        {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+    ]
+
+
+async def test_tool_call_event_reads_only_its_own_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tool batches run in the background, so two can overlap: each event
+    reads only the runs its calls name. A run that raised has no `ok`
+    (unknown), and the output's flag does not stand in for it."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    # Both batches finish before either event comes.
+    _record_run(session, "call_1", "send_sms", '{"body": "Hi"}', {"ended_at": 1e12})
+    _record_run(session, "call_2", "end_call", "{}", {"ok": True, "ended_at": 1e12})
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(name="end_call", arguments="{}", call_id="call_2")
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_sms", arguments='{"body": "Hi"}', call_id="call_1"
+                )
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0]["calls"] == [
+        {"name": "end_call", "args": {}, "ok": True, "ended_at": 1e12}
+    ]
+    assert recorded[1]["calls"] == [
+        {"name": "send_sms", "args": {"body": "Hi"}, "ended_at": 1e12}
     ]
 
 

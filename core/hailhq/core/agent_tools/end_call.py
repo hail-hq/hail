@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -20,7 +20,7 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
 
 async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> str:
     if ctx.hangup is None:
-        return "I can't end the call right now."
+        return Refusal("I can't end the call right now.")
     await ctx.hangup()
     return "Call ended."
 

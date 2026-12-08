@@ -32,7 +32,7 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.helpers import is_ip_address
 from aiohttp.resolver import DefaultResolver
 from cryptography.fernet import InvalidToken
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.models import Agent, AgentHttpTool
 from hailhq.core.provider_config import provider_cipher
@@ -51,8 +51,14 @@ MODEL_CAP_CHARS = 4000
 ERROR_BODY_CHARS = 300
 USER_AGENT = "Hail-Agent-Tool/1"
 
-BLOCKED = "That tool's address is not allowed, so it was not called."
-UNREACHABLE = "That tool could not be reached."
+# Refusals only when the customer's server did nothing: the request never
+# reached it, or it turned the request down (a 4xx status). Once the
+# request is on its way the server may have acted, so a timeout, a broken
+# answer, a redirect (a 303 after a POST often means done) or a 5xx status
+# after that is a plain answer.
+BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
+UNREACHABLE = Refusal("That tool could not be reached.")
+UNREAD = "That tool was called, but its answer could not be read."
 NO_CONTENT = "Done. The tool returned no content."
 
 
@@ -166,6 +172,11 @@ def request_body(
     return request_id, json.dumps(payload, separators=(",", ":")).encode()
 
 
+def _turned_down(status: int | None) -> bool:
+    """A 4xx: the server turned the request down, so it did nothing."""
+    return status is not None and 400 <= status < 500
+
+
 async def call_http_tool(
     tool: HttpTool, conv: Conversation, args: dict[str, Any]
 ) -> str:
@@ -191,11 +202,23 @@ async def call_http_tool(
     }
     started = time.monotonic()
     status: int | None = None
+    # Set as aiohttp writes the request body (headers alone are only
+    # buffered): from then on the customer's server may act on it.
+    sent = False
+
+    async def _on_sent(*_args: Any) -> None:
+        nonlocal sent
+        sent = True
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_chunk_sent.append(_on_sent)
     try:
         async with asyncio.timeout(tool.timeout_seconds):
             connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
             async with (
-                aiohttp.ClientSession(connector=connector) as session,
+                aiohttp.ClientSession(
+                    connector=connector, trace_configs=[trace]
+                ) as session,
                 session.post(
                     tool.url, data=body, headers=headers, allow_redirects=False
                 ) as resp,
@@ -212,7 +235,10 @@ async def call_http_tool(
         raw = b"".join(chunks)[:READ_CAP_BYTES]
     except TimeoutError:
         logger.info("http tool %s timed out after %ss", tool.name, tool.timeout_seconds)
-        return f"That tool did not answer within {tool.timeout_seconds} seconds."
+        if _turned_down(status):
+            return Refusal(f"That tool failed with HTTP {status}.")
+        late = f"That tool did not answer within {tool.timeout_seconds} seconds."
+        return late if sent or status is not None else Refusal(late)
     except aiohttp.ClientConnectorError as exc:
         if isinstance(exc.os_error, BlockedAddressError):
             logger.warning("http tool %s refused: %s", tool.name, exc.os_error)
@@ -224,7 +250,9 @@ async def call_http_tool(
         return BLOCKED
     except Exception as exc:
         logger.info("http tool %s failed: %s", tool.name, type(exc).__name__)
-        return UNREACHABLE
+        if _turned_down(status):
+            return Refusal(f"That tool failed with HTTP {status}.")
+        return UNREAD if sent or status is not None else UNREACHABLE
     logger.info(
         "http tool %s answered %s in %.0f ms",
         tool.name,
@@ -234,7 +262,8 @@ async def call_http_tool(
     text = _answer_text(raw, content_type)
     if not 200 <= status < 300:
         detail = f": {_clip(text, ERROR_BODY_CHARS)}" if text else "."
-        return f"That tool failed with HTTP {status}{detail}"
+        failed = f"That tool failed with HTTP {status}{detail}"
+        return Refusal(failed) if _turned_down(status) else failed
     if not text:
         return NO_CONTENT
     return _clip(text, MODEL_CAP_CHARS)

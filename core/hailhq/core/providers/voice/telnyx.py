@@ -152,8 +152,13 @@ class TelnyxNumberDiscovery:
         if region:
             params["filter[administrative_area]"] = region
         try:
+            # Several searches run at once (a place search checks a few
+            # places): a short rate limit is waited out once.
             data = await TelnyxClient(self._api_key, self._client).request(
-                "GET", "/available_phone_numbers", params=params
+                "GET",
+                "/available_phone_numbers",
+                params=params,
+                retry_rate_limit=True,
             )
         except httpx.HTTPStatusError as exc:
             # HTTPStatusError retains the raw body. Only explicit no-coverage

@@ -152,7 +152,13 @@ from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
-from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_tools
+from hailhq.voicebot.tools import (
+    SpeechTracker,
+    build_agent_tools,
+    drop_stale_tool_outcomes,
+    every_call_tools,
+    pop_tool_outcome,
+)
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError
@@ -2988,6 +2994,14 @@ def attach_event_handlers(
         # capped recursively (nested dicts/lists included) so a long
         # SMS/email body can't bloat the event row. The legacy `tools`
         # name list stays for older readers.
+        #
+        # Each call also says how it went: `ok` is True when the tool did
+        # it and False when it refused (a Refusal answer). A call without
+        # `ok` has an unknown result: the tool raised, and a send may have
+        # gone out first. Hail's own tools add `started_at` / `ended_at`
+        # (wall times, the clock of the speech times). A framework tool
+        # Hail does not wrap gets `ok` from its output's error flag only.
+        # Rows written before this have neither.
         def _cap(v: Any) -> Any:
             if isinstance(v, str) and len(v) > 200:
                 return v[:200] + "…"
@@ -2997,14 +3011,23 @@ def attach_event_handlers(
                 return [_cap(x) for x in v]
             return v
 
+        outputs = list(getattr(ev, "function_call_outputs", None) or [])
         calls = []
-        for c in ev.function_calls:
+        for index, c in enumerate(ev.function_calls):
             raw = getattr(c, "arguments", "") or ""
             try:
                 parsed = _cap(json.loads(raw)) if raw else {}
             except ValueError:
                 parsed = {"_raw": _cap(raw)}
-            calls.append({"name": c.name, "args": parsed})
+            entry: dict[str, Any] = {"name": c.name, "args": parsed}
+            # Only this event's runs: another batch's wait for their own.
+            outcome = pop_tool_outcome(session, c)
+            if outcome is not None:
+                entry.update(outcome)
+            elif index < len(outputs):
+                entry["ok"] = not getattr(outputs[index], "is_error", False)
+            calls.append(entry)
+        drop_stale_tool_outcomes(session)
         _spawn(
             "tool_call",
             {"tools": [c.name for c in ev.function_calls], "calls": calls},
