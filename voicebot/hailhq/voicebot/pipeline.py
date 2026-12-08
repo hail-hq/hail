@@ -1199,7 +1199,9 @@ def build_tts(
             None,
             language,
         )
-        speakers.insert(0 if lead_dropped else 1, _Speaker(first.provider, voice, backup))
+        speakers.insert(
+            0 if lead_dropped else 1, _Speaker(first.provider, voice, backup)
+        )
     instances = voices.build_all(_same_voice_first(_unique(speakers), gender))
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.

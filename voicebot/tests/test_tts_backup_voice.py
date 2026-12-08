@@ -466,7 +466,9 @@ async def test_livekits_own_run_loop_uses_the_one_way_parts(streamed, monkeypatc
     # LiveKit's run loop serves the call; only its private recovery hook is
     # replaced. If an upgrade stops calling the hook or moves the status
     # flags, a failed voice would come back mid-call, and this test fails.
-    ours = pipeline._OneWaySynthesizeStream if streamed else pipeline._OneWayChunkedStream
+    ours = (
+        pipeline._OneWaySynthesizeStream if streamed else pipeline._OneWayChunkedStream
+    )
     livekit = FallbackSynthesizeStream if streamed else FallbackChunkedStream
     assert ours._run is livekit._run
 
