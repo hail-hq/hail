@@ -8,6 +8,8 @@ import pytest
 from hailhq.core import prompts
 from hailhq.core.agent_tools.spec import ToolContext
 from hailhq.core.agent_tools.wait_for_other_party import SPEC as WAIT_SPEC
+from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import amd
 from hailhq.voicebot import hold as hold_mod
 from hailhq.voicebot.agent import HoldClassifier, SpeechSanitizingAgent, own_classifier
 from hailhq.voicebot.hold import (
@@ -273,12 +275,12 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
     held.keep_holding = AsyncMock(return_value=False)
     turn_ctx = ChatContext()
     await agent.on_user_turn_completed(turn_ctx, words)
-    # The note is for the reply to this turn only, never in the history.
-    assert not turn_ctx.messages()
-    await agent.llm_node(turn_ctx, [], None)
-    assert seen[-1][-1] == HOLD_ENDED_NOTE
-    assert not turn_ctx.messages()
-    await agent.llm_node(turn_ctx, [], None)  # a later model call
+    # The note goes in LiveKit's copy for this turn's reply only.
+    assert [m.text_content for m in turn_ctx.messages()] == [HOLD_ENDED_NOTE]
+    assert not agent.chat_ctx.messages()
+    # That reply is cancelled: a later prompt (a soft end, a check-in) is
+    # made from the history, without the note.
+    await agent.llm_node(ChatContext(), [], None)
     assert HOLD_ENDED_NOTE not in seen[-1]
 
     # A hold that music started: nobody asked to wait, so no hold note.
@@ -287,6 +289,31 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
     await agent.on_user_turn_completed(turn_ctx, words)
     await agent.llm_node(turn_ctx, [], None)
     assert HOLD_ENDED_NOTE not in seen[-1]
+
+
+async def test_no_hold_starts_while_a_phone_menu_plays():
+    held = Hold(Session())
+    held.can_hold = lambda: False
+    await held.start()
+    assert not held.active
+    held.can_hold = lambda: True
+    await held.start()
+    assert held.active
+    await held.aclose()
+
+
+async def test_a_menu_prompt_is_not_kept_by_a_hold():
+    """A menu prompt goes to the menu handling, never to the hold check:
+    the agent must be able to press a key."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.phone_menu = Mock(active=True)
+    agent.phone_menu.observe = AsyncMock(return_value=AMDCategory.MACHINE_IVR)
+    held = Mock(active=True, auto=False)
+    held.keep_holding = AsyncMock(return_value=True)
+    agent.hold = held
+    words = ChatMessage(role="user", content=["For billing, press 2."])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    held.keep_holding.assert_not_awaited()
 
 
 async def test_an_early_reply_made_during_the_hold_check_is_dropped():
@@ -660,8 +687,6 @@ def test_a_call_with_the_customers_own_model_checks_holds_with_house_checkers(
 ):
     """AMD uses the customer's model on these calls; the hold check uses the
     house checkers instead, so a word in hold music does not end the hold."""
-    from hailhq.voicebot import agent as agent_mod
-    from hailhq.voicebot import amd
 
     house = Mock(spec=amd.LLM)
     monkeypatch.setattr(
@@ -680,8 +705,6 @@ def test_a_call_with_the_customers_own_model_checks_holds_with_house_checkers(
 
 
 def test_no_house_checker_means_no_hold_classifier(monkeypatch):
-    from hailhq.voicebot import agent as agent_mod
-    from hailhq.voicebot import amd
 
     monkeypatch.setattr(amd, "house_llm", lambda provider, model: None)
     session = Mock()
@@ -915,6 +938,39 @@ async def test_music_starts_no_hold_before_or_during_the_agents_first_turn(line)
     burst(session, now, MUSIC_SECONDS + 1, held=held)
     await settle()
     assert held.active and held.auto
+    await held.aclose()
+
+
+async def test_music_that_starts_while_the_agent_talks_starts_a_hold(line):
+    """One unbroken burst that began during the agent's turn is watched once
+    the agent stops talking."""
+    held, session, now, _ = line
+    allow_music_holds(held, session)
+    session.agent_state = "speaking"
+    session.emit("agent_state_changed", old_state="listening", new_state="speaking")
+    session.emit("user_state_changed", new_state="speaking")
+    session.agent_state = "listening"
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
+    now[0] += MUSIC_SECONDS + 1
+    await asyncio.sleep(1.2)  # the watcher's once-a-second check
+    assert held.active and held.auto
+    await held.aclose()
+
+
+async def test_long_words_before_noise_in_an_asked_hold_go_to_the_classifier(
+    line, monkeypatch
+):
+    """A person speaking over a noisy floor: their words are followed by
+    wordless noise, but more than a word or two is checked, not kept."""
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    held, session, now, _ = line
+    await held.start()
+    words = "I found the order, it ships on Monday."
+    burst(session, now, MUSIC_SECONDS + 4, words=words, words_at=1, pause=0.2)
+    assert held.drowned_words()
+    assert not await held.keep_holding(words)
+    classify.assert_awaited_once()
     await held.aclose()
 
 

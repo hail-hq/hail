@@ -151,6 +151,10 @@ class Hold:
         # Whether music may start a hold now. Set by the call once it knows
         # (no phone menu, the greeting is done).
         self.can_auto_hold: Callable[[], bool] = lambda: False
+        # Whether a hold may start at all: not while a phone menu plays.
+        # A menu's "please hold" is not a person's, and a hold would keep
+        # its next prompt as a recording instead of pressing a key.
+        self.can_hold: Callable[[], bool] = lambda: True
         # Set once a music hold timed out: music starts no more holds.
         self._auto_spent = False
         self._music = False
@@ -183,6 +187,11 @@ class Hold:
         def on_agent_state(event) -> None:
             if event.old_state == "speaking" and event.new_state != "speaking":
                 self._agent_spoke = True
+                if self._burst_started is not None:
+                    # Audio that began while the agent talked: no watcher
+                    # started then, and one unbroken burst of music never
+                    # ends to be judged.
+                    self._ensure_running()
 
         @session.on("user_input_transcribed")
         def on_transcript(event) -> None:
@@ -200,7 +209,11 @@ class Hold:
                     task.cancel()
 
     async def start(self) -> None:
-        """The ``wait_for_other_party`` tool: hold from now."""
+        """The ``wait_for_other_party`` tool: hold from now, unless a phone
+        menu plays."""
+        if not self.can_hold():
+            logger.info("call_id=%s no hold during a phone menu", self._call_id)
+            return
         self._begin()
 
     def start_for_music(self) -> None:
@@ -270,7 +283,9 @@ class Hold:
             ):
                 self.active = False
                 return False
-        elif self.drowned_words():
+        elif short_words(text) and self.drowned_words():
+            # A word or two heard inside music. Longer words with noise
+            # after them (a busy shop floor) go to the classifier.
             logger.info("call_id=%s words in hold music kept the hold", self._call_id)
             self._music = True
             return True
