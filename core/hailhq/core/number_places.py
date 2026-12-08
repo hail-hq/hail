@@ -233,6 +233,19 @@ def _matches(place: NumberPlace, text: str) -> bool:
     return bool(typed) and any(f" {_plain(n)}".find(f" {typed}") >= 0 for n in names)
 
 
+def _closest(places: list[GooglePlace], query: str) -> list[GooglePlace]:
+    """Google's places, without its loose guesses after an echo. When
+    Google's first place only repeats what was typed ("NYC", "Philly"), the
+    places after it that do not hold the typed text are loose guesses
+    ("Kingdom", "Fire Island" for "nyc"): they are dropped before any
+    carrier is asked. The echo itself stays, and its real city is checked
+    in its place. When Google's first place is another name ("New Orleans"
+    for "nola", Chicago for "chicgo", a borough), every place stays."""
+    if not places or _normal(places[0].place.city) != _normal(query):
+        return places
+    return [places[0], *(g for g in places[1:] if _matches(g.place, query))]
+
+
 async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:
     """Google's places for ``query`` and whether Google failed, from the
     cache when Google answered the same text in the last 10 minutes. A
@@ -398,6 +411,7 @@ async def find_number_places(
         return PlaceSearch([], False)
 
     guesses, google_failed = await _guesses(query, country)
+    guesses = _closest(guesses, query)
 
     async def check(places: list[NumberPlace], seconds: float) -> list[_Stock]:
         """Checks ``places`` at once, waiting at most ``seconds``. A cached
@@ -572,18 +586,6 @@ async def find_number_places(
     if at is not None and real is not None:
         candidates[at] = real
         checks[at] = real_stock
-        # Google repeated a word it did not know ("NYC") and named its real
-        # city: the other places it gave are loose guesses ("Kingdom",
-        # "Fire Island" for "nyc") unless they hold the typed word or the
-        # real city's name. They are not shown. When Google names no city,
-        # every place stays.
-        kept = [
-            i
-            for i, c in enumerate(candidates)
-            if i == at or _matches(c, query) or _matches(c, real.city)
-        ]
-        candidates = [candidates[i] for i in kept]
-        checks = [checks[i] for i in kept]
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
     # writes it when Google knows that name, else by ``_typed_name``. The

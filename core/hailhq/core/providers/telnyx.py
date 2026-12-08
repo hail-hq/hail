@@ -47,9 +47,12 @@ _RATE_LIMIT_WAIT_SECONDS = 1.0
 
 
 def _rate_limit_wait(response: httpx.Response) -> float | None:
-    """Seconds Telnyx asks to wait (``Retry-After``, else
-    ``x-ratelimit-reset``: seconds until the limit resets), or None when it
-    names none or a longer wait: asking sooner would be refused again."""
+    """Seconds to wait before asking again: ``Retry-After`` when it holds a
+    wait (it is Telnyx's own instruction), else ``x-ratelimit-reset``
+    (seconds until the limit resets). None when neither names one, or the
+    wait is longer than ``_RATE_LIMIT_WAIT_SECONDS``: asking sooner would be
+    refused again. A value that is not a wait (negative, not a number) is
+    skipped for the next header."""
     for header in ("retry-after", "x-ratelimit-reset"):
         try:
             seconds = float(response.headers.get(header, ""))
