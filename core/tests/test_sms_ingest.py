@@ -663,6 +663,8 @@ async def test_end_punctuation_does_not_widen_start_or_help(async_session) -> No
         "Yes.": None,
         "Help?": None,
     }
+
+
 async def _trial_number(session) -> PhoneNumber:
     number = PhoneNumber(
         organization_id=None,
