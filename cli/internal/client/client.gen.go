@@ -4024,7 +4024,7 @@ type FlowNodeIn struct {
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can ring several, all at once.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
@@ -4054,7 +4054,7 @@ type FlowNodeOut struct {
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can ring several, all at once.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
