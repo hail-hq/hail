@@ -5,8 +5,11 @@ project and the carrier's outbound trunk (``Settings`` reads ``.env``):
 
     uv run python scripts/ops/flow_leg_probe.py --carrier twilio \\
         --from +<a Hail number on that carrier> \\
-        --phone +<your first phone> --phone +<your second phone> \\
+        --phone +<your phone> [--phone +<a second phone>] \\
         --i-own-these-phones
+
+One phone is enough for a forward ring with one target. A second phone adds
+the checks that matter only when a ring step rings 2 phones at once.
 
 The call flow forward ring (docs/operations/call-flows.md, section "Holding
 two lines apart") dials every target into the caller's room. Until a target
@@ -14,27 +17,29 @@ presses 1, that target must hear only the prompt and the caller only
 ringback. This probe proves the LiveKit controls that do it, once per
 carrier Hail dials out with.
 
-It dials your 2 phones into one new room as ``fwd-<id>-1`` and
-``fwd-<id>-2``. The probe joins the room twice: ``probe-caller`` stands in
+It dials your phones into one new room as ``fwd-<id>-1`` (and
+``fwd-<id>-2``). The probe joins the room twice: ``probe-caller`` stands in
 for the caller and plays a steady low tone; ``probe-bot`` stands in for the
 voicebot and plays short high beeps to each phone on its own track (the
-prompt) and a ringback tone. Answer both phones and follow the prompts in
+prompt) and a ringback tone. Answer each phone and follow the prompts in
 this terminal. It prints PASS or FAIL for each check:
 
 * ``destination``: each dial with ``destination`` set to the phone's
   country was accepted.
-* ``source_call_id``: the second dial with ``sip_source_call_id`` set to the
-  first leg's SIP call id was accepted.
+* ``source_call_id`` (2 phones only): the second dial with
+  ``sip_source_call_id`` set to the first leg's SIP call id was accepted.
 * ``isolation``: after ``UpdateSubscriptions(subscribe=False)`` the caller
   holds no target track, and you confirm each phone hears its own beeps but
-  not the low tone, and phone 1 does not hear phone 2.
-* ``ringback``: the caller still receives the ringback track after both
-  targets picked up.
+  not the low tone, and (2 phones) phone 1 does not hear phone 2.
+* ``ringback``: the caller still receives the ringback track after every
+  target picked up.
 * ``dtmf``: a key pressed on each phone arrives in ``sip_dtmf_received``
   with that leg's identity.
 * ``join``: subscribing again joins the caller and phone 1 within 1 second.
 
-Exit code: 0 every check passed, 1 a check failed, 2 the probe could not
+A check that needs a second phone prints SKIP on a one-phone run.
+
+Exit code: 0 every check passed or was skipped, 1 a check failed, 2 the probe could not
 run (settings, a dial that never started, no pickup). The report never
 prints the phone numbers, the trunk id or the room's SIP ids, so it can go
 in a PR body as it is. The room is deleted at the end.
@@ -72,7 +77,7 @@ LISTEN_SECONDS = 3.0
 # A received frame louder than this (RMS of 16-bit samples) carries a tone.
 TONE_RMS = 300.0
 CHECKS = ("destination", "source_call_id", "isolation", "ringback", "dtmf", "join")
-WARNING = "This probe calls the 2 phones you list. Use only phones you own."
+WARNING = "This probe calls the phones you list. Use only phones you own."
 
 
 @dataclass
@@ -80,6 +85,7 @@ class Result:
     check: str
     passed: bool | None
     detail: str = ""
+    skipped: bool = False
 
 
 class ProbeError(Exception):
@@ -103,21 +109,21 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         dest="phones",
         action="append",
         default=[],
-        help="a phone you own, E.164; give it twice, once per phone",
+        help="a phone you own, E.164; give it once, or twice for 2 phones",
     )
     parser.add_argument(
         "--i-own-these-phones",
         dest="confirmed",
         action="store_true",
-        help="required: confirms both phones are yours",
+        help="required: confirms the phones are yours",
     )
     args = parser.parse_args(argv)
     for number in [args.from_number, *args.phones]:
         if not E164.match(number):
             parser.error(f"numbers must be E.164, like +15555550100: {number!r}")
-    if len(args.phones) != 2:
-        parser.error("give --phone exactly twice")
-    if args.phones[0] == args.phones[1]:
+    if len(args.phones) not in (1, 2):
+        parser.error("give --phone once or twice")
+    if len(args.phones) == 2 and args.phones[0] == args.phones[1]:
         parser.error("the 2 phones must be different")
     if args.from_number in args.phones:
         parser.error("--from must be a Hail number, not one of your phones")
@@ -161,7 +167,9 @@ def report(results: list[Result]) -> tuple[str, int]:
     lines, code = [], 0
     for name in CHECKS:
         result = by_check.get(name)
-        if result is None or result.passed is None:
+        if result is not None and result.skipped:
+            word = "SKIP"
+        elif result is None or result.passed is None:
             word, code = "NOT RUN", 1
         elif result.passed:
             word = "PASS"
@@ -182,7 +190,7 @@ def ask_yes(question: str, read: Callable[[str], str] = input) -> bool:
 
 
 class Probe:
-    """One run: a room, 2 probe participants and 2 dialed legs."""
+    """One run: a room, 2 probe participants and 1 or 2 dialed legs."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -308,14 +316,15 @@ class Probe:
         bot.on("sip_dtmf_received", lambda ev: self.dtmf.put_nowait(ev))
         caller_sid = await self._publish(caller, "caller-voice", CALLER_TONE_HZ)
         # One prompt track per leg, as the voicebot speaks to one leg only.
+        count = len(self.args.phones)
         prompts = [
             await self._publish(bot, f"prompt-{n}", hz, beep=True)
-            for n, hz in ((1, PROMPT_TONE_HZ), (2, PROMPT_TONE_HZ * 3 // 2))
+            for n, hz in ((1, PROMPT_TONE_HZ), (2, PROMPT_TONE_HZ * 3 // 2))[:count]
         ]
         ringback_sid = await self._publish(bot, "ringback", RINGBACK_TONE_HZ)
-        legs = [leg_identity(self.run_id, n) for n in (1, 2)]
+        legs = [leg_identity(self.run_id, n) for n in range(1, count + 1)]
 
-        print("Dialing both phones. Answer each, and stay silent.")
+        print("Dialing your phones. Answer each, and stay silent.")
         dialed = []
         for n, identity in enumerate(legs, start=1):
             try:
@@ -325,30 +334,38 @@ class Probe:
                 check = "source_call_id" if n == 2 else "destination"
                 self.results.append(Result(check, False, f"refused: {exc.code}"))
                 raise ProbeError(f"dial {n} refused") from exc
-        self.results.append(Result("destination", True, "both dials accepted"))
-        self.results.append(Result("source_call_id", True, "second dial accepted"))
+        self.results.append(Result("destination", True, "every dial accepted"))
+        if count == 2:
+            self.results.append(Result("source_call_id", True, "second dial accepted"))
+        else:
+            self.results.append(
+                Result("source_call_id", None, "needs 2 phones", skipped=True)
+            )
 
         # Each leg stops hearing the caller, ringback and the other leg's
         # prompt the moment it joins.
         for n, identity in enumerate(legs):
             await self._wait_answered(identity)
-            other_prompt = prompts[1 - n]
+            other_prompts = [sid for i, sid in enumerate(prompts) if i != n]
             await self._subscribe(
-                identity, [caller_sid, ringback_sid, other_prompt], False
+                identity, [caller_sid, ringback_sid, *other_prompts], False
             )
         targets = [self._target_track(caller, identity) for identity in legs]
-        # Neither leg hears the other: two people can pick up at once.
-        await self._subscribe(legs[0], [targets[1]], False)
-        await self._subscribe(legs[1], [targets[0]], False)
+        if count == 2:
+            # Neither leg hears the other: two people can pick up at once.
+            await self._subscribe(legs[0], [targets[1]], False)
+            await self._subscribe(legs[1], [targets[0]], False)
         await self._subscribe("probe-caller", [*targets, *prompts], False)
         await asyncio.sleep(1)
 
         held = [sid for sid in targets if self._subscribed(caller, sid)]
         heard = ask_yes(
-            "Do BOTH phones hear short high beeps, and NOT a steady low tone?"
+            "Does every phone hear short high beeps, and NOT a steady low tone?"
         )
-        print("Speak into phone 2 now.")
-        crossed = ask_yes("Does phone 1 hear your voice from phone 2?")
+        crossed = False
+        if count == 2:
+            print("Speak into phone 2 now.")
+            crossed = ask_yes("Does phone 1 hear your voice from phone 2?")
         problem = (
             "caller holds a target track"
             if held

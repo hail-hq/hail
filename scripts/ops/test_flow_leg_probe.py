@@ -45,11 +45,27 @@ def test_parse_args_accepts_two_phones():
     assert parsed.phones == [PHONE_1, PHONE_2]
 
 
+def test_parse_args_accepts_one_phone():
+    one = ["--carrier", "twilio", "--from", HAIL, "--phone", PHONE_1]
+    parsed = probe.parse_args(one + ["--i-own-these-phones"])
+    assert parsed.phones == [PHONE_1]
+
+
+def test_report_skip_does_not_fail():
+    results = [
+        probe.Result(name, True) for name in probe.CHECKS if name != "source_call_id"
+    ] + [probe.Result("source_call_id", None, "needs 2 phones", skipped=True)]
+    text, code = probe.report(results)
+    assert code == 0
+    assert "SKIP    source_call_id: needs 2 phones" in text.splitlines()
+
+
 @pytest.mark.parametrize(
     "argv",
     [
         args(),  # no confirmation
-        args("--i-own-these-phones")[:-3] + ["--i-own-these-phones"],  # 1 phone
+        args("--i-own-these-phones")
+        + ["--phone", "+15555550102", "--i-own-these-phones"],  # 3 phones
         [
             "--carrier",
             "twilio",
@@ -79,7 +95,7 @@ def test_parse_args_accepts_two_phones():
     ],
     ids=[
         "unconfirmed",
-        "one-phone",
+        "three-phones",
         "same-phone",
         "from-is-phone",
         "not-e164",

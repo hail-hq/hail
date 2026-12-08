@@ -27,12 +27,14 @@ carrier's outbound trunk:
 uv run python scripts/ops/flow_leg_probe.py \
   --carrier twilio \
   --from +<a Hail number on that carrier> \
-  --phone +<your first phone> \
-  --phone +<your second phone> \
+  --phone +<your phone> \
   --i-own-these-phones
 ```
 
-Answer both phones and follow the prompts. The probe prints one PASS or
+Answer the phone and follow the prompts. A forward ring rings one phone, so
+one phone is enough. Add a second `--phone` to also check that 2 phones
+that pick up at once cannot hear each other; a one-phone run prints SKIP for
+`source_call_id`. The probe prints one PASS or
 FAIL line per check (`destination`, `source_call_id`, `isolation`,
 `ringback`, `dtmf`, `join`) and deletes its room. The report holds no phone
 numbers or trunk ids, so it can go in a PR body as it is.
