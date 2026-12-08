@@ -196,6 +196,118 @@ def _place_name(name: str | None) -> str | None:
 _USUAL_OFFERS = 3
 
 
+def _inventory_sync(
+    api: TwilioClient,
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    e164: str | None = None,
+    area_code: str | None = None,
+    city: str | None = None,
+    region: str | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> list:
+    """Twilio's numbers for this search, with only the inventory request:
+    no prices, no rules. Blocks; run it in a thread."""
+    prefix = number_prefix(country, area_code) if area_code else None
+    # One "contains" pattern per search: "+..." anchors the start, "...$" the
+    # end and "%...%" matches anywhere; no wildcard may sit between digits,
+    # so a start and an end never fit in one pattern. A digit search wins
+    # the pattern; the area code then goes in AreaCode (US/CA only) or is
+    # checked below.
+    pattern = e164 or (
+        f"{ends_with}$" if ends_with else f"%{contains}%" if contains else prefix
+    )
+    nanp_area = (
+        {"area_code": area_code[:3]}
+        if (contains or ends_with)
+        and area_code
+        and len(area_code) >= 3
+        and country in ("US", "CA")
+        else {}
+    )
+    inventory_api = getattr(api.available_phone_numbers(country), kind, None)
+    if inventory_api is None:
+        return []
+    try:
+        inventory = inventory_api.list(
+            # A pattern may also match where it should not (mid-number,
+            # or across the country code); a bigger page leaves enough
+            # numbers after the checks below (DIDWW does the same).
+            limit=(
+                FILTERED_FETCH
+                if prefix or contains or ends_with
+                else count or _USUAL_OFFERS
+            ),
+            **{f"{c}_enabled": True for c in capabilities},
+            **({"contains": pattern} if pattern else {}),
+            **nanp_area,
+            **({"in_locality": city} if city else {}),
+            **({"in_region": region} if region else {}),
+        )
+    except TwilioRestException as exc:
+        # Twilio answers 404 (20404) for a number type it does not sell in
+        # this country. That is empty inventory, not a carrier outage.
+        if exc.status == 404:
+            return []
+        raise
+    except TwilioException as exc:
+        # ``list()`` pages through ``Page.process_response``, which wraps a
+        # non-200 page in a bare TwilioException with the response as the
+        # second argument (not a TwilioRestException). Same 404 rule.
+        response = exc.args[1] if len(exc.args) > 1 else None
+        if getattr(response, "status_code", None) == 404:
+            return []
+        raise
+    if e164:
+        inventory = [n for n in inventory if n.phone_number == e164]
+    if prefix:
+        # "contains" may also match mid-number.
+        inventory = [n for n in inventory if n.phone_number.startswith(prefix)]
+    inventory = [
+        n for n in inventory if has_digits(n.phone_number, contains, ends_with)
+    ]
+    if count:
+        inventory = inventory[:count]
+    return inventory
+
+
+def _region(number, country: str) -> str | None:
+    # Twilio sometimes puts the country here ("US"), not a state.
+    return number.region if number.region and number.region != country else None
+
+
+async def twilio_stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    """The region of each number Twilio has for this search (None for a
+    number with no region), from the inventory request alone. ``offers``
+    can still drop a number for its price or rules."""
+    if not settings.twilio_account_sid or not settings.twilio_auth_token:
+        return []
+
+    def search() -> list[str | None]:
+        inventory = _inventory_sync(
+            _order_client(),
+            country,
+            kind,
+            capabilities,
+            city=city,
+            region=region,
+            count=count,
+        )
+        return [_region(n, country) for n in inventory]
+
+    return await asyncio.to_thread(search)
+
+
 async def twilio_offers(
     org: UUID,
     country: str,
@@ -217,69 +329,21 @@ async def twilio_offers(
         return []
     approvals = approvals or []
 
-    prefix = number_prefix(country, area_code) if area_code else None
-    # One "contains" pattern per search: "+..." anchors the start, "...$" the
-    # end and "%...%" matches anywhere; no wildcard may sit between digits,
-    # so a start and an end never fit in one pattern. A digit search wins
-    # the pattern; the area code then goes in AreaCode (US/CA only) or is
-    # checked below.
-    pattern = e164 or (
-        f"{ends_with}$" if ends_with else f"%{contains}%" if contains else prefix
-    )
-    nanp_area = (
-        {"area_code": area_code[:3]}
-        if (contains or ends_with)
-        and area_code
-        and len(area_code) >= 3
-        and country in ("US", "CA")
-        else {}
-    )
-
     def discover():
         api = _order_client()
-        inventory_api = getattr(api.available_phone_numbers(country), kind, None)
-        if inventory_api is None:
-            return []
-        try:
-            inventory = inventory_api.list(
-                # A pattern may also match where it should not (mid-number,
-                # or across the country code); a bigger page leaves enough
-                # numbers after the checks below (DIDWW does the same).
-                limit=(
-                    FILTERED_FETCH
-                    if prefix or contains or ends_with
-                    else count or _USUAL_OFFERS
-                ),
-                **{f"{c}_enabled": True for c in capabilities},
-                **({"contains": pattern} if pattern else {}),
-                **nanp_area,
-                **({"in_locality": city} if city else {}),
-                **({"in_region": region} if region else {}),
-            )
-        except TwilioRestException as exc:
-            # Twilio answers 404 (20404) for a number type it does not sell in
-            # this country. That is empty inventory, not a carrier outage.
-            if exc.status == 404:
-                return []
-            raise
-        except TwilioException as exc:
-            # ``list()`` pages through ``Page.process_response``, which wraps a
-            # non-200 page in a bare TwilioException with the response as the
-            # second argument (not a TwilioRestException). Same 404 rule.
-            response = exc.args[1] if len(exc.args) > 1 else None
-            if getattr(response, "status_code", None) == 404:
-                return []
-            raise
-        if e164:
-            inventory = [n for n in inventory if n.phone_number == e164]
-        if prefix:
-            # "contains" may also match mid-number.
-            inventory = [n for n in inventory if n.phone_number.startswith(prefix)]
-        inventory = [
-            n for n in inventory if has_digits(n.phone_number, contains, ends_with)
-        ]
-        if count:
-            inventory = inventory[:count]
+        inventory = _inventory_sync(
+            api,
+            country,
+            kind,
+            capabilities,
+            e164=e164,
+            area_code=area_code,
+            city=city,
+            region=region,
+            contains=contains,
+            ends_with=ends_with,
+            count=count,
+        )
         if not inventory:
             return []
         pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
@@ -376,8 +440,7 @@ async def twilio_offers(
                     subject_types=subject_types,
                     approvals=valid,
                     locality=_place_name(n.locality),
-                    # Twilio sometimes puts the country here ("US"), not a state.
-                    region=n.region if n.region and n.region != country else None,
+                    region=_region(n, country),
                 )
             )
         return result
@@ -449,6 +512,19 @@ async def offers(
         contains=contains,
         ends_with=ends_with,
         count=count,
+    )
+
+
+async def stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    return await twilio_stock(
+        country, kind, capabilities, city=city, region=region, count=count
     )
 
 

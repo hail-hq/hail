@@ -22,6 +22,7 @@ __all__ = [
     "CarrierOffer",
     "by_request_offers",
     "discover_offers",
+    "discover_stock",
     "rank_offers",
     "toll_free_sms_ok",
 ]
@@ -138,6 +139,49 @@ async def discover_offers(
         else:
             offers.extend(result)
     return rank_offers(offers), unavailable
+
+
+async def discover_stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    providers: list[str] | tuple[str, ...] = PROVIDERS,
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> tuple[list[str | None], list[str]]:
+    """Whether ``providers`` (every carrier by default) have numbers for
+    this search, from each carrier's inventory search alone: the region of
+    each number found (None for a number with no region), and the carriers
+    whose search failed. No prices or rules are asked, so ``discover_offers``
+    can still drop a number found here. The same carriers as
+    ``discover_offers``; ``count`` is the most numbers each carrier
+    returns."""
+    asked = [
+        p
+        for p in PROVIDERS
+        if p in providers and toll_free_sms_ok(p, country, kind, capabilities)
+    ]
+    results = await asyncio.gather(
+        *(
+            carrier(p).stock(country, kind, capabilities, city, region, count)
+            for p in asked
+        ),
+        return_exceptions=True,
+    )
+    regions: list[str | None] = []
+    unavailable: list[str] = []
+    for provider, result in zip(asked, results):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, BaseException):
+            logger.warning(
+                "Carrier stock check failed: provider=%s", provider, exc_info=result
+            )
+            unavailable.append(provider)
+        else:
+            regions.extend(result)
+    return regions, unavailable
 
 
 def by_request_quotable(has: list[str], capabilities: list[str]) -> bool:
