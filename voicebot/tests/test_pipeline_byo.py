@@ -942,6 +942,10 @@ def test_a_call_with_no_voice_speaks_the_first_approved_voice(
 
     assert chain._tts_instances[0].label == "elevenlabs"
     assert chain._tts_instances[0].kwargs["voice_id"] == "regina"
+    # Each voice is set up once, in the order of the chain.
+    assert [c.kwargs for c in captured_plugins["elevenlabs"]] == [
+        i.kwargs for i in chain._tts_instances if i.label == "elevenlabs"
+    ]
     # A language with no approved voice keeps Hail's default voice.
     assert build_tts(language="fr")._tts_instances[0].label == "cartesia"
 

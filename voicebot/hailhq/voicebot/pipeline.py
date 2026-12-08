@@ -97,7 +97,12 @@ from hailhq.core.voice_catalog import (
     house_default_voice,
     house_key,
 )
-from hailhq.core.voice_genders import Gender, backup_voice, voice_gender
+from hailhq.core.voice_genders import (
+    Gender,
+    backup_voice,
+    listed_voice_owner,
+    voice_gender,
+)
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -661,13 +666,26 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
     """
 
     def __init__(self, tts: list[agents_tts.TTS]) -> None:
-        super().__init__(tts)
         # Times every voice failed since a voice last spoke.
         self._all_failed = 0
         # The voices that failed since a voice last spoke.
         self._failed: set[int] = set()
+        super().__init__(tts)
         self.on("tts_availability_changed", self._retry_after_all_failed)
         self.on("metrics_collected", self._spoke)
+
+    @property
+    def _active_instance(self) -> agents_tts.TTS:
+        return self._serving
+
+    @_active_instance.setter
+    def _active_instance(self, tts: agents_tts.TTS) -> None:
+        # LiveKit sets this when a voice's first audio of a request plays,
+        # before the voice can still drop halfway through the sentence:
+        # the caller heard it, so it counts as speech.
+        self._serving = tts
+        self._all_failed = 0
+        self._failed.clear()
 
     def synthesize(
         self,
@@ -1027,9 +1045,14 @@ def build_tts(
     voicebot ever sees it; this is defense-in-depth for direct LiveKit
     dispatches that bypass the API.
     """
-    # Callers that did not look the voice up still know the saved defaults.
+    # Callers that did not look the voice up still know the saved defaults
+    # and the preset voices in the weekly list (Gemini's Kore, say).
     # Saved with the voice; older saves name only a default voice.
-    voice_provider = voice_provider or default_voice_owner(voice_id_override)
+    voice_provider = (
+        voice_provider
+        or default_voice_owner(voice_id_override)
+        or listed_voice_owner(voice_id_override)
+    )
     override_provider = None
     if org is not None and org.api_key is None:
         # A row without the workspace's own key is a choice among Hail's

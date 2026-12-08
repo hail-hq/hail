@@ -31,6 +31,7 @@ __all__ = [
     "PRESET_VOICE_GENDERS",
     "Gender",
     "backup_voice",
+    "listed_voice_owner",
     "voice_gender",
 ]
 
@@ -99,6 +100,24 @@ def voice_gender(provider: str | None, voice_id: str | None) -> Gender | None:
         if gender is not None:
             return gender
     return None
+
+
+def listed_voice_owner(voice_id: str | None) -> str | None:
+    """The preset provider whose weekly voice list has ``voice_id``. No network.
+
+    For a voice saved without its provider: a Gemini name such as Kore
+    belongs to Gemini, not to Cartesia or ElevenLabs.
+    """
+    if not isinstance(voice_id, str) or not voice_id:
+        return None
+    return next(
+        (
+            provider
+            for provider, genders in PRESET_VOICE_GENDERS.items()
+            if voice_id.casefold() in genders
+        ),
+        None,
+    )
 
 
 def backup_voice(

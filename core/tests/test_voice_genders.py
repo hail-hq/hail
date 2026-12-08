@@ -77,6 +77,12 @@ def test_one_broken_provider_keeps_the_other_providers_genders(tmp_path):
     assert voice_genders._load_preset_genders(path) == {"gemini": {"kore": "female"}}
 
 
+def test_a_listed_voice_names_its_provider():
+    assert voice_genders.listed_voice_owner("kore") == "gemini"
+    assert voice_genders.listed_voice_owner(_ALL_APPROVED[0].voice_id) is None
+    assert voice_genders.listed_voice_owner(None) is None
+
+
 def test_gemini_names_match_in_any_case():
     assert voice_gender("gemini", "kore") == "female"
     assert voice_gender(None, "CHARON") == "male"

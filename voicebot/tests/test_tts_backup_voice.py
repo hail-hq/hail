@@ -169,18 +169,22 @@ def test_a_gemini_voice_that_cannot_start_the_call_does_not_pick_backups(
     assert voices == ["house-voice", "eleven-house-voice"]
 
 
-def test_a_voice_with_no_provider_takes_no_gender_from_a_gemini_name(prod_like):
-    # A voice saved with no provider goes to Cartesia and ElevenLabs. A
-    # Gemini voice of the same name says nothing about its gender.
+def test_a_gemini_voice_saved_without_its_provider_speaks_in_gemini(prod_like):
+    # A Gemini name such as Kore belongs to Gemini, not to Cartesia or
+    # ElevenLabs: the call speaks it and backs it up with its gender.
     gemini_name = PRESET_BACKUP_VOICES["gemini"]["female"][0]
     chain = build_tts(voice_id_override=gemini_name, language="en")
-    unknown = build_tts(voice_id_override="customer-voice", language="en")
+    first = chain._tts_instances[0]
+    assert (first.provider, first.voice) == ("gemini", gemini_name)
+    assert _genders(chain)[1] == "female"
+
+
+def test_an_unlisted_voice_with_no_provider_has_no_gender(prod_like):
+    # It goes to Cartesia and ElevenLabs, which do not know its gender.
+    chain = build_tts(voice_id_override="customer-voice", language="en")
     voices = [i.voice for i in chain._tts_instances]
-    expected = [
-        gemini_name if i.voice == "customer-voice" else i.voice
-        for i in unknown._tts_instances
-    ]
-    assert voices == expected
+    assert voices[:2] == ["customer-voice", "customer-voice"]
+    assert "eleven-house-voice" in voices
 
 
 def test_a_workspace_call_backs_up_the_voice_it_chose(prod_like):
@@ -247,8 +251,8 @@ def _assert_only_chain_voices_were_set_up(chain, built) -> None:
     # Each voice set up holds a connection to its provider: one left out of
     # the chain would never be closed.
     instances = getattr(chain, "_tts_instances", [chain])
-    assert len(built) == len(instances)
-    assert {id(i) for i in built} == {id(i) for i in instances}
+    # Each voice is set up once, in the order of the chain.
+    assert [id(i) for i in built] == [id(i) for i in instances]
 
 
 @pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
@@ -308,6 +312,7 @@ class _Voice(agents_tts.TTS):
         fails: int = 0,
         always_fails: bool = False,
         fail_on: frozenset[int] = frozenset(),
+        drop_on: frozenset[int] = frozenset(),
     ):
         super().__init__(
             capabilities=agents_tts.TTSCapabilities(streaming=False),
@@ -318,6 +323,8 @@ class _Voice(agents_tts.TTS):
         self.fails = fails
         self.always_fails = always_fails
         self.fail_on = fail_on
+        # Requests where the voice speaks part of the sentence, then drops.
+        self.drop_on = drop_on
         self.calls = 0
         self.served = 0
 
@@ -340,6 +347,10 @@ class _Speech(agents_tts.ChunkedStream):
             request_id="r", sample_rate=16000, num_channels=1, mime_type="audio/pcm"
         )
         output_emitter.push(b"\0\0" * 1600)
+        if voice.calls in voice.drop_on:
+            output_emitter.flush()
+            await asyncio.sleep(0.01)
+            raise APIConnectionError(f"{voice.name} dropped", retryable=False)
 
 
 async def _say(adapter, text: str, *, streamed: bool) -> None:
@@ -434,6 +445,28 @@ async def test_one_sentence_every_voice_rejects_keeps_the_calls_voice(streamed):
 
     assert first.served == 3
     assert backup.served == 0
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_backup_that_drops_halfway_does_not_bring_the_first_voice_back(
+    streamed,
+):
+    # The first voice fails; the backup speaks half the sentence, then
+    # drops. The caller heard the backup, so the call stays on it.
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", drop_on=frozenset({1}))
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        await _say(adapter, "Hello there.", streamed=streamed)
+        await _say(adapter, "How can I help?", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+        # LiveKit marks the voice whose audio played: the hook this relies on.
+        assert adapter._serving is backup
+    finally:
+        await adapter.aclose()
+
+    assert first.calls == 1
+    assert backup.calls == 3
 
 
 @pytest.mark.parametrize("streamed", [False, True])
