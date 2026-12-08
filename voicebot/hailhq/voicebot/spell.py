@@ -178,15 +178,18 @@ async def group_spelled_stream(
     """Streaming :func:`group_spelled_codes`; plain text is not delayed.
 
     An open tag held past ``MAX_HELD`` goes out without its marker, and its
-    close tag is dropped when it comes: the voice never gets half a tag."""
+    close tag is dropped when it comes: the voice never gets half a tag. A
+    newer open tag before that close owns it: the old tag never closed."""
     buf = ""
     dropped = False
     async for chunk in source:
         buf += chunk
         cut = _ready(buf)
         if dropped:
-            closed = buf.find(CLOSE)
-            if closed != -1:
+            closed, newer = buf.find(CLOSE), buf.find(OPEN)
+            if newer != -1 and (closed == -1 or newer < closed):
+                dropped = False
+            elif closed != -1:
                 buf = buf[:closed] + buf[closed + len(CLOSE) :]
                 dropped = False
                 cut = _ready(buf)
@@ -198,8 +201,9 @@ async def group_spelled_stream(
             yield group_spelled_codes(_balanced(out), region)
             buf = buf[cut:]
     if buf:
-        if dropped:
-            buf = buf.replace(CLOSE, "", 1)
+        closed, newer = buf.find(CLOSE), buf.find(OPEN)
+        if dropped and closed != -1 and (newer == -1 or closed < newer):
+            buf = buf[:closed] + buf[closed + len(CLOSE) :]
         # The reply may end inside a tag.
         yield group_spelled_codes(_balanced(buf), region)
 
@@ -231,7 +235,10 @@ class WithoutSpellTags(agents_tts.TTS):
         )
         self._wrapped = tts
         self._label = tts.label
+        # LiveKit listens for these on the session's voice (agent_activity):
+        # an error that never reaches it leaves the agent silent on the line.
         tts.on("metrics_collected", self._on_metrics_collected)
+        tts.on("error", self._on_error)
 
     class Markup(agents_tts.TTS.Markup):
         # A pass-through speaks the markup of the voice it wraps.
@@ -270,8 +277,12 @@ class WithoutSpellTags(agents_tts.TTS):
     def _on_metrics_collected(self, *args: Any, **kwargs: Any) -> None:
         self.emit("metrics_collected", *args, **kwargs)
 
+    def _on_error(self, *args: Any, **kwargs: Any) -> None:
+        self.emit("error", *args, **kwargs)
+
     async def aclose(self) -> None:
         self._wrapped.off("metrics_collected", self._on_metrics_collected)
+        self._wrapped.off("error", self._on_error)
         await self._wrapped.aclose()
 
 

@@ -21,7 +21,7 @@ from hailhq.voicebot.hold import (
 )
 from hailhq.voicebot.ivr import REMOTE_SPEECH_PROMPT
 from hailhq.voicebot.recovery import ConversationRecovery
-from livekit.agents import StopResponse
+from livekit.agents import Agent, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage
 from livekit.agents.voice.amd import AMDCategory
 
@@ -63,6 +63,13 @@ def speak(session, now, seconds, *, words="", pause=1.0):
     now[0] += seconds
     session.emit("user_state_changed", new_state="listening")
     now[0] += pause
+
+
+def allow_music_holds(held, session):
+    """Music may start a hold: the call allows it, and the agent finished
+    its first turn (the greeting)."""
+    held.can_auto_hold = lambda: True
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
 
 
 async def settle():
@@ -257,16 +264,29 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
         await agent.on_user_turn_completed(ChatContext(), words)
     agent.keep_turn.assert_called_once_with(words)
 
+    seen = []
+
+    def fake_llm_node(_agent, chat_ctx, _tools, _settings):
+        seen.append([m.text_content for m in chat_ctx.messages()])
+
+    monkeypatch.setattr(Agent.default, "llm_node", fake_llm_node)
     held.keep_holding = AsyncMock(return_value=False)
     turn_ctx = ChatContext()
     await agent.on_user_turn_completed(turn_ctx, words)
-    assert turn_ctx.messages()[-1].text_content == HOLD_ENDED_NOTE
+    # The note is for the reply to this turn only, never in the history.
+    assert not turn_ctx.messages()
+    await agent.llm_node(turn_ctx, [], None)
+    assert seen[-1][-1] == HOLD_ENDED_NOTE
+    assert not turn_ctx.messages()
+    await agent.llm_node(turn_ctx, [], None)  # a later model call
+    assert HOLD_ENDED_NOTE not in seen[-1]
 
     # A hold that music started: nobody asked to wait, so no hold note.
     held.active, held.auto = True, True
     turn_ctx = ChatContext()
     await agent.on_user_turn_completed(turn_ctx, words)
-    assert not turn_ctx.messages()
+    await agent.llm_node(turn_ctx, [], None)
+    assert HOLD_ENDED_NOTE not in seen[-1]
 
 
 async def test_hold_note_names_a_tool_every_call_has():
@@ -552,6 +572,22 @@ def test_hold_classifier_build_failure_means_no_classifier():
     assert failing.owned == []
 
 
+def test_a_failed_hold_classifier_build_is_tried_once_more():
+    own_llm = Mock()
+    build = Mock(side_effect=[RuntimeError("timeout"), (own_llm, [own_llm])])
+    classifier = HoldClassifier(lambda: None, build)
+    assert classifier() is None
+    assert classifier() is own_llm
+    assert classifier() is own_llm
+    assert build.call_count == 2
+
+    failing = Mock(side_effect=RuntimeError("no key"))
+    broken = HoldClassifier(lambda: None, failing)
+    for _ in range(4):
+        assert broken() is None
+    assert failing.call_count == 2
+
+
 async def test_a_put_off_prompt_is_dropped_when_they_start_talking(line):
     held, session, now, _ = line
     await held.start()
@@ -572,7 +608,7 @@ async def test_a_put_off_music_hold_check_in_expires(line):
     """A music hold's check-in ends it; put off too long, the hold ends
     without it and normal recovery takes over."""
     held, session, now, _ = line
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     held.start_for_music()
     session.agent_state = "speaking"
     now[0] = AUTO_HOLD_SECONDS
@@ -673,7 +709,7 @@ async def test_music_outside_a_hold_starts_one_when_allowed(line):
     burst(session, now, MUSIC_SECONDS + 1)
     await settle()
     assert not held.active  # music holds are off until the call allows them
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     burst(session, now, MUSIC_SECONDS + 1)
     await settle()
     assert held.active and held.auto
@@ -683,7 +719,7 @@ async def test_music_outside_a_hold_starts_one_when_allowed(line):
 
 async def test_talk_outside_a_hold_starts_no_hold(line):
     held, session, now, _ = line
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     for _ in range(4):
         burst(session, now, 4, words="and then I said", words_at=1, pause=0.3)
     await settle()
@@ -693,7 +729,7 @@ async def test_talk_outside_a_hold_starts_no_hold(line):
 
 async def test_a_music_hold_checks_in_once_and_music_starts_no_more(line):
     held, session, now, _ = line
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     held.start_for_music()
     # Music plays on (a burst in progress keeps the silence clock at zero).
     session.emit("user_state_changed", new_state="speaking")
@@ -721,7 +757,7 @@ async def test_agent_answers_words_outside_music(monkeypatch):
     session = Session()
     now = [0.0]
     held = Hold(session, clock=lambda: now[0])
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     agent.hold = held
     burst(session, now, 3, words="Can you hear me?", words_at=1, pause=0.2)
     turn_ctx = ChatContext()
@@ -738,7 +774,7 @@ async def test_a_long_turn_with_noise_after_it_is_answered(monkeypatch):
     session = Session()
     now = [0.0]
     held = Hold(session, clock=lambda: now[0])
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     agent.hold = held
     text = "Hi, I need to move my booking to Friday."
     burst(session, now, 15, words=text, words_at=2, pause=0.2)
@@ -763,19 +799,24 @@ async def test_a_short_hello_after_music_goes_to_the_classifier(line, monkeypatc
     await held.aclose()
 
 
-async def test_a_music_hold_keeps_only_a_word_drowned_in_the_music(line, monkeypatch):
-    """Nobody asked to wait: a word heard inside the music is part of it, and
-    the agent stays quiet. A short word after the music, or a sentence over
-    it, ends the hold at once, with no wait for a check."""
+async def test_a_music_hold_asks_the_classifier_about_a_word_in_the_music(
+    line, monkeypatch
+):
+    """Nobody asked to wait: a word heard inside the music goes to the
+    classifier, which keeps the hold only for a recording. A short word after
+    the music, or a sentence over it, ends the hold at once, with no wait
+    for a check."""
     held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    classify = AsyncMock(return_value=AMDCategory.MACHINE_IVR)
     monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     held.start_for_music()
-    burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
+    burst(session, now, 20, words="Okay.", words_at=1, pause=0.2)
     assert held.drowned_words()
-    assert await held.keep_holding("Yes.")
+    assert await held.keep_holding("Okay.")
     assert held.active
+    classify.assert_awaited_once()
+    classify.reset_mock()
     await settle()
     burst(session, now, 2, words="Hello?", words_at=1, pause=0.2)
     assert not await held.keep_holding("Hello?")
@@ -786,6 +827,41 @@ async def test_a_music_hold_keeps_only_a_word_drowned_in_the_music(line, monkeyp
     assert not await held.keep_holding(text)
     assert not held.active
     classify.assert_not_awaited()
+    await held.aclose()
+
+
+async def test_a_yes_over_car_noise_in_a_music_hold_is_answered(line, monkeypatch):
+    held, session, now, _ = line
+    classify = AsyncMock(return_value=AMDCategory.HUMAN)
+    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    allow_music_holds(held, session)
+    held.start_for_music()
+    burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
+    assert not await held.keep_holding("Yes.")
+    assert not held.active
+    classify.assert_awaited_once()
+    await held.aclose()
+
+
+async def test_music_starts_no_hold_before_or_during_the_agents_first_turn(line):
+    held, session, now, _ = line
+    held.can_auto_hold = lambda: True
+    # An inbound call before the greeting: noise starts no hold.
+    burst(session, now, MUSIC_SECONDS + 1, held=held)
+    await settle()
+    assert not held.active
+    # The greeting plays over the noise: still no hold.
+    session.agent_state = "speaking"
+    session.emit("agent_state_changed", old_state="listening", new_state="speaking")
+    burst(session, now, MUSIC_SECONDS + 1, held=held)
+    await settle()
+    assert not held.active
+    # The greeting is done: music starts a hold.
+    session.agent_state = "listening"
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
+    burst(session, now, MUSIC_SECONDS + 1, held=held)
+    await settle()
+    assert held.active and held.auto
     await held.aclose()
 
 
@@ -815,7 +891,7 @@ async def test_a_short_answer_with_noise_after_it_is_answered():
     session = Session()
     now = [0.0]
     held = Hold(session, clock=lambda: now[0])
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     agent.hold = held
     burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
     await agent.on_user_turn_completed(
@@ -832,7 +908,7 @@ async def test_a_short_answer_before_noise_starts_a_music_hold_is_answered():
     session = Session()
     now = [0.0]
     held = Hold(session, clock=lambda: now[0])
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     agent.hold = held
     burst(session, now, 30, words="Yes.", words_at=1, pause=0.2, held=held)
     assert held.auto  # the noise started a music hold while it played
@@ -861,7 +937,7 @@ async def test_a_failed_turn_end_is_logged(line, caplog):
 async def test_unbroken_music_starts_a_music_hold_while_it_plays(line):
     """Music with no pause never ends a stretch: it is judged while it plays."""
     held, session, now, _ = line
-    held.can_auto_hold = lambda: True
+    allow_music_holds(held, session)
     session.emit("user_state_changed", new_state="speaking")
     now[0] += MUSIC_SECONDS - 1
     held.check()

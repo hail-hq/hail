@@ -283,6 +283,9 @@ class SpeechSanitizingAgent(Agent):
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
         self.hold: Hold | None = None
+        # Set by the turn that ends a hold the other party asked for: the
+        # next model call gets HOLD_ENDED_NOTE, in a copy of its context.
+        self._hold_note = False
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -306,6 +309,7 @@ class SpeechSanitizingAgent(Agent):
                 logger.exception("could not drop the held early reply")
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
+        self._hold_note = False
         if new_message is not None and not (new_message.text_content or "").strip():
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
@@ -353,8 +357,9 @@ class SpeechSanitizingAgent(Agent):
                 raise StopResponse()
             if not self.hold.auto:
                 # Only a hold they asked for gets the note; after a music
-                # hold the usual rules apply.
-                turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+                # hold the usual rules apply. For this reply only: in the
+                # history it would make later turns wait on normal requests.
+                self._hold_note = True
 
     def keep_turn(self, message: Any) -> None:
         """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
@@ -387,6 +392,11 @@ class SpeechSanitizingAgent(Agent):
             if section:
                 chat_ctx = chat_ctx.copy()
                 chat_ctx.add_message(role="system", content=section)
+        if self._hold_note:
+            # The reply to the turn that ended a hold, and only that one.
+            self._hold_note = False
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
@@ -1309,17 +1319,20 @@ class HoldClassifier:
         self._build = build
         self._call_id = call_id
         self._built = False
+        self._failures = 0
         self._llm: LLM | None = None
         self.owned: list[LLM] = []
 
     def __call__(self) -> LLM | None:
         if (llm := self._amd()) is not None:
             return llm
-        if not self._built:
-            self._built = True
+        # Built once; a failed build is tried once more on the next use.
+        if not self._built and self._failures < 2:
             try:
                 self._llm, self.owned = self._build()
+                self._built = True
             except Exception:
+                self._failures += 1
                 logger.exception(
                     "call_id=%s hold classifier unavailable", self._call_id
                 )

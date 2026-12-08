@@ -26,10 +26,12 @@ holding, conversation recovery is paused and nothing prompts the agent:
   agent does not ask whether it can be heard over the music. Words end it
   at once, with no classifier (steady noise behind a person's sentence is
   not music, and the person must not wait for a check), and that turn gets
-  no hold note. Only a word or two (fewer than ``COMMIT_LETTERS`` letters),
+  no hold note. A word or two (fewer than ``COMMIT_LETTERS`` letters),
   heard after the hold began and followed by ``MUSIC_SECONDS`` of wordless
-  audio, keeps it: speech-to-text heard them in the music. Not while a phone menu plays or before the
-  greeting. This hold ends after
+  audio, goes to the classifier: it keeps the hold only as part of a
+  recording, so a "yes" over car noise is answered. Music starts a hold
+  only after the agent finished its first turn (the greeting), never while
+  it talks, and not while a phone menu plays. This hold ends after
   ``AUTO_HOLD_SECONDS`` with a check-in, and music starts no more holds on
   that call, so steady noise cannot keep a call open until its time limit.
 - When a person speaks right after music with no pause in the audio, the
@@ -166,6 +168,9 @@ class Hold:
         self._tail_wordless = 0.0
         # When the last transcript came.
         self._words_at = -math.inf
+        # Set once the agent finished its first turn: music starts no hold
+        # before or during the greeting.
+        self._agent_spoke = False
         self._task: asyncio.Task[None] | None = None
         self._settle_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -173,6 +178,11 @@ class Hold:
         @session.on("user_state_changed")
         def on_user_state(event) -> None:
             self._on_user_state(event.new_state)
+
+        @session.on("agent_state_changed")
+        def on_agent_state(event) -> None:
+            if event.old_state == "speaking" and event.new_state != "speaking":
+                self._agent_spoke = True
 
         @session.on("user_input_transcribed")
         def on_transcript(event) -> None:
@@ -248,22 +258,19 @@ class Hold:
         self._last_audio = self._clock()
         self._pending = None
         if self.auto:
-            # Nobody asked to wait: a word or two heard inside the music,
-            # after it started the hold, is part of it. Any other words end a
-            # music hold at once, as do words said before it began (a short
-            # answer with steady noise after it).
-            if (
+            # Nobody asked to wait: any words end a music hold at once, as do
+            # words said before it began (a short answer with steady noise
+            # after it). Only a word or two heard inside the music, after it
+            # started the hold, goes to the classifier below: a recording
+            # keeps the hold, a person ("yes" over car noise) is answered.
+            if not (
                 self._words_at >= self._started_at
                 and short_words(text)
                 and self.drowned_words()
             ):
-                logger.info(
-                    "call_id=%s words in music kept the music hold", self._call_id
-                )
-                return True
-            self.active = False
-            return False
-        if self.drowned_words():
+                self.active = False
+                return False
+        elif self.drowned_words():
             logger.info("call_id=%s words in hold music kept the hold", self._call_id)
             self._music = True
             return True
@@ -396,6 +403,8 @@ class Hold:
             0.0 if words_at is not None else self._tail_wordless
         )
         if self.active or self.may_auto_hold():
+            if self._settle_task is not None:
+                self._settle_task.cancel()
             self._settle_task = asyncio.create_task(self._settle(now))
 
     async def _settle(self, ended: float) -> None:
@@ -406,7 +415,9 @@ class Hold:
             self._decide()
 
     def may_auto_hold(self) -> bool:
-        if self._closed or self._auto_spent:
+        if self._closed or self._auto_spent or not self._agent_spoke:
+            return False
+        if self._session.agent_state == "speaking":
             return False
         try:
             return self.can_auto_hold()

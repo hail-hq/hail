@@ -337,3 +337,30 @@ async def test_a_backup_voice_gets_the_text_without_spell_tags():
     assert cartesia.heard and set(cartesia.heard) == {text}
     assert backup.heard == ["Call 2 0 1, 5 5 5, 0 1 3 4."]
     await chain.aclose()
+
+
+async def test_a_newer_tag_keeps_its_close_after_a_long_tag_was_let_go():
+    code = "A" * (MAX_HELD + 5)
+    out = await _collect(
+        group_spelled_stream(
+            _chunks(f"Code <spell>{code}", " and pin <spell>4821</spell>.")
+        )
+    )
+    assert "".join(out) == f"Code {code} and pin <spell>4821</spell>."
+
+
+async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
+    """The session listens on the wrapper: a failing voice with no backup
+    must still reach it, or the agent stays silent on the line."""
+    speaker = _Speaker("elevenlabs")
+    voice = WithoutSpellTags(speaker)
+    errors, metrics = [], []
+    voice.on("error", errors.append)
+    voice.on("metrics_collected", metrics.append)
+    speaker.emit("error", "boom")
+    speaker.emit("metrics_collected", "m")
+    assert errors == ["boom"] and metrics == ["m"]
+    await voice.aclose()
+    speaker.emit("error", "after close")
+    speaker.emit("metrics_collected", "after close")
+    assert errors == ["boom"] and metrics == ["m"]
