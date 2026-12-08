@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
-from functools import partial
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -54,13 +53,13 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import (
-    FileResponse,
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
     Response,
 )
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
@@ -213,9 +212,6 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     async def openai_apps_challenge(_request: Request) -> Response:
         return PlainTextResponse("POAuiIrWlgcsgNoQiGI4OhKFQLOqtQoDpweSKl4fGkY")
 
-    async def verification_file(_request: Request, *, path: Path) -> Response:
-        return FileResponse(path)
-
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
@@ -271,12 +267,14 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
         lifespan=lifespan,
     )
     if is_hail_cloud:
-        directory = Path(__file__).parent / "public" / ".well-known"
-        for path in sorted(directory.glob("*")):
+        public = Path(__file__).parent / "public"
+        static_files = StaticFiles(directory=public, check_dir=False)
+        # Match existing files so discovery routes keep their own method handling.
+        for path in sorted((public / ".well-known").glob("*")):
             if path.is_file():
                 app.add_route(
                     f"/.well-known/{path.name}",
-                    partial(verification_file, path=path),
+                    static_files,
                     methods=["GET"],
                 )
     if _telemetry:

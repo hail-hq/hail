@@ -638,16 +638,19 @@ async def test_openai_apps_challenge_is_public(monkeypatch, oauth):
 async def test_hail_cloud_serves_manufact_verification(monkeypatch, resource):
     srv = _boot(monkeypatch, oauth=True, mcp_resource_url=resource)
     transport = httpx.ASGITransport(app=srv.app)
+    path = "/.well-known/manufact-verification.txt"
     async with httpx.AsyncClient(
         transport=transport, base_url="https://mcp.hail.so"
     ) as c:
-        resp = await c.get("/.well-known/manufact-verification.txt")
+        resp = await c.get(path)
+        cached = await c.get(path, headers={"If-None-Match": resp.headers["etag"]})
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "text/plain; charset=utf-8"
     assert (
         resp.content
         == b"manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
     )
+    assert cached.status_code == 304
 
 
 @pytest.mark.asyncio
