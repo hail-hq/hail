@@ -1,7 +1,9 @@
+import asyncio
 import json
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from hailhq.core import number_offers, telephony_catalog
 
 VOICE = "hailhq.core.providers.voice"
@@ -177,3 +179,61 @@ def test_by_request_never_offers_a_not_sold_row(tmp_path, monkeypatch):
         assert local.provider == "didww"
     finally:
         telephony_catalog._load.cache_clear()
+
+
+def _stub_stock(monkeypatch, **answers):
+    calls = {
+        name: AsyncMock(return_value=answers.get(name, []))
+        for name in ("twilio", "telnyx", "didww")
+    }
+    for name, mock in calls.items():
+        monkeypatch.setattr(f"{VOICE}.{name}.{name}_stock", mock)
+    return calls
+
+
+async def test_discover_stock_gives_regions_from_every_carrier(monkeypatch):
+    calls = _stub_stock(monkeypatch, twilio=["NY"], telnyx=["NJ", None])
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], city="New York", region="NY", count=5
+    )
+    assert sorted(regions, key=str) == ["NJ", "NY", None]
+    assert unavailable == []
+    for mock in calls.values():
+        mock.assert_awaited_once()
+        assert mock.await_args.args[:3] == ("US", "local", ["voice"])
+        assert mock.await_args.kwargs == {
+            "city": "New York",
+            "region": "NY",
+            "count": 5,
+        }
+
+
+async def test_discover_stock_asks_only_the_carriers_given(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    await number_offers.discover_stock("GB", "local", ["voice"], providers=["didww"])
+    calls["didww"].assert_awaited_once()
+    calls["twilio"].assert_not_awaited()
+    calls["telnyx"].assert_not_awaited()
+
+
+async def test_discover_stock_reports_a_failed_carrier(monkeypatch):
+    calls = _stub_stock(monkeypatch, twilio=["TX"])
+    calls["telnyx"].side_effect = RuntimeError("down")
+    regions, unavailable = await number_offers.discover_stock("US", "local", ["voice"])
+    assert regions == ["TX"]
+    assert unavailable == ["telnyx"]
+
+
+async def test_discover_stock_raises_a_cancelled_carrier_call(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    calls["twilio"].side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await number_offers.discover_stock("US", "local", ["voice"])
+
+
+async def test_discover_stock_uses_the_toll_free_sms_rule(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    await number_offers.discover_stock("US", "toll_free", ["voice", "sms"])
+    calls["twilio"].assert_awaited_once()
+    calls["telnyx"].assert_not_awaited()
+    calls["didww"].assert_not_awaited()

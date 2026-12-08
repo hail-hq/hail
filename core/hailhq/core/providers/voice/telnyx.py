@@ -229,6 +229,72 @@ class TelnyxNumberDiscovery:
         return quotes
 
 
+async def _priced_quotes(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    client: httpx.AsyncClient,
+    e164: str | None = None,
+    area_code: str | None = None,
+    city: str | None = None,
+    region: str | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> list[tuple[NumberQuote, int]]:
+    """Telnyx's numbers for this search with their monthly price in cents,
+    from the inventory request alone: no rules lookups. Empty when this
+    deployment cannot route what was asked."""
+    if not settings.telnyx_api_key:
+        return []
+    if "voice" in capabilities and not all(
+        (
+            settings.telnyx_connection_id,
+            settings.livekit_telnyx_sip_outbound_trunk_id,
+            settings.telnyx_sip_username,
+        )
+    ):
+        return []
+    if "sms" in capabilities and not settings.telnyx_public_key:
+        return []
+    quotes = await TelnyxNumberDiscovery(settings.telnyx_api_key, client).search(
+        country,
+        kind,
+        capabilities,
+        # A digit search drops some numbers itself (an area code outside
+        # US/CA, a pattern longer than the subscriber digits): ask for more.
+        limit=FILTERED_FETCH if contains or ends_with else count or 3,
+        e164=e164,
+        area_code=area_code,
+        city=city,
+        region=region,
+        contains=contains,
+        ends_with=ends_with,
+    )
+    # Only USD offers with a positive monthly price count; a zero or
+    # sub-cent price must skip this offer, not fail the whole carrier.
+    priced = [(q, cents(q.monthly_cost)) for q in quotes]
+    return [(q, m) for q, m in priced if q.currency == "USD" and m > 0]
+
+
+async def telnyx_stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    client: httpx.AsyncClient,
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    """The region of each number Telnyx has for this search (None for a
+    number with no region), from the inventory request alone. ``offers``
+    can still drop a number for its rules."""
+    priced = await _priced_quotes(
+        country, kind, capabilities, client, city=city, region=region, count=count
+    )
+    return [q.region for q, _ in priced]
+
+
 async def telnyx_offers(
     org: UUID,
     country: str,
@@ -249,44 +315,31 @@ async def telnyx_offers(
     at Telnyx for this country and type. Telnyx does not tie a group to a
     subject type, so either kind is accepted, except where only a business
     can meet the rules."""
-    if not settings.telnyx_api_key:
-        return []
     approvals = approvals or []
     # Only a company may buy here (telephony_catalog._BUSINESS_ONLY): a
     # person's approved group must not make the offer ready.
     company_only = business_only("telnyx", country, kind)
     if company_only:
         approvals = [a for a in approvals if a.subject_type == "business"]
-    if "voice" in capabilities and not all(
-        (
-            settings.telnyx_connection_id,
-            settings.livekit_telnyx_sip_outbound_trunk_id,
-            settings.telnyx_sip_username,
-        )
-    ):
-        return []
-    if "sms" in capabilities and not settings.telnyx_public_key:
-        return []
-    api = TelnyxClient(client=client)
     # Store only what was requested and what this deployment can route: voice
-    # needs the SIP trunk (checked above), sms needs the webhook key.
+    # needs the SIP trunk, sms needs the webhook key (``_priced_quotes``).
     routable = {"voice", "sms"}
-    quotes = await TelnyxNumberDiscovery(settings.telnyx_api_key, client).search(
+    priced = await _priced_quotes(
         country,
         kind,
         capabilities,
-        # A digit search drops some numbers itself (an area code outside
-        # US/CA, a pattern longer than the subscriber digits): ask for more.
-        limit=FILTERED_FETCH if contains or ends_with else count or 3,
+        client,
         e164=e164,
         area_code=area_code,
         city=city,
         region=region,
         contains=contains,
         ends_with=ends_with,
+        count=count,
     )
-    if not quotes:
+    if not priced:
         return []
+    api = TelnyxClient(client=client)
     valid: list[Approval] = []
     if approvals:
         groups = (
@@ -316,10 +369,6 @@ async def telnyx_offers(
         ]
     # Any approved group answers which rules are left; they are kind-blind.
     group = next(iter(valid), None)
-    # Only USD offers with a positive monthly price count; a zero or
-    # sub-cent price must skip this offer, not fail the whole carrier.
-    priced = [(q, cents(q.monthly_cost)) for q in quotes]
-    priced = [(q, m) for q, m in priced if q.currency == "USD" and m > 0]
     # A plain look (no count) keeps one offer, as before.
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
@@ -575,6 +624,25 @@ async def offers(
         approvals=approvals,
         contains=contains,
         ends_with=ends_with,
+        count=count,
+    )
+
+
+async def stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    return await telnyx_stock(
+        country,
+        kind,
+        capabilities,
+        get_http_client(),
+        city=city,
+        region=region,
         count=count,
     )
 
