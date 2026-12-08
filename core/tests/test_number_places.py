@@ -805,7 +805,8 @@ async def test_a_matching_place_after_an_echo_stays(monkeypatch):
 
     found = await number_places.find_number_places(uuid4(), "US", "brooklyn")
 
-    assert borough in found.places
+    # The echo's real city (New York, no region) has no stock here.
+    assert found == PlaceSearch([borough], False)
     assert "Kingdom" not in _cities(discover)
 
 
@@ -1274,3 +1275,59 @@ async def test_an_unfinished_echo_check_still_gets_its_real_city(monkeypatch):
     assert found == PlaceSearch(
         [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
     )
+
+
+async def test_a_slow_google_name_is_asked_once_and_still_used(monkeypatch):
+    """Google names the real city after the short wait: the checks start
+    without it, its lookup is not asked again, and the real city still
+    takes the echo's slot."""
+    monkeypatch.setattr(number_places, "_NAME_WAIT_SECONDS", 0.05)
+    _google(monkeypatch, [NYC, KINGDOM], ids=["nyc-id", "kingdom-id"])
+
+    async def slow_city(place_id):
+        await asyncio.sleep(0.2)
+        return GoogleCity("New York", False)
+
+    city = AsyncMock(side_effect=slow_city)
+    monkeypatch.setattr(number_places, "google_city", city)
+    discover = _stock({("New York", "NY"): True})
+    monkeypatch.setattr(number_places, "discover_stock", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch(
+        [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
+    )
+    assert city.await_count == 1
+
+
+async def test_a_real_town_whose_check_did_not_finish_is_not_replaced(
+    monkeypatch,
+):
+    """A city part (not named by what was typed) keeps its slot when its own
+    check did not finish: the answer says it may be short."""
+    town = NumberPlace(city="Kingdom", region="NY", label="Kingdom, NY, USA")
+    monkeypatch.setattr(
+        number_places,
+        "google_guesses",
+        AsyncMock(return_value=[GooglePlace(town, "kingdom-id", needs_city=True)]),
+    )
+    monkeypatch.setattr(
+        number_places,
+        "google_city",
+        AsyncMock(return_value=GoogleCity("Pawling", False)),
+    )
+
+    async def unfinished(country, kind, capabilities, **kw):
+        if kw["city"] == "Kingdom":
+            return [], ["telnyx"]
+        return [kw["region"]], []
+
+    monkeypatch.setattr(
+        number_places, "discover_stock", AsyncMock(side_effect=unfinished)
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "kingd")
+
+    assert found.incomplete
+    assert all(p.city != "Pawling" for p in found.places)

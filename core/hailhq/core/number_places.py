@@ -439,9 +439,10 @@ async def find_number_places(
     # tell a nickname ("NYC") from a real town typed by its name. A place
     # already known to have stock is a real town: no Google request. Google
     # gets a short time here; without its answer every place is checked.
-    # This search's answers by place id, so a failed lookup is not asked
-    # twice in one search (a failure is not kept across searches).
-    named_here: dict[str, tuple[str | None, bool]] = {}
+    # The lookup of the echo's real city. It is not cancelled when the wait
+    # below ends: the real city's check further down reads the same lookup,
+    # so Google is asked once per search.
+    naming: asyncio.Task[tuple[str | None, bool]] | None = None
     echo = guesses[0] if guesses else None
     if (
         echo is not None
@@ -449,20 +450,28 @@ async def find_number_places(
         and _normal(echo.place.city) == _normal(query)
         and not _known_in_stock(country, capabilities, echo.place)
     ):
+        naming = asyncio.ensure_future(_real_city(echo.place_id))
         try:
-            answer = await asyncio.wait_for(
-                _real_city(echo.place_id), _NAME_WAIT_SECONDS
-            )
-            named_here[echo.place_id] = answer
-            named = answer[0]
-        except Exception:
+            await asyncio.wait([naming], timeout=_NAME_WAIT_SECONDS)
+        except asyncio.CancelledError:
+            naming.cancel()
+            raise
+        named = None
+        if not naming.done():
             logger.warning(
-                "number place search: real city not named in time: country=%s",
+                "number place search: Google did not name the real city in "
+                "time: country=%s",
                 country,
-                exc_info=True,
             )
-            named = None
-        nickname = named if named and _normal(named) != _normal(query) else None
+        elif naming.exception() is not None:
+            logger.warning(
+                "number place search: real city lookup failed: country=%s",
+                country,
+                exc_info=naming.exception(),
+            )
+        else:
+            named = naming.result()[0]
+        nickname = named if named and _plain(named) != _plain(query) else None
         guesses = _closest(guesses, query, nickname)
 
     async def check(places: list[NumberPlace], seconds: float) -> list[_Stock]:
@@ -537,7 +546,10 @@ async def find_number_places(
         whether Google failed."""
         try:
             place_id = needs[(echo.city, echo.region, echo.label)]
-            city, failed = named_here.get(place_id) or await _real_city(place_id)
+            if naming is not None and place_id == guesses[0].place_id:
+                city, failed = await naming
+            else:
+                city, failed = await _real_city(place_id)
         finally:
             city_named.set()
         if city is None or _normal(city) == _normal(echo.city):
@@ -600,6 +612,9 @@ async def find_number_places(
                 i
                 for i, (c, stock) in enumerate(zip(candidates, checks))
                 if (c.city, c.region, c.label) in needs and not stock.found
+                # A check that did not finish counts only for a place named
+                # by what was typed ("NYC"): carriers list no such name.
+                and (not stock.incomplete or _normal(c.city) == typed_city)
             ),
             None,
         )
@@ -632,6 +647,9 @@ async def find_number_places(
         # Also when this search is cancelled: nothing is left running but
         # checks already asking a carrier.
         await stop(early)
+        if naming is not None and not naming.done():
+            # Nobody reads it any more.
+            naming.cancel()
     google_failed = google_failed or city_failed
     if at is not None and real is not None:
         candidates[at] = real
