@@ -120,8 +120,9 @@ the discovery spans (`ping`, `tools/list`, `prompts/list`, `resources/list`,
 `resources/templates/list`), `GET /` (the event stream), `/.well-known/*`,
 `POST /` envelopes and `DELETE /` session closes (kept when the status is
 400 or more), and 404s on unknown paths (scanners) are not exported;
-`tools/call` is. Queue checks for SMS replies, email replies, webhook deliveries,
-and email forwards suppress SQL spans. Delivery traces and worker error logs
+`tools/call` is. Logfire skips successful SQL spans for the queue checks that
+claim SMS replies, email replies, call summaries, webhook deliveries, and email
+forwards. Pool metrics, delivery traces, failed queries, and worker error logs
 remain visible. Exported SQL spans retain operation, timing, parent trace, and
 error status.
 SQL text and parameters stay private, including display messages and parent-span errors.

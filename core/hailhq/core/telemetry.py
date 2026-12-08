@@ -25,6 +25,7 @@ from uuid import UUID
 import logfire
 from hailhq.core.config import settings
 from hailhq.core.telemetry_identity import (
+    DB_QUEUE_POLL,
     IDENTITY_FIELDS,
     TAG_FIELDS,
     IdentitySpanProcessor,
@@ -76,6 +77,7 @@ CONTENT_FIELDS = frozenset(
 )
 _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
 _MCP_SERVICE = "hail-mcp"
+_SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
 # MCP spans that only answer discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
     {
@@ -152,6 +154,7 @@ def _safe_attributes(
             result[key] = value
             continue
         if key in {
+            DB_QUEUE_POLL,
             "request",
             "response",
             "lk.session_options",
@@ -216,8 +219,7 @@ def private_span(
         or "db.query.text" in source_attributes
         or (
             span.instrumentation_scope is not None
-            and span.instrumentation_scope.name
-            == "opentelemetry.instrumentation.sqlalchemy"
+            and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
         )
     )
     # SQLAlchemy includes SQL and bound values in exceptions that escape to
@@ -286,6 +288,13 @@ def private_span(
 
 def _is_noise(span: ReadableSpan, *, mcp: bool) -> bool:
     attributes = span.attributes or {}
+    if (
+        attributes.get(DB_QUEUE_POLL) is True
+        and span.instrumentation_scope is not None
+        and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
+        and span.status.status_code != StatusCode.ERROR
+    ):
+        return True
     route = attributes.get("http.route")
     if route == "/healthz":
         return True

@@ -39,7 +39,6 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 from uuid import UUID
 
-import logfire
 from hailhq.core.agent_caps import agent_outbound_halted
 from hailhq.core.billing import INSUFFICIENT_FUNDS, FundsCheck
 from hailhq.core.email_delivery_events import record_sent_event
@@ -48,6 +47,7 @@ from hailhq.core.providers.email.base import EmailProvider, ProviderAttachment
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_outbound_email,
@@ -171,7 +171,7 @@ class OutboundForwardWorker:
                     .with_for_update(skip_locked=True)
                 )
                 # Skip traces for the queue check and its connection checkout.
-                with logfire.suppress_instrumentation():
+                with db_queue_poll():
                     row = (await session.execute(stmt)).scalar_one_or_none()
                 if row is None:
                     return processed
