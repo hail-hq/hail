@@ -876,6 +876,24 @@ def _house_tts(
     return speakers
 
 
+def _spoken_gender(provider: str | None, voice: str | None) -> Gender | None:
+    """The gender of ``voice`` as the provider that speaks it knows it.
+
+    A voice saved with no provider goes to Cartesia and ElevenLabs only
+    (``_house_tts``), so a preset voice of the same name does not count.
+    """
+    if provider is not None:
+        return voice_gender(provider, voice)
+    return next(
+        (
+            gender
+            for owner in ("cartesia", "elevenlabs")
+            if (gender := voice_gender(owner, voice)) is not None
+        ),
+        None,
+    )
+
+
 def _same_voice_first(
     speakers: list[_Speaker], gender: Gender | None
 ) -> list[_Speaker]:
@@ -1081,12 +1099,16 @@ def build_tts(
             )
         if org.fallback_enabled:
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
-            gender = voice_gender(
-                org.provider,
-                primary_voice
-                or org.params.get("voice_id")
-                or (tts_preset(org.provider)[0] if preset_provider else None),
-            )
+            if fallback_voice:
+                # Hail's chain speaks the call's chosen voice first.
+                gender = _spoken_gender(voice_provider, fallback_voice)
+            else:
+                gender = voice_gender(
+                    org.provider,
+                    primary_voice
+                    or org.params.get("voice_id")
+                    or (tts_preset(org.provider)[0] if preset_provider else None),
+                )
             house = _Voices().build_all(
                 _house_tts(
                     fallback_voice,
@@ -1136,7 +1158,7 @@ def build_tts(
             else bool(house_key(voice_provider))
         )
     ):
-        gender = voice_gender(voice_provider, voice_id_override)
+        gender = _spoken_gender(voice_provider, voice_id_override)
     speakers = _house_tts(
         voice_id_override,
         language,
@@ -1167,7 +1189,9 @@ def build_tts(
     speakers = voices.start(speakers)
     if inherited and first is not None and gemini_leads and speakers:
         # Charon leads; an approved voice of its gender backs it up, made for
-        # the language where one exists.
+        # the language where one exists. When Charon could not be set up,
+        # the language's approved voice starts the call instead.
+        lead_dropped = (speakers[0].voice or "").casefold() != started.casefold()
         voice = backup_voice(first.provider, language, gender, first.voice_id)
         backup = partial(
             _org_tts,
@@ -1175,7 +1199,7 @@ def build_tts(
             None,
             language,
         )
-        speakers.insert(1, _Speaker(first.provider, voice, backup))
+        speakers.insert(0 if lead_dropped else 1, _Speaker(first.provider, voice, backup))
     instances = voices.build_all(_same_voice_first(_unique(speakers), gender))
     if not instances:
         # Distinguish between no keys configured vs. language filtering all keys out.

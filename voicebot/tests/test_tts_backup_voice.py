@@ -169,6 +169,52 @@ def test_a_gemini_voice_that_cannot_start_the_call_does_not_pick_backups(
     assert voices == ["house-voice", "eleven-house-voice"]
 
 
+def test_a_voice_with_no_provider_takes_no_gender_from_a_gemini_name(prod_like):
+    # A voice saved with no provider goes to Cartesia and ElevenLabs. A
+    # Gemini voice of the same name says nothing about its gender.
+    gemini_name = PRESET_BACKUP_VOICES["gemini"]["female"][0]
+    chain = build_tts(voice_id_override=gemini_name, language="en")
+    unknown = build_tts(voice_id_override="customer-voice", language="en")
+    voices = [i.voice for i in chain._tts_instances]
+    expected = [
+        gemini_name if i.voice == "customer-voice" else i.voice
+        for i in unknown._tts_instances
+    ]
+    assert voices == expected
+
+
+def test_a_workspace_call_backs_up_the_voice_it_chose(prod_like):
+    male = next(v for v in APPROVED_VOICES["en"] if v.gender == "male")
+    org = ResolvedLayer("cartesia", "workspace-key", {"voice_id": "row-voice"}, True)
+    chain = build_tts(
+        org,
+        male.voice_id,
+        "en",
+        voice_id_explicit=True,
+        voice_provider="elevenlabs",
+    )
+    # Hail's ElevenLabs backup has the chosen voice's gender.
+    backups = [
+        i.voice
+        for i in chain._tts_instances[1:]
+        if i.provider == "elevenlabs" and i.voice != male.voice_id
+    ]
+    assert backups
+    assert all(voice_gender("elevenlabs", voice) == "male" for voice in backups)
+
+
+def test_when_gemini_cannot_start_the_call_its_approved_voice_does(
+    prod_like, monkeypatch
+):
+    def broken(**_):
+        raise GoogleAuthError("no credentials")
+
+    monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", broken)
+    chain = build_tts(language="es")
+    # The same voice the call gets where Gemini does not speak at all.
+    assert chain._tts_instances[0].voice == APPROVED_VOICES["es"][0].voice_id
+
+
 def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
     org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
     chain = build_tts(org, language="en")
