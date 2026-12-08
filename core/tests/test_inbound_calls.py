@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import call_flows, inbound_calls
+from hailhq.core.billing import CALL_META_PLAN_ONLY
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
 from hailhq.core.flow_runtime import FlowSnapshot
@@ -15,6 +16,7 @@ from hailhq.core.models import (
     Agent,
     AgentHandoverContact,
     Call,
+    CallBalanceHold,
     CallEvent,
     Contact,
     OrganizationCallSettings,
@@ -1721,9 +1723,6 @@ async def test_start_agent_step_sets_agent_and_limit(async_session) -> None:
 
 @pytest.mark.parametrize("dials", [0, 1])
 async def test_start_agent_step_keeps_the_plan_hold_limit(async_session, dials) -> None:
-    from hailhq.core.billing import CALL_META_PLAN_ONLY
-    from hailhq.core.models import CallBalanceHold
-
     call, agent = await _ring_then_agent_call(async_session)
     # Only the plan pays: the call start held the plan minutes for 300 s.
     call.metadata_ = {**call.metadata_, CALL_META_PLAN_ONLY: True}
@@ -1744,13 +1743,32 @@ async def test_start_agent_step_keeps_the_plan_hold_limit(async_session, dials) 
     assert call.max_duration_seconds == 300
 
 
+async def test_start_agent_step_unmarked_plan_hold_keeps_its_limit(
+    async_session,
+) -> None:
+    """A call opened before the plan-only mark existed: its call-start hold
+    (plan minutes only, no dial yet) still keeps the limit."""
+    call, agent = await _ring_then_agent_call(async_session)
+    async_session.add(
+        CallBalanceHold(
+            call_id=call.id,
+            cents=0,
+            hold_until=datetime.now(timezone.utc) + timedelta(minutes=10),
+            plan_minutes=5,
+        )
+    )
+    await async_session.commit()
+    block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
+    assert block is not None and block["max_duration_seconds"] <= 260
+    await async_session.refresh(call)
+    assert call.max_duration_seconds == 300
+
+
 async def test_start_agent_step_balance_call_with_dial_hold_keeps_agent_limit(
     async_session,
 ) -> None:
     """A balance-paid call whose forward ring rang nobody: the dial's hold
     row is no plan-only hold, so the agent keeps its own limit."""
-    from hailhq.core.models import CallBalanceHold
-
     call, agent = await _ring_then_agent_call(async_session)
     async_session.add(
         CallBalanceHold(

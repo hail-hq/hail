@@ -2808,8 +2808,6 @@ async def test_late_leg_that_will_not_drop_ends_the_call() -> None:
 async def test_late_leg_after_cancel_is_held_apart_before_removal() -> None:
     """A contact picks up after the caller asked to stop: until the leg is
     removed it hears nobody and nobody hears it."""
-    from types import SimpleNamespace
-
     ctx = FakeJobContext()
     order: list[tuple] = []
 

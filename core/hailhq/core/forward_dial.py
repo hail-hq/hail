@@ -182,10 +182,13 @@ async def approve_forward(
             if refused is not None:
                 await _blocked(call, wire, refused)
                 continue
-            if target.startswith("+") and await phone_on_live_forward(db, target):
-                # Loop guard 2: a forward ring of another call rings it now. Only
-                # a phone number can loop back through the phone network; an
-                # extension belongs to one phone system, so another workspace's
+            if await phone_on_live_forward(
+                db, target, None if target.startswith("+") else org
+            ):
+                # Loop guard 2: a forward ring of another call rings it now
+                # (an extension that forwards back to the Hail number shows
+                # the first caller, so guard 1 misses it). An extension is
+                # matched in this workspace only: another workspace's
                 # extension 101 is a different phone.
                 await _blocked(call, wire, "on_live_forward")
                 continue

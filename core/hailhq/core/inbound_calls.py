@@ -92,6 +92,7 @@ from hailhq.core.internal_webhook import (
 from hailhq.core.models import (
     Agent,
     Call,
+    CallBalanceHold,
     CallEvent,
     Organization,
     OrganizationCallSettings,
@@ -739,6 +740,21 @@ def _agent_metadata(
 _SNAPSHOT_KEYS = ("handover_targets", "handover_ring", "org_name")
 
 
+async def _plan_only(db: AsyncSession, call: Call) -> bool:
+    """Only the plan pays for ``call``: marked at call start. A call opened
+    before the mark existed counts when its hold is still the call-start
+    one: plan minutes, no cents, no dial."""
+    if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY):
+        return True
+    hold = await db.get(CallBalanceHold, call.id)
+    return bool(
+        hold is not None
+        and hold.plan_minutes > 0
+        and hold.cents == 0
+        and not hold.dials
+    )
+
+
 async def start_agent_step(
     db: AsyncSession, call_id: UUID, agent_id: UUID
 ) -> dict[str, Any] | None:
@@ -771,7 +787,7 @@ async def start_agent_step(
         or (workspace.max_duration_seconds if workspace else None)
         or settings.hail_voice_max_duration_seconds
     )
-    if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY) and call.max_duration_seconds:
+    if call.max_duration_seconds and await _plan_only(db, call):
         # Only the plan pays: the call start held plan minutes for the limit
         # set then, and the agent may not run past what they pay for. A
         # balance-paid call's hold row (a forward dial's) does not count.

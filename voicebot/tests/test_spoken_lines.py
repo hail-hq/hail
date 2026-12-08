@@ -6,6 +6,7 @@ from hailhq.voicebot.agent import (
     SOFT_CAP_END_REASON,
     soft_cap_announce_and_hangup,
 )
+from hailhq.voicebot.answer_check import prompt_text
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES, say_caller, spoken_lines
 
 from .test_agent import CALL_ID, FakeBridgeSession, FakeJobContext
@@ -86,7 +87,5 @@ def test_say_caller_extension_says_its_digits(language):
 
 
 def test_answer_check_prompt_names_an_extension_caller():
-    from hailhq.voicebot.answer_check import prompt_text
-
     prompt, _ = prompt_text("201", "en", recording=False)
     assert prompt == "Call from 2 0 1. Press 1 to take it."

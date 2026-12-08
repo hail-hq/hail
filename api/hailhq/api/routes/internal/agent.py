@@ -2298,17 +2298,14 @@ def _hail_number(call: Call) -> str:
 async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRequest):
     """The agent's name and the words of the text and the email. A forward
     ring names no agent: the name is None."""
+    caller = _other_party(call)
+    # A colleague's extension is named too: it is no hidden number.
+    shown = caller if is_e164(caller) or caller_extension(caller) else None
     if body.kind == "forward":
-        caller = _other_party(call)
-        # A colleague's extension is named too: it is no hidden number.
-        shown = caller if is_e164(caller) or caller_extension(caller) else None
         return None, forward_sms_text(_hail_number(call), shown)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"
-    caller = _other_party(call)
-    words = handover_sms_text(
-        agent_name, caller if is_e164(caller) else None, body.reason
-    )
+    words = handover_sms_text(agent_name, shown, body.reason)
     return agent_name, words
 
 

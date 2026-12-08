@@ -166,6 +166,14 @@ only when:
 Otherwise the leg shows the Hail number. The list starts empty: until a
 carrier is added, every forwarded leg shows the Hail number.
 
+A connected phone system (a PBX number) is not on this list: the
+customer's own phone system dials the leg. Its leg shows the caller
+whenever `show_caller_number` is on and the caller is a full international
+number or an extension (`PBX_CALLER_ID` in `hailhq.core.handover`); a hidden
+caller, or the setting off, shows the Hail number. A phone system that
+refuses the caller's number with SIP 403 gets the same one redial with the
+Hail number as a carrier does.
+
 If a carrier refuses a leg that shows the caller's number (SIP 403,
 `CALLER_ID_REFUSED` in `hailhq.voicebot.forward_ring`), the voicebot dials
 that person once more showing the Hail number, for what is left of the ring.

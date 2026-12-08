@@ -392,6 +392,42 @@ async def test_same_extension_in_two_workspaces_is_not_a_loop(
     assert await _reasons(async_session, call) == []
 
 
+async def test_extension_on_a_live_forward_of_the_same_workspace_is_a_loop(
+    async_session, add_phone_number, quotes_off
+):
+    """Extension 101 forwards back to the Hail number: the new call shows
+    the first caller, so only loop guard 2 sees the loop, inside the
+    workspace."""
+    call, wire = await _pbx_call(async_session, e164="+14155550105")
+    first = Call(
+        organization_id=call.organization_id,
+        to_number_id=call.to_number_id,
+        direction="inbound",
+        from_e164=CALLER,
+        to_e164=call.to_e164,
+        status="in_progress",
+        provider="pbx",
+        voice_config={},
+        metadata_={},
+    )
+    async_session.add(first)
+    await async_session.flush()
+    async_session.add(
+        CallLeg(
+            call_id=first.id,
+            role="forward",
+            provider="pbx",
+            direction="outbound",
+            to_e164="101",
+            joined_at=datetime.now(timezone.utc),
+            cost_status="missing",
+        )
+    )
+    await async_session.commit()
+    assert await _approve(async_session, call, _ring(wire)) == []
+    assert await _reasons(async_session, call) == ["on_live_forward"]
+
+
 @pytest.mark.parametrize("show", [True, False])
 async def test_pbx_forward_shows_caller_only_when_the_flow_says(
     async_session, add_phone_number, quotes_off, show

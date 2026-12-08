@@ -12,7 +12,12 @@ from hailhq.core import hmac_signing
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression
 from hailhq.core.config import settings
-from hailhq.core.handover import ON_CALL_LINE, HandoverPerson
+from hailhq.core.handover import (
+    ON_CALL_LINE,
+    HandoverPerson,
+    forward_sms_text,
+    handover_sms_text,
+)
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -1425,18 +1430,42 @@ async def test_forward_notices_use_forward_words(
 
 
 def test_forward_sms_text_hidden_caller():
-    from hailhq.core.handover import forward_sms_text
-
     assert forward_sms_text("+15555550100", "anonymous") == (
         "A call to +15555550100 from a hidden number is ringing you now."
     )
 
 
 def test_forward_sms_text_extension_caller():
-    from hailhq.core.handover import forward_sms_text
-
     assert forward_sms_text("+15555550100", "201") == (
         "A call to +15555550100 from 201 is ringing you now."
+    )
+
+
+def test_handover_sms_text_extension_caller():
+    assert handover_sms_text("Desk", "201", None) == (
+        "Desk (AI agent) is calling you now to connect a caller (201)."
+    )
+    assert handover_sms_text("Desk", "anonymous", None) == (
+        "Desk (AI agent) is calling you now to connect a caller."
+    )
+
+
+async def test_handover_text_names_an_extension_caller(
+    client, async_session, add_phone_number, sms_mock
+):
+    """The agent hands over a colleague calling from extension 201: the text
+    names the extension (the email uses the same words)."""
+    call, linked = await _seed(async_session, add_phone_number)
+    call.to_e164 = "201"
+    await approve_us_sms(async_session, call.organization_id)
+    await async_session.commit()
+    payload = _sms_payload(call, linked, reason="")
+    assert (await _post(client, "/internal/agent/handover-sms", payload)).json() == {
+        "sms": "sent"
+    }
+    [sms] = (await async_session.execute(select(Sms))).scalars().all()
+    assert sms.body.startswith(
+        "Desk (AI agent) is calling you now to connect a caller (201)."
     )
 
 

@@ -182,23 +182,24 @@ async def close_live_leg(row_id: UUID) -> None:
         logger.warning("leg %s could not be closed", row_id, exc_info=True)
 
 
-async def phone_on_live_forward(db: AsyncSession, phone_e164: str) -> bool:
+async def phone_on_live_forward(
+    db: AsyncSession, phone_e164: str, organization_id: UUID | None = None
+) -> bool:
     """Loop guard 2: ``phone_e164`` is on a live forward leg of any
-    workspace. A row of a call that has ended (a crashed worker's, closed by
-    the sweeper) does not count."""
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
-                    CallLeg.role == "forward",
-                    CallLeg.to_e164 == phone_e164,
-                    CallLeg.left_at.is_(None),
-                    CallLeg.call_id == Call.id,
-                    Call.status.not_in(TERMINAL_CALL_STATUSES),
-                )
-            )
-        )
-    )
+    workspace, or of ``organization_id`` only when given (an extension is a
+    phone of one workspace's phone system: another workspace's 101 is a
+    different phone). A row of a call that has ended (a crashed worker's,
+    closed by the sweeper) does not count."""
+    where = [
+        CallLeg.role == "forward",
+        CallLeg.to_e164 == phone_e164,
+        CallLeg.left_at.is_(None),
+        CallLeg.call_id == Call.id,
+        Call.status.not_in(TERMINAL_CALL_STATUSES),
+    ]
+    if organization_id is not None:
+        where.append(Call.organization_id == organization_id)
+    return bool(await db.scalar(select(exists().where(*where))))
 
 
 async def fetch_leg_costs(now: datetime | None = None) -> int:

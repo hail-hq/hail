@@ -88,21 +88,6 @@ def _strip_links(text: str) -> str:
     return _LINK.sub(_drop, text.translate(_FULLWIDTH_DOTS))
 
 
-def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -> str:
-    """The text a handover contact gets while the agent dials them: who is
-    calling, the caller's number to call back, and the reason. The reason is
-    LLM-written and a caller can steer it, so it is attributed ("Reason
-    given: ..."), kept short, and links, emails and phone numbers are
-    removed. The email to the contact uses the same words."""
-    who = f"a caller ({caller})" if caller and caller.startswith("+") else "a caller"
-    text = f"{agent_name} (AI agent) is calling you now to connect {who}."
-    said = " ".join(_strip_links(reason or "").split())[:HANDOVER_SMS_REASON_CHARS]
-    if said:
-        end = "" if said.endswith((".", "!", "?")) else "."
-        text += f" Reason given: {said}{end}"
-    return text
-
-
 # A caller on a connected phone system's own extension, as the inbound side
 # keeps it: 1 to 6 ASCII digits, no "+".
 _CALLER_EXTENSION = re.compile(r"[0-9]{1,6}")
@@ -112,6 +97,22 @@ def caller_extension(caller: str | None) -> str | None:
     """``caller`` when it is a phone system extension (a colleague calling
     from inside the phone system), else None."""
     return caller if caller and _CALLER_EXTENSION.fullmatch(caller) else None
+
+
+def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -> str:
+    """The text a handover contact gets while the agent dials them: who is
+    calling, the caller's number to call back, and the reason. The reason is
+    LLM-written and a caller can steer it, so it is attributed ("Reason
+    given: ..."), kept short, and links, emails and phone numbers are
+    removed. The email to the contact uses the same words."""
+    shown = caller and (caller.startswith("+") or caller_extension(caller))
+    who = f"a caller ({caller})" if shown else "a caller"
+    text = f"{agent_name} (AI agent) is calling you now to connect {who}."
+    said = " ".join(_strip_links(reason or "").split())[:HANDOVER_SMS_REASON_CHARS]
+    if said:
+        end = "" if said.endswith((".", "!", "?")) else "."
+        text += f" Reason given: {said}{end}"
+    return text
 
 
 def forward_sms_text(hail_number: str, caller: str | None) -> str:
