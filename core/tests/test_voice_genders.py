@@ -71,6 +71,12 @@ def test_a_missing_or_broken_genders_file_fails_open(tmp_path):
     assert voice_genders._load_preset_genders(broken) == {}
 
 
+def test_one_broken_provider_keeps_the_other_providers_genders(tmp_path):
+    path = tmp_path / "genders.json"
+    path.write_text('{"gemini": {"Kore": "female"}, "other": ["not", "a", "map"]}')
+    assert voice_genders._load_preset_genders(path) == {"gemini": {"kore": "female"}}
+
+
 def test_gemini_names_match_in_any_case():
     assert voice_gender("gemini", "kore") == "female"
     assert voice_gender(None, "CHARON") == "male"

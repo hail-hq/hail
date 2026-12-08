@@ -45,21 +45,30 @@ def _load_preset_genders(path: Path = _GENDERS_FILE) -> dict[str, dict[str, Gend
     """{provider: {voice id in lower case: gender}} from the weekly file.
 
     Fails open: a missing or broken file gives no known genders, so backups
-    keep their default order and the call still starts.
+    keep their default order and the call still starts. A broken provider
+    entry loses only that provider's genders.
     """
     try:
-        data = json.loads(path.read_text())
-        return {
-            provider: {
+        providers = json.loads(path.read_text()).items()
+    except Exception:
+        log.warning("Preset voice genders could not load from %s", path, exc_info=True)
+        return {}
+    loaded: dict[str, dict[str, Gender]] = {}
+    for provider, voices in providers:
+        try:
+            loaded[provider] = {
                 str(voice).casefold(): gender
                 for voice, gender in voices.items()
                 if gender in ("female", "male", "neutral")
             }
-            for provider, voices in data.items()
-        }
-    except Exception:
-        log.warning("Preset voice genders could not load from %s", path, exc_info=True)
-        return {}
+        except Exception:
+            log.warning(
+                "Preset voice genders for %s could not load from %s",
+                provider,
+                path,
+                exc_info=True,
+            )
+    return loaded
 
 
 PRESET_VOICE_GENDERS: dict[str, dict[str, Gender]] = _load_preset_genders()

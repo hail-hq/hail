@@ -15,6 +15,9 @@ Read-only: only GET requests. Merge rules:
   Rows with no gender are skipped. Other providers' voices are kept.
 - A list far shorter than the one in the file is refused, and the file is
   left unchanged.
+- A list that drops a backup pick (PRESET_BACKUP_VOICES in
+  core/hailhq/core/voice_genders.py) or gives it another gender is refused
+  too: the weekly pull request runs no tests, so the sync checks the picks.
 - The file has no timestamp, so a week with no change opens no pull request.
 """
 
@@ -28,6 +31,7 @@ import sys
 from pathlib import Path
 
 from hailhq.core.voice_catalog import _fetch_preset_voices
+from hailhq.core.voice_genders import PRESET_BACKUP_VOICES
 
 ROOT = Path(__file__).resolve().parents[2]
 GENDERS_FILE = ROOT / "core" / "hailhq" / "core" / "preset_voice_genders.json"
@@ -38,19 +42,28 @@ SHRINK_FLOOR = 0.8
 PROVIDER_KEYS = {"gemini": "GEMINI_API_KEY"}
 
 
-class VoicesShrunk(Exception):
-    """A list came back far shorter than the file; the file is left unchanged."""
+class Refused(Exception):
+    """A list the sync does not write; the file is left unchanged."""
+
+
+class VoicesShrunk(Refused):
+    """A list came back far shorter than the file."""
+
+
+class BackupPickChanged(Refused):
+    """A backup pick is missing from the list, or has another gender."""
 
 
 def load_env_file(path: Path) -> None:
     """Set each KEY=value of an env file that the environment does not set."""
     for line in path.read_text().splitlines():
         key, sep, value = line.partition("=")
-        if sep and key.strip() and not line.lstrip().startswith("#"):
+        key = key.strip().removeprefix("export ").strip()
+        if sep and key and not line.lstrip().startswith("#"):
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
-            os.environ.setdefault(key.strip(), value)
+            os.environ.setdefault(key, value)
 
 
 def genders_from_rows(rows: list[dict]) -> dict[str, str]:
@@ -64,13 +77,30 @@ def genders_from_rows(rows: list[dict]) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
-def merge(current: dict, provider: str, genders: dict[str, str]) -> dict:
-    """The file with ``provider``'s voices replaced, or VoicesShrunk."""
+def merge(
+    current: dict,
+    provider: str,
+    genders: dict[str, str],
+    picks: dict[str, dict[str, tuple[str, ...]]] | None = None,
+) -> dict:
+    """The file with ``provider``'s voices replaced, or Refused.
+
+    ``picks`` defaults to PRESET_BACKUP_VOICES: each pick must keep its gender.
+    """
     old = current.get(provider) or {}
     if len(genders) < len(old) * SHRINK_FLOOR:
         raise VoicesShrunk(
             f"{provider}: {len(genders)} voices returned, {len(old)} in the file"
         )
+    picks = PRESET_BACKUP_VOICES if picks is None else picks
+    for gender, voices in (picks.get(provider) or {}).items():
+        for voice in voices:
+            found = genders.get(voice.casefold())
+            if found != gender:
+                raise BackupPickChanged(
+                    f"{provider}: backup voice {voice} is {found or 'missing'}, "
+                    f"not {gender}. Change PRESET_BACKUP_VOICES first."
+                )
     merged = dict(current)
     merged[provider] = genders
     return dict(sorted(merged.items()))
@@ -119,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         try:
             merged = merge(merged, provider, asyncio.run(fetch(provider, key)))
-        except VoicesShrunk as exc:
+        except Refused as exc:
             print(f"Refused: {exc}", file=sys.stderr)
             return 1
     GENDERS_FILE.write_text(render(merged))

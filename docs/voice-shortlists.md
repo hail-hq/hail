@@ -121,8 +121,9 @@ it changes (`scripts/ops/sync_voice_genders.py`, which also runs by hand with
 `--env-file .env`). xAI and AssemblyAI voices have no known gender.
 
 The Gemini voice that backs up each gender is set in `PRESET_BACKUP_VOICES`
-(Charon for male, Kore for female). The weekly file never changes that pick;
-a test fails if a sync drops a pick or changes its gender.
+(Charon for male, Kore for female). The weekly file never changes that pick:
+the sync refuses a list that drops a pick or changes its gender, and leaves
+the file as it is. Change `PRESET_BACKUP_VOICES` first.
 
 `ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are each provider's default
 voice. A backup uses it when it has the call's gender and Hail has no voice

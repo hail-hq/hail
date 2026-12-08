@@ -31,7 +31,7 @@ def test_rows_become_sorted_lower_case_genders():
 
 def test_merge_replaces_one_provider_and_keeps_the_others():
     current = {"gemini": {"a": "male"}, "other": {"b": "female"}}
-    merged = svg.merge(current, "gemini", {"c": "female"})
+    merged = svg.merge(current, "gemini", {"c": "female"}, picks={})
     assert merged == {"gemini": {"c": "female"}, "other": {"b": "female"}}
 
 
@@ -39,6 +39,48 @@ def test_a_list_far_shorter_than_the_file_is_refused():
     current = {"gemini": {str(i): "male" for i in range(10)}}
     with pytest.raises(svg.VoicesShrunk):
         svg.merge(current, "gemini", {"1": "male"})
+
+
+_PICKS = {"gemini": {"male": ("Charon",), "female": ("Kore",)}}
+
+
+@pytest.mark.parametrize(
+    "genders",
+    [
+        {"kore": "female", "other": "male"},
+        {"kore": "female", "charon": "female"},
+    ],
+    ids=["missing", "relabeled"],
+)
+def test_a_list_that_drops_or_relabels_a_backup_pick_is_refused(genders):
+    current = {"gemini": {"charon": "male", "kore": "female"}}
+    with pytest.raises(svg.BackupPickChanged):
+        svg.merge(current, "gemini", genders, picks=_PICKS)
+
+
+def test_the_sync_checks_the_real_backup_picks(tmp_path, monkeypatch):
+    target = tmp_path / "genders.json"
+    target.write_text(svg.render({"gemini": {"a": "male"}}))
+    before = target.read_bytes()
+
+    async def fake_fetch(provider, key):
+        # Every pick is gone: the file must not change.
+        return [{"id": "a", "gender": "male"}]
+
+    monkeypatch.setattr(svg, "GENDERS_FILE", target)
+    monkeypatch.setattr(svg, "_fetch_preset_voices", fake_fetch)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    assert svg.main([]) == 1
+    assert target.read_bytes() == before
+
+
+def test_an_env_file_key_may_start_with_export(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text('export SYNC_TEST_KEY="value"\n')
+    monkeypatch.delenv("SYNC_TEST_KEY", raising=False)
+    svg.load_env_file(env)
+    assert svg.os.environ["SYNC_TEST_KEY"] == "value"
+    monkeypatch.delenv("SYNC_TEST_KEY")
 
 
 def test_an_unchanged_list_writes_the_same_bytes(tmp_path, monkeypatch):
@@ -51,6 +93,7 @@ def test_an_unchanged_list_writes_the_same_bytes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(svg, "GENDERS_FILE", target)
     monkeypatch.setattr(svg, "_fetch_preset_voices", fake_fetch)
+    monkeypatch.setattr(svg, "PRESET_BACKUP_VOICES", {})
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     assert svg.main([]) == 0
     # No timestamp: a week with no change opens no pull request.
