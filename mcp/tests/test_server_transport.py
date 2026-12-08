@@ -632,6 +632,23 @@ async def test_openai_apps_challenge_is_public(monkeypatch, oauth):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("oauth", [False, True])
+async def test_manufact_verification_is_public(monkeypatch, oauth):
+    srv = _boot(monkeypatch, oauth=oauth)
+    transport = httpx.ASGITransport(app=srv.app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://mcp.hail.so"
+    ) as c:
+        resp = await c.get("/.well-known/manufact-verification.txt")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "text/plain; charset=utf-8"
+    assert (
+        resp.content
+        == b"manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oauth", [False, True])
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 async def test_glama_file_claim_is_not_served(monkeypatch, oauth, method):
     srv = _boot(monkeypatch, oauth=oauth)

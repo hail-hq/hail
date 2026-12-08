@@ -210,6 +210,11 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     async def openai_apps_challenge(_request: Request) -> Response:
         return PlainTextResponse("POAuiIrWlgcsgNoQiGI4OhKFQLOqtQoDpweSKl4fGkY")
 
+    async def manufact_verification(_request: Request) -> Response:
+        return PlainTextResponse(
+            "manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
+        )
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
@@ -258,6 +263,11 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
             Route(
                 "/.well-known/openai-apps-challenge",
                 openai_apps_challenge,
+                methods=["GET"],
+            ),
+            Route(
+                "/.well-known/manufact-verification.txt",
+                manufact_verification,
                 methods=["GET"],
             ),
             *http_app.routes,
