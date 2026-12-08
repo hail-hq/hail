@@ -133,6 +133,9 @@ from hailhq.voicebot.pipeline import (
 from hailhq.voicebot.recording import start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS
+from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
+from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import SpeechTracker, build_agent_tools, every_call_tools
@@ -143,7 +146,6 @@ from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
-    RoomParticipantIdentity,
     SipCallError,
 )
 from livekit.plugins import silero
@@ -570,15 +572,6 @@ HANDOVER_RING_SECONDS = 30
 # message or a phone menu, not a person: the agent takes the caller back.
 # The handover counts as answered only after it.
 HANDOVER_SETTLE_SECONDS = 10.0
-# How long nobody on the contact's side may stay silent after pickup before
-# the agent takes the caller back. A person speaks well within it (the
-# slowest seen spoke 7 s in); some mailboxes answer and never make a sound.
-HANDOVER_SILENCE_SECONDS = 15.0
-
-# SIP final responses that mean the person is there but declined / busy, and
-# the ones that mean nobody picked up. Anything else is a failed dial.
-_SIP_BUSY = frozenset({486, 600, 603})
-_SIP_NO_ANSWER = frozenset({408, 480, 487})
 
 
 def human_identity(call_id: UUID, attempt: int = 1) -> str:
@@ -611,22 +604,6 @@ async def _remove_or_end(
     return False
 
 
-async def _remove_handover_leg(ctx: JobContext, identity: str, call_id: UUID) -> bool:
-    """Hang up the contact's leg. Two tries; False when both failed. A leg
-    already gone counts as removed."""
-    for _ in range(2):
-        if identity not in ctx.room.remote_participants:
-            return True
-        try:
-            await ctx.api.room.remove_participant(
-                RoomParticipantIdentity(room=ctx.room.name, identity=identity)
-            )
-            return True
-        except Exception:
-            logger.exception("call_id=%s could not drop the handover leg", call_id)
-    return False
-
-
 def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
     """Mute or unmute the agent's published audio for everyone in the room.
 
@@ -649,14 +626,6 @@ def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
             logger.exception(
                 "call_id=%s could not set the agent track muted=%s", call_id, muted
             )
-
-
-def _sip_outcome(code: int | None) -> str:
-    if code in _SIP_BUSY:
-        return "busy"
-    if code in _SIP_NO_ANSWER:
-        return "no_answer"
-    return "failed"
 
 
 # How long job shutdown waits for a pending "answered" post before cancelling.

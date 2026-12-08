@@ -110,9 +110,11 @@ from hailhq.core.handover import (
     HANDOVER_EVENT_KIND,
     HANDOVER_PHONE_CHECK_ENABLED,
     ON_CALL_LINE,
+    PBX_CALLER_ID,
     HandoverPerson,
     country_of,
     dial_check,
+    forward_sms_text,
     handover_limit,
     handover_sms_text,
     has_answered_handover,
@@ -1956,9 +1958,8 @@ async def agent_send_email(
 
 _SPOKEN_HANDOVER_UNAVAILABLE = "I can't connect you to that person right now."
 _SPOKEN_HANDOVER_DONE = "You are already connected."
-# A caller ID a connected phone system passes on to the handover: +E.164 or
-# an extension of 1 to 6 digits.
-_PBX_CALLER_ID = re.compile(r"\+[1-9][0-9]{1,14}|[0-9]{1,6}")
+# A caller ID a connected phone system passes on to the handover.
+_PBX_CALLER_ID = PBX_CALLER_ID
 
 # Wire id: a contact's uuid or ``member:<user uuid>`` (dispatch metadata
 # ``handover_targets``).
@@ -2024,6 +2025,9 @@ class AgentHandoverNoticeRequest(BaseModel):
     contact_id: HandoverWireId
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)
     flow_targets: FlowTargets = None
+    # forward: a call flow forward ring dials the person (no agent speaks
+    # first), so the words name the Hail number and the caller instead.
+    kind: Literal["handover", "forward"] = "handover"
 
 
 class AgentHandoverSmsResponse(BaseModel):
@@ -2038,6 +2042,8 @@ class AgentHandoverEmailResponse(BaseModel):
 
 # Subject of the email a handover contact gets while the agent dials them.
 HANDOVER_EMAIL_SUBJECT = "{agent} is calling you to connect a caller"
+# Subject of the email a call flow forward ring's target gets while it rings.
+FORWARD_EMAIL_SUBJECT = "A call to {number} is ringing you now"
 HANDOVER_EMAIL_SUBJECT_NAME_CHARS = 80
 
 
@@ -2283,8 +2289,18 @@ def _notice_meta(call: Call, body: AgentHandoverNoticeRequest) -> dict[str, str]
     }
 
 
+def _hail_number(call: Call) -> str:
+    """The Hail number on the call: inbound rang it, outbound dials from it."""
+    return (call.to_e164 if call.direction == "inbound" else call.from_e164) or ""
+
+
 async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRequest):
-    """The agent's name and the words of the text and the email."""
+    """The agent's name and the words of the text and the email. A forward
+    ring names no agent: the name is None."""
+    if body.kind == "forward":
+        caller = _other_party(call)
+        shown = caller if is_e164(caller) else None
+        return None, forward_sms_text(_hail_number(call), shown)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"
     caller = _other_party(call)
@@ -2465,14 +2481,18 @@ async def agent_handover_email(
         )
 
     agent_name, words = await _notice_text(db, call, body)
-    # The name goes in a header: one line, kept short.
-    subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+    if agent_name is None:
+        subject = FORWARD_EMAIL_SUBJECT.format(number=_hail_number(call))
+    else:
+        # The name goes in a header: one line, kept short.
+        subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+        subject = HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent")
     email = Email(
         organization_id=org,
         email_domain_id=sd.id,
         from_address=from_address_for(sd, None),
         to_addresses=[to],
-        subject=HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent"),
+        subject=subject,
         body_text=words,
         status="queued",
         provider="ses",

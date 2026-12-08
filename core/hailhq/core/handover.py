@@ -103,6 +103,19 @@ def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -
     return text
 
 
+def forward_sms_text(hail_number: str, caller: str | None) -> str:
+    """The text and email a call flow forward ring's target gets while it
+    rings: which Hail number was called, and by whom (the number to call
+    back), or that the number is hidden."""
+    who = caller if caller and caller.startswith("+") else "a hidden number"
+    return f"A call to {hail_number} from {who} is ringing you now."
+
+
+# A caller ID a connected phone system passes on to a second leg: +E.164 or
+# an extension of 1 to 6 digits.
+PBX_CALLER_ID = re.compile(r"\+[1-9][0-9]{1,14}|[0-9]{1,6}")
+
+
 # How long a call may run after a handover contact answers, counted from the
 # answer, when the agent sets no ``handover_max_duration_seconds``.
 HANDOVER_DEFAULT_MAX_SECONDS = 30 * 60

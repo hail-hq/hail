@@ -1396,6 +1396,42 @@ async def test_handover_notice_on_call_without_agent_uses_call_workspace(
     assert r.json() == {"sms": "sent"}
 
 
+async def test_forward_notices_use_forward_words(
+    client, async_session, add_phone_number, sms_mock, email_mock
+):
+    call, linked = await _seed(async_session, add_phone_number)
+    call.agent_id = None
+    await approve_us_sms(async_session, call.organization_id)
+    person = await _flow_target(async_session, call, email="kai@a.test")
+    await _with_sender(async_session, call, linked, email="sam@a.test")
+    payload = {
+        **_sms_payload(call, person, reason=""),
+        "flow_targets": [str(person.id)],
+        "kind": "forward",
+    }
+    assert (await _post(client, "/internal/agent/handover-sms", payload)).json() == {
+        "sms": "sent"
+    }
+    assert (await _post(client, "/internal/agent/handover-email", payload)).json() == {
+        "email": "sent"
+    }
+    hail_number, caller = call.from_e164, call.to_e164
+    words = f"A call to {hail_number} from {caller} is ringing you now."
+    [sms] = (await async_session.execute(select(Sms))).scalars().all()
+    assert sms.body.startswith(words)
+    [email] = (await async_session.execute(select(Email))).scalars().all()
+    assert email.subject == f"A call to {hail_number} is ringing you now"
+    assert email.body_text == words
+
+
+def test_forward_sms_text_hidden_caller():
+    from hailhq.core.handover import forward_sms_text
+
+    assert forward_sms_text("+15555550100", "anonymous") == (
+        "A call to +15555550100 from a hidden number is ringing you now."
+    )
+
+
 async def test_handover_result_records_flow_target(
     client, async_session, add_phone_number
 ):

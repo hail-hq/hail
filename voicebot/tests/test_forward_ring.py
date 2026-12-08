@@ -1,0 +1,428 @@
+"""The call flow forward ring (hailhq.voicebot.forward_ring)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
+from hailhq.core.forward_dial import ForwardRoute
+from hailhq.voicebot import answer_check, forward_ring
+from hailhq.voicebot.forward_ring import (
+    forward_identity,
+    is_forward_leg,
+    run_forward_ring,
+)
+from livekit.api import SipCallError
+
+from ._fakes import FakeJobContext
+
+CALL_ID = uuid.uuid4()
+CALLER = "sip_caller"
+CALLER_E164 = "+15555550199"
+A, B = "contact-a", "contact-b"
+
+
+def _route(contact_id: str, to: str, *, country: str | None = "us", n: int = 1):
+    return ForwardRoute(
+        contact_id=contact_id,
+        name=f"Person {contact_id[-1].upper()}",
+        to_e164=to,
+        from_e164="+15555550100",
+        trunk_id="ST_out",
+        headers=None,
+        max_seconds=600,
+        country=country,
+        live_leg_id=uuid.uuid4(),
+        hail_number="+15555550100",
+    )
+
+
+ROUTES = {
+    A: _route(A, "+15555550161"),
+    B: _route(B, "+15555550162"),
+}
+
+
+def _node(*targets: str, check: str = "press_1") -> SnapNode:
+    return SnapNode(
+        key="ring",
+        kind="ring",
+        ring_kind="forward",
+        ring_seconds=20,
+        answer_check=check,
+        targets=targets,
+    )
+
+
+def _snap(node: SnapNode, *, recording: bool = False) -> FlowSnapshot:
+    return FlowSnapshot(
+        version=1,
+        language="en",
+        show_caller_number=False,
+        recording_enabled=recording,
+        nodes={"start": SnapNode("start", "start"), node.key: node},
+        edges={("start", "next"): node.key},
+    )
+
+
+class World:
+    """The ring's outside: DB calls, the answer check and the API."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.recorded: list[tuple[str, str]] = []
+        self.closed: list[uuid.UUID] = []
+        self.posts: list[tuple[str, dict]] = []
+        self.keys: dict[str, float | None] = {}
+        self.checked: list[str] = []
+
+        @contextlib.asynccontextmanager
+        async def scope():
+            yield None
+
+        async def record(_db, _call_id, *, contact_id, outcome, **_k):
+            self.recorded.append((contact_id, outcome))
+
+        async def close(row_id):
+            self.closed.append(row_id)
+
+        async def press_1(room, audio, leg, **_k):
+            self.checked.append(leg)
+            delay = self.keys.get(leg)
+            if delay is None:
+                return False
+            await asyncio.sleep(delay)
+            return True
+
+        async def synthesize(_text, _language):
+            return []
+
+        monkeypatch.setattr(forward_ring, "session_scope", scope)
+        monkeypatch.setattr(forward_ring, "record_forward", record)
+        monkeypatch.setattr(forward_ring, "close_live_leg", close)
+        monkeypatch.setattr(answer_check, "press_1", press_1)
+        monkeypatch.setattr(answer_check, "synthesize", synthesize)
+
+    def approve(self, *contact_ids: str):
+        async def _approve(_db, _call_id, _node, **_k):
+            return [ROUTES[c] for c in contact_ids]
+
+        return _approve
+
+    async def post(self, path: str, body: dict) -> dict:
+        self.posts.append((path, body))
+        return {}
+
+
+@pytest.fixture
+def world(monkeypatch) -> World:
+    return World(monkeypatch)
+
+
+def _ctx(dial=None) -> FakeJobContext:
+    ctx = FakeJobContext()
+    ctx.room.remote_participants[CALLER] = SimpleNamespace(
+        identity=CALLER, track_publications={"TR_caller": object()}
+    )
+    if dial is not None:
+        ctx.api.sip.create_sip_participant.side_effect = dial
+    return ctx
+
+
+def _sip_error(status: int) -> SipCallError:
+    return SipCallError(
+        "unavailable", "fail", status=200, metadata={"sip_status_code": str(status)}
+    )
+
+
+async def _ring(ctx, world, node, *, approved, state=None, **kw):
+    state = {} if state is None else state
+    result = await run_forward_ring(
+        ctx,
+        CALL_ID,
+        _snap(node, recording=kw.pop("recording", False)),
+        node,
+        state,
+        caller_identity=CALLER,
+        caller_e164=CALLER_E164,
+        skip_forward=kw.pop("skip_forward", False),
+        api=world,
+        approve=world.approve(*approved),
+        **kw,
+    )
+    return result, state
+
+
+def _joins(ctx) -> list[str]:
+    return [
+        c.args[0].identity
+        for c in ctx.api.room.update_subscriptions.call_args_list
+        if c.args[0].subscribe
+    ]
+
+
+def _removed(ctx) -> list[str]:
+    return [c.args[0].identity for c in ctx.api.room.remove_participant.call_args_list]
+
+
+def test_forward_identity():
+    assert forward_identity(CALL_ID, 2) == f"fwd-{CALL_ID}-2"
+    assert is_forward_leg(f"fwd-{CALL_ID}-2", CALL_ID)
+    assert not is_forward_leg(f"human-{CALL_ID}-1", CALL_ID)
+    assert not is_forward_leg(f"fwd-{uuid.uuid4()}-1", CALL_ID)
+
+
+async def test_forward_answered_first_wins_other_removed(world):
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    # Both press 1 within the same second; leg 2 is a hair faster.
+    world.keys = {leg1: 0.02, leg2: 0.01}
+    result, state = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert result.outcome == "answered"
+    assert result.identity == leg2
+    assert result.route is ROUTES[B]
+    assert result.max_seconds == 600
+    assert state["forward"]["bridged"] == leg2
+    # Only the winner is joined; the other is hung up and never joined.
+    assert leg2 in _joins(ctx)
+    assert leg1 not in _joins(ctx)
+    assert _removed(ctx) == [leg1]
+    assert sorted(world.recorded) == [(A, "no_answer"), (B, "answered")]
+    # The loser's leg row is closed; the winner's stays open until the end.
+    assert world.closed == [ROUTES[A].live_leg_id]
+
+
+async def test_forward_no_answer_when_nobody_picks_up(world):
+    ctx = _ctx(dial=asyncio.TimeoutError())
+    result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert result.outcome == "no_answer"
+    assert sorted(world.recorded) == [(A, "no_answer"), (B, "no_answer")]
+    assert world.checked == []
+
+
+async def test_forward_busy_is_failed(world):
+    ctx = _ctx(dial=_sip_error(486))
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "failed"
+    assert world.recorded == [(A, "busy")]
+
+
+async def test_forward_busy_and_no_answer_is_no_answer(world):
+    calls = iter([_sip_error(486), _sip_error(480)])
+
+    def dial(_req):
+        raise next(calls)
+
+    ctx = _ctx(dial=dial)
+    result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert result.outcome == "no_answer"
+
+
+async def test_forward_silent_mailbox_fails_press_1(world):
+    ctx = _ctx()
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "no_answer"
+    leg = forward_identity(CALL_ID, 1)
+    assert world.checked == [leg]
+    assert _removed(ctx) == [leg]
+    assert _joins(ctx) == []
+
+
+async def test_forward_pickup_then_hangup_before_key(world, monkeypatch):
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+
+    async def press_1(room, audio, leg, **_k):
+        if leg == leg1:
+            # Picks up, then hangs up before pressing 1.
+            room.remote_participants.pop(leg, None)
+            return False
+        await asyncio.sleep(0.05)
+        return True
+
+    monkeypatch.setattr(answer_check, "press_1", press_1)
+    result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    # The other target kept ringing and won.
+    assert result.outcome == "answered"
+    assert result.identity == leg2
+    assert (A, "no_answer") in world.recorded
+
+
+async def test_forward_pickup_then_hangup_last_target_is_no_answer(world, monkeypatch):
+    ctx = _ctx()
+
+    async def press_1(room, audio, leg, **_k):
+        room.remote_participants.pop(leg, None)
+        return True  # a key arrived, but the leg is gone
+
+    monkeypatch.setattr(answer_check, "press_1", press_1)
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "no_answer"
+
+
+async def test_forward_all_targets_refused_dials_nothing(world):
+    ctx = _ctx()
+    result, state = await _ring(ctx, world, _node(A, B), approved=())
+    assert result.outcome == "failed"
+    ctx.api.sip.create_sip_participant.assert_not_called()
+    assert sorted(world.recorded) == [(A, "failed"), (B, "failed")]
+    assert world.posts == []
+    assert not state.get("forward", {}).get("open")
+
+
+async def test_forward_sets_destination_country(world):
+    ctx = _ctx(dial=asyncio.TimeoutError())
+    await _ring(ctx, world, _node(A), approved=(A,))
+    [req] = [c.args[0] for c in ctx.api.sip.create_sip_participant.call_args_list]
+    # Upper case even when the route carries lower case.
+    assert req.destination.country == "US"
+    assert req.ringing_timeout.seconds == 20
+    assert req.play_dialtone is False
+    assert req.wait_until_answered is True
+    assert req.participant_identity == forward_identity(CALL_ID, 1)
+
+
+async def test_forward_without_country_sets_no_destination(world, monkeypatch):
+    monkeypatch.setitem(ROUTES, A, _route(A, "101", country=None))
+    ctx = _ctx(dial=asyncio.TimeoutError())
+    await _ring(ctx, world, _node(A), approved=(A,))
+    [req] = [c.args[0] for c in ctx.api.sip.create_sip_participant.call_args_list]
+    assert not req.HasField("destination")
+
+
+async def test_forward_caller_hears_ringback_not_target(world, monkeypatch):
+    started = []
+
+    async def ringback(self) -> None:
+        started.append(self.caller)
+
+    monkeypatch.setattr(answer_check.LegAudio, "start_ringback", ringback)
+    leg = forward_identity(CALL_ID, 1)
+
+    def dial(req):
+        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
+            identity=leg, track_publications={"TR_leg": object()}
+        )
+
+    ctx = _ctx(dial=dial)
+    await _ring(ctx, world, _node(A), approved=(A,))
+    assert started == [CALLER]
+    subs = [
+        (c.args[0].identity, list(c.args[0].track_sids), c.args[0].subscribe)
+        for c in ctx.api.room.update_subscriptions.call_args_list
+    ]
+    # The caller is taken off the target's track; the target off the caller's.
+    assert (CALLER, ["TR_leg"], False) in subs
+    assert any(i == leg and "TR_caller" in s and not on for i, s, on in subs)
+
+
+async def test_forward_notices_use_forward_words(world):
+    ctx = _ctx(dial=asyncio.TimeoutError())
+    await _ring(ctx, world, _node(A, B), approved=(A,))
+    await forward_ring.finish_forward({"forward": {"tasks": set()}}, CALL_ID)
+    await asyncio.sleep(0)
+    paths = sorted(p for p, _ in world.posts)
+    assert paths == [
+        "/internal/agent/handover-email",
+        "/internal/agent/handover-sms",
+    ]
+    for _, body in world.posts:
+        assert body["kind"] == "forward"
+        assert body["contact_id"] == A
+        assert body["flow_targets"] == [A, B]
+
+
+async def test_every_ended_dial_closes_its_live_leg(world):
+    calls = iter([_sip_error(486), asyncio.TimeoutError()])
+
+    def dial(_req):
+        raise next(calls)
+
+    ctx = _ctx(dial=dial)
+    await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert sorted(world.closed, key=str) == sorted(
+        [ROUTES[A].live_leg_id, ROUTES[B].live_leg_id], key=str
+    )
+
+
+async def test_refused_hold_never_joins(world):
+    ctx = _ctx()
+    leg = forward_identity(CALL_ID, 1)
+    world.keys = {leg: 0}
+    ctx.api.room.update_subscriptions.side_effect = RuntimeError("refused")
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "failed"
+    assert world.checked == []
+
+
+async def test_cancelled_ring_hangs_up_every_leg(world):
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    world.keys = {leg1: 30, leg2: 30}
+    task = asyncio.ensure_future(_ring(ctx, world, _node(A, B), approved=(A, B)))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sorted(_removed(ctx)) == sorted([leg1, leg2])
+    assert len(world.closed) == 2
+    assert sorted(world.recorded) == [(A, "no_answer"), (B, "no_answer")]
+
+
+# --- detect -------------------------------------------------------------------
+
+
+def _detect(monkeypatch, verdict: str) -> None:
+    async def fake(*_a, **_k):
+        return verdict
+
+    monkeypatch.setattr(answer_check, "detect", fake)
+
+
+async def test_detect_voicemail_is_no_answer(world, monkeypatch):
+    _detect(monkeypatch, "machine")
+    ctx = _ctx()
+    result, _ = await _ring(ctx, world, _node(A, check="detect"), approved=(A,))
+    assert result.outcome == "no_answer"
+    assert world.checked == []
+
+
+async def test_detect_person_connects(world, monkeypatch):
+    _detect(monkeypatch, "person")
+    ctx = _ctx()
+    result, _ = await _ring(ctx, world, _node(A, check="detect"), approved=(A,))
+    assert result.outcome == "answered"
+
+
+async def test_detect_no_verdict_connects_and_silence_check_runs(world, monkeypatch):
+    _detect(monkeypatch, "no_verdict")
+    heard = []
+
+    async def speaks(room, identity, vad, seconds):
+        heard.append((identity, seconds))
+        return True
+
+    monkeypatch.setattr(forward_ring, "contact_speaks", speaks)
+    ctx = _ctx()
+    result, _ = await _ring(
+        ctx, world, _node(A, check="detect"), approved=(A,), vad=object()
+    )
+    assert result.outcome == "answered"
+    assert heard == [(forward_identity(CALL_ID, 1), 15.0)]
+
+
+async def test_detect_no_verdict_silent_is_no_answer(world, monkeypatch):
+    _detect(monkeypatch, "no_verdict")
+
+    async def silent(*_a):
+        return False
+
+    monkeypatch.setattr(forward_ring, "contact_speaks", silent)
+    ctx = _ctx()
+    result, _ = await _ring(
+        ctx, world, _node(A, check="detect"), approved=(A,), vad=object()
+    )
+    assert result.outcome == "no_answer"
