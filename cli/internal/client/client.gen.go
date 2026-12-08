@@ -3994,7 +3994,7 @@ type FlowIn struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeIn `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
@@ -4078,7 +4078,7 @@ type FlowOut struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeOut `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.

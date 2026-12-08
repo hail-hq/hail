@@ -426,3 +426,35 @@ async def test_detect_no_verdict_silent_is_no_answer(world, monkeypatch):
         ctx, world, _node(A, check="detect"), approved=(A,), vad=object()
     )
     assert result.outcome == "no_answer"
+
+
+# --- recording notice -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("recording", [True, False])
+async def test_target_hears_notice_before_join(world, monkeypatch, recording):
+    """A person the detect check found hears that the call is recorded
+    before the caller and they hear each other. press_1 says it inside its
+    prompt instead."""
+    _detect(monkeypatch, "person")
+    order: list[str] = []
+
+    async def notice(_audio, leg, language):
+        order.append(f"notice:{leg}:{language}")
+
+    real_join = answer_check.LegAudio.join
+
+    async def join(self, leg):
+        order.append(f"join:{leg}")
+        await real_join(self, leg)
+
+    monkeypatch.setattr(answer_check, "notice_to_leg", notice)
+    monkeypatch.setattr(answer_check.LegAudio, "join", join)
+    ctx = _ctx()
+    result, _ = await _ring(
+        ctx, world, _node(A, check="detect"), approved=(A,), recording=recording
+    )
+    assert result.outcome == "answered"
+    leg = forward_identity(CALL_ID, 1)
+    expected = [f"notice:{leg}:en", f"join:{leg}"] if recording else [f"join:{leg}"]
+    assert order == expected

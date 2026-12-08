@@ -594,3 +594,96 @@ async def test_loop_across_two_workspaces_stops(async_session, monkeypatch):
     ctx2.api.sip.create_sip_participant.assert_not_called()
     ring1.cancel()
     await asyncio.gather(ring1, return_exceptions=True)
+
+
+# --- the flow's recording switch ----------------------------------------------
+
+
+def _recording_snapshot(on: bool) -> dict:
+    meta = _snapshot(no_answer="desk")
+    meta["recording_enabled"] = on
+    meta["language"] = "de"
+    return meta
+
+
+async def test_recording_notice_before_recording_starts():
+    ctx = FakeJobContext()
+    order: list[str] = []
+    w = Walk([RingResult("no_answer")])
+
+    async def say(line, language, seconds):
+        order.append(f"say:{language}:{line}")
+
+    async def record():
+        order.append("record")
+
+    async def ring(*a, **k):
+        order.append("ring")
+        return RingResult("no_answer")
+
+    state: dict = {}
+    await walk_until_agent(
+        ctx,
+        _metadata(_recording_snapshot(True)),
+        state,
+        captured={"status": None, "end_reason": None},
+        caller_identity=CALLER,
+        say=say,
+        ring=ring,
+        start_agent=w.start_agent,
+        record=record,
+    )
+    await state["recording_task"]
+    notice = spoken_lines("de").recording_notice
+    # Told first; the recording starts in the background as the ring does.
+    assert order[0] == f"say:de:{notice}"
+    assert sorted(order[1:]) == ["record", "ring"]
+    assert state["recording_notice_said"] is True
+
+
+async def test_switch_off_no_agent_records_nothing():
+    ctx = FakeJobContext()
+    w = Walk([RingResult("no_answer")])
+    recorded: list[str] = []
+
+    async def record():
+        recorded.append("record")
+
+    state: dict = {}
+    await walk_until_agent(
+        ctx,
+        _metadata(_recording_snapshot(False)),
+        state,
+        captured={"status": None, "end_reason": None},
+        caller_identity=CALLER,
+        say=w.say,
+        ring=w.ring,
+        start_agent=w.start_agent,
+        record=record,
+    )
+    assert recorded == [] and w.said == []
+    assert "recording_task" not in state
+
+
+async def test_flow_recording_records_agent_with_recording_off():
+    """An agent-first flow call that the flow records: the agent says the
+    notice in the flow's language before its greeting, and the recording
+    waits for it (agent.say_recording_notice)."""
+    from hailhq.voicebot.agent import flow_language, flow_records, say_recording_notice
+
+    md = _metadata(_recording_snapshot(True))
+    assert flow_records(md) is True and flow_language(md) == "de"
+    assert flow_records(_metadata(_recording_snapshot(False))) is False
+    assert flow_records({"agent_id": "x"}) is False
+
+    said: list[tuple[str, bool]] = []
+
+    class Session:
+        def say(self, text, allow_interruptions=True):
+            said.append((text, allow_interruptions))
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+    await say_recording_notice(Session(), "de")
+    assert said == [(spoken_lines("de").recording_notice, False)]

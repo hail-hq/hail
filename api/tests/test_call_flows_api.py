@@ -298,7 +298,7 @@ def test_delete_declares_only_its_own_errors() -> None:
     assert {"502", "503"} <= set(responses)
 
 
-@pytest.mark.parametrize("setting", ["show_caller_number", "recording_enabled"])
+@pytest.mark.parametrize("setting", ["show_caller_number"])
 async def test_settings_not_available_yet(
     client, org, async_session, inbound_hooks, setting
 ) -> None:
@@ -315,6 +315,21 @@ async def test_settings_not_available_yet(
     assert (
         await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
     ).status_code == 404
+
+
+async def test_recording_enabled_flow_saves(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    body = _template(agent)
+    body["recording_enabled"] = True
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_enabled"] is True
 
 
 async def test_start_end_unregisters_and_clears_agent(
@@ -382,12 +397,16 @@ async def test_several_broken_rules_give_several_errors(
     body = {
         "nodes": [
             {"key": "start", "kind": "start"},
+            # A second start: a flow-wide error.
+            {"key": "start2", "kind": "start"},
             # No agent, and no way in.
             {"key": "desk", "kind": "agent"},
             {"key": "end", "kind": "end"},
         ],
-        "edges": [{"from_key": "start", "to_key": "end", "kind": "next"}],
-        "recording_enabled": True,
+        "edges": [
+            {"from_key": "start", "to_key": "end", "kind": "next"},
+            {"from_key": "start2", "to_key": "end", "kind": "next"},
+        ],
     }
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers

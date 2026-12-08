@@ -5088,8 +5088,8 @@ class FlowIn(BaseModel):
     recording_enabled: bool = Field(
         default=False,
         description=(
-            "Record the whole call. The caller and each person who picks up hear a "
-            "notice first. Not available yet: a save with `true` is refused."
+            "Record the whole call, whatever each agent's own recording choice. "
+            "The caller and each person who picks up hear a notice first."
         ),
     )
     language: Language = Field(

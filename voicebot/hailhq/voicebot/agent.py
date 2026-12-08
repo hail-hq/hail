@@ -736,7 +736,7 @@ def make_agent_bridge(
             _caller_identity(ctx, [], call_id),
             lambda identity: is_handover_leg(identity, call_id),
         )
-        recording = route.answer_check == "press_1" and await is_recorded(call_id)
+        recording = await is_recorded(call_id)
         if route.answer_check == "press_1":
             prompt, notice = answer_check.prompt_text(
                 caller_e164, language, recording=recording
@@ -912,9 +912,11 @@ def make_agent_bridge(
             return await _give_back("no_answer")
         if audio is not None:
             # Passed: the caller and the person hear each other now.
-            await audio.stop_ringback()
             await audio.drop_prompt(identity)
             try:
+                if route.answer_check == "detect" and recording:
+                    await answer_check.notice_to_leg(audio, identity, language)
+                await audio.stop_ringback()
                 await audio.join(identity)
             except answer_check.HoldError:
                 logger.warning("call_id=%s handover leg not joined", call_id)
@@ -2859,6 +2861,29 @@ async def _run_traced_call(ctx: JobContext, parent) -> None:
         otel_context.detach(token)
 
 
+def flow_records(metadata: dict[str, Any]) -> bool:
+    """True when the call's flow switch records the whole call."""
+    flow = metadata.get("flow")
+    return isinstance(flow, dict) and flow.get("recording_enabled") is True
+
+
+def flow_language(metadata: dict[str, Any]) -> str | None:
+    flow = metadata.get("flow")
+    return flow.get("language") if isinstance(flow, dict) else None
+
+
+async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+    """Tell the caller the call is recorded, in the flow's language, and
+    wait until it is said. Best effort: an error is logged."""
+    try:
+        handle = session.say(
+            spoken_lines(language).recording_notice, allow_interruptions=False
+        )
+        await handle
+    except Exception as exc:
+        logger.warning("recording notice not said (%s)", type(exc).__name__)
+
+
 def walks_first(metadata: dict[str, Any]) -> bool:
     """True when an inbound call's flow starts with a step other than an
     agent: the walk runs before any session is built."""
@@ -2927,6 +2952,7 @@ async def _walk_flow(
                 walk.cancel()
                 await asyncio.wait({walk}, timeout=WALK_CLEANUP_SECONDS)
             await cancel_flow_cap(bridge_state)
+            recording = bridge_state.pop("recording_task", None)
             # Worker shutdown while a leg rings or is connected: drop both.
             await drop_handover_leg(ctx, bridge_state, call_id)
             await record_call_legs(call_id, legs.records())
@@ -2943,6 +2969,13 @@ async def _walk_flow(
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
             )
+            if recording is not None:
+                # After the call row: billing never waits on the upload.
+                try:
+                    await asyncio.wait_for(asyncio.shield(recording), timeout=6)
+                except (TimeoutError, asyncio.CancelledError):
+                    recording.cancel()
+                await stop_recording(call_id, ctx.api, room_name)
         finally:
             if not recorded:
                 await record_call_legs(call_id, legs.records())
@@ -2981,6 +3014,7 @@ async def _walk_flow(
             org_cfgs=await _detect_configs(metadata),
             vad=ctx.proc.userdata.get("vad"),
             api=api,
+            record=lambda: start_recording(call_id, room_name, ctx.api),
         )
     )
     bridge_state["walk_task"] = walk
@@ -3398,9 +3432,16 @@ async def _run_call(
         session_host=False,
     )
 
+    # A call flow that records the call tells the caller before the
+    # recording starts: just before the greeting, unless the walk did.
+    notice_done = asyncio.Event()
+    if not flow_records(metadata) or bridge_state.get("recording_notice_said"):
+        notice_done.set()
+
     async def record_answered_call() -> None:
         # Do not consume recording allowance during ringing or on unanswered calls.
         await answer_event.wait()
+        await notice_done.wait()
         await start_recording(call_id, ctx.room.name, ctx.api)
 
     recording_task = asyncio.create_task(record_answered_call())
@@ -3697,6 +3738,11 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         try:
+            if not notice_done.is_set():
+                try:
+                    await say_recording_notice(session, flow_language(metadata))
+                finally:
+                    notice_done.set()
             await speak_greeting(
                 session,
                 metadata,

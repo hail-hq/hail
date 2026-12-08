@@ -277,9 +277,9 @@ def test_show_caller_number_refused():
     assert (None, NOT_AVAILABLE_YET_SETTING) in keys(f)
 
 
-def test_recording_refused():
+def test_recording_allowed():
     f = t1().model_copy(update={"recording_enabled": True})
-    assert (None, NOT_AVAILABLE_YET_SETTING) in keys(f)
+    assert check_graph(f) == []
 
 
 def test_show_caller_number_allowed_when_on(monkeypatch):

@@ -398,9 +398,11 @@ async def run_forward_ring(
                 winner = fw["bridged"]
                 break
         if winner is not None:
-            await audio.stop_ringback()
             await audio.drop_prompt(winner)
             try:
+                if check == "detect" and recording:
+                    await answer_check.notice_to_leg(audio, winner, snap.language)
+                await audio.stop_ringback()
                 await audio.join(winner)
             except HoldError:
                 logger.warning("call_id=%s forward leg could not be joined", call_id)

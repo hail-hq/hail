@@ -46,6 +46,8 @@ PROMPT_TIMES = 2
 PROMPT_TTS_SECONDS = 6.0
 # How much of the target's greeting ``detect`` listens to.
 DETECT_LISTEN_SECONDS = 6.0
+# How long the recording notice to a person found by ``detect`` may take.
+NOTICE_SECONDS = 6.0
 # Ringback the caller hears while the targets ring: 440 + 480 Hz, 2 s on,
 # 4 s off (the North American ring cadence, understood everywhere).
 RINGBACK_HZ = (440, 480)
@@ -343,6 +345,14 @@ class LegAudio:
         sid = self._prompt_tracks.pop(leg, None)
         if sid is not None:
             await self._unpublish(sid)
+
+
+async def notice_to_leg(audio: LegAudio, leg: str, language: str | None) -> None:
+    """A person the ``detect`` check found hears that the call is recorded
+    before they join it (``press_1`` says it inside the prompt)."""
+    await audio.say_to_leg(
+        leg, spoken_lines(language).recording_notice, language, NOTICE_SECONDS
+    )
 
 
 def prompt_text(

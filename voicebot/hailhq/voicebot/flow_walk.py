@@ -15,6 +15,11 @@ job metadata (``hailhq.core.flow_runtime``), never the saved flow.
 With no agent on the call, the time limit is :func:`flow_cap_hangup`: the
 call's ``max_duration_seconds`` until a forward ring connects, then the
 handover limit capped by what the balance pays for.
+
+A flow that records the call (its ``recording_enabled`` switch) tells the
+caller first, in the flow's language, and only then starts the recording,
+before any phone rings. ``state["recording_notice_said"]`` keeps an agent
+that takes over from saying it again.
 """
 
 from __future__ import annotations
@@ -155,13 +160,16 @@ async def walk_until_agent(
     start_agent: Callable[
         [UUID, UUID], Awaitable[dict[str, Any] | None]
     ] = _start_agent,
+    record: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any] | None:
     """Run the call's flow from ``metadata["flow_step"]``.
 
     Returns the call metadata for an agent step (that agent's block merged
     in), or None when no agent runs: the call is connected to a phone, or
     it was ended. Sets ``state["flow_cap"]`` (the time limit with no
-    agent); it is cancelled before an agent's metadata is returned."""
+    agent); it is cancelled before an agent's metadata is returned.
+    ``record`` starts the recording (``state["recording_task"]``) when
+    the flow records the call."""
     call_id: UUID = metadata["call_id"]
     snap = FlowSnapshot.from_meta(metadata["flow"])
     language = snap.language
@@ -181,6 +189,11 @@ async def walk_until_agent(
             await asyncio.wait_for(answered.wait(), ANSWER_WAIT_SECONDS)
         except TimeoutError:
             logger.warning("call_id=%s caller leg not answered yet", call_id)
+    if snap.recording_enabled and record is not None and not state.get("ending"):
+        # Told first, then recorded.
+        await say(spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS)
+        state["recording_notice_said"] = True
+        state["recording_task"] = asyncio.ensure_future(record())
     while True:
         if state.get("ending"):
             return None
