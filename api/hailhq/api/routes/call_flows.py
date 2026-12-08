@@ -42,6 +42,7 @@ from hailhq.core.call_flows import (
     load_flow,
     refresh_registration,
     replace_flow,
+    ring_kind,
     undo_registration_on_error,
 )
 from hailhq.core.compliance_gate import check_handover_allowed
@@ -57,6 +58,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+# A forward ring target with only a phone system extension.
+EXTENSION_FORWARD = (
+    "{name} has only an extension, and this ring step rings phone numbers. "
+    "To reach an extension, let an agent hand the call over."
+)
 
 router = APIRouter(
     prefix="/numbers", tags=["numbers"], responses=GENERAL_RATE_LIMITED_RESPONSES
@@ -109,7 +116,7 @@ def _flow_422(errors: list[FlowError]) -> HTTPException:
 
 
 async def _target_errors(
-    db: AsyncSession, org_id: UUID, key: str, wires: list[str]
+    db: AsyncSession, org_id: UUID, key: str, wires: list[str], *, forward: bool
 ) -> list[FlowError]:
     errs: list[FlowError] = []
     parsed: list[str] = []
@@ -128,8 +135,15 @@ async def _target_errors(
             continue
         phone = person.phone_e164
         if not phone:
-            # Dialed inside the customer's phone system: it checked it.
-            if not pbx_extension(person.extension):
+            if forward and pbx_extension(person.extension):
+                # A forward ring rings phone numbers only: an extension could
+                # forward the call back to the Hail number and loop
+                # (docs/operations/call-flows.md, "Forward rings to phone
+                # system extensions (parked)").
+                errs.append(FlowError(key, EXTENSION_FORWARD.format(name=person.name)))
+            # A handover dials it inside the customer's phone system: it
+            # checked it.
+            elif not pbx_extension(person.extension):
                 errs.append(
                     FlowError(
                         key,
@@ -184,7 +198,8 @@ async def check_targets(
     """The save checks for each person a ring step rings: in the workspace,
     a country Hail calls, allowed by the compliance gate, not a Hail number,
     and a verified phone check. A person with only a phone system extension
-    skips the phone checks. Does not run :func:`check_graph`.
+    skips the phone checks on a handover ring, and is refused on a forward
+    ring (it rings phone numbers only). Does not run :func:`check_graph`.
 
     A ring step with more people than allowed is skipped: ``check_graph``
     already refuses it, and the checks stay bounded."""
@@ -194,7 +209,15 @@ async def check_targets(
             continue
         if len(node.targets) > MAX_RING_TARGETS:
             continue
-        errs.extend(await _target_errors(db, org_id, node.key, node.targets))
+        errs.extend(
+            await _target_errors(
+                db,
+                org_id,
+                node.key,
+                node.targets,
+                forward=ring_kind(flow, node.key) == "forward",
+            )
+        )
     return errs
 
 

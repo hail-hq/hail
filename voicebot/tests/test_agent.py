@@ -3211,6 +3211,23 @@ async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
     assert req.play_dialtone is False
 
 
+async def test_handover_ring_prompt_knows_a_phone_system_call(flow_check) -> None:
+    """On a connected phone system call the prompt may name an extension
+    caller: the bridge passes that on to the answer check."""
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(
+        ctx,
+        FakeBridgeSession(),  # type: ignore[arg-type]
+        CALL_ID,
+        state,
+        caller_e164="201",
+        caller_pbx=True,
+    )(_ring_route())
+    ((_leg, kw),) = flow_check["press_1"]
+    assert kw["caller_e164"] == "201" and kw["pbx"] is True
+
+
 async def test_handover_ring_press_1_connects(flow_check) -> None:
     ctx = FakeJobContext()
     session = FakeBridgeSession()
@@ -3229,6 +3246,7 @@ async def test_handover_ring_press_1_connects(flow_check) -> None:
     assert checked == leg
     assert kw["caller_e164"] == "+14155550199" and kw["language"] == "de"
     assert kw["recording"] is False
+    assert kw["pbx"] is False
     # Held apart, then joined: the leg's subscriptions were changed.
     changed = [
         c.args[0].identity for c in ctx.api.room.update_subscriptions.await_args_list

@@ -466,6 +466,8 @@ async def test_pbx_call_from_extension_keeps_digits(async_session) -> None:
         async_session, _attrs(caller="101", trunk_id="ST_in_pbx")
     )
     assert out.metadata["from_e164"] == "101"
+    # The voicebot says an extension caller's digits only on such a call.
+    assert out.metadata["pbx"] is True
 
 
 async def test_refused_pbx_call_row_uses_normalized_caller(async_session) -> None:
@@ -484,6 +486,7 @@ async def test_carrier_call_caller_still_gets_plus(async_session) -> None:
         async_session, _attrs(caller="14155550199")
     )
     assert out.metadata["from_e164"] == "+14155550199"
+    assert out.metadata["pbx"] is False
 
 
 async def test_refused_call_of_deleted_connection_keeps_extension(
@@ -1681,9 +1684,7 @@ async def test_agent_first_recording_none_follows_workspace(
 # --- start_agent_step: ring -> agent --------------------------------------
 
 
-async def _ring_then_agent_call(session, *, start_hold=None, **agent_over):
-    """``start_hold``: a CallBalanceHold's fields, written with the call in
-    one transaction, as the call start writes its plan hold."""
+async def _ring_then_agent_call(session, **agent_over):
     org, agent, number = await _seed(session)
     for key, value in agent_over.items():
         setattr(agent, key, value)
@@ -1702,9 +1703,6 @@ async def _ring_then_agent_call(session, *, start_hold=None, **agent_over):
         metadata_={"recording_enabled": False, "recording_status": "disabled"},
     )
     session.add(call)
-    if start_hold is not None:
-        await session.flush()
-        session.add(CallBalanceHold(call_id=call.id, **start_hold))
     await session.commit()
     return call, agent
 
@@ -1743,27 +1741,6 @@ async def test_start_agent_step_keeps_the_plan_hold_limit(async_session, dials) 
     await async_session.commit()
     block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
     # The hold paid for 300 s from the start, not the agent's 600.
-    assert block is not None and block["max_duration_seconds"] <= 260
-    await async_session.refresh(call)
-    assert call.max_duration_seconds == 300
-
-
-async def test_start_agent_step_unmarked_plan_hold_keeps_its_limit(
-    async_session,
-) -> None:
-    """A call opened before the plan-only mark existed: its call-start hold
-    (written with the call) keeps the limit, also after a per-call fee from
-    the balance and a dial grew it."""
-    call, agent = await _ring_then_agent_call(
-        async_session,
-        start_hold={
-            "cents": 7,
-            "hold_until": datetime.now(timezone.utc) + timedelta(minutes=10),
-            "plan_minutes": 5,
-            "dials": 1,
-        },
-    )
-    block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
     assert block is not None and block["max_duration_seconds"] <= 260
     await async_session.refresh(call)
     assert call.max_duration_seconds == 300

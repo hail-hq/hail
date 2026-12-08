@@ -920,12 +920,38 @@ async def test_check_targets_accepts_verified_people(async_session) -> None:
     assert await check_targets(async_session, org_id, flow) == []
 
 
-async def test_check_targets_extension_skips_phone_checks(async_session) -> None:
+def _handover_ring_flow(targets: list[str]) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="agent", kind="agent", agent_id=uuid.uuid4()),
+            FlowNodeIn(key="ring", kind="ring", ring_seconds=20, targets=targets),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="agent", kind="next"),
+            FlowEdgeIn(from_key="agent", to_key="ring", kind="handover"),
+        ],
+    )
+
+
+async def test_check_targets_forward_ring_refuses_an_extension(async_session) -> None:
+    """A forward ring rings phone numbers only: an extension could forward
+    the call back to the Hail number and loop."""
     org_id, _k, _p = await insert_org_and_key(async_session)
     contact = await _contact(async_session, org_id, phone=None, extension="204")
-    assert (
-        await check_targets(async_session, org_id, _ring_flow([str(contact.id)])) == []
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert [e.key for e in errs] == ["ring"]
+    assert errs[0].msg == (
+        "Sam Lee has only an extension, and this ring step rings phone "
+        "numbers. To reach an extension, let an agent hand the call over."
     )
+
+
+async def test_check_targets_handover_ring_keeps_an_extension(async_session) -> None:
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    flow = _handover_ring_flow([str(contact.id)])
+    assert await check_targets(async_session, org_id, flow) == []
 
 
 async def test_check_targets_unverified_phone(async_session) -> None:

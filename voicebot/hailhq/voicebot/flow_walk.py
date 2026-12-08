@@ -246,6 +246,7 @@ async def walk_until_agent(
             state,
             caller_identity=caller_identity,
             caller_e164=metadata.get("from_e164"),
+            caller_pbx=bool(metadata.get("pbx")),
             skip_forward=bool(metadata.get("skip_forward")),
             org_cfgs=org_cfgs,
             vad=vad,

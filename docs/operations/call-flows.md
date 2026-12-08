@@ -53,10 +53,10 @@ every ringing leg is hung up and recorded.
   30 s ring and the silence check.
 
 Before each dial, `hailhq.core.forward_dial.approve_forward` checks every
-target again: in the workspace, a phone (or an extension on a connected
-phone system), a confirmed phone check, the dial checks of a handover, not
-the caller's own phone, the loop guards, and the balance (one dial on the
-call's hold). A refused target is not dialed; its reason is in the audit log.
+target again: in the workspace, a phone number (never a phone system
+extension, see "Forward rings to phone system extensions (parked)"), a
+confirmed phone check, the dial checks of a handover, not the caller's own
+phone, the loop guards, and the balance (one dial on the call's hold). A refused target is not dialed; its reason is in the audit log.
 All targets refused: the ring takes its `failed` arrow at once.
 
 Each person dialed by a forward ring gets a text and an email: "A call to
@@ -166,14 +166,6 @@ only when:
 Otherwise the leg shows the Hail number. The list starts empty: until a
 carrier is added, every forwarded leg shows the Hail number.
 
-A connected phone system (a PBX number) is not on this list: the
-customer's own phone system dials the leg. Its leg shows the caller
-whenever `show_caller_number` is on and the caller is a full international
-number or an extension (`PBX_CALLER_ID` in `hailhq.core.handover`); a hidden
-caller, or the setting off, shows the Hail number. A phone system that
-refuses the caller's number with SIP 403 gets the same one redial with the
-Hail number as a carrier does.
-
 If a carrier refuses a leg that shows the caller's number (SIP 403,
 `CALLER_ID_REFUSED` in `hailhq.voicebot.forward_ring`), the voicebot dials
 that person once more showing the Hail number, for what is left of the ring.
@@ -223,15 +215,51 @@ starts with a ring records nothing until an agent that records takes over.
   forward ring is not dialed again (`phone_on_live_forward`, reading the open
   `forward` rows of `call_legs`). It catches two workspaces that forward to
   each other's phones. A row of a call that ended is not live, even when a
-  worker crashed before it closed the row.
-- **Guard 2 for an extension** (`extension_loops_back`): an extension is
-  refused only when the call came back from it: a live forward to that
-  extension, on the same phone system, of a call from the same caller (the
-  extension forwarded the call back to the Hail number, showing its caller).
-  A second caller to a shared reception or ring group extension rings it,
-  and extension 101 of another phone system is a different phone. A hidden
-  caller cannot be compared: then any live forward to that extension on the
-  same phone system refuses it.
+  worker crashed before it closed the row. It matches phone numbers only: a
+  forward ring never rings an extension (next section).
+
+## Forward rings to phone system extensions (parked)
+
+Owner ruling, 2026-12-08: a forward ring rings phone numbers only, never a
+phone system extension. An agent's handover to an extension works as
+before.
+
+What is refused, and where:
+
+- **Save**: `PUT /v1/numbers/{id}/call-flow` answers 422 for a forward
+  `ring` step whose person has only an extension (`EXTENSION_FORWARD` in
+  `hailhq.api.routes.call_flows`), naming the step. A handover ring keeps
+  extension targets.
+- **Dial time**: `approve_forward` dials the person's phone number only. A
+  person with only an extension is skipped with the audit reason
+  `extension` (`call.forward.blocked`), never dialed.
+
+Why: an extension can forward the call back to the Hail number, and the
+call then loops. Guard 1 misses it: the call that comes back shows the
+original caller, who is not a Hail number. Guard 2 matches phone numbers
+across workspaces and does not see extensions.
+
+Loop rules tried, and the case each one broke:
+
+- **Match the extension in every workspace**: two workspaces with
+  extension 101 block each other.
+- **Match the extension inside the workspace**: a reception or ring group
+  extension takes one caller at a time, and two phone systems in one
+  workspace that both have extension 101 block each other.
+- **Match the same caller on the same phone system**: misses the loop when
+  the phone system shows the extension's own number instead of the caller,
+  and blocks a second caller when a company shows one main number for all
+  its staff.
+- **With a hidden caller, any live forward to the extension blocks**: a
+  phone system that sends every caller as anonymous by default (3CX does)
+  makes a ring group take one caller at a time.
+
+To lift it, Hail needs a loop rule tested on a real phone system: for
+example a hop marker that the phone system passes back on the call that
+returns, or treating calls from the phone system's own numbers as unknown.
+Test it with 3CX (anonymous callers, ring groups) before turning extension
+targets back on. Then remove the save refusal and the dial-time skip in the
+same PR.
 
 ## Reading a forward
 

@@ -684,6 +684,7 @@ def make_agent_bridge(
     language: str | None = None,
     *,
     caller_e164: str | None = None,
+    caller_pbx: bool = False,
     org_cfgs: dict | None = None,
     vad: Any = None,
 ) -> Callable[[BridgeRoute], Awaitable[BridgeOutcome]]:
@@ -745,7 +746,7 @@ def make_agent_bridge(
         recording = await is_recorded(call_id)
         if route.answer_check == "press_1":
             prompt, notice = answer_check.prompt_text(
-                caller_e164, language, recording=recording
+                caller_e164, language, recording=recording, pbx=caller_pbx
             )
             if notice is not None:
                 audio.prepare(notice, language)
@@ -784,6 +785,7 @@ def make_agent_bridge(
             caller_e164=caller_e164,
             language=language,
             recording=recording,
+            pbx=caller_pbx,
         )
 
     async def _dial(
@@ -3631,6 +3633,7 @@ async def _run_call(
             language=language,
             watch=lambda identity: _contact_spoke(ctx, session, identity),
             caller_e164=metadata.get("from_e164") if inbound else None,
+            caller_pbx=inbound and bool(metadata.get("pbx")),
             org_cfgs=org_cfgs,
             vad=vad,
         ),

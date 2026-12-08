@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
 from hailhq.voicebot import answer_check, flow_walk, forward_ring
@@ -82,6 +83,7 @@ class Walk:
 
     async def ring(self, ctx, call_id, snap, node, state, **kw) -> RingResult:
         self.rung.append((node.key, node.targets, kw["skip_forward"]))
+        self.kw = kw
         return self.outcomes.pop(0)
 
     async def say(self, line, language, seconds) -> None:
@@ -128,6 +130,15 @@ async def test_ring_no_answer_then_agent_starts_session():
     # The walk's own time limit is gone: the agent's takes over.
     assert "flow_cap" not in state
     assert ctx.shutdown_calls == []
+
+
+@pytest.mark.parametrize("pbx", [True, False])
+async def test_ring_knows_a_phone_system_call(pbx):
+    ctx = FakeJobContext()
+    w = Walk([RingResult("no_answer")])
+    md = _metadata(_snapshot(no_answer="desk"), pbx=pbx)
+    await _walk(ctx, md, w)
+    assert w.kw["caller_pbx"] is pbx
 
 
 async def test_ring_failed_then_end_hangs_up():

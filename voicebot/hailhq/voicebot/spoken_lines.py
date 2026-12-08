@@ -394,11 +394,12 @@ def spoken_lines(language: str | None) -> SpokenLines:
     return by_language(SPOKEN_LINES, language)
 
 
-def say_caller(e164: str | None, lines: SpokenLines) -> str:
-    """The caller's number as the prompt says it: each digit alone. A
-    colleague on a phone system extension is its digits the same way. A
-    hidden or anonymous caller is ``lines.hidden_caller``."""
-    if caller_extension(e164):
+def say_caller(e164: str | None, lines: SpokenLines, *, pbx: bool = False) -> str:
+    """The caller's number as the prompt says it: each digit alone. On a
+    connected phone system call (``pbx``), a colleague's extension is its
+    digits the same way; elsewhere a short code is no number to call back.
+    A hidden or anonymous caller is ``lines.hidden_caller``."""
+    if pbx and caller_extension(e164):
         return " ".join(e164 or "")
     if not e164 or not e164.startswith("+") or not e164[1:].isdigit():
         return lines.hidden_caller

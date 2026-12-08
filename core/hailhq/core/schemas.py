@@ -5065,7 +5065,9 @@ class FlowNodeIn(BaseModel):
             "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
             "Only on `ring` steps, which need at least one. A ring that forwards the "
             "call rings one person; a ring an agent hands over to can list several, "
-            "and the agent calls one of them at a time."
+            "and the agent calls one of them at a time. A ring that forwards the "
+            "call rings phone numbers only: a person with only a phone system "
+            "extension is reached through an agent's handover."
         ),
     )
 

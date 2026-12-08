@@ -323,44 +323,39 @@ def test_caller_id_needs_a_full_number(monkeypatch):
 # --- connected phone systems --------------------------------------------------
 
 
-async def _pbx_call(
-    s, *, e164, caller=CALLER, extension="101", org=None, conn=None, number=None
-):
+async def _pbx_call(s, *, e164, caller=CALLER, extension="101"):
     """An inbound call to ``e164`` on a connected phone system, from
-    ``caller``, and one contact on extension ``extension``. ``org``,
-    ``conn`` and ``number`` reuse a workspace, a phone system and a number."""
-    org = org or uuid.uuid4()
-    if conn is None:
-        conn = SipConnection(
-            organization_id=org,
-            label="Main office",
-            inbound_username="hail-" + uuid.uuid4().hex[:12],
-            encrypted_inbound_password="token",
-            default_region="US",
-            pbx_host="pbx.example.com",
-            livekit_outbound_trunk_id="ST_out_pbx",
-        )
-        s.add(conn)
-        await s.flush()
-    if number is None:
-        number = PhoneNumber(
-            organization_id=org,
-            e164=e164,
-            country_code="US",
-            number_type="local",
-            capabilities=["voice"],
-            provider="pbx",
-            provisioning_state="active",
-            sip_connection_id=conn.id,
-        )
-        s.add(number)
-        await s.flush()
+    ``caller``, and one contact on extension ``extension`` with no phone."""
+    org = uuid.uuid4()
+    conn = SipConnection(
+        organization_id=org,
+        label="Main office",
+        inbound_username="hail-" + uuid.uuid4().hex[:12],
+        encrypted_inbound_password="token",
+        default_region="US",
+        pbx_host="pbx.example.com",
+        livekit_outbound_trunk_id="ST_out_pbx",
+    )
+    s.add(conn)
+    await s.flush()
+    number = PhoneNumber(
+        organization_id=org,
+        e164=e164,
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="pbx",
+        provisioning_state="active",
+        sip_connection_id=conn.id,
+    )
+    s.add(number)
+    await s.flush()
     call = Call(
         organization_id=org,
         to_number_id=number.id,
         direction="inbound",
         from_e164=caller,
-        to_e164=number.e164,
+        to_e164=e164,
         status="in_progress",
         provider="pbx",
         voice_config={},
@@ -370,133 +365,40 @@ async def _pbx_call(
     person = Contact(organization_id=org, name="Front desk", extension=extension)
     s.add_all([call, person])
     await s.commit()
-    return call, str(person.id), conn, number
+    return call, str(person.id)
 
 
-async def _forwarding_to(s, call, extension="101"):
-    """``call``'s forward ring rings ``extension`` now (its live leg row)."""
-    s.add(
-        CallLeg(
-            call_id=call.id,
-            role="forward",
-            provider="pbx",
-            direction="outbound",
-            to_e164=extension,
-            joined_at=datetime.now(timezone.utc),
-            cost_status="missing",
-        )
+async def _legs(s, call) -> list[CallLeg]:
+    return (
+        (await s.execute(select(CallLeg).where(CallLeg.call_id == call.id)))
+        .scalars()
+        .all()
     )
-    await s.commit()
 
 
-async def test_same_extension_in_two_workspaces_is_not_a_loop(
+async def test_forward_never_rings_an_extension_on_a_phone_system_call(
     async_session, add_phone_number, quotes_off
 ):
-    """Loop guard 2 for an extension: another workspace's extension 101 is
-    a different phone, even for the same caller."""
-    other, *_ = await _pbx_call(async_session, e164="+14155550102")
-    await _forwarding_to(async_session, other)
-    call, wire, *_ = await _pbx_call(async_session, e164="+14155550103")
-    (route,) = await _approve(async_session, call, _ring(wire))
-    assert route.to_e164 == "101"
-    assert await _reasons(async_session, call) == []
+    """A forward ring rings phone numbers only: an extension could forward
+    the call back to the Hail number and loop."""
+    call, wire = await _pbx_call(async_session, e164="+14155550103")
+    assert await _approve(async_session, call, _ring(wire)) == []
+    assert await _reasons(async_session, call) == ["extension"]
+    assert await _legs(async_session, call) == []
 
 
-async def test_two_callers_ring_the_same_group_extension(
+async def test_forward_never_rings_an_extension_on_a_carrier_call(
     async_session, add_phone_number, quotes_off
 ):
-    """A reception or ring group extension takes a second caller while the
-    first one is still forwarded there."""
-    first, _, conn, number = await _pbx_call(async_session, e164="+14155550106")
-    await _forwarding_to(async_session, first)
-    second, wire, *_ = await _pbx_call(
-        async_session,
-        e164=number.e164,
-        caller="+14155550198",
-        org=first.organization_id,
-        conn=conn,
-        number=number,
+    call = await _call(async_session, add_phone_number)
+    person = Contact(
+        organization_id=call.organization_id, name="Front desk", extension="101"
     )
-    (route,) = await _approve(async_session, second, _ring(wire))
-    assert route.to_e164 == "101"
-
-
-async def test_extension_101_on_two_phone_systems_of_one_workspace(
-    async_session, add_phone_number, quotes_off
-):
-    first, *_ = await _pbx_call(async_session, e164="+14155550107")
-    await _forwarding_to(async_session, first)
-    second, wire, *_ = await _pbx_call(
-        async_session, e164="+14155550108", org=first.organization_id
-    )
-    (route,) = await _approve(async_session, second, _ring(wire))
-    assert route.to_e164 == "101"
-
-
-async def test_extension_that_forwards_back_is_a_loop(
-    async_session, add_phone_number, quotes_off
-):
-    """Extension 101 forwards back to the Hail number and shows the first
-    caller: the same caller comes back on the same phone system. Loop
-    guard 1 misses it (the caller is no Hail number); guard 2 refuses it."""
-    first, _, conn, number = await _pbx_call(async_session, e164="+14155550105")
-    await _forwarding_to(async_session, first)
-    back, wire, *_ = await _pbx_call(
-        async_session,
-        e164=number.e164,
-        org=first.organization_id,
-        conn=conn,
-        number=number,
-    )
-    assert await _approve(async_session, back, _ring(wire)) == []
-    assert await _reasons(async_session, back) == ["on_live_forward"]
-
-
-@pytest.mark.parametrize("busy", [True, False])
-async def test_hidden_caller_extension_loop_guard_fails_closed(
-    async_session, add_phone_number, quotes_off, busy
-):
-    """A hidden caller cannot be compared with the first call's: an
-    extension already on a live forward of the same phone system is
-    refused; a free one rings."""
-    first, _, conn, number = await _pbx_call(
-        async_session, e164="+14155550109", caller="+14155550198"
-    )
-    if busy:
-        await _forwarding_to(async_session, first)
-    hidden, wire, *_ = await _pbx_call(
-        async_session,
-        e164=number.e164,
-        caller="anonymous",
-        org=first.organization_id,
-        conn=conn,
-        number=number,
-    )
-    routes = await _approve(async_session, hidden, _ring(wire))
-    if busy:
-        assert routes == []
-        assert await _reasons(async_session, hidden) == ["on_live_forward"]
-    else:
-        assert [r.to_e164 for r in routes] == ["101"]
-
-
-@pytest.mark.parametrize("show", [True, False])
-async def test_pbx_forward_shows_caller_only_when_the_flow_says(
-    async_session, add_phone_number, quotes_off, show
-):
-    call, wire, *_ = await _pbx_call(async_session, e164="+14155550104")
-    (route,) = await approve_forward(
-        async_session,
-        call.id,
-        _ring(wire),
-        show_caller_number=show,
-        skip_forward=False,
-    )
-    assert route.from_e164 == (CALLER if show else "+14155550104")
-    # The voicebot dials with ``from_e164`` only for a route that shows the
-    # caller.
-    assert route.shows_caller is show
-    assert route.hail_number == "+14155550104"
+    async_session.add(person)
+    await async_session.commit()
+    assert await _approve(async_session, call, _ring(str(person.id))) == []
+    assert await _reasons(async_session, call) == ["extension"]
+    assert await _legs(async_session, call) == []
 
 
 async def test_approve_forward_failure_closes_the_legs_it_opened(

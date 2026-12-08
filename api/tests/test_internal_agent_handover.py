@@ -1477,6 +1477,29 @@ async def test_notices_name_an_extension_caller_on_a_phone_system_call(
     assert words == "A call to +14155550100 from 201 is ringing you now."
 
 
+async def test_handover_text_and_email_name_an_extension_caller(
+    client, async_session, sms_mock, email_mock
+):
+    """Through the routes: a colleague on extension 201 of the phone system
+    calls, and the agent hands over to a person with a phone. A phone system
+    number cannot text, so only the email goes out, naming the extension."""
+    call, contact = await _seed_pbx(
+        async_session, caller="201", extension=None, phone="+14155550123"
+    )
+    await approve_us_sms(async_session, call.organization_id)
+    await _with_sender(async_session, call, contact, email="kai@a.test")
+    payload = _sms_payload(call, contact, reason="")
+    sms = (await _post(client, "/internal/agent/handover-sms", payload)).json()
+    email = (await _post(client, "/internal/agent/handover-email", payload)).json()
+    assert sms == {"sms": "skipped:number_cannot_text"}
+    assert email == {"email": "sent"}
+    assert (await async_session.execute(select(Sms))).scalars().all() == []
+    [mail] = (await async_session.execute(select(Email))).scalars().all()
+    assert mail.body_text == (
+        "Desk (AI agent) is calling you now to connect a caller (201)."
+    )
+
+
 async def test_notices_name_no_short_code_on_a_carrier_call(async_session):
     """A carrier call from a short code: no number to call back."""
     call, _ = await _seed_pbx(async_session, caller="201", provider="twilio")

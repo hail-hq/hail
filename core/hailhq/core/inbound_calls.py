@@ -92,7 +92,6 @@ from hailhq.core.internal_webhook import (
 from hailhq.core.models import (
     Agent,
     Call,
-    CallBalanceHold,
     CallEvent,
     Organization,
     OrganizationCallSettings,
@@ -740,18 +739,6 @@ def _agent_metadata(
 _SNAPSHOT_KEYS = ("handover_targets", "handover_ring", "org_name")
 
 
-async def _plan_only(db: AsyncSession, call: Call) -> bool:
-    """Only the plan pays for ``call``: marked at call start. A call opened
-    before the mark existed counts when its hold was written with the call
-    (one transaction, so both rows carry the same ``now()``): only a
-    plan-only call start writes a hold then. Plan minutes alone do not tell:
-    dials and call extensions write them on any call."""
-    if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY):
-        return True
-    hold = await db.get(CallBalanceHold, call.id)
-    return hold is not None and hold.created_at == call.created_at
-
-
 async def start_agent_step(
     db: AsyncSession, call_id: UUID, agent_id: UUID
 ) -> dict[str, Any] | None:
@@ -784,7 +771,7 @@ async def start_agent_step(
         or (workspace.max_duration_seconds if workspace else None)
         or settings.hail_voice_max_duration_seconds
     )
-    if call.max_duration_seconds and await _plan_only(db, call):
+    if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY) and call.max_duration_seconds:
         # Only the plan pays: the call start held plan minutes for the limit
         # set then, and the agent may not run past what they pay for. A
         # balance-paid call's hold row (a forward dial's) does not count.
@@ -1023,6 +1010,9 @@ async def _answer_or_refuse(
             "organization_id": str(org_id),
             "from_e164": attrs.caller,
             "to_e164": attrs.dialed,
+            # A connected phone system call: an extension caller is a
+            # colleague, said as its digits.
+            "pbx": number.provider == PBX,
             "max_duration_seconds": max_duration,
             **first,
             "flow": snap.to_meta(),

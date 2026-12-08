@@ -40,10 +40,12 @@
 ### Task 1: LiveKit probe (gate)
 
 **Files:**
+
 - Create: `scripts/ops/flow_leg_probe.py`, `scripts/ops/test_flow_leg_probe.py`
 - Create: `docs/operations/call-flows.md` (internal runbook; link it from the runbook list in `CLAUDE.md`)
 
 **Interfaces:**
+
 - Produces: the leg isolation method Task 8 uses, written in `docs/operations/call-flows.md` section "Holding two lines apart".
 
 - [ ] **Step 1: Write the probe.** Run from a laptop against the project, like `place_test_call.py`. It dials 2 phones the operator owns (numbers from argv, never committed) into one room as `fwd-<id>-1` and `fwd-<id>-2`, plus a stand-in caller leg. It checks, and prints PASS or FAIL for each:
@@ -60,10 +62,12 @@
 ### Task 2: Spoken lines
 
 **Files:**
+
 - Modify: `voicebot/hailhq/voicebot/spoken_lines.py`
 - Test: `voicebot/tests/test_spoken_lines.py`
 
 **Interfaces:**
+
 - Produces new `SpokenLines` fields:
   - `answer_check_prompt`: English `"Call from {caller}. Press 1 to take it."`, formatted with `caller`.
   - `hidden_caller`: English `"a hidden number"`, said in place of `{caller}`.
@@ -79,10 +83,12 @@
 ### Task 3: Flow snapshot and walk (core, pure where possible)
 
 **Files:**
+
 - Create: `core/hailhq/core/flow_runtime.py`
 - Test: `core/tests/test_flow_runtime.py`, `api/tests/test_flow_snapshot.py`
 
 **Interfaces:**
+
 - Consumes: `call_flows.load_flow`, `ring_kind`.
 - Produces:
   - `@dataclass(frozen=True) SnapNode(key: str, kind: Literal["start","agent","ring","end"], agent_id: UUID | None, ring_kind: Literal["handover","forward"] | None, ring_seconds: int | None, answer_check: str | None, targets: tuple[str, ...])` (targets are wire ids in saved order).
@@ -103,11 +109,13 @@
 ### Task 4: Dial-time checks and flow targets in the handover routes
 
 **Files:**
+
 - Modify: `core/hailhq/core/handover.py`
 - Modify: `api/hailhq/api/routes/internal/agent.py` (`_linked_person`, `_link_row_exists`, `agent_handover`, `_notice_start`, `agent_handover_result`, `AgentHandoverRequest`, `AgentHandoverNoticeRequest`, `AgentHandoverResultRequest`)
 - Test: `core/tests/test_handover.py`, `api/tests/test_internal_agent_handover.py`
 
 **Interfaces:**
+
 - Produces:
   - `async dial_check(db, org_id: UUID, person: HandoverPerson, *, via_pbx: bool, need_phone_check: bool) -> str | None`: None when Hail may dial; else a reason code (`no_phone`, `country_not_sold`, `gate`, `hail_number`, `unchecked_phone`). `hail_number` and `unchecked_phone` run only when `need_phone_check` (flow targets), so an agent's own contacts keep today's checks. An extension on a `via_pbx` call returns None at once.
   - `handover_targets(db, agent_id, on_call_e164=None, *, via_pbx=False, flow_targets: list[str] | None = None) -> list[dict]`: with `flow_targets`, the people come from `resolve_people(db, org_id, flow_targets)` in that order (the agent's org), not from `agent_handover_contacts`; notes are `""`. Same labels and `on_call` flags.
@@ -124,10 +132,12 @@
 ### Task 5: One copy of the dial hold
 
 **Files:**
+
 - Modify: `core/hailhq/core/call_allowance.py`, `api/hailhq/api/routes/internal/agent.py` (remove `_handover_cap`)
 - Test: `core/tests/test_call_allowance.py` (or the file that tests `hold`), `api/tests/test_internal_agent_handover.py`, `voicebot/tests/test_handover_pickup_window.py`
 
 **Interfaces:**
+
 - Produces `async dial_cap(db, call: Call, to_e164: str, hail_number: str | None, *, limit: int) -> int | None`: the body of today's `_handover_cap`, with `limit` passed in (the route passes `handover_limit(agent)`; a forward ring passes `handover_limit(None)`). Each call counts one dial (`hold(..., dial=True)`), so N calls hold N dials. Commits, as today.
 - Re-check the constants for a 60 s ring: `HANDOVER_RING_MINUTES * 60 >= RING_SECONDS[1] + ANSWER_KEY_SECONDS` and `ANSWER_KEY_SECONDS + HANDOVER_SETTLE_SECONDS <= HANDOVER_PICKUP_SECONDS`. Raise a constant only if a test fails, and say why in its comment.
 
@@ -140,11 +150,13 @@
 ### Task 6: Live forward legs, loop guard 2, answered forwards, `call.forwarded`
 
 **Files:**
+
 - Modify: `core/hailhq/core/call_legs.py`, `core/hailhq/core/handover.py` (`ANSWERED_HANDOVER_SQL`, `answered_handover_exists`), `core/hailhq/core/webhook_events.py`
 - Create: `core/hailhq/core/forwards.py`
 - Test: `core/tests/test_call_legs.py`, `api/tests/test_forwards.py`, the existing tests of `pool.py`, `reconcile.py`, `plans.py`, `threads.py`
 
 **Interfaces:**
+
 - `call_legs`:
   - `LegRecord.role: Literal["call","handover","forward"]`; new `row_id: UUID | None = None`.
   - `async open_live_leg(call_id: UUID, to_e164: str) -> UUID | None`: inserts a `forward` leg row at dial time (`joined_at = now`, `left_at` NULL, `cost_status = 'missing'`), returns its id; fails open (None).
@@ -164,10 +176,12 @@
 ### Task 7: `open_inbound_call` reads the flow
 
 **Files:**
+
 - Modify: `core/hailhq/core/inbound_calls.py`
 - Test: `core/tests/test_inbound_calls.py` (and its api counterpart if the DB cases live there)
 
 **Interfaces:**
+
 - Consumes: Task 3, Task 4 `handover_targets(flow_targets=...)`, Task 6.
 - `_answer_or_refuse` starts from `snapshot_flow(db, number)` and `first_step(snap)`:
   - `agent`: today's checks and metadata; `handover_targets` uses the snapshot's handover ring targets when the node has one (`flow_targets`), else the agent's rows.
@@ -185,11 +199,13 @@
 ### Task 8: Answer check
 
 **Files:**
+
 - Create: `voicebot/hailhq/voicebot/answer_check.py`
 - Modify: `voicebot/hailhq/voicebot/amd.py` (a leg classifier that needs no `AgentSession`)
 - Test: `voicebot/tests/test_answer_check.py`
 
 **Interfaces:**
+
 - Consumes: Task 1 method, Task 2 lines, `pickup.PickupAudio`, `pickup.transcribe_and_classify`, `amd.GREETING_CLASSIFICATION_PROMPT`.
 - Produces:
   - `ANSWER_KEY_SECONDS = 10`.
@@ -208,12 +224,14 @@
 ### Task 9: Forward ring
 
 **Files:**
+
 - Create: `core/hailhq/core/forward_dial.py`, `voicebot/hailhq/voicebot/forward_ring.py`
 - Modify: `api/hailhq/api/routes/internal/agent.py` (`_notice_text`, `handover_sms_text` caller)
 - Modify: `core/hailhq/core/handover.py` (`forward_sms_text`)
 - Test: `api/tests/test_forward_dial.py`, `voicebot/tests/test_forward_ring.py`
 
 **Interfaces:**
+
 - `forward_dial.py` (voicebot calls it in `session_scope`, as it calls `open_inbound_call`):
   - `@dataclass(frozen=True) ForwardRoute(contact_id: str, name: str, to_e164: str, from_e164: str, trunk_id: str, headers: dict[str, str] | None, max_seconds: int | None, country: str | None, live_leg_id: UUID | None)`.
   - `async approve_forward(db, call_id: UUID, node: SnapNode, *, show_caller_number: bool, skip_forward: bool) -> list[ForwardRoute]`: empty when `skip_forward`. First the route gates `/handover` has: call `in_progress`, and `has_funds(db, org, "call")` when `CALL_META_BILLED` (else empty). Per target in order: `resolve_people`, `dial_check(need_phone_check=True)`, `phone_on_live_forward` (counts `failed`), `voice_route(db, number)`, caller ID (Task 13; Hail number until then), `dial_cap(..., limit=handover_limit(None))` only when `CALL_META_BILLED and quotes_enabled()` (else `max_seconds=None`; 0 skips the target), `open_live_leg`. Each refusal writes `agent.handover.blocked`-style audit `call.forward.blocked` with the reason code.
@@ -232,11 +250,13 @@
 ### Task 10: The flow walk in the voicebot
 
 **Files:**
+
 - Create: `voicebot/hailhq/voicebot/flow_walk.py`
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`_run_call`, `handle_sip_disconnect`), `voicebot/hailhq/voicebot/leg_tracker.py`, `core/hailhq/core/inbound_calls.py` (`start_agent_step`)
 - Test: `voicebot/tests/test_flow_walk.py`, `voicebot/tests/test_agent.py`, `voicebot/tests/test_leg_tracker.py`
 
 **Interfaces:**
+
 - `LegTracker(inbound, is_handover, is_forward)`: role `forward` for `fwd-*` legs; `seen` keeps `row_id` from `state["live_legs"][identity]` so `record_call_legs` updates the live row.
 - `handle_sip_disconnect`: a `fwd-*` leg is handled like a `human-*` leg (`state["forward"]`: ringing or settling legs are reported by the ring; the bridged leg hanging up ends the call `normal_hangup`). The caller leaving while legs ring deletes the room (Review Focus 1).
 - `async start_agent_step(db, call_id: UUID, agent_id: UUID) -> dict | None` (core): re-reads the agent (live, `voice_enabled`, same org), sets `calls.agent_id`, `voice_config`, `initial_prompt`, `max_duration_seconds` (the agent's, else workspace, else default), turns recording on when the agent records and the call does not yet. Returns the agent's metadata block, or None (call ends `no_agent`).
@@ -253,10 +273,12 @@
 ### Task 11: Handover ring
 
 **Files:**
+
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`make_agent_bridge`, `LATE_LEG_WATCH_SECONDS`), `core/hailhq/core/agent_tools/transfer_call.py`, `core/hailhq/core/agent_tools/spec.py` (`BridgeRoute`)
 - Test: `voicebot/tests/test_agent.py`, `voicebot/tests/test_tools.py`
 
 **Interfaces:**
+
 - Metadata: an agent step with a handover ring carries `"handover_ring": {"key", "ring_seconds", "answer_check", "targets"}` (Task 7).
 - `transfer_call.bind` reads it and sends `flow_targets=targets` on `/handover`, `/handover-sms`, `/handover-email`, `/handover-result`.
 - `BridgeRoute` gains `ring_seconds: int | None = None` and `answer_check: Literal["press_1","detect"] | None = None`. `make_agent_bridge` uses `route.ring_seconds or HANDOVER_RING_SECONDS` for `ringing_timeout`; with `answer_check` it runs Task 8's check (with `hold_apart`, the caller hears ringback) instead of the silence watch; without it, today's silence watch. `LATE_LEG_WATCH_SECONDS` becomes `RING_SECONDS[1] + 10`.
@@ -271,10 +293,12 @@
 ### Task 12: Recording switch
 
 **Files:**
+
 - Modify: `voicebot/hailhq/voicebot/agent.py` (`record_answered_call`), `voicebot/hailhq/voicebot/flow_walk.py`, `core/hailhq/core/call_flows.py` (`FLOW_RECORDING_ENABLED = True`), `core/hailhq/core/schemas.py` (`recording_enabled` description)
 - Test: `voicebot/tests/test_flow_walk.py`, `voicebot/tests/test_recording.py`, `api/tests/test_call_flows_api.py`
 
 **Interfaces:**
+
 - With the flow switch on, the voicebot says `recording_notice` in the flow's `language` to the caller (`say_fixed_line`) before the recording starts, then `start_recording` as today. The forward walk starts the recording after the notice even with no agent. Each person who picks up hears the notice inside `press_1` (Task 8), or after a `detect` verdict of a person, before `join`.
 - Switch off: today's agent rule; no agent recording means nothing is recorded.
 
@@ -287,10 +311,12 @@
 ### Task 13: Caller number on forwarded legs
 
 **Files:**
+
 - Modify: `core/hailhq/core/forward_dial.py`, `core/hailhq/core/call_flows.py`, `api/hailhq/api/routes/call_flows.py`, `voicebot/hailhq/voicebot/forward_ring.py`, `core/hailhq/core/schemas.py` (`show_caller_number` description)
 - Test: `api/tests/test_forward_dial.py`, `api/tests/test_call_flows_api.py`, `voicebot/tests/test_forward_ring.py`
 
 **Interfaces:**
+
 - `CALLER_NUMBER_CARRIERS: frozenset[str]` in `call_flows.py` replaces `SHOW_CALLER_NUMBER_ENABLED`. It lists the carriers whose test call passed (Step 3), starting empty.
 - `caller_id(number: PhoneNumber, caller_e164: str | None, show: bool) -> tuple[str, dict[str, str]]` in `forward_dial.py`: the caller's number and any carrier setup (headers, `sip_source_call_id`) when `show`, the carrier is listed and the caller is a `+` number; else the Hail number.
 - No save check (Rulings, decision 2): `show_caller_number: true` is accepted on every number. At dial time, a number whose carrier is not on the passed list presents the Hail number. Flip the column default and the schema default to true in a migration (existing flows keep their saved value).
@@ -305,6 +331,7 @@
 ### Task 14: Allow `ring` steps in the API
 
 **Files:**
+
 - Modify: `core/hailhq/core/call_flows.py` (`RING_NODES_ENABLED = True`), `api/hailhq/api/routes/call_flows.py` (`_save_errors` runs `check_targets` always; drop the flag branch), `core/hailhq/core/schemas.py` (remove "not available yet" from `kind` and keep it on `detect` only)
 - Modify: `openapi/openapi.yaml`, `cli/` generated client
 - Test: `api/tests/test_call_flows_api.py`, `core/tests/test_call_flows_rules.py`
@@ -318,10 +345,12 @@
 ### Task 15: Measure `detect`, runbook, local CI, PR
 
 **Files:**
+
 - Create: `scripts/ops/answer_check_eval.py`, `scripts/ops/test_answer_check_eval.py`
 - Modify: `docs/operations/call-flows.md`, `CLAUDE.md` (runbook list line), `core/hailhq/core/call_flows.py` (`DETECT_ENABLED`, only if the bar is met)
 
 **Interfaces:**
+
 - `answer_check_eval.py`: places test forward calls through a test flow (`answer_check: detect` set directly in the database of a non-production stack or with the flag on locally) to phones the operator lists in a local file (never committed), each marked `person` or `mailbox`. Prints per class: calls, right verdicts, `no_verdict` count, median time to verdict. Run with `PYTHONPATH=core uv run python scripts/ops/answer_check_eval.py <phones.json> <out.json>`.
 
 - [ ] **Step 1: Unit-test the scoring** (`test_answer_check_eval.py`): a list of verdicts gives the right counts and rates. Run `uv run --frozen pytest scripts/ops/test_answer_check_eval.py -v`. Expected: PASS.
@@ -341,8 +370,11 @@
 - Webhook `call.forwarded` (`call_id`, `forward.node_key`, `forward.contact_id`, `forward.ring_ms`) and the call event kind `forward` in `GET /v1/events`.
 - Phone checks from PR 2: `POST /v1/phone-checks`, `POST /v1/phone-checks/{id}/confirm`, `GET /v1/phone-checks`, `DELETE /v1/phone-checks/{id}`.
 - `VOICE_CONFIGURATION_HELP`: how a flow's handover ring replaces an agent's own handover contacts for that number.
+- A forward ring rings phone numbers only: a person with only a phone system extension is refused on a forward `ring` step (422), and reached through an agent's handover instead.
 
 ## Open decisions
+
+Ruling (owner, 2026-12-08): a forward ring rings phone numbers only, never a phone system extension, for now. The API refuses a forward `ring` step whose person has only an extension (422 that names the step); at dial time such a person is skipped with the audit reason `extension`. An agent's handover to an extension stays as before. Reason: an extension that forwards back to the Hail number makes a call loop, and every loop rule tried either missed a loop or blocked a real second caller. The rules tried and what is needed to lift it: `docs/operations/call-flows.md`, "Forward rings to phone system extensions (parked)".
 
 Ruling (owner, 2026-12-08): a forward ring rings 1 phone for now. The API refuses a forward `ring` node with more than 1 target (422 that names the node). Handover rings keep 1 to 5 targets, since the agent dials one person at a time (2 contacts for emergencies). The probe gate runs with 1 phone; ringing 2 or more phones at once waits for a 2-phone probe pass.
 

@@ -19,17 +19,11 @@ from uuid import UUID
 from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_allowance import dial_cap
 from hailhq.core.call_flows import CALLER_NUMBER_CARRIERS
-from hailhq.core.call_legs import (
-    close_live_leg,
-    extension_loops_back,
-    open_live_leg,
-    phone_on_live_forward,
-)
-from hailhq.core.carrier_routing import PBX, voice_route
+from hailhq.core.call_legs import close_live_leg, open_live_leg, phone_on_live_forward
+from hailhq.core.carrier_routing import voice_route
 from hailhq.core.db import independent_session_scope
 from hailhq.core.flow_runtime import SnapNode
 from hailhq.core.handover import (
-    PBX_CALLER_ID,
     country_of,
     dial_check,
     handover_limit,
@@ -59,7 +53,7 @@ class ForwardRoute:
     # when no cap applies (self-host, or the price is unknown).
     max_seconds: int | None
     # The target's country (ISO 3166 alpha-2, upper case) for LiveKit's
-    # ``destination``; None for an extension.
+    # ``destination``; None when unknown.
     country: str | None
     # The ``forward`` call leg written at dial time (loop guard 2).
     live_leg_id: UUID | None
@@ -159,7 +153,6 @@ async def approve_forward(
         for wire in node.targets:
             await _blocked(call, wire, "carrier_route_failed")
         return []
-    via_pbx = call.provider == PBX
     caller = call.from_e164 if call.direction == "inbound" else call.to_e164
     hidden = bool((call.metadata_ or {}).get(CALLER_HIDDEN_META))
     hail_number = hail_number_of(call)
@@ -171,58 +164,33 @@ async def approve_forward(
             if person is None:
                 await _blocked(call, wire, "no_contact")
                 continue
-            # On a connected call the extension wins: the phone system dials it.
-            extension = pbx_extension(person.extension) if via_pbx else None
-            target = extension or person.phone_e164
+            # A forward ring rings phone numbers only, never a phone system
+            # extension (docs/operations/call-flows.md, "Forward rings to
+            # phone system extensions (parked)"). The save refuses one.
+            target = person.phone_e164
             if not target:
-                await _blocked(call, wire, "no_phone")
+                reason = "extension" if pbx_extension(person.extension) else "no_phone"
+                await _blocked(call, wire, reason)
                 continue
             if target == caller:
                 # It would ring the phone already on the call.
                 await _blocked(call, wire, "contact_is_on_call")
                 continue
             refused = await dial_check(
-                db, org, person, via_pbx=via_pbx, need_phone_check=True
+                db, org, person, via_pbx=False, need_phone_check=True
             )
             if refused is not None:
                 await _blocked(call, wire, refused)
                 continue
-            if target.startswith("+"):
+            if await phone_on_live_forward(db, target):
                 # Loop guard 2: a forward ring of another call rings it now.
-                looped = await phone_on_live_forward(db, target)
-            else:
-                # An extension that forwards back to the Hail number shows the
-                # first caller, so guard 1 misses that loop: the same caller
-                # back on the same phone system. A hidden caller cannot be
-                # compared: any live forward to it there counts (fail closed).
-                known = caller if caller and PBX_CALLER_ID.fullmatch(caller) else None
-                looped = bool(
-                    number.sip_connection_id is not None
-                    and await extension_loops_back(
-                        db,
-                        target,
-                        sip_connection_id=number.sip_connection_id,
-                        caller=known,
-                    )
-                )
-            if looped:
                 await _blocked(call, wire, "on_live_forward")
                 continue
-            if via_pbx:
-                # A connected call shows the person on the line when the flow
-                # says so; a withheld or unusable caller ID shows the Hail number
-                # instead.
-                shown = bool(
-                    show_caller_number and caller and PBX_CALLER_ID.fullmatch(caller)
-                )
-                from_e164 = caller if shown and caller else hail_number
-                shows_caller, caller_headers = from_e164 != hail_number, {}
-            else:
-                shown, caller_headers = caller_id(
-                    number, None if hidden else caller, show_caller_number
-                )
-                shows_caller = shown != number.e164
-                from_e164 = shown if shows_caller else hail_number
+            shown, caller_headers = caller_id(
+                number, None if hidden else caller, show_caller_number
+            )
+            shows_caller = shown != number.e164
+            from_e164 = shown if shows_caller else hail_number
             max_seconds = None
             if billed and quotes_enabled():
                 max_seconds = await dial_cap(
@@ -231,7 +199,7 @@ async def approve_forward(
                 if max_seconds == 0:
                     await _blocked(call, wire, "insufficient_funds")
                     continue
-            country = country_of(target) if target.startswith("+") else None
+            country = country_of(target)
             routes.append(
                 ForwardRoute(
                     contact_id=wire,

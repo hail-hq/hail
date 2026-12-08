@@ -4,7 +4,9 @@ The voicebot calls :func:`record_call_legs` when a call ends. A call flow
 forward ring also writes a ``forward`` row at each dial
 (:func:`open_live_leg`) and closes it when that dial ends
 (:func:`close_live_leg`), so loop guard 2 (:func:`phone_on_live_forward`)
-sees which phones are on a live forward leg. The api runs
+sees which phone numbers are on a live forward leg, in any workspace. A
+forward ring rings phone numbers only, never a phone system extension, so
+the guard has no extension rule. The api runs
 :func:`fetch_leg_costs` every few minutes: it reads each pending leg's call
 record at its carrier and stores the cost. Carriers write those records a
 few minutes after the call, so a leg is asked about again every
@@ -25,7 +27,7 @@ from uuid import UUID
 
 from hailhq.core.carrier_routing import PBX, carrier
 from hailhq.core.db import session_scope
-from hailhq.core.models import Call, CallLeg, PhoneNumber
+from hailhq.core.models import Call, CallLeg
 from hailhq.core.providers.voice.base import CarrierNotConfigured, LegCost, LegRef
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from sqlalchemy import exists, func, or_, select, update
@@ -182,44 +184,23 @@ async def close_live_leg(row_id: UUID) -> None:
         logger.warning("leg %s could not be closed", row_id, exc_info=True)
 
 
-def _live_forward_to(target: str) -> list:
-    """A ``forward`` leg to ``target`` still ringing or on a live call. A
-    row of a call that has ended (a crashed worker's, closed by the sweeper)
-    does not count."""
-    return [
-        CallLeg.role == "forward",
-        CallLeg.to_e164 == target,
-        CallLeg.left_at.is_(None),
-        CallLeg.call_id == Call.id,
-        Call.status.not_in(TERMINAL_CALL_STATUSES),
-    ]
-
-
 async def phone_on_live_forward(db: AsyncSession, phone_e164: str) -> bool:
-    """Loop guard 2 for a phone number: ``phone_e164`` is on a live forward
-    leg of any workspace."""
-    return bool(await db.scalar(select(exists().where(*_live_forward_to(phone_e164)))))
-
-
-async def extension_loops_back(
-    db: AsyncSession, extension: str, *, sip_connection_id: UUID, caller: str | None
-) -> bool:
-    """Loop guard 2 for a phone system extension: this call came back from
-    a live forward to ``extension``. That is a forward of a call on the same
-    phone system (``sip_connection_id``) from the same ``caller``: the
-    extension forwarded the call back to the Hail number, showing its
-    caller. Another caller on a shared reception or ring group extension, or
-    extension 101 of another phone system, is no loop. ``caller`` None (a
-    hidden caller, which cannot be compared): any live forward to that
-    extension on the phone system counts, so a loop is never missed."""
-    where = [
-        *_live_forward_to(extension),
-        Call.to_number_id == PhoneNumber.id,
-        PhoneNumber.sip_connection_id == sip_connection_id,
-    ]
-    if caller is not None:
-        where.append(Call.from_e164 == caller)
-    return bool(await db.scalar(select(exists().where(*where))))
+    """Loop guard 2: ``phone_e164`` is on a live forward leg of any
+    workspace. A row of a call that has ended (a crashed worker's, closed by
+    the sweeper) does not count."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    CallLeg.role == "forward",
+                    CallLeg.to_e164 == phone_e164,
+                    CallLeg.left_at.is_(None),
+                    CallLeg.call_id == Call.id,
+                    Call.status.not_in(TERMINAL_CALL_STATUSES),
+                )
+            )
+        )
+    )
 
 
 async def fetch_leg_costs(now: datetime | None = None) -> int:

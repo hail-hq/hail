@@ -83,9 +83,17 @@ def test_say_caller_extension_says_its_digits(language):
     """A colleague on the phone system calls from an extension: the prompt
     says the extension, not a hidden number."""
     lines = SPOKEN_LINES[language]
-    assert say_caller("201", lines) == "2 0 1"
+    assert say_caller("201", lines, pbx=True) == "2 0 1"
+
+
+@pytest.mark.parametrize("language", ["en", "fr", "ja"])
+def test_say_caller_short_code_on_a_carrier_call_is_hidden(language):
+    lines = SPOKEN_LINES[language]
+    assert say_caller("201", lines) == lines.hidden_caller
 
 
 def test_answer_check_prompt_names_an_extension_caller():
-    prompt, _ = prompt_text("201", "en", recording=False)
+    prompt, _ = prompt_text("201", "en", recording=False, pbx=True)
     assert prompt == "Call from 2 0 1. Press 1 to take it."
+    prompt, _ = prompt_text("201", "en", recording=False)
+    assert prompt == "Call from a hidden number. Press 1 to take it."

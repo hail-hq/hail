@@ -376,11 +376,17 @@ async def notice_to_leg(audio: LegAudio, leg: str, language: str | None) -> None
 
 
 def prompt_text(
-    caller_e164: str | None, language: str | None, *, recording: bool
+    caller_e164: str | None,
+    language: str | None,
+    *,
+    recording: bool,
+    pbx: bool = False,
 ) -> tuple[str, str | None]:
     """The prompt, and the recording notice said once before it (or None)."""
     lines = spoken_lines(language)
-    prompt = lines.answer_check_prompt.format(caller=say_caller(caller_e164, lines))
+    prompt = lines.answer_check_prompt.format(
+        caller=say_caller(caller_e164, lines, pbx=pbx)
+    )
     return prompt, (lines.recording_notice if recording else None)
 
 
@@ -393,6 +399,7 @@ async def press_1(
     language: str | None,
     recording: bool,
     seconds: float = ANSWER_KEY_SECONDS,
+    pbx: bool = False,
 ) -> bool:
     """True when ``leg`` presses 1 within ``seconds`` from now (its pickup).
 
@@ -415,7 +422,7 @@ async def press_1(
 
     room.on("sip_dtmf_received", _on_dtmf)
     room.on("participant_disconnected", _on_leave)
-    prompt, notice = prompt_text(caller_e164, language, recording=recording)
+    prompt, notice = prompt_text(caller_e164, language, recording=recording, pbx=pbx)
 
     async def _speak() -> None:
         if notice is not None:

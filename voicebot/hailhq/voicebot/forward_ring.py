@@ -204,6 +204,7 @@ async def run_forward_ring(
     caller_identity: str,
     caller_e164: str | None,
     skip_forward: bool,
+    caller_pbx: bool = False,
     org_cfgs: dict | None = None,
     vad: Any = None,
     api: Any = None,
@@ -248,7 +249,7 @@ async def run_forward_ring(
     recording = snap.recording_enabled
     if check == "press_1":
         prompt, notice = answer_check.prompt_text(
-            caller_e164, snap.language, recording=recording
+            caller_e164, snap.language, recording=recording, pbx=caller_pbx
         )
         if notice is not None:
             audio.prepare(notice, snap.language)
@@ -407,6 +408,7 @@ async def run_forward_ring(
             caller_e164=caller_e164,
             language=snap.language,
             recording=recording,
+            pbx=caller_pbx,
         )
 
     closed: set[str] = set()
