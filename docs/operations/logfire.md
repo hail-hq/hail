@@ -122,9 +122,11 @@ the discovery spans (`ping`, `tools/list`, `prompts/list`, `resources/list`,
 400 or more), and 404s on unknown paths (scanners) are not exported;
 `tools/call` is. Logfire skips successful SQL spans for the queue checks that
 claim SMS replies, email replies, call summaries, webhook deliveries, and email
-forwards. Pool metrics, delivery traces, failed queries, and worker error logs
-remain visible. Exported SQL spans retain operation, timing, parent trace, and
-error status.
+forwards. For `hail-api`, the exporter also skips successful standalone
+SQLAlchemy spans under 250 ms. It keeps slow standalone SQL, failed queries,
+and SQL in request and delivery traces. Pool metrics and worker error logs
+remain visible. Exported SQL spans retain operation, timing, parent trace,
+and error status.
 SQL text and parameters stay private, including display messages and parent-span errors.
 
 The lock has SQLAlchemy 2.1.6, Logfire/Logfire SDK 5.6.0, and SQLAlchemy

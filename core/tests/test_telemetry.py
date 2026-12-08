@@ -16,6 +16,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlags
 from sqlalchemy import text
 
@@ -444,6 +445,60 @@ def test_sql_export_keeps_operation_and_timing_without_display_or_error_content(
     assert exported.status.description is None
     assert (exported.start_time, exported.end_time) == (1, 2)
     assert original.attributes[sql_key] == "SELECT 'PRIVATE-SQL-LITERAL'"
+
+
+@pytest.mark.parametrize(
+    "service_name, span_overrides, keep",
+    [
+        pytest.param("hail-api", {}, False, id="fast-standalone"),
+        pytest.param(
+            "hail-api",
+            {"end_time": 1_250_000_000},
+            True,
+            id="slow-standalone",
+        ),
+        pytest.param(
+            "hail-api",
+            {"status": Status(StatusCode.ERROR)},
+            True,
+            id="failed-standalone",
+        ),
+        pytest.param(
+            "hail-api",
+            {"parent": SpanContext(123, 456, False, TraceFlags(1))},
+            True,
+            id="child-span",
+        ),
+        pytest.param(
+            "hail-api",
+            {"instrumentation_scope": InstrumentationScope("application")},
+            True,
+            id="application-span",
+        ),
+        pytest.param("hail-api", {"end_time": None}, True, id="missing-duration"),
+        pytest.param("hail-voicebot", {}, True, id="different-service"),
+    ],
+)
+def test_logfire_filters_only_fast_successful_standalone_api_sql(
+    service_name, span_overrides, keep
+):
+    span_options = {
+        "instrumentation_scope": InstrumentationScope(
+            "opentelemetry.instrumentation.sqlalchemy"
+        ),
+        "start_time": 1_000_000_000,
+        "end_time": 1_249_999_999,
+    }
+    span_options.update(span_overrides)
+    span = ReadableSpan("SELECT", **span_options)
+
+    memory = InMemorySpanExporter()
+    exporter = telemetry.PrivateSpanExporter(memory, {"service.name": service_name})
+    exporter.export([span])
+
+    assert [record.name for record in memory.get_finished_spans()] == (
+        ["SELECT"] if keep else []
+    )
 
 
 def test_non_sql_spans_keep_their_db_operation():

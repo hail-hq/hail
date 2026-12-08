@@ -76,7 +76,9 @@ CONTENT_FIELDS = frozenset(
     }
 )
 _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
+_API_SERVICE = "hail-api"
 _MCP_SERVICE = "hail-mcp"
+_API_FAST_SQL_NS = 250_000_000
 _SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
 # MCP spans that only answer discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
@@ -286,19 +288,29 @@ def private_span(
     )
 
 
-def _is_noise(span: ReadableSpan, *, mcp: bool) -> bool:
+def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
     attributes = span.attributes or {}
     if (
-        attributes.get(DB_QUEUE_POLL) is True
-        and span.instrumentation_scope is not None
+        span.instrumentation_scope is not None
         and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
         and span.status.status_code != StatusCode.ERROR
     ):
-        return True
+        if attributes.get(DB_QUEUE_POLL) is True:
+            return True
+        # Keep SQL that explains request or delivery latency, plus slow
+        # standalone operations that need investigation.
+        if (
+            service_name == _API_SERVICE
+            and span.parent is None
+            and span.start_time is not None
+            and span.end_time is not None
+            and 0 <= span.end_time - span.start_time < _API_FAST_SQL_NS
+        ):
+            return True
     route = attributes.get("http.route")
     if route == "/healthz":
         return True
-    if not mcp:
+    if service_name != _MCP_SERVICE:
         return False
     # mcp 2 names its own request spans after the method and sets this.
     method = attributes.get("mcp.method.name")
@@ -334,11 +346,11 @@ class PrivateSpanExporter(SpanExporter):
         self.resource_attributes = resource_attributes
 
     def export(self, spans: Sequence[ReadableSpan]):
-        mcp = (self.resource_attributes or {}).get("service.name") == _MCP_SERVICE
+        service_name = (self.resource_attributes or {}).get("service.name")
         filtered = [
             private_span(span, self.resource_attributes)
             for span in spans
-            if not _is_noise(span, mcp=mcp)
+            if not _is_noise(span, service_name=service_name)
         ]
         if not filtered:
             return SpanExportResult.SUCCESS
