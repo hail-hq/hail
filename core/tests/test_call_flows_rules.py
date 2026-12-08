@@ -249,9 +249,30 @@ def test_forward_ring_wrong_edge_kind(rings_on):
     only(f, "r")
 
 
-def test_ring_refused_by_default():
-    errs = check_graph(t2())
-    assert ("r", NOT_AVAILABLE_YET) in [(x.key, x.msg) for x in errs]
+def test_ring_allowed_by_default():
+    assert check_graph(t2()) == []
+    assert check_graph(t3()) == []
+
+
+def test_forward_ring_two_targets_refused():
+    f = flow(
+        [n("s", "start"), n("r", "ring", targets=[TARGET, "member:x"]), n("x", "end")],
+        [e("s", "r", "next"), e("r", "x", "no_answer")],
+    )
+    errs = only(f, "r")
+    assert any("rings one person" in x.msg for x in errs)
+
+
+def test_handover_ring_two_targets_allowed():
+    f = flow(
+        [
+            n("s", "start"),
+            n("a", "agent"),
+            n("r", "ring", targets=[TARGET, "member:x"]),
+        ],
+        [e("s", "a", "next"), e("a", "r", "handover")],
+    )
+    assert check_graph(f) == []
 
 
 def test_detect_refused(rings_on):

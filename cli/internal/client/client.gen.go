@@ -4018,20 +4018,20 @@ type FlowNodeIn struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeInKind `json:"kind"`
 
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can ring several, all at once.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeInAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeInAnswerCheck string
 
-// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeInKind string
 
 // FlowNodeOut defines model for FlowNodeOut.
@@ -4045,7 +4045,7 @@ type FlowNodeOut struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeOutKind `json:"kind"`
 
 	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
@@ -4054,14 +4054,14 @@ type FlowNodeOut struct {
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can ring several, all at once.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeOutAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeOutAnswerCheck string
 
-// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeOutKind string
 
 // FlowOut defines model for FlowOut.

@@ -269,24 +269,27 @@ async def test_misspelled_field_is_refused(
     ).status_code == 404
 
 
-async def test_ring_put_skips_the_people_checks(
-    client, org, async_session, inbound_hooks, monkeypatch
+async def test_ring_put_runs_the_people_checks(
+    client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
-    """Ring steps are refused for now: the per-person lookups do not run."""
+    """A person whose phone is not confirmed: the save is refused, naming
+    the ring step."""
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
     async_session.add(contact)
     await async_session.commit()
-    people_checks = AsyncMock(return_value=[])
-    monkeypatch.setattr(call_flows_routes, "check_targets", people_checks)
     body = _ring_flow([str(contact.id)]).model_dump(mode="json")
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
     )
     assert r.status_code == 422, r.text
-    assert NOT_AVAILABLE_YET in _msgs(r)
-    people_checks.assert_not_awaited()
+    assert {
+        "loc": ["body", "nodes", "ring"],
+        "msg": "Confirm Sam Lee's phone with a code first.",
+        "type": "value_error",
+    } in r.json()["detail"]
+    livekit_mock.add_inbound_number.assert_not_awaited()
 
 
 def test_delete_declares_only_its_own_errors() -> None:
@@ -359,28 +362,136 @@ async def test_start_end_unregisters_and_clears_agent(
     assert row.inbound_registered_at is None
 
 
-async def test_ring_node_is_not_available_yet(
+async def _two_people(session: AsyncSession, org_id) -> list[str]:
+    ids = []
+    for phone, name in ((CONTACT_PHONE, "Sam Lee"), (MEMBER_PHONE, "Kai Park")):
+        contact = Contact(organization_id=org_id, name=name, phone_e164=phone)
+        session.add(contact)
+        await session.commit()
+        await _verify(session, org_id, phone)
+        ids.append(str(contact.id))
+    return ids
+
+
+def _forward_body(targets: list[str], **node) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "ring", "kind": "ring", "ring_seconds": 20, "targets": targets}
+            | node,
+            {"key": "end", "kind": "end"},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "ring", "kind": "next"},
+            {"from_key": "ring", "to_key": "end", "kind": "no_answer"},
+        ],
+    }
+
+
+def _handover_body(agent, targets: list[str]) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent)},
+            {"key": "people", "kind": "ring", "ring_seconds": 30, "targets": targets},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "desk", "kind": "next"},
+            {"from_key": "desk", "to_key": "people", "kind": "handover"},
+        ],
+    }
+
+
+def _ring_first_then_agent(agent, target: str) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "ring", "kind": "ring", "ring_seconds": 20, "targets": [target]},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent)},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "ring", "kind": "next"},
+            {"from_key": "ring", "to_key": "desk", "kind": "no_answer"},
+            {"from_key": "ring", "to_key": "desk", "kind": "failed"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "template", ["agent", "forward", "handover", "ring_then_agent"]
+)
+async def test_each_template_saves_and_registers(
+    client, org, async_session, inbound_hooks, livekit_mock, template
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    body = {
+        "agent": lambda: _template(agent),
+        "forward": lambda: _forward_body(people[:1]),
+        "handover": lambda: _handover_body(agent, people),
+        "ring_then_agent": lambda: _ring_first_then_agent(agent, people[0]),
+    }[template]()
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    livekit_mock.add_inbound_number.assert_awaited_once()
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is not None
+    got = (await client.get(url, headers=headers)).json()
+    assert got == r.json()
+    rings = [n for n in got["nodes"] if n["kind"] == "ring"]
+    for ring in rings:
+        assert ring["answer_check"] == "press_1"
+        assert ring["needs_targets"] is False
+
+
+async def test_forward_ring_with_two_targets_is_422(
     client, org, async_session, inbound_hooks
 ) -> None:
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
-    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
-    async_session.add(contact)
-    await async_session.commit()
-    body = {
-        "nodes": [
-            {"key": "start", "kind": "start"},
-            {
-                "key": "ring",
-                "kind": "ring",
-                "ring_seconds": 20,
-                "targets": [str(contact.id)],
-            },
-        ],
-        "edges": [{"from_key": "start", "to_key": "ring", "kind": "next"}],
-    }
+    people = await _two_people(async_session, org_id)
     r = await client.put(
-        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_forward_body(people),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    (err,) = [d for d in r.json()["detail"] if d["loc"] == ["body", "nodes", "ring"]]
+    assert "rings one person" in err["msg"]
+    # Plain words, no vendor.
+    assert "Twilio" not in err["msg"] and "LiveKit" not in err["msg"]
+
+
+async def test_handover_ring_with_two_targets_saves(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_handover_body(agent, people),
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    (ring,) = [n for n in r.json()["nodes"] if n["kind"] == "ring"]
+    assert ring["targets"] == people
+
+
+async def test_detect_is_still_not_available(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_forward_body(people[:1], answer_check="detect"),
+        headers=headers,
     )
     assert r.status_code == 422, r.text
     assert {
@@ -752,8 +863,8 @@ async def test_delete_failure_keeps_the_flow(
 
 
 # ---------------------------------------------------------------------------
-# check_targets: the per-person save checks. Unreachable through the route
-# while ring steps are refused, so called directly.
+# check_targets: the per-person save checks, one test each (called
+# directly; test_ring_put_runs_the_people_checks covers the route).
 # ---------------------------------------------------------------------------
 
 

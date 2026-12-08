@@ -5015,8 +5015,7 @@ class FlowNodeIn(BaseModel):
     kind: Literal["start", "agent", "ring", "end"] = Field(
         description=(
             "What the step does. `start` is where a call enters. `agent` hands the "
-            "call to a voice agent. `ring` rings phones. `end` hangs up. "
-            "`ring` steps are not available yet: a save with one is refused."
+            "call to a voice agent. `ring` rings phones. `end` hangs up."
         )
     )
     agent_id: UUID | None = Field(
@@ -5040,7 +5039,9 @@ class FlowNodeIn(BaseModel):
         max_length=32,
         description=(
             "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
-            "Only on `ring` steps, which need at least one."
+            "Only on `ring` steps, which need at least one. A ring that forwards the "
+            "call rings one person; a ring an agent hands over to can ring several, "
+            "all at once."
         ),
     )
 

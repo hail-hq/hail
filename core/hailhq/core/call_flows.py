@@ -45,13 +45,17 @@ logger = logging.getLogger(__name__)
 
 MAX_NODES = 10
 MAX_RING_TARGETS = 5
+# A ring that forwards the call (no agent hands over to it) rings one
+# person; a handover ring rings up to MAX_RING_TARGETS.
+MAX_FORWARD_TARGETS = 1
 RING_SECONDS = (10, 60)
 # How long a person who picked up has to press 1 (``answer_check:
 # press_1``), counted from pickup. The voicebot's answer check waits this
 # long; the dial hold's pickup window covers it.
 ANSWER_KEY_SECONDS = 10
-# Ring nodes and `detect` stay refused until the call runtime runs them.
-RING_NODES_ENABLED = False
+# `detect` stays refused until its measurement meets the bar (the call
+# flows runbook).
+RING_NODES_ENABLED = True
 DETECT_ENABLED = False
 FLOW_RECORDING_ENABLED = True
 # The carriers (``PhoneNumber.provider``) that showed the caller's number on
@@ -323,11 +327,19 @@ def _ring_parent_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[Flow
         if node.kind != "ring":
             continue
         parents = [e for e in flow.edges if e.to_key == key]
-        if any(e.kind == "handover" for e in parents) and len(parents) > 1:
+        handover = any(e.kind == "handover" for e in parents)
+        if handover and len(parents) > 1:
             errs.append(
                 FlowError(
                     key,
                     "A ring step the agent hands over to cannot have another way in. Remove the other arrow into it.",
+                )
+            )
+        if not handover and len(node.targets) > MAX_FORWARD_TARGETS:
+            errs.append(
+                FlowError(
+                    key,
+                    "A ring step that forwards the call rings one person. Keep one, or ring the others from an agent's handover.",
                 )
             )
     return errs

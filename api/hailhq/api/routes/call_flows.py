@@ -26,7 +26,7 @@ from hailhq.api.routes.numbers import (
     _reject_if_released,
     _routing_http_error,
 )
-from hailhq.core import call_flows, inbound_routing
+from hailhq.core import inbound_routing
 from hailhq.core.call_flows import (
     BAD_TARGET_ID,
     FOREIGN_AGENT,
@@ -255,10 +255,7 @@ async def _save_errors(
     if len(flow.nodes) > MAX_NODES or len(flow.edges) > MAX_EDGES:
         return errs
     errs.extend(await _agent_errors(db, org_id, flow))
-    # Ring steps are refused for now (check_graph says so): skip the
-    # per-person lookups until the call runtime can ring them.
-    if call_flows.RING_NODES_ENABLED:
-        errs.extend(await check_targets(db, org_id, flow))
+    errs.extend(await check_targets(db, org_id, flow))
     return errs
 
 
