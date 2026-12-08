@@ -9,8 +9,10 @@ and SLEE42 as SLE, E42. Spaces in a code split it the same way. An
 international number keeps its country code apart: +12015550134 is read as
 +1, 201, 555, 0134. A run of digits that is a valid phone number, in the
 call's region or as a North American number with its leading 1, is read in
-the groups of that number's own format (12015550134 as 1, 201, 555, 0134).
-Other digits are read in threes. Codes with other characters (a dash, a dot,
+the groups of that number's own format (12015550134 as 1, 201, 555, 0134),
+each part whole up to five digits; so is a valid international number
+(+44 20 7946 0958). Other digits are read in threes. The part of an email
+address before the at sign is read whole: it is one name. Codes with other characters (a dash, a dot,
 an at sign) are left as written, since those characters are part of what is
 said.
 
@@ -31,10 +33,19 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 
 OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
+# A part of a phone number's own format up to this long is read whole, the
+# way people say it (7946 in 020 7946 0958, 12345 in a 5-digit block).
+MAX_PHONE_PART = 5
 # An open tag held longer than this is not waited for: speech goes on.
 MAX_HELD = 64
 # Letters and digits in any script, optionally split by single spaces.
 _CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?: [^\W_]+)*)</spell>")
+# A code followed by this is the part of an email address before the at
+# sign (``<spell>slee42</spell> at northgate dot com``): read it whole, as
+# grouping it would split one name (sle, e42).
+_EMAIL_AFTER = re.compile(r"\s*(?:@|at\s)", re.IGNORECASE)
+# What can still grow into ``_EMAIL_AFTER`` when more text comes.
+_EMAIL_AFTER_START = re.compile(r"\s{0,2}(?:a|at)?", re.IGNORECASE)
 
 
 def digit_groups(digits: str) -> list[str]:
@@ -73,30 +84,68 @@ def number_region(*numbers: str | None) -> str | None:
     return None
 
 
+def _local_part(match: re.Match[str]) -> bool:
+    """Whether the code tag ``match`` is the part of an email address before
+    the at sign: letters, no plus, and an at sign after it. A number before
+    " at" (call 2015550134 at nine) is still a number."""
+    return (
+        not match.group(1)
+        and not match.group(2).replace(" ", "").isdigit()
+        and _EMAIL_AFTER.match(match.string, match.end()) is not None
+    )
+
+
+def _phone_parts(parts: list[str]) -> list[str]:
+    """A phone number's format parts, each read whole up to
+    ``MAX_PHONE_PART`` digits; a longer part in threes."""
+    return [
+        g
+        for part in parts
+        for g in ([part] if len(part) <= MAX_PHONE_PART else digit_groups(part))
+    ]
+
+
+def _format_parts(
+    text: str, region: str | None, digits: str, *styles: int
+) -> list[str] | None:
+    """The digit parts of ``text`` as a valid phone number is written in
+    the first of ``styles`` whose parts join to ``digits``, else None."""
+    try:
+        number = phonenumbers.parse(text, region)
+    except phonenumbers.NumberParseException:
+        return None
+    if not phonenumbers.is_valid_number(number):
+        return None
+    for style in styles:
+        parts = re.findall(r"\d+", phonenumbers.format_number(number, style))
+        if "".join(parts) == digits:
+            return parts
+    return None
+
+
 def _phone_groups(digits: str, region: str | None) -> list[str] | None:
     """The groups of ``digits`` as a phone number is written: a valid
     number in ``region``, or a North American one with its leading 1. None
     when it is neither, or when its format drops or adds a digit."""
-    tries: list[tuple[str, str | None]] = []
+    national = phonenumbers.PhoneNumberFormat.NATIONAL
+    international = phonenumbers.PhoneNumberFormat.INTERNATIONAL
+    parts = None
     if region:
-        tries.append((digits, region))
-    if len(digits) == 11 and digits.startswith("1"):
-        tries.append(("+" + digits, None))
-    for text, where in tries:
-        try:
-            number = phonenumbers.parse(text, where)
-        except phonenumbers.NumberParseException:
-            continue
-        if not phonenumbers.is_valid_number(number):
-            continue
-        for style in (
-            phonenumbers.PhoneNumberFormat.NATIONAL,
-            phonenumbers.PhoneNumberFormat.INTERNATIONAL,
-        ):
-            parts = re.findall(r"\d+", phonenumbers.format_number(number, style))
-            if "".join(parts) == digits:
-                return [g for part in parts for g in digit_groups(part)]
-    return None
+        parts = _format_parts(digits, region, digits, national, international)
+    if parts is None and len(digits) == 11 and digits.startswith("1"):
+        parts = _format_parts("+" + digits, None, digits, national, international)
+    return _phone_parts(parts) if parts is not None else None
+
+
+def _international_groups(digits: str) -> list[str] | None:
+    """The groups of ``+digits``, the country code first, as the number is
+    written (+44 20 7946 0958). None when it is not a valid number."""
+    parts = _format_parts(
+        "+" + digits, None, digits, phonenumbers.PhoneNumberFormat.INTERNATIONAL
+    )
+    if parts is None or len(parts) < 2:
+        return None
+    return ["+" + parts[0], *_phone_parts(parts[1:])]
 
 
 def group_spelled_codes(text: str, region: str | None = None) -> str:
@@ -107,17 +156,22 @@ def group_spelled_codes(text: str, region: str | None = None) -> str:
         plus, code_text = match.group(1), match.group(2)
         if plus and not code_text.replace(" ", "").isdigit():
             return match.group(0)
+        if _local_part(match):
+            return match.group(0)
         if not plus:
-            groups = (
-                _phone_groups(code_text, region) if code_text.isdigit() else None
-            ) or [g for part in code_text.split(" ") for g in digit_groups(part)]
+            joined = code_text.replace(" ", "")
+            groups = (_phone_groups(joined, region) if joined.isdigit() else None) or [
+                g for part in code_text.split(" ") for g in digit_groups(part)
+            ]
             if len(groups) == 1:
                 return match.group(0)
             return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
         digits = code_text.replace(" ", "")
         if len(digits) <= MAX_GROUP:
             return match.group(0)
-        if (code := _country_code(digits)) is not None:
+        if (phone := _international_groups(digits)) is not None:
+            groups = phone
+        elif (code := _country_code(digits)) is not None:
             groups = ["+" + code, *digit_groups(digits[len(code) :])]
         else:
             # No known country code: group the digits, "+" on the first.
@@ -165,10 +219,22 @@ def _tag_start(buf: str) -> int:
 
 def _ready(buf: str) -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
-    and a tail that may begin a tag waits for the next chunk."""
+    a closed tag waits until the text after it shows whether it is the
+    start of an email address, and a tail that may begin a tag waits for
+    the next chunk."""
     opened = buf.rfind(OPEN)
-    if opened != -1 and buf.find(CLOSE, opened) == -1 and len(buf) - opened <= MAX_HELD:
-        return opened
+    if opened != -1 and len(buf) - opened <= MAX_HELD:
+        closed = buf.find(CLOSE, opened)
+        if closed == -1:
+            return opened
+        code = _CODE_TAG.fullmatch(buf, opened, closed + len(CLOSE))
+        if (
+            code is not None
+            and not code.group(1)
+            and not code.group(2).replace(" ", "").isdigit()
+            and _EMAIL_AFTER_START.fullmatch(buf, closed + len(CLOSE))
+        ):
+            return opened
     return len(buf) - _tag_start(buf)
 
 

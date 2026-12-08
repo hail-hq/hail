@@ -41,8 +41,12 @@ def test_groups_of_three_with_a_last_group_of_two_to_four(digits, groups):
     "number, spoken",
     [
         ("+12015550134", ["+1", "201", "555", "0134"]),
-        ("+442079460000", ["+44", "207", "946", "0000"]),
-        ("+4930123456", ["+49", "301", "234", "56"]),
+        # Each part of the number's own format is read whole, up to five
+        # digits: 20 stays one group in a London number.
+        ("+442079460958", ["+44", "20", "7946", "0958"]),
+        # The phone library's own example number for IN: 74104 is one part.
+        ("+917410410123", ["+91", "74104", "10123"]),
+        ("+4930123456", ["+49", "30", "123", "456"]),
     ],
 )
 def test_an_international_number_keeps_its_country_code_apart(number, spoken):
@@ -78,10 +82,80 @@ def test_short_codes_and_codes_with_other_characters_stay(code):
     assert group_spelled_codes(text) == text
 
 
-def test_the_part_of_an_email_address_that_is_spelled_is_grouped():
-    assert group_spelled_codes("<spell>slee42</spell> at northgate dot com") == (
-        "<spell>sle</spell>, <spell>e42</spell> at northgate dot com"
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<spell>slee42</spell> at northgate dot com",
+        "<spell>slee42</spell>@northgate.com",
+        "Write to <spell>samlee2024</spell> At northgate dental dot com.",
+    ],
+)
+def test_the_part_of_an_email_address_before_the_at_is_read_whole(text):
+    assert group_spelled_codes(text) == text
+
+
+def test_a_code_followed_by_other_words_is_still_grouped():
+    assert group_spelled_codes("<spell>slee42</spell> attached") == (
+        "<spell>sle</spell>, <spell>e42</spell> attached"
     )
+
+
+@pytest.mark.parametrize(
+    "digits, region, spoken",
+    [
+        ("02079460958", "GB", ["020", "7946", "0958"]),
+        # The phone library's example number for IN, written 074104 10123:
+        # the five-digit part stays whole, the six-digit one is split.
+        ("07410410123", "IN", ["074", "104", "10123"]),
+        # Written with spaces: the number's own parts still decide.
+        ("074104 10123", "IN", ["074", "104", "10123"]),
+    ],
+)
+def test_a_national_number_keeps_its_format_parts_whole(digits, region, spoken):
+    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    assert group_spelled_codes(f"<spell>{digits}</spell>", region) == expected
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["Mail <spell>slee42</spell>", " at northgate dot com."],
+        ["Mail <spell>slee42</spell> ", "a", "t northgate dot com."],
+        ["Mail <spell>slee42</spell>", "@northgate.com."],
+    ],
+)
+async def test_a_streamed_email_address_is_read_whole(parts):
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "".join(parts)
+
+
+@pytest.mark.parametrize(
+    "text, spoken",
+    [
+        (
+            "Call <spell>2015550134</spell> at nine.",
+            "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell> at nine.",
+        ),
+        (
+            "Call <spell>+12015550134</spell> at any time.",
+            (
+                "Call <spell>+1</spell>, <spell>201</spell>, <spell>555</spell>, "
+                "<spell>0134</spell> at any time."
+            ),
+        ),
+    ],
+)
+async def test_a_number_before_at_is_still_grouped(text, spoken):
+    assert group_spelled_codes(text) == spoken
+    parts = [text[: text.index(" at")], text[text.index(" at") :]]
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == spoken
+
+
+async def test_a_streamed_code_before_other_words_is_grouped():
+    parts = ["Code <spell>slee42</spell>", " and", " more."]
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "Code <spell>sle</spell>, <spell>e42</spell> and more."
 
 
 async def _chunks(*parts):
@@ -262,8 +336,8 @@ def _voice(stream=None):
         ("Pin <spell>4821</spell>.", "Pin 4 8 2 1."),
         # The spelled part of an email address.
         (
-            "<spell>sle</spell>, <spell>e42</spell> at northgate dental dot com",
-            "s l e, e 4 2 at northgate dental dot com",
+            "<spell>slee42</spell> at northgate dental dot com",
+            "s l e e 4 2 at northgate dental dot com",
         ),
         # A country code keeps its plus.
         ("<spell>+44</spell>, <spell>207</spell>", "+4 4, 2 0 7"),
