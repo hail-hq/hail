@@ -109,8 +109,8 @@ def test_parse_args_refuses(argv):
 
 
 def test_country_of():
-    assert probe.country_of("+442079460123") == "gb"
-    assert probe.country_of("+14155550100") == "us"
+    assert probe.country_of("+442079460123") == "GB"
+    assert probe.country_of("+14155550100") == "US"
     assert probe.country_of("+80012345678") is None
 
 

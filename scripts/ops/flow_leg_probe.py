@@ -133,10 +133,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def country_of(e164: str) -> str | None:
-    """The phone's ISO country, lower case, as LiveKit's ``destination``
-    takes it. None when the number has no single country."""
+    """The phone's ISO country, upper case: LiveKit's ``destination``
+    refuses lower case with ``invalid_argument``, although its region docs
+    show ``fr`` and ``de``. None when the number has no single country."""
     region = iso_country(e164)
-    return region.lower() if region else None
+    return region.upper() if region else None
 
 
 def leg_identity(run_id: str, n: int) -> str:
