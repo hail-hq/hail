@@ -146,8 +146,8 @@ from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import (
     SpeechTracker,
     build_agent_tools,
-    every_call_tools,
     drop_stale_tool_outcomes,
+    every_call_tools,
     pop_tool_outcome,
 )
 from livekit import rtc

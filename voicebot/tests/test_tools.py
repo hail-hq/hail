@@ -20,8 +20,8 @@ from hailhq.voicebot.tools import (
     SPOKEN_TOOL_FAILURE,
     _make_handler,
     build_agent_tools,
-    pop_tool_outcome,
     drop_stale_tool_outcomes,
+    pop_tool_outcome,
 )
 
 # The tools every call keeps, in build order.
@@ -381,9 +381,7 @@ async def test_a_run_whose_event_never_came_is_dropped_by_age(monkeypatch):
         return Refusal("No.")
 
     session = _Session()
-    await _make_handler(_spec(execute=refuse), _tctx())(
-        {}, OutcomeRunContext(session)
-    )
+    await _make_handler(_spec(execute=refuse), _tctx())({}, OutcomeRunContext(session))
     now[0] += tools_mod._MAX_AGE_SECONDS + 1
     drop_stale_tool_outcomes(session)
     await _make_handler(_spec(), _tctx())({}, OutcomeRunContext(session))

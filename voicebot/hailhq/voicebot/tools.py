@@ -242,7 +242,9 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             )
             # No ``ok``: the run's result is unknown (a send that raised
             # after its retry may still have gone out).
-            _record_outcome(context, {"started_at": started_at, "ended_at": time.time()})
+            _record_outcome(
+                context, {"started_at": started_at, "ended_at": time.time()}
+            )
             return SPOKEN_TOOL_FAILURE
 
     return handler
@@ -476,8 +478,8 @@ async def _check_availability(
 __all__ = [
     "SPOKEN_TOOL_FAILURE",
     "build_agent_tools",
-    "every_call_tools",
     "drop_stale_tool_outcomes",
+    "every_call_tools",
     "pop_tool_outcome",
     "wrap_tool",
 ]
