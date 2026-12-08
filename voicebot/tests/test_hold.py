@@ -289,6 +289,25 @@ async def test_agent_drops_a_held_announcement_and_notes_a_hold_end(monkeypatch)
     assert HOLD_ENDED_NOTE not in seen[-1]
 
 
+async def test_an_early_reply_made_during_the_hold_check_is_dropped():
+    """LiveKit can start a reply while the classifier runs. When the hold
+    ends, that reply has no hold-ended note, so it is dropped again."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    held = Mock(active=True, auto=False)
+    drops = []
+    agent._drop_early_reply = lambda: drops.append("dropped")
+
+    async def check(_text):
+        drops.append("checked")
+        return False
+
+    held.keep_holding = check
+    agent.hold = held
+    words = ChatMessage(role="user", content=["Thanks for waiting."])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    assert drops == ["dropped", "checked", "dropped"]
+
+
 async def test_hold_note_names_a_tool_every_call_has():
     assert WAIT_SPEC.name in HOLD_ENDED_NOTE
 
@@ -633,6 +652,40 @@ def test_the_calls_own_model_is_never_the_hold_classifier():
     conversation, checker = Mock(), Mock()
     assert own_classifier((conversation, []), conversation) == (None, [])
     assert own_classifier((checker, [checker]), conversation) == (checker, [checker])
+
+
+@pytest.mark.parametrize("org_fallback", [None, False])
+def test_a_call_with_the_customers_own_model_checks_holds_with_house_checkers(
+    monkeypatch, org_fallback
+):
+    """AMD uses the customer's model on these calls; the hold check uses the
+    house checkers instead, so a word in hold music does not end the hold."""
+    from hailhq.voicebot import agent as agent_mod
+    from hailhq.voicebot import amd
+
+    house = Mock(spec=amd.LLM)
+    monkeypatch.setattr(
+        amd,
+        "house_llm",
+        lambda provider, model: house if provider == "anthropic" else None,
+    )
+    session = Mock()
+    if org_fallback is None:
+        llm, owned = agent_mod.build_hold_classifier(session, llm_override=True)
+    else:
+        org = Mock(fallback_enabled=org_fallback)
+        llm, owned = agent_mod.build_hold_classifier(session, org_cfgs={"llm": org})
+    assert llm is not None and llm is not session.llm
+    assert owned == [house]
+
+
+def test_no_house_checker_means_no_hold_classifier(monkeypatch):
+    from hailhq.voicebot import agent as agent_mod
+    from hailhq.voicebot import amd
+
+    monkeypatch.setattr(amd, "house_llm", lambda provider, model: None)
+    session = Mock()
+    assert agent_mod.build_hold_classifier(session, llm_override=True) == (None, [])
 
 
 def burst(session, now, seconds, *, words="", words_at=0.0, pause=1.0, held=None):

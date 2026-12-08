@@ -119,6 +119,7 @@ from hailhq.voicebot.amd import (
     build_amd_models,
     build_classifier,
     close_models,
+    house_classifier,
     ivr_navigation_instructions,
     run_amd,
 )
@@ -359,6 +360,9 @@ class SpeechSanitizingAgent(Agent):
                 # hold the usual rules apply. For this reply only: in the
                 # history it would make later turns wait on normal requests.
                 self._hold_note = True
+                # An early reply LiveKit started while the check ran has no
+                # note: drop it, so the reply is made with the note.
+                self._drop_early_reply()
 
     def keep_turn(self, message: Any) -> None:
         """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
@@ -1292,14 +1296,37 @@ def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
 
 
 def own_classifier(
-    built: tuple[LLM | None, list[LLM]], conversation: Any
+    built: tuple[LLM | None, list[LLM]],
+    conversation: Any,
+    instead: Callable[[], tuple[LLM | None, list[LLM]]] | None = None,
 ) -> tuple[LLM | None, list[LLM]]:
-    """``build_classifier``'s result, or no classifier when it is the call's
-    own conversation model (a per-call LLM, or an org LLM without fallback):
-    that model may reject the forced tool the check uses. Applied to AMD's
-    classifier too, which is the conversation model in those cases."""
+    """``build_classifier``'s result, or ``instead`` (no classifier when not
+    given) when it is the call's own conversation model (a per-call LLM, or
+    an org LLM without fallback): that model may reject the forced tool the
+    check uses. Applied to AMD's classifier too, which is the conversation
+    model in those cases."""
     llm, owned = built
-    return (None, owned) if llm is conversation else (llm, owned)
+    if llm is not conversation:
+        return llm, owned
+    return instead() if instead is not None else (None, owned)
+
+
+def build_hold_classifier(
+    session: Any,
+    *,
+    org_cfgs: dict[str, Any] | None = None,
+    llm_override: bool = False,
+) -> tuple[LLM | None, list[LLM]]:
+    """The hold check's own classifier and the clients to close. On a call
+    with the customer's own model (a per-call LLM, or an org LLM without
+    fallback), the house checkers: that model may reject the forced tool
+    the check uses, and with none the hold would end on any word. None when
+    no house checker has a model and a key."""
+    return own_classifier(
+        build_classifier(session, org_cfgs=org_cfgs, llm_override=llm_override),
+        session.llm,
+        instead=house_classifier,
+    )
 
 
 class HoldClassifier:
@@ -3391,11 +3418,8 @@ async def _run_call(
             if amd_models is not None
             else None
         ),
-        lambda: own_classifier(
-            build_classifier(
-                session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
-            ),
-            session.llm,
+        lambda: build_hold_classifier(
+            session, org_cfgs=org_cfgs, llm_override=llm_cfg is not None
         ),
         call_id=call_id,
     )

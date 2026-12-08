@@ -213,8 +213,9 @@ def build_classifier(
     is never used: an org's fallback chain also holds Sonnet 5.5.
     ``ANTHROPIC_MODEL`` is the checker only when no other one can be built.
     A per-call LLM, or an org LLM without fallback, is the customer's choice
-    and is used alone. An org LLM with fallback goes first, then the house
-    checkers. Every usable one is built.
+    and is used alone (the hold check uses the house checkers instead, see
+    ``build_hold_classifier`` in agent.py). An org LLM with fallback goes
+    first, then the house checkers. Every usable one is built.
     With no classifier, this returns None and the checks are skipped
     (docs/operations/voice-llm.md). Independent clients: closing them must
     not close the conversation's providers.
@@ -223,13 +224,22 @@ def build_classifier(
     if llm_override or (org is not None and not org.fallback_enabled):
         # run_amd skips AMD when this is not a plain LLM.
         return session.llm, []  # type: ignore[return-value]
+    return house_classifier(first=(lambda: org_llm(org)) if org is not None else None)
+
+
+def house_classifier(
+    first: Callable[[], LLM | None] | None = None,
+) -> tuple[LLM | None, list[LLM]]:
+    """The house checkers (see :func:`build_classifier`), after ``first``
+    when given, and the clients to close. ``(None, [])`` when none has a
+    model and a key."""
     builders: list[Callable[[], LLM | None]] = [
         lambda: house_llm("anthropic", settings.anthropic_backup_model),
         lambda: house_llm("openai", settings.openai_model),
         lambda: house_llm("google", settings.google_amd_model),
     ]
-    if org is not None:
-        builders.insert(0, lambda: org_llm(org))
+    if first is not None:
+        builders.insert(0, first)
     classifiers = [llm for build in builders if (llm := _try_build(build)) is not None]
     # Last resort: ANTHROPIC_MODEL may be Sonnet 5.5, which rejects a
     # forced tool, so it checks only when nothing else can.
