@@ -1539,12 +1539,12 @@ async def test_tool_call_event_records_how_each_call_went(
     ]
 
 
-async def test_tool_call_event_drops_runs_it_does_not_name(
+async def test_tool_call_event_reads_only_its_own_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A run whose own event never came (an interrupted turn) is dropped by
-    the next event, so a later call that reuses its id, name and arguments
-    (a custom model's "call_1") gets its own result, not the stale one."""
+    """Tool batches run in the background, so two can overlap: each event
+    reads only the runs its calls name. A run that raised has no `ok`
+    (unknown), and the output's flag does not stand in for it."""
     recorded: list[dict] = []
 
     async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
@@ -1555,20 +1555,17 @@ async def test_tool_call_event_drops_runs_it_does_not_name(
     tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
     on_tools = session.handlers["function_tools_executed"]
 
-    # Interrupted turn: send_sms refused, its event never came.
-    _record_run(session, "call_1", "send_sms", '{"body": "Hi"}', {"ok": False})
-    # Next turn: another tool under the same id.
-    _record_run(session, "call_1", "end_call", "{}", {"ok": True})
+    # Both batches finish before either event comes.
+    _record_run(session, "call_1", "send_sms", '{"body": "Hi"}', {"ended_at": 1e12})
+    _record_run(session, "call_2", "end_call", "{}", {"ok": True, "ended_at": 1e12})
     on_tools(
         SimpleNamespace(
             function_calls=[
-                SimpleNamespace(name="end_call", arguments="{}", call_id="call_1")
+                SimpleNamespace(name="end_call", arguments="{}", call_id="call_2")
             ],
             function_call_outputs=[SimpleNamespace(is_error=False)],
         )
     )
-    # A later turn runs send_sms again with the same arguments. It is a
-    # framework-style run with no record: its output's flag counts.
     on_tools(
         SimpleNamespace(
             function_calls=[
@@ -1580,9 +1577,11 @@ async def test_tool_call_event_drops_runs_it_does_not_name(
         )
     )
     await asyncio.gather(*list(tasks))
-    assert recorded[0]["calls"] == [{"name": "end_call", "args": {}, "ok": True}]
+    assert recorded[0]["calls"] == [
+        {"name": "end_call", "args": {}, "ok": True, "ended_at": 1e12}
+    ]
     assert recorded[1]["calls"] == [
-        {"name": "send_sms", "args": {"body": "Hi"}, "ok": True}
+        {"name": "send_sms", "args": {"body": "Hi"}, "ended_at": 1e12}
     ]
 
 

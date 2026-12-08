@@ -146,7 +146,8 @@ async def test_error_status_and_empty_body(server, allow_loopback) -> None:
     # Redirects are not followed: a public URL cannot bounce to a private one.
     out = await call_http_tool(_tool(f"{base}/redirect"), _conv(), {})
     assert out.startswith("That tool failed with HTTP 302")
-    assert isinstance(out, Refusal)
+    # A redirect after a POST often means the server acted.
+    assert not isinstance(out, Refusal)
 
 
 async def test_a_server_error_is_not_a_refusal(server, allow_loopback) -> None:
@@ -218,6 +219,37 @@ async def test_a_failure_after_the_request_was_sent_is_not_a_refusal(
         assert out == http_tool.UNREAD
         assert not isinstance(out, Refusal)
     assert len(seen) == 2
+
+
+async def test_a_4xx_whose_body_breaks_is_still_a_refusal(
+    server, allow_loopback
+) -> None:
+    """The server turned the request down (4xx) before its body broke off
+    or stalled: it did nothing, whatever happened to the body."""
+    base, _seen, handlers = server
+
+    async def cut_short(req):
+        resp = web.StreamResponse(status=422)
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        req.transport.close()
+        return resp
+
+    async def stall(req):
+        resp = web.StreamResponse(status=404)
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        await asyncio.sleep(3)
+        return resp
+
+    handlers["/cut"] = cut_short
+    handlers["/stall"] = stall
+    out = await call_http_tool(_tool(f"{base}/cut"), _conv(), {})
+    assert out == "That tool failed with HTTP 422." and isinstance(out, Refusal)
+    out = await call_http_tool(_tool(f"{base}/stall", timeout_seconds=1), _conv(), {})
+    assert out == "That tool failed with HTTP 404." and isinstance(out, Refusal)
 
 
 async def test_unreachable_returns_a_sentence(allow_loopback) -> None:

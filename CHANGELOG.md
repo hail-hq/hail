@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Each tool call in a call's `tool_call` event now says whether it worked (`ok`), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+- Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
 
 ## [0.52.0] (2026-12-07)
 

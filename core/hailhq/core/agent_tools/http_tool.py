@@ -52,9 +52,10 @@ ERROR_BODY_CHARS = 300
 USER_AGENT = "Hail-Agent-Tool/1"
 
 # Refusals only when the customer's server did nothing: the request never
-# reached it, or it turned the request down (a 3xx or 4xx status). Once the
+# reached it, or it turned the request down (a 4xx status). Once the
 # request is on its way the server may have acted, so a timeout, a broken
-# answer or a 5xx status after that is a plain answer.
+# answer, a redirect (a 303 after a POST often means done) or a 5xx status
+# after that is a plain answer.
 BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
 UNREACHABLE = Refusal("That tool could not be reached.")
 UNREAD = "That tool was called, but its answer could not be read."
@@ -171,6 +172,11 @@ def request_body(
     return request_id, json.dumps(payload, separators=(",", ":")).encode()
 
 
+def _turned_down(status: int | None) -> bool:
+    """A 4xx: the server turned the request down, so it did nothing."""
+    return status is not None and 400 <= status < 500
+
+
 async def call_http_tool(
     tool: HttpTool, conv: Conversation, args: dict[str, Any]
 ) -> str:
@@ -196,8 +202,8 @@ async def call_http_tool(
     }
     started = time.monotonic()
     status: int | None = None
-    # Set as aiohttp starts writing the request (connected, headers going
-    # out): from then on the customer's server may act on it.
+    # Set as aiohttp writes the request body (headers alone are only
+    # buffered): from then on the customer's server may act on it.
     sent = False
 
     async def _on_sent(*_args: Any) -> None:
@@ -205,7 +211,7 @@ async def call_http_tool(
         sent = True
 
     trace = aiohttp.TraceConfig()
-    trace.on_request_headers_sent.append(_on_sent)
+    trace.on_request_chunk_sent.append(_on_sent)
     try:
         async with asyncio.timeout(tool.timeout_seconds):
             connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
@@ -229,6 +235,8 @@ async def call_http_tool(
         raw = b"".join(chunks)[:READ_CAP_BYTES]
     except TimeoutError:
         logger.info("http tool %s timed out after %ss", tool.name, tool.timeout_seconds)
+        if _turned_down(status):
+            return Refusal(f"That tool failed with HTTP {status}.")
         late = f"That tool did not answer within {tool.timeout_seconds} seconds."
         return late if sent or status is not None else Refusal(late)
     except aiohttp.ClientConnectorError as exc:
@@ -242,6 +250,8 @@ async def call_http_tool(
         return BLOCKED
     except Exception as exc:
         logger.info("http tool %s failed: %s", tool.name, type(exc).__name__)
+        if _turned_down(status):
+            return Refusal(f"That tool failed with HTTP {status}.")
         return UNREAD if sent or status is not None else UNREACHABLE
     logger.info(
         "http tool %s answered %s in %.0f ms",
@@ -253,8 +263,7 @@ async def call_http_tool(
     if not 200 <= status < 300:
         detail = f": {_clip(text, ERROR_BODY_CHARS)}" if text else "."
         failed = f"That tool failed with HTTP {status}{detail}"
-        # A 5xx may come after the server already acted.
-        return failed if status >= 500 else Refusal(failed)
+        return Refusal(failed) if _turned_down(status) else failed
     if not text:
         return NO_CONTENT
     return _clip(text, MODEL_CAP_CHARS)

@@ -21,7 +21,7 @@ from hailhq.voicebot.tools import (
     _make_handler,
     build_agent_tools,
     pop_tool_outcome,
-    take_tool_outcomes,
+    drop_stale_tool_outcomes,
 )
 
 # The tools every call keeps, in build order.
@@ -228,9 +228,7 @@ class OutcomeRunContext(FakeRunContext):
 
 def _outcome(session, call_id="call_1", name="boom", arguments="{}"):
     """What the session's next tool_call event reads for one call."""
-    return pop_tool_outcome(
-        take_tool_outcomes(session), _call(call_id, name, arguments)
-    )
+    return pop_tool_outcome(session, _call(call_id, name, arguments))
 
 
 async def test_wrapper_records_a_run_that_worked(monkeypatch):
@@ -266,7 +264,7 @@ async def test_wrapper_records_a_refusal_as_not_ok():
     assert _outcome(session)["ok"] is False
 
 
-async def test_wrapper_records_an_exception_as_not_ok():
+async def test_wrapper_records_an_exception_as_unknown():
     async def explode(_ctx, _args):
         raise RuntimeError("kaboom")
 
@@ -277,7 +275,8 @@ async def test_wrapper_records_an_exception_as_not_ok():
 
     assert result == SPOKEN_TOOL_FAILURE
     outcome = _outcome(session)
-    assert outcome["ok"] is False
+    # A send may have gone out before the error: unknown, so no ok.
+    assert "ok" not in outcome
     assert outcome["ended_at"] >= outcome["started_at"]
 
 
@@ -304,10 +303,9 @@ async def test_outcomes_stay_per_session_and_call():
     await handler({}, OutcomeRunContext(first, "call_a"))
 
     assert _outcome(second, "call_a") is None
-    runs = take_tool_outcomes(first)
-    assert pop_tool_outcome(runs, _call("call_b")) is None
-    assert pop_tool_outcome(runs, _call(None)) is None
-    assert pop_tool_outcome(runs, _call("call_a"))["ok"] is True
+    assert pop_tool_outcome(first, _call("call_b")) is None
+    assert pop_tool_outcome(first, _call(None)) is None
+    assert pop_tool_outcome(first, _call("call_a"))["ok"] is True
 
 
 async def test_a_reused_call_id_keeps_each_tool_run_apart():
@@ -328,13 +326,12 @@ async def test_a_reused_call_id_keeps_each_tool_run_apart():
         {}, OutcomeRunContext(session, name="send_sms", arguments='{"body": "Yo"}')
     )
 
-    runs = take_tool_outcomes(session)
     sms_hi = _call(name="send_sms", arguments='{"body": "Hi"}')
     email = _call(name="send_email", arguments='{"body": "Hi"}')
     sms_yo = _call(name="send_sms", arguments='{"body": "Yo"}')
-    assert pop_tool_outcome(runs, sms_hi)["ok"] is False
-    assert pop_tool_outcome(runs, email)["ok"] is True
-    assert pop_tool_outcome(runs, sms_yo)["ok"] is True
+    assert pop_tool_outcome(session, sms_hi)["ok"] is False
+    assert pop_tool_outcome(session, email)["ok"] is True
+    assert pop_tool_outcome(session, sms_yo)["ok"] is True
 
 
 async def test_calls_sharing_an_id_pair_by_item_even_out_of_order():
@@ -352,9 +349,8 @@ async def test_calls_sharing_an_id_pair_by_item_even_out_of_order():
             {}, OutcomeRunContext(session, item_id=item)
         )
 
-    runs = take_tool_outcomes(session)  # read in call order
-    assert pop_tool_outcome(runs, _call(item_id="item_a"))["ok"] is False
-    assert pop_tool_outcome(runs, _call(item_id="item_b"))["ok"] is True
+    assert pop_tool_outcome(session, _call(item_id="item_a"))["ok"] is False
+    assert pop_tool_outcome(session, _call(item_id="item_b"))["ok"] is True
 
 
 async def test_identical_calls_in_one_turn_are_read_in_run_order():
@@ -370,33 +366,44 @@ async def test_identical_calls_in_one_turn_are_read_in_run_order():
     await handler({}, OutcomeRunContext(session))
     await handler({}, OutcomeRunContext(session))
 
-    runs = take_tool_outcomes(session)
-    assert pop_tool_outcome(runs, _call())["ok"] is False
-    assert pop_tool_outcome(runs, _call())["ok"] is True
-    assert pop_tool_outcome(runs, _call()) is None
+    assert pop_tool_outcome(session, _call())["ok"] is False
+    assert pop_tool_outcome(session, _call())["ok"] is True
+    assert pop_tool_outcome(session, _call()) is None
 
 
-async def test_a_run_whose_event_never_came_is_not_read_later():
-    """A turn interrupted before its tool_call event leaves its run behind.
-    The next event takes the whole store, so a later run with the same id,
-    name and arguments is read, never the stale one."""
+async def test_a_run_whose_event_never_came_is_dropped_by_age(monkeypatch):
+    """A run no event read (its event never came) is dropped once older
+    than the limit, so a later call with the same key never reads it."""
+    now = [1000.0]
+    monkeypatch.setattr(tools_mod.time, "time", lambda: now[0])
 
     async def refuse(_ctx, _args):
         return Refusal("No.")
 
     session = _Session()
     await _make_handler(_spec(execute=refuse), _tctx())(
-        {}, OutcomeRunContext(session, "call_1")
+        {}, OutcomeRunContext(session)
     )
-    # The next turn's event names another call; the stale run goes with it.
-    await _make_handler(_spec(name="other"), _tctx())(
-        {}, OutcomeRunContext(session, "call_1", name="other")
-    )
-    assert _outcome(session, "call_1", name="other")["ok"] is True
+    now[0] += tools_mod._MAX_AGE_SECONDS + 1
+    drop_stale_tool_outcomes(session)
+    await _make_handler(_spec(), _tctx())({}, OutcomeRunContext(session))
+    assert _outcome(session)["ok"] is True
+    assert _outcome(session) is None
 
-    # A later turn runs the first tool again under the same id: it works.
-    await _make_handler(_spec(), _tctx())({}, OutcomeRunContext(session, "call_1"))
-    assert _outcome(session, "call_1")["ok"] is True
+
+async def test_an_event_reads_only_its_own_batch():
+    """Tool batches run in the background: one event must not take the
+    runs of another batch still waiting for its event."""
+    session = _Session()
+    handler = _make_handler(_spec(), _tctx())
+    await handler({}, OutcomeRunContext(session, "call_a", item_id="item_a"))
+    await handler({}, OutcomeRunContext(session, "call_b", item_id="item_b"))
+
+    # The event of batch A comes first.
+    assert pop_tool_outcome(session, _call("call_a", item_id="item_a"))["ok"]
+    drop_stale_tool_outcomes(session)
+    # Batch B's run is still there for its own event.
+    assert pop_tool_outcome(session, _call("call_b", item_id="item_b"))["ok"]
 
 
 async def test_outcomes_drop_the_oldest_runs_past_the_cap(monkeypatch):
@@ -406,9 +413,8 @@ async def test_outcomes_drop_the_oldest_runs_past_the_cap(monkeypatch):
     for call_id in ("a", "b", "c"):
         await handler({}, OutcomeRunContext(session, call_id))
 
-    runs = take_tool_outcomes(session)
-    assert pop_tool_outcome(runs, _call("a")) is None
-    assert pop_tool_outcome(runs, _call("c"))["ok"] is True
+    assert pop_tool_outcome(session, _call("a")) is None
+    assert pop_tool_outcome(session, _call("c"))["ok"] is True
 
 
 async def test_a_stored_again_run_is_the_newest_for_the_cap(monkeypatch):
@@ -420,12 +426,11 @@ async def test_a_stored_again_run_is_the_newest_for_the_cap(monkeypatch):
     for call_id in ("a", "b", "a", "c"):
         await handler({}, OutcomeRunContext(session, call_id))
 
-    runs = take_tool_outcomes(session)
-    assert pop_tool_outcome(runs, _call("b")) is None
+    assert pop_tool_outcome(session, _call("b")) is None
     # Both runs of "a" are kept, the newest last.
-    assert pop_tool_outcome(runs, _call("a"))["ok"] is True
-    assert pop_tool_outcome(runs, _call("a"))["ok"] is True
-    assert pop_tool_outcome(runs, _call("c"))["ok"] is True
+    assert pop_tool_outcome(session, _call("a"))["ok"] is True
+    assert pop_tool_outcome(session, _call("a"))["ok"] is True
+    assert pop_tool_outcome(session, _call("c"))["ok"] is True
 
 
 async def test_session_control_waits_for_playout():

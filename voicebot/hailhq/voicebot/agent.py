@@ -147,8 +147,8 @@ from hailhq.voicebot.tools import (
     SpeechTracker,
     build_agent_tools,
     every_call_tools,
+    drop_stale_tool_outcomes,
     pop_tool_outcome,
-    take_tool_outcomes,
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
@@ -2889,11 +2889,13 @@ def attach_event_handlers(
         # SMS/email body can't bloat the event row. The legacy `tools`
         # name list stays for older readers.
         #
-        # Each call also says how it went: `ok` is False when the tool
-        # refused (a Refusal answer) or raised. Hail's own tools add
-        # `started_at` / `ended_at` (wall times, the clock of the speech
-        # times). A framework tool Hail does not wrap gets `ok` from its
-        # output's error flag only. Rows written before this have neither.
+        # Each call also says how it went: `ok` is True when the tool did
+        # it and False when it refused (a Refusal answer). A call without
+        # `ok` has an unknown result: the tool raised, and a send may have
+        # gone out first. Hail's own tools add `started_at` / `ended_at`
+        # (wall times, the clock of the speech times). A framework tool
+        # Hail does not wrap gets `ok` from its output's error flag only.
+        # Rows written before this have neither.
         def _cap(v: Any) -> Any:
             if isinstance(v, str) and len(v) > 200:
                 return v[:200] + "…"
@@ -2904,9 +2906,6 @@ def attach_event_handlers(
             return v
 
         outputs = list(getattr(ev, "function_call_outputs", None) or [])
-        # The whole store: runs this event does not name (an interrupted
-        # turn's) are dropped with it, never read by a later event.
-        outcomes = take_tool_outcomes(session)
         calls = []
         for index, c in enumerate(ev.function_calls):
             raw = getattr(c, "arguments", "") or ""
@@ -2915,12 +2914,14 @@ def attach_event_handlers(
             except ValueError:
                 parsed = {"_raw": _cap(raw)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
-            outcome = pop_tool_outcome(outcomes, c)
+            # Only this event's runs: another batch's wait for their own.
+            outcome = pop_tool_outcome(session, c)
             if outcome is not None:
                 entry.update(outcome)
             elif index < len(outputs):
                 entry["ok"] = not getattr(outputs[index], "is_error", False)
             calls.append(entry)
+        drop_stale_tool_outcomes(session)
         _spawn(
             "tool_call",
             {"tools": [c.name for c in ev.function_calls], "calls": calls},

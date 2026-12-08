@@ -81,18 +81,20 @@ class SpeechTracker:
 
 
 # How each wrapped tool run went, per session, until the session's
-# ``tool_call`` event reads it (``take_tool_outcomes``). A run is keyed by
+# ``tool_call`` event reads it (``pop_tool_outcome``). A run is keyed by
 # the FunctionCall's item id (LiveKit's own, kept on the copy the event
 # gets: livekit-agents 1.8.10 ``voice/generation.py`` hands the tool and
 # the event the same call, the event's by ``model_copy()``), its call id,
 # tool name and raw arguments. The item id tells apart calls a custom LLM
 # sends under one call id ("call_1"), even when they finish out of order.
 # Only calls equal in all four share a queue, read in finish order: pairing
-# those is best effort. Each event takes the session's whole store, so a
-# run whose event never came (an interrupted turn) never reaches a later
-# event. Weak keys: a session's runs go away with it. The cap only guards
-# a session that never gets a ``tool_call`` event.
+# those is best effort. An event takes only the runs its calls name: tool
+# batches run in the background, so another batch's runs may still wait
+# for their own event. Runs no event read within ``_MAX_AGE_SECONDS`` are
+# dropped (``drop_stale_tool_outcomes``). Weak keys: a session's runs go
+# away with it. The cap guards a session that never gets an event.
 _MAX_OUTCOMES = 64
+_MAX_AGE_SECONDS = 300.0
 OutcomeKey = tuple[str, str, str, str]
 _OUTCOMES: weakref.WeakKeyDictionary[Any, dict[OutcomeKey, list[dict[str, Any]]]] = (
     weakref.WeakKeyDictionary()
@@ -111,6 +113,13 @@ def _outcome_key(call: Any) -> OutcomeKey | None:
         str(getattr(call, "name", "") or ""),
         str(getattr(call, "arguments", "") or ""),
     )
+
+
+def _runs(session: Any) -> dict[OutcomeKey, list[dict[str, Any]]] | None:
+    try:
+        return _OUTCOMES.get(session)
+    except TypeError:
+        return None
 
 
 def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
@@ -132,33 +141,39 @@ def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
         runs.pop(next(iter(runs)))
 
 
-def take_tool_outcomes(session: Any) -> dict[OutcomeKey, list[dict[str, Any]]]:
-    """Remove and return every run the session recorded so far. The
-    ``tool_call`` event reads its calls from it with ``pop_tool_outcome``;
-    what it leaves is dropped."""
-    try:
-        return _OUTCOMES.pop(session, {})
-    except TypeError:
-        return {}
-
-
-def pop_tool_outcome(
-    outcomes: dict[OutcomeKey, list[dict[str, Any]]], call: Any
-) -> dict[str, Any] | None:
-    """How a wrapped tool run went, for one FunctionCall of the event:
-    ``ok`` (False when the tool refused or raised), and ``started_at`` /
-    ``ended_at``, the wall times (time.time()) when the tool began acting
-    and when the agent got its answer (after any file reading). A run
-    stopped before the tool acted (end_call while the caller still talks)
-    starts at handler entry. A tool that goes on after it returns (a
-    transfer rings on) has ``ok`` for what it did before returning (it
-    started the dial). None when Hail did not wrap that tool (a framework
-    tool) or the run left no record."""
+def pop_tool_outcome(session: Any, call: Any) -> dict[str, Any] | None:
+    """How a wrapped tool run went, for one FunctionCall of the session's
+    ``tool_call`` event, removed from the store: ``ok`` (False when the
+    tool refused, left out when it raised: a send may have gone out before
+    the error), and ``started_at`` / ``ended_at``, the wall times
+    (time.time()) when the tool began acting and when the agent got its
+    answer (after any file reading). A run stopped before the tool acted
+    (end_call while the caller still talks) starts at handler entry. A tool
+    that goes on after it returns (a transfer rings on) has ``ok`` for what
+    it did before returning (it started the dial). None when Hail did not
+    wrap that tool (a framework tool) or the run left no record."""
     key = _outcome_key(call)
-    queue = outcomes.get(key) if key is not None else None
-    if not queue:
+    runs = _runs(session)
+    if key is None or not runs or not runs.get(key):
         return None
-    return queue.pop(0)
+    queue = runs[key]
+    outcome = queue.pop(0)
+    if not queue:
+        del runs[key]
+    return outcome
+
+
+def drop_stale_tool_outcomes(session: Any) -> None:
+    """Drop runs no event read within ``_MAX_AGE_SECONDS`` (an event that
+    never came), so a later call never reads them."""
+    runs = _runs(session)
+    if not runs:
+        return
+    oldest = time.time() - _MAX_AGE_SECONDS
+    for key in list(runs):
+        runs[key] = [o for o in runs[key] if o.get("ended_at", 0) >= oldest]
+        if not runs[key]:
+            del runs[key]
 
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
@@ -225,10 +240,9 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
-            _record_outcome(
-                context,
-                {"ok": False, "started_at": started_at, "ended_at": time.time()},
-            )
+            # No ``ok``: the run's result is unknown (a send that raised
+            # after its retry may still have gone out).
+            _record_outcome(context, {"started_at": started_at, "ended_at": time.time()})
             return SPOKEN_TOOL_FAILURE
 
     return handler
@@ -463,7 +477,7 @@ __all__ = [
     "SPOKEN_TOOL_FAILURE",
     "build_agent_tools",
     "every_call_tools",
+    "drop_stale_tool_outcomes",
     "pop_tool_outcome",
-    "take_tool_outcomes",
     "wrap_tool",
 ]
