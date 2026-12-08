@@ -215,6 +215,18 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
             "manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
         )
 
+    is_hail_cloud = mode is AuthMode.OAUTH_RS and resource_url in url_variants(
+        _PUBLIC_MCP_URL
+    )
+    if is_hail_cloud:
+        registry_routes.append(
+            Route(
+                "/.well-known/manufact-verification.txt",
+                manufact_verification,
+                methods=["GET"],
+            )
+        )
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
@@ -240,11 +252,7 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     # methods before AuthenticationMiddleware reads the headers.
     middleware = [Middleware(DiscoveryAuthMiddleware), *http_app.user_middleware]
     guide_url = website_url()
-    if (
-        mode is AuthMode.OAUTH_RS
-        and guide_url
-        and resource_url in url_variants(_PUBLIC_MCP_URL)
-    ):
+    if is_hail_cloud and guide_url:
         middleware.insert(
             0,
             Middleware(
@@ -263,11 +271,6 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
             Route(
                 "/.well-known/openai-apps-challenge",
                 openai_apps_challenge,
-                methods=["GET"],
-            ),
-            Route(
-                "/.well-known/manufact-verification.txt",
-                manufact_verification,
                 methods=["GET"],
             ),
             *http_app.routes,

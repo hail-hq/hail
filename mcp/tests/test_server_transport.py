@@ -631,9 +631,9 @@ async def test_openai_apps_challenge_is_public(monkeypatch, oauth):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("oauth", [False, True])
-async def test_manufact_verification_is_public(monkeypatch, oauth):
-    srv = _boot(monkeypatch, oauth=oauth)
+@pytest.mark.parametrize("resource", ["https://mcp.hail.so", "https://mcp.hail.so/"])
+async def test_hail_cloud_serves_manufact_verification(monkeypatch, resource):
+    srv = _boot(monkeypatch, oauth=True, mcp_resource_url=resource)
     transport = httpx.ASGITransport(app=srv.app)
     async with httpx.AsyncClient(
         transport=transport, base_url="https://mcp.hail.so"
@@ -645,6 +645,17 @@ async def test_manufact_verification_is_public(monkeypatch, oauth):
         resp.content
         == b"manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oauth", [False, True])
+async def test_self_host_does_not_serve_manufact_verification(monkeypatch, oauth):
+    resource = "https://self-host.test"
+    srv = _boot(monkeypatch, oauth=oauth, mcp_resource_url=resource)
+    transport = httpx.ASGITransport(app=srv.app)
+    async with httpx.AsyncClient(transport=transport, base_url=resource) as c:
+        resp = await c.get("/.well-known/manufact-verification.txt")
+    assert resp.status_code == 404
 
 
 @pytest.mark.asyncio
