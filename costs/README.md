@@ -125,6 +125,7 @@ Every Monday these jobs run in this order (UTC). Each one writes its own files, 
 | 08:30 | `costs-sync-voice`    | `voice.json`                                   | PR `costs/voice-sync`                       |
 | 09:00 | `costs-stale`         | nothing (reads `main`)                         | issue "Model costs: stale rows"             |
 | 09:30 | `sip-allowlist-check` | nothing (reads `main`)                         | issue "SIP allow-list: carrier IPs changed" |
+| 10:00 | `voices-sync-genders` | `core/hailhq/core/preset_voice_genders.json`   | PR `voices/genders-sync`                    |
 
 Rules:
 
