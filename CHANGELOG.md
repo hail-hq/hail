@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth.
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 
 ## [0.52.0] (2026-12-07)
 

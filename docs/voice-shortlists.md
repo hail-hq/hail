@@ -84,51 +84,29 @@ configured default voices.
 
 ## Backup voices during a call
 
-A call's speech chain has the call's voice first, then backup voices. When a
-voice fails, the call moves to the next one and keeps it for the rest of the
-call (`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`).
-The agent says nothing about it.
+A call speaks its own voice first, then backups
+(`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`). A
+failed voice of Hail's stays out for the rest of the call, and the agent says
+nothing about the change. A workspace's voice on its own key comes back once
+it works again. When every voice failed with nothing spoken in between, every
+voice is tried again, the call's own voice first.
 
-Each backup has the gender of the call's voice when Hail knows that backup's
-gender (`core/hailhq/core/voice_genders.py`). For each provider, the backup is, in
-order:
+Each backup has the call's voice gender when Hail knows it
+(`core/hailhq/core/voice_genders.py`). Per provider, the backup is the first
+of:
 
-1. An approved voice of that gender made for the call's language. Its
-   default voice goes first when it is one of them.
-2. Its default voice, when it has that gender.
+1. An approved voice of that gender made for the call's language.
+2. The default voice (`ELEVENLABS_VOICE_ID`, `CARTESIA_VOICE_ID`, Gemini's
+   Charon), when it has that gender.
 3. An approved voice of that gender made for another language.
-4. For Gemini, its set backup voice of that gender (`PRESET_BACKUP_VOICES`).
-5. Its default voice.
+4. For Gemini, `PRESET_BACKUP_VOICES` (Charon male, Kore female).
 
-On Hail's keys, backups on another provider come first: a quota or an outage
-takes down every voice on one provider. Within each group, backups of the same
-gender come first, then those of unknown gender, then the others. So a backup of unknown gender on another provider (Cartesia's default voice, xAI, AssemblyAI) comes before a same-gender backup on the call's own provider: when that provider fails, the caller may hear another gender. A call whose
-voice has no known gender keeps the default order. A workspace speaking on its
-own key keeps the default order of Hail's backups. Their voices have the
-gender of the call's chosen voice when Hail's chain starts with it, else of
-the workspace's own voice.
+The Cartesia and ElevenLabs default voices stay as the last backup either
+way. On Hail's keys,
+backups on another provider come first, since an outage takes down a whole
+provider; within each group, same-gender backups come first.
 
-When every voice has failed with nothing spoken in between (one sentence
-every voice rejects, or a short outage before the call's first words), every
-voice is tried again, the call's first voice first. When only the backups
-failed since a voice last spoke, the backups are tried again first, and the
-call's first voice comes back if they all fail once more with nothing spoken
-in between.
-
-An approved voice's gender is in its entry. A Gemini voice's gender comes from
-`core/hailhq/core/preset_voice_genders.json`: the `voices-sync-genders` job
-writes it every Monday from Gemini's voice list and opens a pull request when
-it changes (`scripts/ops/sync_voice_genders.py`, which also runs by hand with
-`--env-file .env`). xAI and AssemblyAI voices have no known gender.
-
-The Gemini voice that backs up each gender is set in `PRESET_BACKUP_VOICES`
-(Charon for male, Kore for female). The weekly file never changes that pick:
-the sync refuses a list that drops a pick or changes its gender, and leaves
-the file as it is. Change `PRESET_BACKUP_VOICES` first.
-
-`ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are each provider's default
-voice. A backup uses it when it has the call's gender and Hail has no voice
-of that gender made for the call's language (step 2), or when Hail has no
-approved voice of that gender for the provider (step 5). Since every
-approved voice is an ElevenLabs voice, an ElevenLabs backup is nearly always
-an approved voice: the caller keeps hearing the same gender.
+Gemini genders come from `core/hailhq/core/preset_voice_genders.json`, which
+the `voices-sync-genders` job rewrites every Monday
+(`scripts/ops/sync_voice_genders.py`). The sync refuses a list that drops a
+`PRESET_BACKUP_VOICES` pick or changes its gender.
