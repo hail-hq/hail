@@ -239,6 +239,16 @@ def _matches(place: NumberPlace, text: str) -> bool:
     return bool(typed) and any(f" {_plain(n)}".find(f" {typed}") >= 0 for n in names)
 
 
+def _read_result(task: asyncio.Task) -> None:
+    """Reads a finished task's error, so asyncio does not log it as never
+    retrieved; it is logged here instead."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning(
+            "number place search: real city lookup failed",
+            exc_info=task.exception(),
+        )
+
+
 def _known_in_stock(country: str, capabilities: list[str], place: NumberPlace) -> bool:
     """Whether a stock answer kept from the last 10 minutes found numbers in
     ``place``."""
@@ -435,8 +445,8 @@ async def find_number_places(
 
     guesses, google_failed = await _guesses(query, country)
     # Google's first place repeats what was typed: ask Google for its real
-    # city now (kept 10 minutes, so the lookup below reads it at once), to
-    # tell a nickname ("NYC") from a real town typed by its name. A place
+    # city now, to tell a nickname ("NYC") from a real town typed by its
+    # name. A place
     # already known to have stock is a real town: no Google request. Google
     # gets a short time here; without its answer every place is checked.
     # The lookup of the echo's real city. It is not cancelled when the wait
@@ -451,6 +461,8 @@ async def find_number_places(
         and not _known_in_stock(country, capabilities, echo.place)
     ):
         naming = asyncio.ensure_future(_real_city(echo.place_id))
+        # Read when it ends, so an error nobody awaited is not lost.
+        naming.add_done_callback(_read_result)
         try:
             await asyncio.wait([naming], timeout=_NAME_WAIT_SECONDS)
         except asyncio.CancelledError:
@@ -527,11 +539,12 @@ async def find_number_places(
     # A real town typed by its name ("kingdom") costs one such lookup too:
     # Google names it a locality, the same as "NYC", so the two cannot be
     # told apart. A city is kept 10 minutes, a "no city" answer 1 minute.
-    needs = {
-        (g.place.city, g.place.region, g.place.label): g.place_id
-        for g in guesses
-        if g.place_id and (g.needs_city or _normal(g.place.city) == typed_city)
-    }
+    # The first place id for each place (Google can list one place twice),
+    # so the echo's place is the one ``naming`` already asked about.
+    needs: dict[tuple[str, str | None, str], str] = {}
+    for g in guesses:
+        if g.place_id and (g.needs_city or _normal(g.place.city) == typed_city):
+            needs.setdefault((g.place.city, g.place.region, g.place.label), g.place_id)
 
     # Set once Google has named the real city (or named none), when its
     # stock check starts.
@@ -605,16 +618,14 @@ async def find_number_places(
         # The checks' time starts once Google has answered.
         checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
         # The real city counts only for a place with no stock found. A
-        # place whose check did not finish still gets its real city: its
-        # name ("NYC") is not one carriers list.
+        # place whose check did not finish still gets its real city (a
+        # nickname or a city part, names carriers rarely list); the answer
+        # then stays incomplete unless the real city has stock.
         at = next(
             (
                 i
                 for i, (c, stock) in enumerate(zip(candidates, checks))
                 if (c.city, c.region, c.label) in needs and not stock.found
-                # A check that did not finish counts only for a place named
-                # by what was typed ("NYC"): carriers list no such name.
-                and (not stock.incomplete or _normal(c.city) == typed_city)
             ),
             None,
         )
@@ -652,8 +663,15 @@ async def find_number_places(
             naming.cancel()
     google_failed = google_failed or city_failed
     if at is not None and real is not None:
+        replaced = checks[at]
         candidates[at] = real
-        checks[at] = real_stock
+        checks[at] = (
+            real_stock
+            if real_stock.found
+            else real_stock._replace(
+                incomplete=real_stock.incomplete or replaced.incomplete
+            )
+        )
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
     # writes it when Google knows that name, else by ``_typed_name``. The

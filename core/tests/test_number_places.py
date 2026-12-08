@@ -1301,33 +1301,40 @@ async def test_a_slow_google_name_is_asked_once_and_still_used(monkeypatch):
     assert city.await_count == 1
 
 
-async def test_a_real_town_whose_check_did_not_finish_is_not_replaced(
+async def test_an_unfinished_city_part_check_gets_its_city_and_stays_incomplete(
     monkeypatch,
 ):
-    """A city part (not named by what was typed) keeps its slot when its own
-    check did not finish: the answer says it may be short."""
-    town = NumberPlace(city="Kingdom", region="NY", label="Kingdom, NY, USA")
+    """A city part ("brookl" gives Brooklyn) whose own check did not finish
+    still gets its real city; with no stock there, the answer says it may
+    be short."""
+    part = NumberPlace(city="Brooklyn", region="NY", label="Brooklyn, NY, USA")
     monkeypatch.setattr(
         number_places,
         "google_guesses",
-        AsyncMock(return_value=[GooglePlace(town, "kingdom-id", needs_city=True)]),
+        AsyncMock(return_value=[GooglePlace(part, "part-id", needs_city=True)]),
     )
     monkeypatch.setattr(
         number_places,
         "google_city",
-        AsyncMock(return_value=GoogleCity("Pawling", False)),
+        AsyncMock(return_value=GoogleCity("New York", False)),
     )
 
     async def unfinished(country, kind, capabilities, **kw):
-        if kw["city"] == "Kingdom":
+        if kw["city"] == "Brooklyn":
             return [], ["telnyx"]
-        return [kw["region"]], []
+        return ([kw["region"]] if found_there else []), []
 
     monkeypatch.setattr(
         number_places, "discover_stock", AsyncMock(side_effect=unfinished)
     )
 
-    found = await number_places.find_number_places(uuid4(), "US", "kingd")
+    found_there = True
+    found = await number_places.find_number_places(uuid4(), "US", "brookl")
+    assert found == PlaceSearch(
+        [NumberPlace(city="New York", region="NY", label="Brooklyn, NY, USA")], False
+    )
 
-    assert found.incomplete
-    assert all(p.city != "Pawling" for p in found.places)
+    found_there = False
+    monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(4096, 600))
+    found = await number_places.find_number_places(uuid4(), "US", "brookl")
+    assert found == PlaceSearch([], True)
