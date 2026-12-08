@@ -163,3 +163,15 @@ def test_a_default_of_the_gender_beats_a_voice_made_for_another_language():
     assert not [v for v in APPROVED_VOICES["de"] if v.gender == "male"]
     default = _approved("es", "male")
     assert backup_voice("elevenlabs", "de", "male", default) == default
+
+
+@pytest.mark.parametrize("gender", [None, "neutral", "female", "male"])
+def test_the_calls_own_voice_is_never_its_backup(gender):
+    # Cartesia has no approved voice: only the default is left, and it is
+    # the call's own voice.
+    assert (
+        backup_voice("cartesia", "en", gender, "own-voice", exclude="OWN-VOICE") is None
+    )
+    assert backup_voice("cartesia", "en", gender, "own-voice", exclude="other") == (
+        "own-voice"
+    )

@@ -148,6 +148,21 @@ def test_a_chosen_gemini_voice_is_backed_up_by_its_gender(prod_like, name, gende
     assert genders[1] == gender
 
 
+@pytest.mark.parametrize(
+    ("language", "voice"), _APPROVED, ids=[v.voice_id for _, v in _APPROVED]
+)
+def test_the_configured_default_voice_stays_the_last_backup(prod_like, language, voice):
+    # A self-host whose account cannot use Hail's picks still has a voice.
+    chain = build_tts(
+        voice_id_override=voice.voice_id,
+        language=language,
+        voice_provider=voice.provider,
+    )
+    eleven = [i.voice for i in chain._tts_instances if i.provider == "elevenlabs"]
+    assert eleven[-1] == "eleven-house-voice"
+    assert len(eleven) == len(set(eleven))
+
+
 def test_a_voice_of_unknown_gender_keeps_the_default_backups(prod_like):
     chain = build_tts(
         voice_id_override="customer-voice", language="en", voice_provider="cartesia"
@@ -201,7 +216,8 @@ def test_a_workspace_call_backs_up_the_voice_it_chose(prod_like):
     backups = [
         i.voice
         for i in chain._tts_instances[1:]
-        if i.provider == "elevenlabs" and i.voice != male.voice_id
+        if i.provider == "elevenlabs"
+        and i.voice not in (male.voice_id, "eleven-house-voice")
     ]
     assert backups
     assert all(voice_gender("elevenlabs", voice) == "male" for voice in backups)
@@ -220,7 +236,11 @@ def test_a_workspace_voice_keeps_its_gender_when_the_chosen_voice_is_last(
     chain = build_tts(
         org, male_pick, "en", voice_id_explicit=True, voice_provider="gemini"
     )
-    backups = [i for i in chain._tts_instances[1:] if i.provider == "elevenlabs"]
+    backups = [
+        i
+        for i in chain._tts_instances[1:]
+        if i.provider == "elevenlabs" and i.voice != "eleven-house-voice"
+    ]
     assert backups
     assert all(voice_gender("elevenlabs", i.voice) == "female" for i in backups)
 
@@ -241,9 +261,13 @@ def test_a_workspace_voice_keeps_its_copy_on_hails_key(prod_like):
     org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
     chain = build_tts(org, language="en")
     instances = chain._tts_instances
-    assert [i.provider for i in instances][-1] == "gemini"
     # Hail's Gemini backs up the workspace's Kore with Kore.
-    assert instances[-1].voice == "Kore"
+    assert [(i.provider, i.voice) for i in instances][-2] == ("gemini", "Kore")
+    # The configured ElevenLabs voice is the last backup.
+    assert (instances[-1].provider, instances[-1].voice) == (
+        "elevenlabs",
+        "eleven-house-voice",
+    )
     assert _genders(chain)[1] in ("female", None)
 
 
@@ -543,7 +567,20 @@ async def test_livekits_own_run_loop_uses_the_one_way_parts(streamed, monkeypatc
         _CallTTSFallbackAdapter, "_retry_after_all_failed", counted_override
     )
 
-    first = _Voice("first", fails=1)
+    marks: list = []
+    mark = _CallTTSFallbackAdapter._active_instance
+
+    def counted_mark(self, tts):
+        marks.append(tts)
+        mark.fset(self, tts)
+
+    monkeypatch.setattr(
+        _CallTTSFallbackAdapter,
+        "_active_instance",
+        property(mark.fget, counted_mark),
+    )
+
+    first = _Voice("first", fails=2)
     backup = _Voice("backup", fails=1)
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
@@ -552,19 +589,61 @@ async def test_livekits_own_run_loop_uses_the_one_way_parts(streamed, monkeypatc
         await stream.aclose()
         with pytest.raises(APIConnectionError):
             await _say(adapter, "Hello there.", streamed=streamed)
-        statuses = list(adapter._status)
+        statuses = [
+            (s.available, s.recovering_synthesize_task, s.recovering_stream_task)
+            for s in adapter._status
+        ]
+        marks_before_audio = list(marks)
+        # The first voice fails again; the backup speaks.
+        await _say(adapter, "Are you there?", streamed=streamed)
     finally:
         await adapter.aclose()
 
     # LiveKit asked to test the failed voices, and the hook started nothing.
     assert {id(tts) for tts in hooked} == {id(first), id(backup)}
-    for status in statuses:
-        assert status.recovering_synthesize_task is None
-        assert status.recovering_stream_task is None
     # Each failure reached the override, which turned the voices back on.
-    assert overrides == [False, False]
-    assert all(status.available for status in statuses)
-    assert first.calls == 1
+    assert overrides == [False, False, False]
+    assert statuses == [(True, None, None), (True, None, None)]
+    # LiveKit marks the voice whose first audio played: no audio, no mark.
+    assert [id(tts) for tts in marks_before_audio] == [id(first)]
+    assert [id(tts) for tts in marks[1:]] == [id(backup)]
+    assert backup.served == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_workspace_voice_comes_back_and_hails_voices_do_not(streamed):
+    # The workspace's own voice and one of Hail's voices each fail once.
+    workspace = _Voice("workspace", fails=1)
+    hails = _Voice("hails", fails=1)
+    last = _Voice("last")
+    adapter = _CallTTSFallbackAdapter([workspace, hails, last], recovering=(workspace,))
+    try:
+        await _say(adapter, "Hello there.", streamed=streamed)
+        # LiveKit tested the workspace voice in the background: it is back.
+        await _say(adapter, "Are you there?", streamed=streamed)
+        hails_status = adapter._status[1]
+        hails_recovery = (
+            hails_status.recovering_synthesize_task,
+            hails_status.recovering_stream_task,
+        )
+    finally:
+        await adapter.aclose()
+
+    assert workspace.served >= 2
+    assert last.served == 1
+    # Hail's voice was never tested again and stays out.
+    assert hails.calls == 1
+    assert hails_recovery == (None, None)
+    assert hails_status.available is False
+
+
+def test_a_workspace_key_chain_lets_only_its_own_voice_recover(prod_like):
+    org = ResolvedLayer("gemini", "workspace-key", {"voice_id": "Kore"}, True)
+    chain = build_tts(org, language="en")
+    byo, *house = chain._tts_instances
+    assert chain.recovers(byo)
+    assert house
+    assert not any(chain.recovers(voice) for voice in house)
 
 
 def test_the_livekit_parts_the_one_way_chain_replaces_still_exist():

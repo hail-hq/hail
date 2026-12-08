@@ -411,12 +411,13 @@ def test_explicit_charon_works_when_gemini_is_the_only_house_provider(
 @pytest.mark.parametrize(
     ("voice", "provider", "field", "backups", "eleven_voice"),
     [
-        # Charon is male: the male approved voice backs it up first.
+        # Charon is male: the male approved voice backs it up first. The
+        # configured ElevenLabs voice stays as one more backup.
         (
             "Charon",
             "gemini",
             "voice_name",
-            ["elevenlabs", "cartesia", "xai"],
+            ["elevenlabs", "cartesia", "xai", "elevenlabs"],
             next(
                 v.voice_id
                 for v in approved_voices.APPROVED_VOICES["en"]

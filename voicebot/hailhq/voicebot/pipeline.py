@@ -639,11 +639,17 @@ def build_llm(
 class _OneWayChunkedStream(FallbackChunkedStream):
     def _try_recovery(self, tts: agents_tts.TTS) -> None:
         """A failed voice is not tried again: see ``_CallTTSFallbackAdapter``."""
+        adapter = self._fallback_adapter
+        if isinstance(adapter, _CallTTSFallbackAdapter) and adapter.recovers(tts):
+            super()._try_recovery(tts)
 
 
 class _OneWaySynthesizeStream(FallbackSynthesizeStream):
     def _try_recovery(self, tts: agents_tts.TTS) -> None:
         """A failed voice is not tried again: see ``_CallTTSFallbackAdapter``."""
+        adapter = self._fallback_adapter
+        if isinstance(adapter, _CallTTSFallbackAdapter) and adapter.recovers(tts):
+            super()._try_recovery(tts)
 
 
 class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
@@ -651,8 +657,9 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
 
     LiveKit's adapter tests a failed voice in the background and returns to
     it once it answers, so a voice that fails now and then flips back and
-    forth during a call. Here a failed voice stays out for the rest of the
-    call.
+    forth during a call. Here a failed voice of Hail's stays out for the
+    rest of the call. A voice in ``recovering`` (a workspace's voice on its
+    own key) keeps LiveKit's background test and comes back once it works.
 
     When every voice has failed, they come back in one of two ways:
     - Every voice failed with nothing spoken in between, such as on one
@@ -665,14 +672,23 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
       in between: a working voice beats silence.
     """
 
-    def __init__(self, tts: list[agents_tts.TTS]) -> None:
+    def __init__(
+        self,
+        tts: list[agents_tts.TTS],
+        *,
+        recovering: tuple[agents_tts.TTS, ...] = (),
+    ) -> None:
         # Times every voice failed since a voice last spoke.
         self._all_failed = 0
         # The voices that failed since a voice last spoke.
         self._failed: set[int] = set()
+        self._recovering = frozenset(id(voice) for voice in recovering)
         super().__init__(tts)
         self.on("tts_availability_changed", self._retry_after_all_failed)
-        self.on("metrics_collected", self._spoke)
+
+    def recovers(self, tts: agents_tts.TTS) -> bool:
+        """Whether LiveKit may test ``tts`` again after it failed."""
+        return id(tts) in self._recovering
 
     @property
     def _active_instance(self) -> agents_tts.TTS:
@@ -701,13 +717,6 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
         self, *, conn_options: APIConnectOptions = DEFAULT_FALLBACK_API_CONNECT_OPTIONS
     ) -> FallbackSynthesizeStream:
         return _OneWaySynthesizeStream(tts=self, conn_options=conn_options)
-
-    def _spoke(self, metrics: Any) -> None:
-        # A voice's metrics are sent only for a request it finished. A
-        # request cut off before any audio played does not count.
-        if getattr(metrics, "audio_duration", 0) > 0:
-            self._all_failed = 0
-            self._failed.clear()
 
     def _retry_after_all_failed(self, event: AvailabilityChangedEvent) -> None:
         if event.available:
@@ -800,18 +809,19 @@ def _house_tts(
         else None
     )
     unscoped_voice = None if override_provider or preset else voice_id_override
+    defaults = {
+        "cartesia": settings.cartesia_voice_id,
+        "elevenlabs": settings.elevenlabs_voice_id,
+    }
     # Each backup speaks a voice of the call's voice gender where it has one.
     backups = {
         provider: backup_voice(
             provider, language, gender, default, exclude=voice_id_override
         )
-        for provider, default in (
-            ("cartesia", settings.cartesia_voice_id),
-            ("elevenlabs", settings.elevenlabs_voice_id),
-        )
+        for provider, default in defaults.items()
     }
-    cartesia_voice = unscoped_voice or backups["cartesia"]
-    elevenlabs_voice = unscoped_voice or backups["elevenlabs"]
+    cartesia_voice = unscoped_voice or backups["cartesia"] or defaults["cartesia"]
+    elevenlabs_voice = unscoped_voice or backups["elevenlabs"] or defaults["elevenlabs"]
 
     def legacy_tts(provider: str, voice: str) -> _Speaker:
         def make() -> agents_tts.TTS:
@@ -834,9 +844,7 @@ def _house_tts(
         legacy["cartesia"] = legacy_tts("cartesia", cartesia_voice)
     if settings.eleven_api_key and "elevenlabs" in allowed:
         legacy["elevenlabs"] = legacy_tts("elevenlabs", elevenlabs_voice)
-    # An unscoped voice may belong to only one of them, so each one that got
-    # it also keeps a backup voice as the last backup.
-    voiced = [p for p in legacy if unscoped_voice and backups[p] != unscoped_voice]
+    configured = list(legacy)
     speakers: list[_Speaker] = []
     if override_provider is not None and override_provider in legacy:
         default = (
@@ -890,7 +898,15 @@ def _house_tts(
             speakers.insert(0, speaker)
         else:
             speakers.append(speaker)
-    speakers.extend(legacy_tts(p, backups[p]) for p in voiced if backups[p])
+    for provider in configured:
+        # An unscoped voice may belong to only one of them, so each one that
+        # got it also keeps a backup voice. The configured default voice is
+        # the last backup: an account that cannot use Hail's picks still has
+        # a voice. A voice already in the chain is dropped when it is built.
+        if unscoped_voice and backups[provider]:
+            speakers.append(legacy_tts(provider, backups[provider]))
+        if defaults[provider]:
+            speakers.append(legacy_tts(provider, defaults[provider]))
     return speakers
 
 
@@ -1156,7 +1172,9 @@ def build_tts(
             if house:
                 # The house chain keeps its order: its copy of the workspace's
                 # voice is on Hail's key, which a workspace key failure spares.
-                return _CallTTSFallbackAdapter([byo, *house])
+                # The workspace's own voice comes back once it works again;
+                # Hail's voices stay one-way.
+                return _CallTTSFallbackAdapter([byo, *house], recovering=(byo,))
         return byo
     # The language's first approved voice Hail can speak.
     first = next(

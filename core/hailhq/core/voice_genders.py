@@ -135,12 +135,14 @@ def backup_voice(
     for ``language``; ``default`` when it has that gender; a voice of that
     gender made for another language (each provider here speaks every
     language it is offered for); ``default``. ``exclude`` is the call's own
-    voice, which is not its own backup. A voice with no known gender, or a
-    neutral one, keeps ``default``.
+    voice, which is never returned: when nothing else is left, the answer is
+    None. A voice with no known gender, or a neutral one, keeps ``default``.
     """
+    excluded = (exclude or "").casefold()
+    if (default or "").casefold() == excluded:
+        default = None
     if gender not in ("female", "male"):
         return default
-    excluded = (exclude or "").casefold()
     own = approved.approved_voices(language)
     others = [
         voice
