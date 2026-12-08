@@ -25,6 +25,7 @@ def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
 def no_kept_twilio_prices(monkeypatch: pytest.MonkeyPatch):
     """Each test starts with no Twilio price kept from another test."""
     monkeypatch.setattr(twilio, "_priced", {})
+    monkeypatch.setattr(twilio, "_priced_locks", {})
 
 
 @pytest.fixture(autouse=True)

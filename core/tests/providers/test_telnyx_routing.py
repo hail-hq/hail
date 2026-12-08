@@ -1129,8 +1129,23 @@ async def test_twilio_stock_fails_while_its_price_is_unknown(monkeypatch):
     )
     with pytest.raises(TwilioRestException):
         await twilio_stock("US", "local", ["voice"])
-    with pytest.raises(twilio_module.TwilioPriceUnavailable):
+    listing = api.available_phone_numbers.return_value.local.list
+    assert listing.call_count == 1
+    with pytest.raises(twilio_module.TwilioPriceUnavailable) as kept:
         await twilio_stock("US", "local", ["voice"])
+    assert isinstance(kept.value.__cause__, TwilioRestException)
+    # No price request again, and no inventory request it would drop.
+    assert fetch.call_count == 1
+    assert listing.call_count == 1
+
+
+async def test_twilio_stock_treats_an_unreadable_price_as_none(monkeypatch):
+    api = _twilio_api(
+        monkeypatch, [_twilio_number("+12125550100", "NY")], price="not a price"
+    )
+    assert await twilio_stock("US", "local", ["voice"]) == []
+    assert await twilio_stock("US", "local", ["voice"]) == []
+    fetch = api.pricing.v1.phone_numbers.countries.return_value.fetch
     assert fetch.call_count == 1
 
 

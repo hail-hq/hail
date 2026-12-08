@@ -204,9 +204,9 @@ _PRICED_TTL_SECONDS = 600.0
 # A failed price lookup is kept this long, so parallel stock checks do not
 # each wait for Twilio again.
 _PRICE_FAILED_TTL_SECONDS = 60.0
-# (country, kind) -> (kept until, monthly cents, or None when the lookup
-# failed).
-_priced: dict[tuple[str, str], tuple[float, int | None]] = {}
+# (country, kind) -> (kept until, monthly cents, or the error when the
+# lookup failed).
+_priced: dict[tuple[str, str], tuple[float, int | BaseException]] = {}
 # One price request at a time per (country, kind): parallel stock checks of
 # one search share it, and other countries do not wait for it.
 _priced_locks: dict[tuple[str, str], threading.Lock] = {}
@@ -233,25 +233,48 @@ def _monthly_cents_sync(api: TwilioClient, country: str, kind: NumberType) -> in
     return monthly
 
 
+def _kept_price(country: str, kind: NumberType) -> int | None:
+    """The kept price for ``kind`` in ``country`` (None when none is kept).
+    Raises ``TwilioPriceUnavailable`` while a failed lookup is kept."""
+    hit = _priced.get((country, kind))
+    if hit is None or hit[0] <= time.monotonic():
+        return None
+    if isinstance(hit[1], BaseException):
+        raise TwilioPriceUnavailable(f"{country} {kind}") from hit[1]
+    return hit[1]
+
+
 def _sellable_sync(api: TwilioClient, country: str, kind: NumberType) -> bool:
     """Whether ``kind`` in ``country`` has a price offers can use, kept for
-    ``_PRICED_TTL_SECONDS``. A failed lookup raises, so the stock search
-    counts Twilio as unavailable and the answer is not kept; the failure is
-    kept ``_PRICE_FAILED_TTL_SECONDS``."""
+    ``_PRICED_TTL_SECONDS``. When Twilio does not answer, this raises, so the
+    stock search counts Twilio as unavailable and its answer is not kept;
+    that failure is kept ``_PRICE_FAILED_TTL_SECONDS``. An answer it cannot
+    read counts as no price, as ``offers`` sells nothing then either."""
     key = (country, kind)
     with _priced_locks_lock:
         lock = _priced_locks.setdefault(key, threading.Lock())
     with lock:
-        hit = _priced.get(key)
-        if hit is not None and hit[0] > time.monotonic():
-            if hit[1] is None:
-                raise TwilioPriceUnavailable(f"{country} {kind}")
-            return hit[1] > 0
+        kept = _kept_price(country, kind)
+        if kept is not None:
+            return kept > 0
         try:
             return _monthly_cents_sync(api, country, kind) > 0
-        except Exception:
-            _priced[key] = (time.monotonic() + _PRICE_FAILED_TTL_SECONDS, None)
+        # requests' errors (timeouts, lost connections) are OSErrors.
+        except (TwilioException, OSError) as exc:
+            logger.warning(
+                "Twilio price lookup failed: country=%s kind=%s", country, kind
+            )
+            _priced[key] = (time.monotonic() + _PRICE_FAILED_TTL_SECONDS, exc)
             raise
+        except Exception:
+            logger.warning(
+                "Twilio price answer unreadable: country=%s kind=%s",
+                country,
+                kind,
+                exc_info=True,
+            )
+            _priced[key] = (time.monotonic() + _PRICED_TTL_SECONDS, 0)
+            return False
 
 
 def _inventory_sync(
@@ -348,11 +371,15 @@ async def twilio_stock(
     """The region of each number Twilio has for this search (None for a
     number with no region), from the inventory request, and none when the
     number type has no price ``offers`` can sell at (that answer is kept 10
-    minutes). ``offers`` can still drop a number for its rules."""
+    minutes). Raises when Twilio's price lookup fails, and at once
+    (``TwilioPriceUnavailable``) while that failure is kept, a minute.
+    ``offers`` can still drop a number for its rules."""
     if not settings.twilio_account_sid or not settings.twilio_auth_token:
         return []
 
     def search() -> list[str | None]:
+        # A kept price failure: no inventory request, it would be dropped.
+        _kept_price(country, kind)
         api = _order_client()
         inventory = _inventory_sync(
             api,
@@ -408,6 +435,7 @@ async def twilio_offers(
         )
         if not inventory:
             return []
+        # Quotes always ask for the live price: it is what the customer pays.
         monthly_cents = _monthly_cents_sync(api, country, kind)
         if monthly_cents <= 0:
             return []
