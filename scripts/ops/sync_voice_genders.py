@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -55,15 +56,25 @@ class BackupPickChanged(Refused):
 
 
 def load_env_file(path: Path) -> None:
-    """Set each KEY=value of an env file that the environment does not set."""
+    """Set each KEY=value of an env file that the environment does not set.
+
+    Reads ``export KEY=value``, quoted values (a ``#`` inside quotes is kept),
+    and drops a `` # comment`` after an unquoted value.
+    """
     for line in path.read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
         key, sep, value = line.partition("=")
         key = key.strip().removeprefix("export ").strip()
-        if sep and key and not line.lstrip().startswith("#"):
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            os.environ.setdefault(key, value)
+        if not (sep and key):
+            continue
+        value = value.strip()
+        if value and value[0] in "\"'":
+            end = value.find(value[0], 1)
+            value = value[1:end] if end != -1 else value[1:]
+        else:
+            value = re.split(r"\s#", value, maxsplit=1)[0].rstrip()
+        os.environ.setdefault(key, value)
 
 
 def genders_from_rows(rows: list[dict]) -> dict[str, str]:

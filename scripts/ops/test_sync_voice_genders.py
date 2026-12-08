@@ -74,13 +74,25 @@ def test_the_sync_checks_the_real_backup_picks(tmp_path, monkeypatch):
     assert target.read_bytes() == before
 
 
-def test_an_env_file_key_may_start_with_export(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        ('export SYNC_TEST_KEY="value"', "value"),
+        ("SYNC_TEST_KEY=value # a comment", "value"),
+        ('SYNC_TEST_KEY="va#lue" # a comment', "va#lue"),
+        ("SYNC_TEST_KEY='va # lue'", "va # lue"),
+        ("SYNC_TEST_KEY=va#lue", "va#lue"),
+    ],
+)
+def test_an_env_file_line_is_read_like_a_shell_reads_it(
+    tmp_path, monkeypatch, line, value
+):
     env = tmp_path / ".env"
-    env.write_text('export SYNC_TEST_KEY="value"\n')
+    env.write_text(f"# a comment line\n{line}\n")
     monkeypatch.delenv("SYNC_TEST_KEY", raising=False)
     try:
         svg.load_env_file(env)
-        assert svg.os.environ["SYNC_TEST_KEY"] == "value"
+        assert svg.os.environ["SYNC_TEST_KEY"] == value
     finally:
         svg.os.environ.pop("SYNC_TEST_KEY", None)
 
