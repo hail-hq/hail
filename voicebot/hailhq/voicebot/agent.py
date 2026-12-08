@@ -589,8 +589,6 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
     return _send_dtmf
 
 
-
-
 def human_identity(call_id: UUID, attempt: int = 1) -> str:
     """Room identity of the handover contact's SIP leg: one per dial, so a
     cancelled leg that rings on is never taken for a later dial's."""
