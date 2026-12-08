@@ -18,6 +18,8 @@ from uuid import uuid4
 import httpx
 import pytest
 import respx
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import call_tools
 from hailhq.mcp import tools
 from hailhq.mcp.hail_client import HailClient
 from jsonschema import Draft202012Validator
@@ -2704,8 +2706,6 @@ async def test_route_email_domain_refuses_an_agent_with_a_clear(
 
 @pytest.mark.parametrize("tool", ["create_agent", "update_agent", "place_call"])
 async def test_tools_argument_names_every_tool_each_call_keeps(tools_by_name, tool):
-    from hailhq.core.agent_tools import hail_help
-    from hailhq.core.agent_tools.registry import call_tools
 
     schema = tools_by_name[tool].input_schema["properties"]["tools"]
     for spec in call_tools():

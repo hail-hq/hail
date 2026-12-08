@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import inbound_calls
+from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.models import (
     AccountCredit,
@@ -1412,7 +1413,6 @@ def test_only_a_reason_hail_writes_reads_back(direction, value):
 async def test_an_inbound_call_always_has_a_limit(async_session, monkeypatch, default):
     """Every call has a time limit, even when the agent, the workspace and
     the deployment set none."""
-    from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 
     monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", default)
     _, agent, _ = await _seed(async_session)

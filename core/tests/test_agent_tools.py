@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import schemas
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import all_tools, call_tools
 from hailhq.core.agent_tools.send_email import (
     EMAIL_RUN_SPEC,
     MAX_ORG_NAME_CHARS,
@@ -816,8 +817,6 @@ def test_tools_field_names_every_call_tool(model):
     "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
 )
 def test_tools_description_names_every_tool_each_call_keeps(model) -> None:
-    from hailhq.core.agent_tools import hail_help
-    from hailhq.core.agent_tools.registry import call_tools
 
     description = model.model_fields["tools"].description
     for spec in call_tools():

@@ -11,6 +11,7 @@ import httpx
 import pytest
 from hailhq.api.routes.numbers import NOT_CONFIGURED
 from hailhq.core import carrier_routing, handover, voice_catalog
+from hailhq.core.agent_tools.registry import call_tools, unlisted_tool_names
 from hailhq.core.config import settings
 from hailhq.core.handover import UNCHECKED_PHONE
 from hailhq.core.models import AuditLog, EmailDomain, PhoneCheck, PhoneNumber
@@ -385,7 +386,6 @@ async def test_unknown_tools_are_rejected_on_create_and_update(client, org) -> N
 async def test_tools_every_call_keeps_are_accepted_in_a_tools_list(client, org) -> None:
     """The docs name them as tools every call keeps: naming them is not an
     error, and changes nothing: they are not stored."""
-    from hailhq.core.agent_tools.registry import call_tools, unlisted_tool_names
 
     _org_id, headers = org
     every_call = [t.name for t in call_tools() if t.on_every_call]
