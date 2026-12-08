@@ -20,6 +20,8 @@ GITHUB = ROOT / ".github"
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)", re.MULTILINE)
 # Owners whose actions may use a version tag.
 TAGGED_OWNERS = {"actions", "docker"}
+# A version tag such as v4 or v4.4.0: never a branch such as main.
+VERSION_TAG = re.compile(r"^[\w.-]+/[\w./-]+@v\d+(?:\.\d+){0,2}$")
 # An action at a commit, or a container image at its digest.
 PINNED = re.compile(
     r"^(?:[\w.-]+/[\w./-]+@[0-9a-f]{40}|docker://[^@\s]+@sha256:[0-9a-f]{64})$"
@@ -45,6 +47,28 @@ def _third_party_actions() -> list[tuple[str, str]]:
                 continue
             found.append((str(path.relative_to(ROOT)), ref))
     return found
+
+
+def test_github_and_docker_actions_use_a_version_tag_or_a_commit():
+    loose = []
+    for path in _files():
+        for raw in USES.findall(path.read_text()):
+            ref = raw.strip("'\"")
+            if ref.split("/", 1)[0] not in TAGGED_OWNERS:
+                continue
+            if not (VERSION_TAG.match(ref) or PINNED.match(ref)):
+                loose.append(f"{path.relative_to(ROOT)}: {ref}")
+    assert not loose, "use a version tag (v4) or a commit SHA:\n" + "\n".join(loose)
+
+
+@pytest.mark.parametrize("ref", ["actions/checkout@v4", "docker/login-action@v3.7.0"])
+def test_a_version_tag_counts(ref):
+    assert VERSION_TAG.match(ref)
+
+
+@pytest.mark.parametrize("ref", ["actions/checkout@main", "actions/checkout@v4-beta"])
+def test_a_branch_is_not_a_version_tag(ref):
+    assert not VERSION_TAG.match(ref)
 
 
 def test_workflows_use_third_party_actions():
