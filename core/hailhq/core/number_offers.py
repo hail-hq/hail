@@ -151,10 +151,10 @@ async def discover_stock(
     count: int | None = None,
 ) -> tuple[list[str | None], list[str]]:
     """Whether ``providers`` (every carrier by default) have numbers for
-    this search, from each carrier's inventory search alone: the region of
-    each number found (None for a number with no region), and the carriers
-    whose search failed. No prices or rules are asked, so ``discover_offers``
-    can still drop a number found here. The same carriers as
+    this search, from each carrier's inventory search (``Carrier.stock``):
+    the region of each number found (None for a number with no region), and
+    the carriers whose search failed. No per-number rules are asked, so
+    ``discover_offers`` can still drop a number found here. The same carriers as
     ``discover_offers``; ``count`` is the most numbers each carrier
     returns."""
     asked = [

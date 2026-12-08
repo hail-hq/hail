@@ -157,11 +157,13 @@ class Carrier:
         ],
         Awaitable[list[CarrierOffer]],
     ]
-    # Whether there is stock, from the inventory search alone (no prices,
-    # no rules): the region of each number found, None for a number with
-    # no region. (country, number type, capabilities, city, US/CA state
-    # code, the most numbers to return). ``offers`` can still drop a number
-    # for its price or rules.
+    # Whether there is stock, from the inventory search and no per-number
+    # rules: the region of each number found, None for a number with no
+    # region. (country, number type, capabilities, city, US/CA state code,
+    # the most numbers to return). A carrier drops numbers it has no price
+    # to sell at, when it knows that without a request per number (Twilio
+    # asks for its country price, kept 10 minutes). ``offers`` can still
+    # drop a number for its rules.
     stock: Callable[
         [str, NumberType, list[str], str | None, str | None, int | None],
         Awaitable[list[str | None]],

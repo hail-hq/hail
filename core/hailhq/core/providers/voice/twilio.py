@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from decimal import Decimal
@@ -201,32 +202,44 @@ _USUAL_OFFERS = 3
 # long, so it adds no request to most searches.
 _PRICED_TTL_SECONDS = 600.0
 _priced: dict[tuple[str, str], tuple[float, int]] = {}
+# One price request at a time: parallel stock checks of one search share it.
+_priced_lock = threading.Lock()
 
 
 def _monthly_cents_sync(api: TwilioClient, country: str, kind: NumberType) -> int:
     """Twilio's monthly price for ``kind`` in ``country`` in US cents; 0 when
-    it has none in US dollars (no offer can be sold then)."""
+    it has none in US dollars (no offer can be sold then). The answer is
+    kept for the stock search."""
     pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
-    if (pricing.price_unit or "").upper() != "USD":
-        return 0
     prices = [
         p
         for p in (pricing.phone_number_prices or [])
         if p["number_type"].replace("-", "_").replace(" ", "_") == kind
     ]
-    return max(cents(prices[0]["current_price"]), 0) if prices else 0
+    usd = (pricing.price_unit or "").upper() == "USD"
+    monthly = max(cents(prices[0]["current_price"]), 0) if usd and prices else 0
+    _priced[(country, kind)] = (time.monotonic() + _PRICED_TTL_SECONDS, monthly)
+    return monthly
 
 
 def _sellable_sync(api: TwilioClient, country: str, kind: NumberType) -> bool:
     """Whether ``kind`` in ``country`` has a price offers can use, kept for
-    ``_PRICED_TTL_SECONDS``."""
-    now = time.monotonic()
-    hit = _priced.get((country, kind))
-    if hit is not None and hit[0] > now:
-        return hit[1] > 0
-    monthly = _monthly_cents_sync(api, country, kind)
-    _priced[(country, kind)] = (now + _PRICED_TTL_SECONDS, monthly)
-    return monthly > 0
+    ``_PRICED_TTL_SECONDS``. When Twilio does not answer, the numbers count:
+    a short price outage must not hide stock. The quote asks again."""
+    with _priced_lock:
+        hit = _priced.get((country, kind))
+        if hit is not None and hit[0] > time.monotonic():
+            return hit[1] > 0
+        try:
+            return _monthly_cents_sync(api, country, kind) > 0
+        except Exception:
+            logger.warning(
+                "Twilio price lookup failed: country=%s kind=%s",
+                country,
+                kind,
+                exc_info=True,
+            )
+            return True
 
 
 def _inventory_sync(

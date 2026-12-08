@@ -840,16 +840,16 @@ async def test_real_city_still_checking_after_the_first_round_is_waited_for(
     not lose the real city."""
     # The real city's check takes longer than the late seconds counted
     # from its start, but ends within them counted from the round's end.
-    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 0.5)
+    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 1.0)
     _google(monkeypatch, [NYC], ids=["nyc-id"])
     city = AsyncMock(return_value=GoogleCity("New York", False))
     monkeypatch.setattr(number_places, "google_city", city)
 
     async def discover(country, kind, capabilities, **kw):
         if kw["city"] == "NYC":
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(1.0)
             return [], []
-        await asyncio.sleep(0.65)
+        await asyncio.sleep(1.5)
         return [kw["region"]], []
 
     monkeypatch.setattr(
@@ -861,6 +861,47 @@ async def test_real_city_still_checking_after_the_first_round_is_waited_for(
     assert found == PlaceSearch(
         [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
     )
+
+
+async def test_slow_google_city_still_leaves_the_late_seconds(monkeypatch):
+    """The round ends at once, Google takes a while to name the real city:
+    its check still gets the late seconds after Google answers."""
+    monkeypatch.setattr(number_places, "_TYPED_DEADLINE_SECONDS", 1.0)
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+
+    async def slow_city(place_id):
+        await asyncio.sleep(0.8)
+        return GoogleCity("New York", False)
+
+    monkeypatch.setattr(number_places, "google_city", AsyncMock(side_effect=slow_city))
+
+    async def discover(country, kind, capabilities, **kw):
+        if kw["city"] == "NYC":
+            return [], []
+        await asyncio.sleep(0.5)
+        return [kw["region"]], []
+
+    monkeypatch.setattr(
+        number_places, "discover_stock", AsyncMock(side_effect=discover)
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch(
+        [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
+    )
+
+
+async def test_failed_early_real_city_gives_an_incomplete_answer(monkeypatch):
+    _google(monkeypatch, [NYC], ids=["nyc-id"])
+    monkeypatch.setattr(
+        number_places, "_real_city", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    monkeypatch.setattr(number_places, "discover_stock", _stock({}))
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([], True)
 
 
 async def test_real_city_not_done_in_the_late_seconds_is_incomplete(monkeypatch):
@@ -882,6 +923,8 @@ async def test_real_city_not_done_in_the_late_seconds_is_incomplete(monkeypatch)
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
     assert found == PlaceSearch([], True)
+    while number_places._unwaited:
+        await asyncio.sleep(0.01)
 
 
 async def test_a_later_place_needing_its_city_is_asked_after_the_checks(

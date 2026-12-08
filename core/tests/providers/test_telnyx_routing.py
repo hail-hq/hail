@@ -1117,6 +1117,15 @@ async def test_twilio_stock_asks_no_rules_and_keeps_the_price_check(monkeypatch)
     assert api.pricing.v1.phone_numbers.countries.return_value.fetch.call_count == 1
 
 
+async def test_twilio_stock_keeps_numbers_when_the_price_lookup_fails(monkeypatch):
+    """A short price outage must not hide stock; the quote asks again."""
+    api = _twilio_api(monkeypatch, [_twilio_number("+12125550100", "NY")])
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.side_effect = (
+        TwilioRestException(500, "/PhoneNumbers/Countries/US", "Server error")
+    )
+    assert await twilio_stock("US", "local", ["voice"]) == ["NY"]
+
+
 @pytest.mark.parametrize(("unit", "price"), [("EUR", "1.15"), ("USD", "0")])
 async def test_twilio_stock_is_empty_where_offers_cannot_be_priced(
     monkeypatch, unit, price

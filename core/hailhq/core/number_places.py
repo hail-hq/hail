@@ -420,6 +420,10 @@ async def find_number_places(
         if g.place_id and (g.needs_city or _normal(g.place.city) == typed_city)
     }
 
+    # Set once Google has named the real city (or named none), when its
+    # stock check starts.
+    city_named = asyncio.Event()
+
     async def real_place(
         echo: NumberPlace, seconds: float
     ) -> tuple[NumberPlace | None, _Stock, bool]:
@@ -427,7 +431,10 @@ async def find_number_places(
         region, and its stock, checked for at most ``seconds``; None when
         Google names no other city or it is already a candidate. Also
         whether Google failed."""
-        city, failed = await _real_city(needs[(echo.city, echo.region, echo.label)])
+        try:
+            city, failed = await _real_city(needs[(echo.city, echo.region, echo.label)])
+        finally:
+            city_named.set()
         if city is None or _normal(city) == _normal(echo.city):
             return None, _UNCHECKED, failed
         real = NumberPlace(city=city, region=echo.region, label=echo.label)
@@ -438,11 +445,15 @@ async def find_number_places(
             return None, _UNCHECKED, failed
         return real, (await check([real], seconds))[0], failed
 
+    # Tasks ``stop`` has ended, so an error is logged once.
+    stopped: set[asyncio.Task] = set()
+
     async def stop(task: asyncio.Task | None) -> None:
         """Cancels ``task`` and waits for it to end. A stock check it runs
         follows ``check``'s rules: one still asking a carrier runs on."""
-        if task is None:
+        if task is None or task in stopped:
             return
+        stopped.add(task)
         if not task.done():
             task.cancel()
             await asyncio.wait([task])
@@ -491,11 +502,20 @@ async def find_number_places(
             None,
         )
         if at is not None and at == first:
+            # Google's answer first (it has its own time limit), then the
+            # real city's check gets the few late seconds, as when it ran
+            # after the round: never less time than that.
+            named = asyncio.ensure_future(city_named.wait())
+            try:
+                await asyncio.wait([early, named], return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                named.cancel()
             done, _ = await asyncio.wait([early], timeout=_TYPED_DEADLINE_SECONDS)
-            if early in done:
+            if early in done and early.exception() is None:
                 real, real_stock, city_failed = early.result()
             else:
-                # Not done in time: the list may be short. Try again.
+                # Not done in time, or it failed (logged by ``stop``): the
+                # list may be short. Try again.
                 await stop(early)
                 real, real_stock, city_failed = None, _UNCHECKED, True
         else:
