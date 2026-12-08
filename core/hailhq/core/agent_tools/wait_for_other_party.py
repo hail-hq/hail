@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NAME = "wait_for_other_party"
@@ -22,7 +22,7 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
     return True
 
 
-NOT_STARTED = "Not on hold: this is a phone menu. Keep going through it."
+NOT_STARTED = Refusal("Not on hold: this is a phone menu. Keep going through it.")
 
 
 async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> str | None:

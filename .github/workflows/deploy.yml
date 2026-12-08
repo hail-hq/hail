@@ -50,6 +50,7 @@ on:
       - "openapi/**"
       - ".agents/**"
       - ".cursor-plugin/**"
+      - ".github/workflows/manufact-leaderboard.yml"
   workflow_dispatch:
 
 concurrency:

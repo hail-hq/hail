@@ -11,6 +11,7 @@ import json
 import logging
 import time
 
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.email_attachment_limits import (
     AGENT_ATTACHMENT_DECODED_BYTES,
     AGENT_ATTACHMENT_TEXT_BYTES,
@@ -54,6 +55,7 @@ async def _inspect_attachment(response, data, model, span):
     started = time.monotonic()
     outcome = "error"
     decoded = None
+    unread = False
     try:
         decoded = await decoded_pages(data)
         if decoded["images"]:
@@ -144,6 +146,7 @@ async def _inspect_attachment(response, data, model, span):
             if decoded.get("pages"):
                 response["pages"] = decoded["pages"]
         else:
+            unread = True
             response["spoken"] = (
                 "I could not read this file with the current model. I can still reattach its original bytes."
             )
@@ -155,4 +158,5 @@ async def _inspect_attachment(response, data, model, span):
             span.set_attribute("duration_seconds", time.monotonic() - started)
     if decoded and decoded.get("continuation"):
         response["continuation"] = decoded["continuation"]
-    return json.dumps(response)
+    # Nothing of the file was read: the tool call did not do what was asked.
+    return Refusal(json.dumps(response)) if unread else json.dumps(response)
