@@ -107,11 +107,12 @@ voice has no known gender keeps the default order. A workspace speaking on its
 own key keeps the default order of Hail's backups, with their voices chosen by
 gender.
 
-When every voice has failed, the backups are tried again first. The call's
-first voice comes back only when every voice failed twice with nothing spoken
-in between. Before any voice has spoken on the call, every voice is tried
-again at once, the call's first voice first: a short outage at the start does
-not cost the call its voice.
+When every voice has failed with nothing spoken in between (one sentence
+every voice rejects, or a short outage before the call's first words), every
+voice is tried again, the call's first voice first. When only the backups
+failed since a voice last spoke, the backups are tried again first, and the
+call's first voice comes back if they all fail once more with nothing spoken
+in between.
 
 An approved voice's gender is in its entry. A Gemini voice's gender comes from
 `core/hailhq/core/preset_voice_genders.json`: the `voices-sync-genders` job

@@ -313,10 +313,10 @@ async def test_the_call_stays_on_the_backup_after_one_failure(streamed):
 
 
 @pytest.mark.parametrize("streamed", [False, True])
-async def test_when_every_voice_failed_the_backups_go_first(streamed):
-    # The first voice speaks, then every voice fails once.
-    first = _Voice("first", fail_on=frozenset({2}))
-    backup = _Voice("backup", fails=1)
+async def test_when_only_the_backups_failed_since_speech_they_go_first(streamed):
+    # The first voice fails and a backup takes over; later the backup fails.
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", fail_on=frozenset({2}))
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
         await _say(adapter, "Hello there.", streamed=streamed)
@@ -326,8 +326,8 @@ async def test_when_every_voice_failed_the_backups_go_first(streamed):
     finally:
         await adapter.aclose()
 
-    assert first.calls == 2
-    assert backup.served == 1
+    assert first.calls == 1
+    assert backup.served == 2
 
 
 @pytest.mark.parametrize("streamed", [False, True])
@@ -352,32 +352,52 @@ async def test_a_short_outage_before_anything_is_said_keeps_the_calls_voice(
 
 
 @pytest.mark.parametrize("streamed", [False, True])
+async def test_one_sentence_every_voice_rejects_keeps_the_calls_voice(streamed):
+    # The caller heard the call's voice; then every voice rejects the same
+    # sentence. The sentence was the cause, not the call's voice.
+    first = _Voice("first", fail_on=frozenset({2}))
+    backup = _Voice("backup", fails=1)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        await _say(adapter, "Hello there.", streamed=streamed)
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "How can I help?", streamed=streamed)
+        await _say(adapter, "Are you there?", streamed=streamed)
+        await _say(adapter, "Good, let's go on.", streamed=streamed)
+    finally:
+        await adapter.aclose()
+
+    assert first.served == 3
+    assert backup.served == 0
+
+
+@pytest.mark.parametrize("streamed", [False, True])
 async def test_the_first_voice_is_the_last_resort_when_every_backup_keeps_failing(
     streamed,
 ):
-    first = _Voice("first", fail_on=frozenset({2}))
-    backup = _Voice("backup", always_fails=True)
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", fail_on=frozenset({2, 3}))
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
         await _say(adapter, "Hello there.", streamed=streamed)
         for text in ("How can I help?", "Are you there?"):
             with pytest.raises(APIConnectionError):
                 await _say(adapter, text, streamed=streamed)
-        # Every voice failed twice with nothing spoken: the first one is
+        # The backups failed twice with nothing spoken: the first voice is
         # tried again rather than leaving the caller in silence.
         await _say(adapter, "Can you hear me?", streamed=streamed)
     finally:
         await adapter.aclose()
 
-    assert first.calls == 3
-    assert first.served == 2
+    assert first.calls == 2
+    assert first.served == 1
 
 
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
-    first = _Voice("first", fail_on=frozenset({2}))
-    # The backup fails, speaks, then fails once more later in the call.
-    backup = _Voice("backup", fail_on=frozenset({1, 3}))
+    first = _Voice("first", fails=1)
+    # The backup speaks, fails, speaks, then fails once more.
+    backup = _Voice("backup", fail_on=frozenset({2, 4}))
     adapter = _CallTTSFallbackAdapter([first, backup])
     try:
         await _say(adapter, "Hello there.", streamed=streamed)
@@ -391,8 +411,60 @@ async def test_speech_between_failures_keeps_the_first_voice_out(streamed):
         await adapter.aclose()
 
     # The backup spoke between its two failures: the first voice stays out.
-    assert first.calls == 2
-    assert backup.served == 2
+    assert first.calls == 1
+    assert backup.served == 3
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_livekits_own_run_loop_uses_the_one_way_parts(streamed, monkeypatch):
+    # LiveKit's run loop serves the call; only its private recovery hook is
+    # replaced. If an upgrade stops calling the hook or moves the status
+    # flags, a failed voice would come back mid-call, and this test fails.
+    ours = pipeline._OneWaySynthesizeStream if streamed else pipeline._OneWayChunkedStream
+    livekit = FallbackSynthesizeStream if streamed else FallbackChunkedStream
+    assert ours._run is livekit._run
+
+    hooked: list = []
+    hook = ours._try_recovery
+
+    def counted_hook(self, tts):
+        hooked.append(tts)
+        hook(self, tts)
+
+    monkeypatch.setattr(ours, "_try_recovery", counted_hook)
+    overrides: list = []
+    override = _CallTTSFallbackAdapter._retry_after_all_failed
+
+    def counted_override(self, event):
+        overrides.append(event.available)
+        override(self, event)
+
+    monkeypatch.setattr(
+        _CallTTSFallbackAdapter, "_retry_after_all_failed", counted_override
+    )
+
+    first = _Voice("first", fails=1)
+    backup = _Voice("backup", fails=1)
+    adapter = _CallTTSFallbackAdapter([first, backup])
+    try:
+        stream = adapter.stream() if streamed else adapter.synthesize("Hello there.")
+        assert isinstance(stream, ours)
+        await stream.aclose()
+        with pytest.raises(APIConnectionError):
+            await _say(adapter, "Hello there.", streamed=streamed)
+        statuses = list(adapter._status)
+    finally:
+        await adapter.aclose()
+
+    # LiveKit asked to test the failed voices, and the hook started nothing.
+    assert {id(tts) for tts in hooked} == {id(first), id(backup)}
+    for status in statuses:
+        assert status.recovering_synthesize_task is None
+        assert status.recovering_stream_task is None
+    # Each failure reached the override, which turned the voices back on.
+    assert overrides == [False, False]
+    assert all(status.available for status in statuses)
+    assert first.calls == 1
 
 
 def test_the_livekit_parts_the_one_way_chain_replaces_still_exist():

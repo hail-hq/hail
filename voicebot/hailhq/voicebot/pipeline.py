@@ -647,20 +647,25 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
     LiveKit's adapter tests a failed voice in the background and returns to
     it once it answers, so a voice that fails now and then flips back and
     forth during a call. Here a failed voice stays out for the rest of the
-    call. When every voice has failed, the backups are tried again first.
-    The call's first voice comes back only when every voice failed twice
-    with nothing spoken in between: a working voice beats silence. Before
-    any voice has spoken on the call, a failure of every voice is a short
-    outage, not a broken voice: every voice is tried again, the call's
-    first voice first.
+    call.
+
+    When every voice has failed, they come back in one of two ways:
+    - Every voice failed with nothing spoken in between, such as on one
+      request that every voice rejects, or a short outage before the call's
+      first words: the cause is not the call's voice, so every voice is
+      tried again, the call's own voice first.
+    - Only the backups failed since a voice last spoke (the call's first
+      voice failed earlier): the backups are tried again first. The call's
+      first voice comes back if they all fail once more with nothing spoken
+      in between: a working voice beats silence.
     """
 
     def __init__(self, tts: list[agents_tts.TTS]) -> None:
         super().__init__(tts)
         # Times every voice failed since a voice last spoke.
         self._all_failed = 0
-        # A voice spoke on this call.
-        self._heard = False
+        # The voices that failed since a voice last spoke.
+        self._failed: set[int] = set()
         self.on("tts_availability_changed", self._retry_after_all_failed)
         self.on("metrics_collected", self._spoke)
 
@@ -684,13 +689,17 @@ class _CallTTSFallbackAdapter(agents_tts.FallbackAdapter):
         # request cut off before any audio played does not count.
         if getattr(metrics, "audio_duration", 0) > 0:
             self._all_failed = 0
-            self._heard = True
+            self._failed.clear()
 
     def _retry_after_all_failed(self, event: AvailabilityChangedEvent) -> None:
-        if event.available or any(status.available for status in self._status):
+        if event.available:
+            return
+        self._failed.add(id(event.tts))
+        if any(status.available for status in self._status):
             return
         self._all_failed += 1
-        first = 1 if self._heard and self._all_failed == 1 else 0
+        together = len(self._failed) == len(self._status)
+        first = 0 if together or self._all_failed > 1 else 1
         for status in self._status[first:]:
             status.available = True
 
