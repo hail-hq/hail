@@ -43,9 +43,66 @@ _CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?: [^\W_]+)*)</spell>")
 # A code followed by this is the part of an email address before the at
 # sign (``<spell>slee42</spell> at northgate dot com``): read it whole, as
 # grouping it would split one name (sle, e42).
-_EMAIL_AFTER = re.compile(r"\s*(?:@|at\s)", re.IGNORECASE)
-# What can still grow into ``_EMAIL_AFTER`` when more text comes.
-_EMAIL_AFTER_START = re.compile(r"\s{0,2}(?:a|at)?", re.IGNORECASE)
+# The words people say for the at sign in the call languages (Wikipedia,
+# "At sign", names in other languages, read 2026-12-08). Many say the
+# English "at". A word here only keeps a code whole, so a word that also
+# means something else (French "et") costs nothing worse than no groups.
+_AT_WORDS = (
+    "at",
+    "ät",
+    "et",
+    "di",
+    "pri",
+    "manki",
+    "arroba",
+    "arobase",
+    "a-rond",
+    "chiocciola",
+    "a commerciale",
+    "klammeraffe",
+    "apenstaart",
+    "snabel-a",
+    "zavináč",
+    "kukac",
+    "małpa",
+    "a còng",
+    "a móc",
+    "собака",
+    "кльомба",
+    "маймунка",
+    "ет",
+    "равлик",
+    "παπάκι",
+    "שטרודל",
+    "כרוכית",
+    "آت",
+    "एट",
+    "แอท",
+)
+# Scripts without spaces between words: no space needs to follow these.
+_AT_WORDS_JOINED = ("アットマーク", "アット", "艾特", "골뱅이")
+_EMAIL_AFTER = re.compile(
+    r"\s*(?:@|"
+    + "|".join(re.escape(w) + r"\s" for w in _AT_WORDS)
+    + "|"
+    + "|".join(re.escape(w) for w in _AT_WORDS_JOINED)
+    + ")",
+    re.IGNORECASE,
+)
+# What ``_EMAIL_AFTER`` can match, for text that may still grow into it.
+_EMAIL_AFTER_FORMS = ("@", *(w + " " for w in _AT_WORDS), *_AT_WORDS_JOINED)
+
+
+def _may_become_email_after(tail: str) -> bool:
+    """Whether ``tail``, the text after a code so far, can still become an
+    at sign or one of its spoken words when more text comes."""
+    text = tail.lstrip()
+    if len(tail) - len(text) > 2:
+        return False
+    text = text.lower()
+    return any(
+        len(text) < len(form) and form.startswith(text) for form in _EMAIL_AFTER_FORMS
+    )
 
 
 def digit_groups(digits: str) -> list[str]:
@@ -232,7 +289,7 @@ def _ready(buf: str) -> int:
             code is not None
             and not code.group(1)
             and not code.group(2).replace(" ", "").isdigit()
-            and _EMAIL_AFTER_START.fullmatch(buf, closed + len(CLOSE))
+            and _may_become_email_after(buf[closed + len(CLOSE) :])
         ):
             return opened
     return len(buf) - _tag_start(buf)

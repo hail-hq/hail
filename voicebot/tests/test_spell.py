@@ -88,6 +88,8 @@ def test_short_codes_and_codes_with_other_characters_stay(code):
         "<spell>slee42</spell> at northgate dot com",
         "<spell>slee42</spell>@northgate.com",
         "Write to <spell>samlee2024</spell> At northgate dental dot com.",
+        "Escriba a <spell>slee42</spell> arroba northgate punto com.",
+        "<spell>slee42</spell>アットマークnorthgate",
     ],
 )
 def test_the_part_of_an_email_address_before_the_at_is_read_whole(text):
@@ -122,6 +124,7 @@ def test_a_national_number_keeps_its_format_parts_whole(digits, region, spoken):
         ["Mail <spell>slee42</spell>", " at northgate dot com."],
         ["Mail <spell>slee42</spell> ", "a", "t northgate dot com."],
         ["Mail <spell>slee42</spell>", "@northgate.com."],
+        ["Correo <spell>slee42</spell> arr", "oba northgate punto com."],
     ],
 )
 async def test_a_streamed_email_address_is_read_whole(parts):
