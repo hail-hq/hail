@@ -1,4 +1,6 @@
 # Keeps the commit pins of the GitHub Actions in .github/workflows current.
+# Minor and patch updates come in one weekly PR; each new major version comes
+# in its own PR, so a breaking change never holds back a security patch.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,3 +11,6 @@ updates:
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
