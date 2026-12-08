@@ -65,7 +65,7 @@ picker shows it first and calls with no saved voice speak it.
 
 `core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
 language, each listened to at phone quality and approved by the owner. Each
-entry has a provider, a voice ID and a reason.
+entry has a provider, a voice ID, a gender and a reason.
 
 An approved voice must fit phone calls, have a stated lifetime and not be
 named after a real person. Only ElevenLabs' own Infinity voices qualify: they
@@ -81,3 +81,32 @@ one test request with the voice ID saves it.
 Without the workspace's own key, an agent, a call or a workspace voice setting
 can use only Hail's voices: the approved voices, the picker's voices and the
 configured default voices.
+
+## Backup voices during a call
+
+A call speaks its own voice first, then backups
+(`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`). A
+failed voice of Hail's stays out for the rest of the call, and the agent says
+nothing about the change. A workspace's voice on its own key comes back once
+it works again. When every voice failed with nothing spoken in between, every
+voice is tried again, the call's own voice first.
+
+Each backup has the call's voice gender when Hail knows it
+(`core/hailhq/core/voice_genders.py`). Per provider, the backup is the first
+of:
+
+1. An approved voice of that gender made for the call's language.
+2. The default voice (`ELEVENLABS_VOICE_ID`, `CARTESIA_VOICE_ID`, Gemini's
+   Charon), when it has that gender.
+3. An approved voice of that gender made for another language.
+4. For Gemini, `PRESET_BACKUP_VOICES` (Charon male, Kore female).
+
+The Cartesia and ElevenLabs default voices stay as the last backup either
+way. On Hail's keys,
+backups on another provider come first, since an outage takes down a whole
+provider; within each group, same-gender backups come first.
+
+Gemini genders come from `core/hailhq/core/preset_voice_genders.json`, which
+the `voices-sync-genders` job rewrites every Monday
+(`scripts/ops/sync_voice_genders.py`). The sync refuses a list that drops a
+`PRESET_BACKUP_VOICES` pick or changes its gender.

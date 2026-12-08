@@ -409,6 +409,15 @@ class WithoutSpellTags(agents_tts.TTS):
         tts.on("metrics_collected", self._on_metrics_collected)
         tts.on("error", self._on_error)
 
+    def __getattr__(self, name: str) -> Any:
+        # Anything else (a voice's ``voice``, its options) reads from the
+        # voice it wraps, so code that inspects a voice sees the real one.
+        try:
+            wrapped = object.__getattribute__(self, "_wrapped")
+        except AttributeError:
+            raise AttributeError(name) from None
+        return getattr(wrapped, name)
+
     class Markup(agents_tts.TTS.Markup):
         # A pass-through speaks the markup of the voice it wraps.
         def _provider_key(self) -> str:

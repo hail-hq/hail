@@ -10,6 +10,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 - Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
 
 ### Fixed

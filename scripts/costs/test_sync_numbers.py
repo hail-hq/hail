@@ -2398,6 +2398,9 @@ def test_schema_needs_a_check_date_with_stock():
     row = json.loads(
         (Path(__file__).resolve().parents[2] / "costs" / "twilio.json").read_text()
     )["numbers"][0]
+    # The weekly sync may already have stocked the row: start from a row
+    # without either field.
+    row = {k: v for k, v in row.items() if k not in {"in_stock", "stock_checked_at"}}
     assert not list(
         validator.iter_errors(
             {**row, "in_stock": True, "stock_checked_at": "2026-12-07"}
