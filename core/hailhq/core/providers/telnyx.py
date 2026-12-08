@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import time
 from urllib.parse import quote
 
@@ -58,7 +59,7 @@ def _rate_limit_wait(response: httpx.Response) -> float | None:
             seconds = float(response.headers.get(header, ""))
         except ValueError:
             continue
-        if seconds < 0:
+        if not math.isfinite(seconds) or seconds < 0:
             continue
         return seconds if seconds <= _RATE_LIMIT_WAIT_SECONDS else None
     return None

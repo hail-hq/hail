@@ -23,7 +23,10 @@ asked for as soon as Google answers, and checked in the same region at
 once, next to the other checks. It takes that place's slot in the list only
 when that place has no stock. When a later such place is the first with no
 stock (rare), its city is asked for after the other checks instead. One
-place per search is replaced this way.
+place per search is replaced this way. When Google names another city for
+a place that repeats what was typed, the places Google gave after it are
+loose guesses ("Kingdom" for "nyc"): those that hold neither the typed text
+nor the real city's name are dropped before any carrier is asked.
 
 When none of Google's places has stock (or Google gives none: no key,
 Places API (New) off, a failure, no match), the text as typed is checked
@@ -92,6 +95,9 @@ _CHECK_DEADLINE_SECONDS = 8.0
 # search waits for it at most this long after the later of the round's end
 # and Google's answer (Google has its own time limit).
 _TYPED_DEADLINE_SECONDS = 3.0
+# How long a search waits for Google to name the real city of a place that
+# repeats what was typed, before its stock checks start.
+_NAME_WAIT_SECONDS = 1.0
 # What a number must support when the caller does not say: voice and SMS,
 # as quote_numbers and the CLI's quotes ask by default.
 DEFAULT_CAPABILITIES = ("voice", "sms")
@@ -233,17 +239,34 @@ def _matches(place: NumberPlace, text: str) -> bool:
     return bool(typed) and any(f" {_plain(n)}".find(f" {typed}") >= 0 for n in names)
 
 
-def _closest(places: list[GooglePlace], query: str) -> list[GooglePlace]:
-    """Google's places, without its loose guesses after an echo. When
-    Google's first place only repeats what was typed ("NYC", "Philly"), the
-    places after it that do not hold the typed text are loose guesses
-    ("Kingdom", "Fire Island" for "nyc"): they are dropped before any
-    carrier is asked. The echo itself stays, and its real city is checked
-    in its place. When Google's first place is another name ("New Orleans"
-    for "nola", Chicago for "chicgo", a borough), every place stays."""
-    if not places or _normal(places[0].place.city) != _normal(query):
+def _known_in_stock(country: str, capabilities: list[str], place: NumberPlace) -> bool:
+    """Whether a stock answer kept from the last 10 minutes found numbers in
+    ``place``."""
+    hit = _stock_cache.get(_stock_key(country, capabilities, place), _now())
+    return bool(hit and hit[0])
+
+
+def _closest(
+    places: list[GooglePlace], query: str, real_city: str | None
+) -> list[GooglePlace]:
+    """Google's places, without its loose guesses after a nickname. When
+    Google's first place only repeats what was typed ("NYC") and Google
+    names another city for it (``real_city``, "New York"), the places after
+    it that hold neither the typed text nor that city's name are loose
+    guesses ("Kingdom", "Fire Island" for "nyc"): they are dropped before
+    any carrier is asked. The echo stays, and its real city is checked in
+    its place. A real town typed by its name ("Mt Pleasant"), or no city
+    named, keeps every place."""
+    if real_city is None or not places:
         return places
-    return [places[0], *(g for g in places[1:] if _matches(g.place, query))]
+    return [
+        places[0],
+        *(
+            g
+            for g in places[1:]
+            if _matches(g.place, query) or _matches(g.place, real_city)
+        ),
+    ]
 
 
 async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:
@@ -411,7 +434,36 @@ async def find_number_places(
         return PlaceSearch([], False)
 
     guesses, google_failed = await _guesses(query, country)
-    guesses = _closest(guesses, query)
+    # Google's first place repeats what was typed: ask Google for its real
+    # city now (kept 10 minutes, so the lookup below reads it at once), to
+    # tell a nickname ("NYC") from a real town typed by its name. A place
+    # already known to have stock is a real town: no Google request. Google
+    # gets a short time here; without its answer every place is checked.
+    # This search's answers by place id, so a failed lookup is not asked
+    # twice in one search (a failure is not kept across searches).
+    named_here: dict[str, tuple[str | None, bool]] = {}
+    echo = guesses[0] if guesses else None
+    if (
+        echo is not None
+        and echo.place_id
+        and _normal(echo.place.city) == _normal(query)
+        and not _known_in_stock(country, capabilities, echo.place)
+    ):
+        try:
+            answer = await asyncio.wait_for(
+                _real_city(echo.place_id), _NAME_WAIT_SECONDS
+            )
+            named_here[echo.place_id] = answer
+            named = answer[0]
+        except Exception:
+            logger.warning(
+                "number place search: real city not named in time: country=%s",
+                country,
+                exc_info=True,
+            )
+            named = None
+        nickname = named if named and _normal(named) != _normal(query) else None
+        guesses = _closest(guesses, query, nickname)
 
     async def check(places: list[NumberPlace], seconds: float) -> list[_Stock]:
         """Checks ``places`` at once, waiting at most ``seconds``. A cached
@@ -484,7 +536,8 @@ async def find_number_places(
         Google names no other city or it is already a candidate. Also
         whether Google failed."""
         try:
-            city, failed = await _real_city(needs[(echo.city, echo.region, echo.label)])
+            place_id = needs[(echo.city, echo.region, echo.label)]
+            city, failed = named_here.get(place_id) or await _real_city(place_id)
         finally:
             city_named.set()
         if city is None or _normal(city) == _normal(echo.city):
@@ -525,10 +578,7 @@ async def find_number_places(
             i
             for i, c in enumerate(candidates)
             if (c.city, c.region, c.label) in needs
-            and not (
-                (hit := _stock_cache.get(_stock_key(country, capabilities, c), _now()))
-                and hit[0]
-            )
+            and not _known_in_stock(country, capabilities, c)
         ),
         None,
     )
@@ -542,14 +592,14 @@ async def find_number_places(
     try:
         # The checks' time starts once Google has answered.
         checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
-        # The real city counts only for a place with no stock.
+        # The real city counts only for a place with no stock found. A
+        # place whose check did not finish still gets its real city: its
+        # name ("NYC") is not one carriers list.
         at = next(
             (
                 i
                 for i, (c, stock) in enumerate(zip(candidates, checks))
-                if (c.city, c.region, c.label) in needs
-                and not stock.found
-                and not stock.incomplete
+                if (c.city, c.region, c.label) in needs and not stock.found
             ),
             None,
         )

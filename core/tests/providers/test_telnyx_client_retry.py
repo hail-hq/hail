@@ -36,6 +36,7 @@ def no_wait(monkeypatch):
         {"retry-after": "0.2"},
         # A wait that is not one is skipped for the next header.
         {"retry-after": "-1", "x-ratelimit-reset": "0.2"},
+        {"retry-after": "nan", "x-ratelimit-reset": "0.2"},
     ],
 )
 async def test_read_is_asked_again_after_the_named_wait(no_wait, headers):
