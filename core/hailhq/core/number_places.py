@@ -7,14 +7,23 @@ place names; a live carrier check then keeps only the places where Hail has
 a local number in stock. ``GET /numbers/places`` serves it, and a client
 sends a place's ``city`` and ``region`` to ``POST /numbers/quotes``.
 
+The check asks each carrier's inventory search only, not its prices or
+paperwork rules, so it stays fast. A place is shown when a carrier has
+numbers there; the quote can still drop a number for its price or
+paperwork rules.
+
 Only local numbers belong to a city, so the search is for local numbers.
 It asks for voice and SMS unless told otherwise, the same default as the
-quote tools, so a place shown here quotes the same numbers there.
+quote tools, so a place shown here is searched for the same numbers there.
 
 Google can name a nickname's place by the nickname itself ("NYC, NY, USA"
-for "nyc"), or give a city part with no city (Brooklyn: "NY, USA"). When
-such a place has no stock, Google gives the town or city it is in ("New
-York"), which is checked in the same region: one such lookup per search.
+for "nyc"), or give a city part with no city (Brooklyn: "NY, USA"). For
+the first such place, the town or city Google puts it in ("New York") is
+asked for as soon as Google answers, and checked in the same region at
+once, next to the other checks. It takes that place's slot in the list only
+when that place has no stock. When a later such place is the first with no
+stock (rare), its city is asked for after the other checks instead. One
+place per search is replaced this way.
 
 When none of Google's places has stock (or Google gives none: no key,
 Places API (New) off, a failure, no match), the text as typed is checked
@@ -33,7 +42,8 @@ it might add. No key is not a failure.
 Load stays bounded while people type: Google answers and stock answers are
 kept for 10 minutes, and at most 16 stock checks ask the carriers at once
 per process. A search waits at most 8 seconds for its checks after Google
-answers, and 3 more for the text as typed. A check still asking a carrier then keeps its slot until it ends
+answers, 3 for the real city's check from when it starts, and 3 more for
+the text as typed. A check still asking a carrier then keeps its slot until it ends
 (its answer is cached for the next search); one still waiting for a slot
 is dropped.
 """
@@ -49,7 +59,7 @@ from uuid import UUID
 
 from hailhq.core import telephony_catalog
 from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER
-from hailhq.core.number_offers import PROVIDERS, discover_offers
+from hailhq.core.number_offers import PROVIDERS, discover_stock
 from hailhq.core.providers.places.google import GooglePlace, google_city, google_guesses
 from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberPlace
@@ -68,15 +78,18 @@ CACHE_TTL_SECONDS = 600.0
 _CACHE_MAX = 4096
 # At most this many stock checks ask the carriers at once, per process, so
 # people typing fast cannot flood them. Well above the checks one search
-# makes (MAX_PLACES Google places plus the text as typed), so one search
-# never waits on itself.
+# makes at once (MAX_PLACES Google places plus one real city; the text as
+# typed comes after), so one search never waits on itself.
 _CARRIER_CHECKS = 16
 # A search waits this many seconds for all its stock checks, counted from
 # Google's answer, waiting for a slot included. A place not checked by then
 # is left out, and the answer is incomplete, so requests do not queue.
 _CHECK_DEADLINE_SECONDS = 8.0
 # The text as typed is checked after the first round, in its own few
-# seconds, so a slow first round does not leave it no time.
+# seconds, so a slow first round does not leave it no time. A real city's
+# check runs next to the first round, with as long as that round; the
+# search waits for it at most this long after the later of the round's end
+# and Google's answer (Google has its own time limit).
 _TYPED_DEADLINE_SECONDS = 3.0
 # What a number must support when the caller does not say: voice and SMS,
 # as quote_numbers and the CLI's quotes ask by default.
@@ -122,8 +135,8 @@ class _TtlCache(Generic[K, V]):
 
 
 # (country, capabilities, city as sent to the carriers, region) -> the
-# regions of the offers found (None for an offer with no region); empty when
-# nothing is in stock.
+# regions of the numbers found (None for a number with no region); empty
+# when nothing is in stock.
 _stock_cache: _TtlCache[
     tuple[str, tuple[str, ...], str, str | None], frozenset[str | None]
 ] = _TtlCache(_CACHE_MAX, CACHE_TTL_SECONDS)
@@ -152,7 +165,7 @@ class PlaceSearch(NamedTuple):
 
 
 class _Stock(NamedTuple):
-    # Regions of the offers found (None for an offer with no region).
+    # Regions of the numbers found (None for a number with no region).
     regions: frozenset[str | None]
     incomplete: bool
 
@@ -251,7 +264,6 @@ def _stock_key(
 
 
 async def _in_stock(
-    org: UUID,
     country: str,
     capabilities: list[str],
     providers: list[str],
@@ -272,8 +284,7 @@ async def _in_stock(
     # stopped, so the cap counts real work.
     try:
         asking.set()
-        offers, unavailable = await discover_offers(
-            org,
+        found, unavailable = await discover_stock(
             country,
             _KIND,
             capabilities,
@@ -294,7 +305,7 @@ async def _in_stock(
         return _UNCHECKED
     finally:
         slots.release()
-    regions = frozenset(o.region for o in offers)
+    regions = frozenset(found)
     settled = bool(regions) and (place.region is not None or country not in REGIONS)
     incomplete = bool(unavailable) and not settled
     if not incomplete:
@@ -311,8 +322,8 @@ def _forget(task: asyncio.Task[_Stock]) -> None:
 
 def _with_regions(place: NumberPlace, stock: _Stock, country: str) -> list[NumberPlace]:
     """A place found with no region, in a country whose numbers have one
-    (US, Canada), becomes one place per region its offers are in: "Austin"
-    is "Austin, TX" and "Austin, MN". With no known region in its offers it
+    (US, Canada), becomes one place per region its numbers are in: "Austin"
+    is "Austin, TX" and "Austin, MN". With no known region in its numbers it
     stays as it is: a quote takes a city alone. Other places stay as they
     are."""
     known = REGIONS.get(country)
@@ -340,7 +351,7 @@ async def find_number_places(
     upper-case code the caller checked."""
     capabilities = list(dict.fromkeys(capabilities or DEFAULT_CAPABILITIES))
     # The same carriers POST /numbers/quotes asks: those whose own catalog
-    # lists local numbers here, so a place shown here has offers there too.
+    # lists local numbers here, so a place shown here is searched there too.
     providers = [
         p
         for p in PROVIDERS
@@ -366,7 +377,7 @@ async def find_number_places(
         asking = [asyncio.Event() for _ in to_ask]
         tasks = [
             asyncio.ensure_future(
-                _in_stock(org, country, capabilities, providers, place, flag)
+                _in_stock(country, capabilities, providers, place, flag)
             )
             for (_, place), flag in zip(to_ask, asking)
         ]
@@ -397,45 +408,133 @@ async def find_number_places(
         return [r if r is not None else _UNCHECKED for r in results]
 
     candidates = _unique([g.place for g in guesses])
-    # The checks' time starts once Google has answered.
-    checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
     typed_city = _normal(query)
     # Google named a place by what was typed ("NYC"), or a city part whose
-    # city it did not name (Brooklyn), and it has no stock: check the town
-    # or city Google puts it in ("New York"), in its place in the list. One
-    # such place per search. A real town typed by its name ("kingdom") with
-    # no stock costs one such lookup too: Google names it a locality, the
-    # same as "NYC", so the two cannot be told apart. A city is kept 10
-    # minutes, a "no city" answer 1 minute.
+    # city it did not name (Brooklyn): the town or city Google puts it in
+    # ("New York") is checked in its place in the list when it has no stock.
+    # A real town typed by its name ("kingdom") costs one such lookup too:
+    # Google names it a locality, the same as "NYC", so the two cannot be
+    # told apart. A city is kept 10 minutes, a "no city" answer 1 minute.
     needs = {
         (g.place.city, g.place.region, g.place.label): g.place_id
         for g in guesses
         if g.place_id and (g.needs_city or _normal(g.place.city) == typed_city)
     }
-    at = next(
+
+    # Set once Google has named the real city (or named none), when its
+    # stock check starts.
+    city_named = asyncio.Event()
+
+    async def real_place(
+        echo: NumberPlace, seconds: float
+    ) -> tuple[NumberPlace | None, _Stock, bool]:
+        """The town or city Google puts ``echo`` in, as a place in the same
+        region, and its stock, checked for at most ``seconds``; None when
+        Google names no other city or it is already a candidate. Also
+        whether Google failed."""
+        try:
+            city, failed = await _real_city(needs[(echo.city, echo.region, echo.label)])
+        finally:
+            city_named.set()
+        if city is None or _normal(city) == _normal(echo.city):
+            return None, _UNCHECKED, failed
+        real = NumberPlace(city=city, region=echo.region, label=echo.label)
+        if any(
+            _normal(c.city) == _normal(city) and c.region == real.region
+            for c in candidates
+        ):
+            return None, _UNCHECKED, failed
+        return real, (await check([real], seconds))[0], failed
+
+    # Tasks ``stop`` has ended, so an error is logged once.
+    stopped: set[asyncio.Task] = set()
+
+    async def stop(task: asyncio.Task | None) -> None:
+        """Cancels ``task`` and waits for it to end. A stock check it runs
+        follows ``check``'s rules: one still asking a carrier runs on."""
+        if task is None or task in stopped:
+            return
+        stopped.add(task)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait([task])
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "number place search: real city lookup failed: country=%s",
+                country,
+                exc_info=task.exception(),
+            )
+
+    # The first such place's city is asked for now, and checked as soon as
+    # Google names it, next to the other checks, so it does not wait for
+    # them. One such place per search.
+    # A place already known to have stock needs no city: no Google request.
+    first = next(
         (
             i
-            for i, (c, stock) in enumerate(zip(candidates, checks))
+            for i, c in enumerate(candidates)
             if (c.city, c.region, c.label) in needs
-            and not stock.found
-            and not stock.incomplete
+            and not (
+                (hit := _stock_cache.get(_stock_key(country, capabilities, c), _now()))
+                and hit[0]
+            )
         ),
         None,
     )
-    if at is not None:
-        echo = candidates[at]
-        city, city_failed = await _real_city(
-            needs[(echo.city, echo.region, echo.label)]
+    # It runs next to the first round, so it has as long as that round; the
+    # search then waits for it at most the few seconds a late check gets.
+    early = (
+        asyncio.ensure_future(real_place(candidates[first], _CHECK_DEADLINE_SECONDS))
+        if first is not None
+        else None
+    )
+    try:
+        # The checks' time starts once Google has answered.
+        checks = await check(candidates, _CHECK_DEADLINE_SECONDS)
+        # The real city counts only for a place with no stock.
+        at = next(
+            (
+                i
+                for i, (c, stock) in enumerate(zip(candidates, checks))
+                if (c.city, c.region, c.label) in needs
+                and not stock.found
+                and not stock.incomplete
+            ),
+            None,
         )
-        google_failed = google_failed or city_failed
-        if city is not None and _normal(city) != _normal(echo.city):
-            real = NumberPlace(city=city, region=echo.region, label=echo.label)
-            if all(
-                _normal(c.city) != _normal(city) or c.region != real.region
-                for c in candidates
-            ):
-                candidates[at] = real
-                checks[at] = (await check([real], _TYPED_DEADLINE_SECONDS))[0]
+        if at is not None and at == first:
+            # Google's answer first (it has its own time limit), then the
+            # real city's check gets the few late seconds, as when it ran
+            # after the round: never less time than that.
+            named = asyncio.ensure_future(city_named.wait())
+            try:
+                await asyncio.wait([early, named], return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                named.cancel()
+            done, _ = await asyncio.wait([early], timeout=_TYPED_DEADLINE_SECONDS)
+            if early in done and early.exception() is None:
+                real, real_stock, city_failed = early.result()
+            else:
+                # Not done in time, or it failed (logged by ``stop``): the
+                # list may be short. Try again.
+                await stop(early)
+                real, real_stock, city_failed = None, _UNCHECKED, True
+        else:
+            # Not needed, or (rare) a later place needs it: ask for that one.
+            await stop(early)
+            real, real_stock, city_failed = (
+                await real_place(candidates[at], _TYPED_DEADLINE_SECONDS)
+                if at is not None
+                else (None, _UNCHECKED, False)
+            )
+    finally:
+        # Also when this search is cancelled: nothing is left running but
+        # checks already asking a carrier.
+        await stop(early)
+    google_failed = google_failed or city_failed
+    if at is not None and real is not None:
+        candidates[at] = real
+        checks[at] = real_stock
     # The exact text as typed, unless a place already checked is that same
     # city with no region (in any case or spacing). It is named as Google
     # writes it when Google knows that name, else by ``_typed_name``. The
