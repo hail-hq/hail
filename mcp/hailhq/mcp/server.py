@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -58,6 +59,7 @@ from starlette.responses import (
     Response,
 )
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
@@ -210,23 +212,6 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     async def openai_apps_challenge(_request: Request) -> Response:
         return PlainTextResponse("POAuiIrWlgcsgNoQiGI4OhKFQLOqtQoDpweSKl4fGkY")
 
-    async def manufact_verification(_request: Request) -> Response:
-        return PlainTextResponse(
-            "manufact-verification=a8f73c64f2f46eb3c4756629eb809038f44fa4b2"
-        )
-
-    is_hail_cloud = mode is AuthMode.OAUTH_RS and resource_url in url_variants(
-        _PUBLIC_MCP_URL
-    )
-    if is_hail_cloud:
-        registry_routes.append(
-            Route(
-                "/.well-known/manufact-verification.txt",
-                manufact_verification,
-                methods=["GET"],
-            )
-        )
-
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
@@ -251,6 +236,9 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     # can inject a synthetic bearer for the capability-discovery
     # methods before AuthenticationMiddleware reads the headers.
     middleware = [Middleware(DiscoveryAuthMiddleware), *http_app.user_middleware]
+    is_hail_cloud = mode is AuthMode.OAUTH_RS and resource_url in url_variants(
+        _PUBLIC_MCP_URL
+    )
     guide_url = website_url()
     if is_hail_cloud and guide_url:
         middleware.insert(
@@ -278,6 +266,12 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
         middleware=middleware,
         lifespan=lifespan,
     )
+    if is_hail_cloud:
+        # Give the existing discovery and challenge routes priority.
+        app.mount(
+            "/.well-known",
+            StaticFiles(directory=Path(__file__).parent / "public" / ".well-known"),
+        )
     if _telemetry:
         app.add_middleware(IdentityMiddleware)
         instrument(
