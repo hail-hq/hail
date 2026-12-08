@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -328,10 +329,21 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
         room_name=f"hail-{call_id}",
     )
 
+    # A phone leg is up: shutdown alone would leave it on a silent line.
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={},
+        )
+    }
+    ctx.api = SimpleNamespace(room=SimpleNamespace(delete_room=AsyncMock()))
+
     # Returns cleanly (the InvalidToken is converted, not propagated).
     await entrypoint(ctx)  # type: ignore[arg-type]
 
     assert ctx.shutdown_calls == ["provider_key_error"]
+    ctx.api.room.delete_room.assert_awaited_once()
 
     refreshed = (
         await async_session.execute(select(Call).where(Call.id == call_id))
@@ -1526,6 +1538,7 @@ async def test_soft_cap_speaks_announcement_then_shuts_down() -> None:
     assert allow_interruptions is False
     assert session.last_handle is not None
     assert session.last_handle.played_out is True
+    assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
@@ -1544,6 +1557,7 @@ async def test_soft_cap_cancelled_before_firing_does_not_speak() -> None:
     await asyncio.gather(task, return_exceptions=True)
 
     assert session.say_calls == []
+    assert ctx.delete_room_calls == 0
     assert ctx.shutdown_calls == []
 
 
@@ -1576,10 +1590,25 @@ async def test_agent_hangup_marks_normal_hangup() -> None:
     assert ctx.delete_room_calls == 1
 
 
+async def test_agent_hangup_during_the_time_limit_goodbye_keeps_its_reason() -> None:
+    captured: dict[str, str | None] = {
+        "status": None,
+        "end_reason": CallEndReason.SOFT_CAP_REACHED.value,
+    }
+    ctx = FakeJobContext()
+    hangup = make_agent_hangup(
+        ctx, captured, {"soft_cap_fired": True}  # type: ignore[arg-type]
+    )
+
+    await hangup()
+
+    assert captured["end_reason"] == CallEndReason.SOFT_CAP_REACHED.value
+
+
 async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
-    """A delete_room failure (API blip) must not strand the job: shutdown
-    still runs so on_call_end finalizes the row; the room then dies via
-    LiveKit's empty-timeout instead."""
+    """A delete_room failure (API blip) is retried, then the phone legs are
+    removed one by one; either way shutdown still runs so on_call_end
+    finalizes the row."""
     captured: dict[str, str | None] = {"status": None, "end_reason": None}
     ctx = FakeJobContext()
     ctx.delete_room_error = RuntimeError("twirp unavailable")
@@ -1588,7 +1617,7 @@ async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
     await hangup()
 
     assert captured["end_reason"] == CallEndReason.NORMAL_HANGUP.value
-    assert ctx.delete_room_calls == 1
+    assert ctx.delete_room_calls == 3
     assert ctx.shutdown_calls == ["agent_end_call"]
 
 
@@ -1808,6 +1837,7 @@ async def test_build_tools_safely_passes_through_on_success(
         spoke_since: object = None,
         cancel_bridge: object = None,
         prompt: object = None,
+        time_limit: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -2142,7 +2172,7 @@ async def test_soft_cap_while_connected_unmutes_announces_and_drops_room() -> No
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
-async def test_soft_cap_without_handover_keeps_audio_and_room() -> None:
+async def test_soft_cap_without_handover_deletes_room() -> None:
     ctx = FakeJobContext()
     session = FakeBridgeSession()
     state = {"human": None, "connected": False}
@@ -2155,7 +2185,49 @@ async def test_soft_cap_without_handover_keeps_audio_and_room() -> None:
     )
     assert session.output.enabled == []
     assert session.said == [SPOKEN_LINES["en"].soft_cap]
-    assert ctx.delete_room_calls == 0
+    assert state["ending"] is True
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
+
+
+@pytest.mark.parametrize("failure", [None, "announcement", "delete_room"])
+async def test_soft_cap_stamps_reason_and_drops_room_before_shutdown(failure) -> None:
+    """The phone leg must end before job shutdown finalizes the usage row,
+    including when the goodbye or room API fails."""
+    session = FakeAnnouncingSession()
+    fired: list[bool] = []
+    attempts = 3 if failure == "delete_room" else 1
+
+    class Context(FakeJobContext):
+        def delete_room(self):
+            assert fired == [True]
+            assert self.shutdown_calls == []
+            if failure != "announcement":
+                assert session.last_handle.played_out is True
+            return super().delete_room()
+
+        def shutdown(self, reason=""):
+            assert self.delete_room_calls == attempts
+            super().shutdown(reason)
+
+    ctx = Context()
+    if failure == "delete_room":
+        ctx.delete_room_error = RuntimeError("room API unavailable")
+    if failure == "announcement":
+
+        def fail_say(*args, **kwargs):
+            raise RuntimeError("TTS unavailable")
+
+        session.say = fail_say
+
+    await soft_cap_announce_and_hangup(
+        ctx,
+        session,
+        CALL_ID,
+        delay_seconds=0,
+        on_fire=lambda: fired.append(True),
+    )
+    assert ctx.delete_room_calls == attempts
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
@@ -2290,6 +2362,42 @@ async def test_bridge_answer_starts_the_handover_limit_from_the_answer() -> None
     assert fired == [True]
     assert SPOKEN_LINES["en"].soft_cap in session.said
     assert ctx.delete_room_calls == 1
+
+
+async def test_bridge_answer_arms_handover_limit_without_initial_cap() -> None:
+    """Disabling the agent call cap must not disable the handover cap."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(
+        ctx,
+        session,
+        CALL_ID,
+        state,
+        handover_seconds=0.01,
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    assert out.outcome == "answered"
+    assert "soft_cap_task" in state
+    await state["soft_cap_task"]
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
+
+
+@pytest.mark.parametrize("seconds,expected", [(0, None), (60, 145), (1800, 1885)])
+async def test_handover_dial_has_native_duration_backstop(seconds, expected):
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(
+        ctx, FakeBridgeSession(), CALL_ID, state, handover_seconds=seconds
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    cap = state.get("soft_cap_task")
+    if cap is not None:
+        cap.cancel()
+        await asyncio.gather(cap, return_exceptions=True)
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.HasField("max_call_duration") is (expected is not None)
+    if expected is not None:
+        assert req.max_call_duration.seconds == expected
 
 
 async def test_soft_cap_while_ringing_ends_both_legs() -> None:
@@ -2851,6 +2959,13 @@ def _hail_prompts(tool_names):
     ]
 
 
+def _names(tool: str, text: str) -> bool:
+    return (
+        re.search(rf"(?<![A-Za-z0-9_]){re.escape(tool)}(?![A-Za-z0-9_])", text)
+        is not None
+    )
+
+
 @pytest.mark.parametrize("missing", sorted(_ALL_TOOL_NAMES))
 def test_no_prompt_names_a_tool_the_call_lacks(missing):
     """A prompt that names a missing tool makes the model write the name as
@@ -2858,7 +2973,8 @@ def test_no_prompt_names_a_tool_the_call_lacks(missing):
     or prompt sentence is covered without a new test."""
     have = sorted(_ALL_TOOL_NAMES - {missing})
     for text in _hail_prompts(have):
-        assert missing not in text
+        # Whole names: "extend_call" is not "end_call".
+        assert not _names(missing, text)
 
 
 def test_an_empty_tools_list_gets_no_missing_tool_names():
@@ -2867,7 +2983,7 @@ def test_an_empty_tools_list_gets_no_missing_tool_names():
     have = {s.name for s in call_tools() if s.on_every_call}
     for text in _hail_prompts(sorted(have)):
         for name in _ALL_TOOL_NAMES - have:
-            assert name not in text
+            assert not _names(name, text)
 
 
 def _email_run_descriptions():

@@ -51,6 +51,7 @@ def test_registry_names_and_tiers():
     assert set(tools) == {
         "end_call",
         "send_dtmf",
+        "extend_call",
         "list_contacts",
         "send_sms",
         "send_email",
@@ -60,6 +61,10 @@ def test_registry_names_and_tiers():
     }
     assert tools["end_call"].risk_tier == "session_control"
     assert tools["send_dtmf"].risk_tier == "session_control"
+    assert tools["extend_call"].risk_tier == "session_control"
+    # On every call, but only with the API (the balance) and a time limit.
+    assert tools["extend_call"].on_every_call
+    assert tools["extend_call"].needs == {"api", "time_limit"}
     assert tools["list_contacts"].risk_tier == "read_only"
     assert tools["send_sms"].risk_tier == "outbound_send"
     assert tools["send_email"].risk_tier == "outbound_send"

@@ -709,7 +709,16 @@ class _FakeAmdCtx:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
         self.shutdown_callbacks: list[Any] = []
-        self.api = SimpleNamespace()
+        # Hang-ups delete the room through RoomService (agent._drop_room).
+        self.api = SimpleNamespace(
+            room=SimpleNamespace(
+                delete_room=self._delete_room_request,
+                remove_participant=AsyncMock(),
+            )
+        )
+
+    async def _delete_room_request(self, _request: Any) -> None:
+        await self.delete_room()
 
     async def connect(self) -> None:
         return None

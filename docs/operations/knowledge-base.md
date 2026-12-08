@@ -109,7 +109,7 @@ It prints one line per file (ids and counts) and a total. Then run the two SQL c
 A hosted, OpenAI-compatible `/embeddings` API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
 
 - `HAIL_EMBEDDING_BASE_URL`: `https://generativelanguage.googleapis.com/v1beta/openai` (Gemini). Requests go to `<base>/embeddings`.
-- `HAIL_EMBEDDING_API_KEY`: empty, so `GOOGLE_API_KEY` (in `.env`) is used while the base URL is Google's. A Google key is never sent to another host. No key at all: keyword search only, one warning per process.
+- `HAIL_EMBEDDING_API_KEY`: empty, so `GEMINI_API_KEY` (in `.env`) is used while the base URL is Google's. A Google key is never sent to another host. No key at all: keyword search only, one warning per process.
 - `HAIL_EMBEDDING_MODEL`: `gemini-embedding-001`.
 - `HAIL_EMBEDDING_DIMENSIONS`: `1536`, the width of `knowledge_pieces.embedding` (`halfvec(1536)`).
 - `HAIL_EMBEDDING_MIN_SIMILARITY`: `0.5`, the cosine floor for a piece found by meaning only. Set it with the model (table below).

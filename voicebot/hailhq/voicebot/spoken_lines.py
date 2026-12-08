@@ -37,7 +37,7 @@ class SpokenLines(NamedTuple):
 # Keyed by ``hailhq.core.languages.SUPPORTED_LANGUAGES``.
 SPOKEN_LINES: dict[str, SpokenLines] = {
     "en": SpokenLines(
-        "Sorry, we've reached the time limit for this call. Thanks for talking, I'll let you go now. Goodbye.",
+        "Sorry, this call has reached its time limit and has to end now. Goodbye.",
         "Sorry, I'm having trouble reaching the service that powers this call, so I have to end it here. Goodbye.",
         "Your phone system is now connected to Hail. Goodbye.",
         "Sorry, a technical issue changed my voice. It's still me, let's continue.",
@@ -47,7 +47,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "This call is recorded.",
     ),
     "ar": SpokenLines(
-        "عذرًا، لقد وصلنا إلى الحد الزمني لهذه المكالمة. شكرًا على وقتك، سأنهي المكالمة الآن. مع السلامة.",
+        "عذرًا، وصلت هذه المكالمة إلى حدها الزمني ويجب أن تنتهي الآن. مع السلامة.",
         "عذرًا، أواجه مشكلة في الوصول إلى الخدمة التي تشغّل هذه المكالمة، لذا يجب أن أنهيها الآن. مع السلامة.",
         "تم الآن ربط نظام الهاتف بـ Hail. مع السلامة.",
         "عذرًا، تغيّر صوتي بسبب مشكلة تقنية. ما زلت أنا، لنكمل.",
@@ -57,7 +57,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "يتم تسجيل هذه المكالمة.",
     ),
     "bg": SpokenLines(
-        "Съжалявам, достигнахме времевия лимит за този разговор. Благодаря за разговора, ще приключа сега. Довиждане.",
+        "Съжалявам, този разговор достигна времевия си лимит и трябва да приключи сега. Довиждане.",
         "Съжалявам, имам проблем с връзката към услугата, която обслужва този разговор, затова трябва да го прекратя. Довиждане.",
         "Вашата телефонна система вече е свързана с Hail. Довиждане.",
         "Съжалявам, техническа неизправност промени гласа ми. Все още съм аз, да продължим.",
@@ -67,7 +67,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Този разговор се записва.",
     ),
     "bn": SpokenLines(
-        "দুঃখিত, এই কলের সময়সীমা শেষ হয়ে গেছে। কথা বলার জন্য ধন্যবাদ, এখন কলটি শেষ করছি। বিদায়।",
+        "দুঃখিত, এই কলের সময়সীমা শেষ হয়ে গেছে, তাই কলটি এখন শেষ করতে হবে। বিদায়।",
         "দুঃখিত, এই কলটি যে পরিষেবা চালায় তার সাথে সংযোগ করতে সমস্যা হচ্ছে, তাই কলটি এখানেই শেষ করতে হচ্ছে। বিদায়।",
         "আপনার ফোন সিস্টেম এখন Hail-এর সাথে যুক্ত হয়েছে। বিদায়।",
         "দুঃখিত, একটি প্রযুক্তিগত সমস্যায় আমার কণ্ঠ বদলে গেছে। আমিই আছি, চলুন এগিয়ে যাই।",
@@ -77,7 +77,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "এই কলটি রেকর্ড করা হচ্ছে।",
     ),
     "cs": SpokenLines(
-        "Omlouvám se, dosáhli jsme časového limitu tohoto hovoru. Děkuji za rozhovor, teď hovor ukončím. Na shledanou.",
+        "Omlouvám se, tento hovor dosáhl časového limitu a musí teď skončit. Na shledanou.",
         "Omlouvám se, nedaří se mi spojit se službou, která tento hovor zajišťuje, takže ho musím ukončit. Na shledanou.",
         "Váš telefonní systém je nyní připojený k Hail. Na shledanou.",
         "Omlouvám se, technická potíž změnila můj hlas. Pořád jsem to já, pokračujme.",
@@ -87,7 +87,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Tento hovor se nahrává.",
     ),
     "da": SpokenLines(
-        "Beklager, vi har nået tidsgrænsen for dette opkald. Tak for snakken, jeg lader dig gå nu. Farvel.",
+        "Beklager, dette opkald har nået sin tidsgrænse og skal slutte nu. Farvel.",
         "Beklager, jeg har problemer med at nå den tjeneste, der driver dette opkald, så jeg må afslutte det her. Farvel.",
         "Dit telefonsystem er nu forbundet til Hail. Farvel.",
         "Undskyld, et teknisk problem ændrede min stemme. Det er stadig mig, lad os fortsætte.",
@@ -97,7 +97,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Dette opkald bliver optaget.",
     ),
     "de": SpokenLines(
-        "Entschuldigung, wir haben das Zeitlimit für diesen Anruf erreicht. Danke für das Gespräch, ich beende den Anruf jetzt. Auf Wiederhören.",
+        "Entschuldigung, dieser Anruf hat sein Zeitlimit erreicht und muss jetzt enden. Auf Wiederhören.",
         "Entschuldigung, ich kann den Dienst, der diesen Anruf betreibt, gerade nicht erreichen und muss den Anruf hier beenden. Auf Wiederhören.",
         "Ihre Telefonanlage ist jetzt mit Hail verbunden. Auf Wiederhören.",
         "Entschuldigung, ein technisches Problem hat meine Stimme geändert. Ich bin es noch, machen wir weiter.",
@@ -107,7 +107,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Dieser Anruf wird aufgezeichnet.",
     ),
     "el": SpokenLines(
-        "Λυπάμαι, φτάσαμε στο χρονικό όριο αυτής της κλήσης. Ευχαριστώ για τη συζήτηση, θα κλείσω τώρα. Αντίο.",
+        "Λυπάμαι, αυτή η κλήση έφτασε στο χρονικό της όριο και πρέπει να τελειώσει τώρα. Αντίο.",
         "Λυπάμαι, δυσκολεύομαι να συνδεθώ με την υπηρεσία που λειτουργεί αυτή την κλήση, οπότε πρέπει να την τερματίσω. Αντίο.",
         "Το τηλεφωνικό σας σύστημα είναι πλέον συνδεδεμένο με το Hail. Αντίο.",
         "Συγγνώμη, ένα τεχνικό πρόβλημα άλλαξε τη φωνή μου. Είμαι ακόμα εγώ, ας συνεχίσουμε.",
@@ -117,7 +117,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Αυτή η κλήση καταγράφεται.",
     ),
     "es": SpokenLines(
-        "Lo siento, hemos llegado al límite de tiempo de esta llamada. Gracias por hablar conmigo, ya me despido. Adiós.",
+        "Lo siento, esta llamada llegó a su límite de tiempo y tiene que terminar ahora. Adiós.",
         "Lo siento, tengo problemas para conectar con el servicio que hace funcionar esta llamada, así que tengo que terminarla aquí. Adiós.",
         "Su sistema telefónico ya está conectado a Hail. Adiós.",
         "Perdón, un problema técnico cambió mi voz. Sigo siendo yo, continuemos.",
@@ -127,7 +127,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Esta llamada se está grabando.",
     ),
     "fi": SpokenLines(
-        "Pahoittelen, tämän puhelun aikaraja on täynnä. Kiitos keskustelusta, lopetan puhelun nyt. Näkemiin.",
+        "Pahoittelen, tämän puhelun aikaraja on täynnä, joten puhelu päättyy nyt. Näkemiin.",
         "Pahoittelen, en saa yhteyttä palveluun, joka hoitaa tämän puhelun, joten minun täytyy lopettaa se tähän. Näkemiin.",
         "Puhelinjärjestelmä on nyt yhdistetty Hail-palveluun. Näkemiin.",
         "Anteeksi, tekninen ongelma muutti ääneni. Olen yhä sama, jatketaan.",
@@ -137,7 +137,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Tämä puhelu tallennetaan.",
     ),
     "fr": SpokenLines(
-        "Toutes mes excuses, nous avons atteint la durée maximale de cet appel. Merci pour cet échange, je vais raccrocher. Au revoir.",
+        "Toutes mes excuses, cet appel a atteint sa durée maximale et doit se terminer maintenant. Au revoir.",
         "Toutes mes excuses, je n'arrive pas à joindre le service qui fait fonctionner cet appel, je dois donc y mettre fin. Au revoir.",
         "Votre système téléphonique est maintenant connecté à Hail. Au revoir.",
         "Toutes mes excuses, un problème technique a changé ma voix. C'est toujours moi, continuons.",
@@ -147,7 +147,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Cet appel est enregistré.",
     ),
     "gu": SpokenLines(
-        "માફ કરશો, આ કૉલની સમય મર્યાદા પૂરી થઈ ગઈ છે. વાત કરવા બદલ આભાર. હવે હું કૉલ પૂરો કરું છું. આવજો.",
+        "માફ કરશો, આ કૉલની સમય મર્યાદા પૂરી થઈ ગઈ છે, તેથી કૉલ હવે પૂરો કરવો પડશે. આવજો.",
         "માફ કરશો, આ કૉલ ચલાવતી સેવા સુધી પહોંચવામાં મુશ્કેલી છે, તેથી કૉલ અહીં પૂરો કરવો પડશે. આવજો.",
         "તમારી ફોન સિસ્ટમ હવે Hail સાથે જોડાઈ ગઈ છે. આવજો.",
         "માફ કરશો, ટેકનિકલ સમસ્યાને કારણે મારો અવાજ બદલાઈ ગયો. હું એ જ છું, ચાલો આગળ વધીએ.",
@@ -157,7 +157,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "આ કૉલ રેકોર્ડ થઈ રહ્યો છે.",
     ),
     "he": SpokenLines(
-        "מצטערים, הגענו למגבלת הזמן של השיחה. תודה על השיחה, השיחה תסתיים עכשיו. להתראות.",
+        "מצטערים, השיחה הגיעה למגבלת הזמן שלה וחייבת להסתיים עכשיו. להתראות.",
         "מצטערים, יש בעיה בחיבור לשירות שמפעיל את השיחה, ולכן השיחה תסתיים כאן. להתראות.",
         "מערכת הטלפון שלכם מחוברת עכשיו ל-Hail. להתראות.",
         "מצטערים, תקלה טכנית שינתה את הקול שלי. זה עדיין אני, נמשיך.",
@@ -167,7 +167,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "השיחה מוקלטת.",
     ),
     "hi": SpokenLines(
-        "माफ़ कीजिए, इस कॉल की समय सीमा पूरी हो गई है। बात करने के लिए धन्यवाद। अब कॉल समाप्त की जा रही है। नमस्ते।",
+        "माफ़ कीजिए, इस कॉल की समय सीमा पूरी हो गई है, इसलिए कॉल अब समाप्त करनी होगी। नमस्ते।",
         "माफ़ कीजिए, इस कॉल को चलाने वाली सेवा से संपर्क नहीं हो पा रहा है, इसलिए कॉल यहीं समाप्त करनी होगी। नमस्ते।",
         "आपका फ़ोन सिस्टम अब Hail से जुड़ गया है। नमस्ते।",
         "माफ़ कीजिए, एक तकनीकी समस्या से मेरी आवाज़ बदल गई। मैं वही हूँ, चलिए आगे बढ़ते हैं।",
@@ -177,7 +177,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "इस कॉल को रिकॉर्ड किया जा रहा है।",
     ),
     "hr": SpokenLines(
-        "Žao mi je, dosegnuli smo vremensko ograničenje ovog poziva. Hvala na razgovoru, sada završavam poziv. Doviđenja.",
+        "Žao mi je, ovaj poziv je dosegnuo vremensko ograničenje i sada mora završiti. Doviđenja.",
         "Žao mi je, ne mogu dobiti uslugu koja pokreće ovaj poziv, pa ga moram ovdje završiti. Doviđenja.",
         "Vaš telefonski sustav sada je povezan s uslugom Hail. Doviđenja.",
         "Oprostite, tehnički problem promijenio je moj glas. I dalje sam to ja, nastavimo.",
@@ -187,7 +187,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Ovaj poziv se snima.",
     ),
     "hu": SpokenLines(
-        "Elnézést, elértük a hívás időkorlátját. Köszönöm a beszélgetést, most bontom a hívást. Viszonthallásra.",
+        "Elnézést, ez a hívás elérte az időkorlátját, ezért most véget kell érnie. Viszonthallásra.",
         "Elnézést, nem érem el a hívást működtető szolgáltatást, ezért itt be kell fejeznem a hívást. Viszonthallásra.",
         "A telefonrendszere mostantól csatlakozik a Hail szolgáltatáshoz. Viszonthallásra.",
         "Elnézést, egy műszaki hiba megváltoztatta a hangomat. Továbbra is én vagyok, folytassuk.",
@@ -197,7 +197,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Ez a hívás rögzítésre kerül.",
     ),
     "id": SpokenLines(
-        "Maaf, kita sudah mencapai batas waktu panggilan ini. Terima kasih sudah berbicara, saya akhiri panggilan sekarang. Sampai jumpa.",
+        "Maaf, panggilan ini sudah mencapai batas waktunya dan harus berakhir sekarang. Sampai jumpa.",
         "Maaf, saya kesulitan menghubungi layanan yang menjalankan panggilan ini, jadi saya harus mengakhirinya di sini. Sampai jumpa.",
         "Sistem telepon Anda sekarang sudah terhubung ke Hail. Sampai jumpa.",
         "Maaf, masalah teknis mengubah suara saya. Ini tetap saya, mari kita lanjutkan.",
@@ -207,7 +207,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Panggilan ini direkam.",
     ),
     "it": SpokenLines(
-        "Mi scusi, abbiamo raggiunto il limite di tempo per questa chiamata. Grazie per la conversazione, ora chiudo. Arrivederci.",
+        "Mi scusi, questa chiamata ha raggiunto il limite di tempo e deve terminare ora. Arrivederci.",
         "Mi scusi, non riesco a raggiungere il servizio che gestisce questa chiamata, quindi devo chiuderla qui. Arrivederci.",
         "Il suo sistema telefonico ora è collegato a Hail. Arrivederci.",
         "Mi scusi, un problema tecnico ha cambiato la mia voce. Sono sempre io, continuiamo.",
@@ -217,7 +217,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Questa chiamata viene registrata.",
     ),
     "ja": SpokenLines(
-        "申し訳ありません、この通話の制限時間に達しました。お話しいただきありがとうございました。これで失礼いたします。",
+        "申し訳ありません、この通話は制限時間に達したため、ここで終了いたします。失礼いたします。",
         "申し訳ありません、この通話を支えるサービスに接続できないため、ここで通話を終了いたします。失礼いたします。",
         "お使いの電話システムがHailに接続されました。失礼いたします。",
         "申し訳ありません、技術的な問題で声が変わりましたが、引き続き私が対応いたします。",
@@ -227,7 +227,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "この通話は録音されています。",
     ),
     "kn": SpokenLines(
-        "ಕ್ಷಮಿಸಿ, ಈ ಕರೆಯ ಸಮಯ ಮಿತಿ ಮುಗಿದಿದೆ. ಮಾತನಾಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ಈಗ ಕರೆಯನ್ನು ಮುಗಿಸುತ್ತಿದ್ದೇನೆ. ವಿದಾಯ.",
+        "ಕ್ಷಮಿಸಿ, ಈ ಕರೆಯ ಸಮಯ ಮಿತಿ ಮುಗಿದಿದೆ, ಆದ್ದರಿಂದ ಕರೆಯನ್ನು ಈಗ ಮುಗಿಸಬೇಕಾಗಿದೆ. ವಿದಾಯ.",
         "ಕ್ಷಮಿಸಿ, ಈ ಕರೆಯನ್ನು ನಡೆಸುವ ಸೇವೆಯನ್ನು ತಲುಪಲು ತೊಂದರೆಯಾಗುತ್ತಿದೆ, ಆದ್ದರಿಂದ ಕರೆಯನ್ನು ಇಲ್ಲಿಗೆ ಮುಗಿಸಬೇಕಾಗಿದೆ. ವಿದಾಯ.",
         "ನಿಮ್ಮ ಫೋನ್ ವ್ಯವಸ್ಥೆ ಈಗ Hail ಗೆ ಸಂಪರ್ಕಗೊಂಡಿದೆ. ವಿದಾಯ.",
         "ಕ್ಷಮಿಸಿ, ತಾಂತ್ರಿಕ ಸಮಸ್ಯೆಯಿಂದ ನನ್ನ ಧ್ವನಿ ಬದಲಾಗಿದೆ. ನಾನೇ ಇದ್ದೇನೆ, ಮುಂದುವರಿಯೋಣ.",
@@ -237,7 +237,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "ಈ ಕರೆಯನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ.",
     ),
     "ko": SpokenLines(
-        "죄송합니다, 이 통화의 시간 제한에 도달했습니다. 통화해 주셔서 감사합니다. 이만 끊겠습니다. 안녕히 계세요.",
+        "죄송합니다, 이 통화는 시간 제한에 도달해서 지금 종료해야 합니다. 안녕히 계세요.",
         "죄송합니다, 이 통화를 지원하는 서비스에 연결할 수 없어 여기서 통화를 종료해야 합니다. 안녕히 계세요.",
         "전화 시스템이 이제 Hail에 연결되었습니다. 안녕히 계세요.",
         "죄송합니다, 기술적인 문제로 목소리가 바뀌었지만 같은 상담원입니다. 계속하겠습니다.",
@@ -247,7 +247,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "이 통화는 녹음됩니다.",
     ),
     "mr": SpokenLines(
-        "माफ करा, या कॉलची वेळ मर्यादा संपली आहे. बोलल्याबद्दल धन्यवाद. मी आता कॉल संपवत आहे. नमस्कार.",
+        "माफ करा, या कॉलची वेळ मर्यादा संपली आहे, त्यामुळे कॉल आता संपवावा लागेल. नमस्कार.",
         "माफ करा, हा कॉल चालवणाऱ्या सेवेशी संपर्क होत नाही, त्यामुळे कॉल इथेच संपवावा लागेल. नमस्कार.",
         "तुमची फोन सिस्टम आता Hail शी जोडली गेली आहे. नमस्कार.",
         "माफ करा, तांत्रिक अडचणीमुळे माझा आवाज बदलला. मीच आहे, पुढे चालू ठेवूया.",
@@ -257,7 +257,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "हा कॉल रेकॉर्ड केला जात आहे.",
     ),
     "ms": SpokenLines(
-        "Maaf, kita sudah sampai had masa untuk panggilan ini. Terima kasih kerana bercakap, saya tamatkan panggilan sekarang. Selamat tinggal.",
+        "Maaf, panggilan ini sudah sampai had masanya dan perlu ditamatkan sekarang. Selamat tinggal.",
         "Maaf, saya menghadapi masalah menghubungi perkhidmatan yang menjalankan panggilan ini, jadi saya perlu menamatkannya di sini. Selamat tinggal.",
         "Sistem telefon anda kini telah disambungkan ke Hail. Selamat tinggal.",
         "Maaf, masalah teknikal telah mengubah suara saya. Ini masih saya, mari kita teruskan.",
@@ -267,7 +267,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Panggilan ini sedang dirakam.",
     ),
     "nl": SpokenLines(
-        "Sorry, we hebben de tijdslimiet voor dit gesprek bereikt. Bedankt voor het gesprek, ik hang nu op. Tot ziens.",
+        "Sorry, dit gesprek heeft de tijdslimiet bereikt en moet nu stoppen. Tot ziens.",
         "Sorry, ik kan de dienst achter dit gesprek niet bereiken, dus ik moet het hier beëindigen. Tot ziens.",
         "Uw telefooncentrale is nu verbonden met Hail. Tot ziens.",
         "Sorry, door een technisch probleem is mijn stem veranderd. Ik ben het nog steeds, laten we verdergaan.",
@@ -277,7 +277,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Dit gesprek wordt opgenomen.",
     ),
     "no": SpokenLines(
-        "Beklager, vi har nådd tidsgrensen for denne samtalen. Takk for praten, jeg avslutter nå. Ha det.",
+        "Beklager, denne samtalen har nådd tidsgrensen og må avsluttes nå. Ha det.",
         "Beklager, jeg får ikke kontakt med tjenesten som driver denne samtalen, så jeg må avslutte her. Ha det.",
         "Telefonsystemet ditt er nå koblet til Hail. Ha det.",
         "Beklager, et teknisk problem endret stemmen min. Det er fortsatt meg, la oss fortsette.",
@@ -287,7 +287,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Denne samtalen blir tatt opp.",
     ),
     "pl": SpokenLines(
-        "Przepraszam, osiągnęliśmy limit czasu tej rozmowy. Dziękuję za rozmowę, teraz się rozłączam. Do widzenia.",
+        "Przepraszam, ta rozmowa osiągnęła limit czasu i musi się teraz zakończyć. Do widzenia.",
         "Przepraszam, nie mogę połączyć się z usługą obsługującą tę rozmowę, więc muszę ją tu zakończyć. Do widzenia.",
         "System telefoniczny jest teraz połączony z Hail. Do widzenia.",
         "Przepraszam, problem techniczny zmienił mój głos. To nadal ja, kontynuujmy.",
@@ -297,7 +297,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Ta rozmowa jest nagrywana.",
     ),
     "pt": SpokenLines(
-        "Desculpe, chegamos ao limite de tempo desta ligação. Agradeço a conversa, vou encerrar agora. Tchau.",
+        "Desculpe, esta ligação chegou ao limite de tempo e precisa ser encerrada agora. Tchau.",
         "Desculpe, estou com dificuldade para acessar o serviço que faz esta ligação funcionar, então preciso encerrá-la aqui. Tchau.",
         "Seu sistema telefônico agora está conectado ao Hail. Tchau.",
         "Desculpe, um problema técnico mudou minha voz. Ainda sou eu, vamos continuar.",
@@ -307,7 +307,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Esta chamada está sendo gravada.",
     ),
     "ro": SpokenLines(
-        "Îmi pare rău, am atins limita de timp pentru acest apel. Mulțumesc pentru discuție, închid acum. La revedere.",
+        "Îmi pare rău, acest apel a atins limita de timp și trebuie să se încheie acum. La revedere.",
         "Îmi pare rău, nu reușesc să contactez serviciul care susține acest apel, așa că trebuie să-l închei aici. La revedere.",
         "Sistemul dumneavoastră telefonic este acum conectat la Hail. La revedere.",
         "Îmi pare rău, o problemă tehnică mi-a schimbat vocea. Sunt tot eu, să continuăm.",
@@ -317,7 +317,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Acest apel este înregistrat.",
     ),
     "ru": SpokenLines(
-        "Извините, время этого звонка истекло. Спасибо за разговор, сейчас я завершу звонок. До свидания.",
+        "Извините, время этого звонка истекло, и сейчас он завершится. До свидания.",
         "Извините, не удаётся связаться с сервисом, который обслуживает этот звонок, поэтому мне нужно его завершить. До свидания.",
         "Ваша телефонная система теперь подключена к Hail. До свидания.",
         "Извините, из-за технической неполадки изменился мой голос. Это всё ещё я, продолжим.",
@@ -327,7 +327,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Этот разговор записывается.",
     ),
     "sk": SpokenLines(
-        "Prepáčte, dosiahli sme časový limit tohto hovoru. Ďakujem za rozhovor, teraz hovor ukončím. Dovidenia.",
+        "Prepáčte, tento hovor dosiahol časový limit a musí sa teraz skončiť. Dovidenia.",
         "Prepáčte, nedarí sa mi spojiť so službou, ktorá zabezpečuje tento hovor, takže ho musím ukončiť. Dovidenia.",
         "Váš telefónny systém je teraz pripojený k Hail. Dovidenia.",
         "Prepáčte, technický problém zmenil môj hlas. Stále som to ja, pokračujme.",
@@ -337,7 +337,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Tento hovor sa nahráva.",
     ),
     "sv": SpokenLines(
-        "Tyvärr har vi nått tidsgränsen för det här samtalet. Tack för pratstunden, jag avslutar nu. Hej då.",
+        "Tyvärr har det här samtalet nått sin tidsgräns och måste avslutas nu. Hej då.",
         "Tyvärr får jag inte kontakt med tjänsten som driver det här samtalet, så jag måste avsluta här. Hej då.",
         "Ditt telefonsystem är nu anslutet till Hail. Hej då.",
         "Förlåt, ett tekniskt problem ändrade min röst. Det är fortfarande jag, vi fortsätter.",
@@ -347,7 +347,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Det här samtalet spelas in.",
     ),
     "ta": SpokenLines(
-        "மன்னிக்கவும், இந்த அழைப்பின் நேர வரம்பை எட்டிவிட்டோம். பேசியதற்கு நன்றி. இப்போது அழைப்பை முடிக்கிறேன். வணக்கம்.",
+        "மன்னிக்கவும், இந்த அழைப்பின் நேர வரம்பு முடிந்துவிட்டது, அதனால் அழைப்பை இப்போது முடிக்க வேண்டும். வணக்கம்.",
         "மன்னிக்கவும், இந்த அழைப்பை இயக்கும் சேவையை அணுக முடியவில்லை, எனவே அழைப்பை இங்கே முடிக்க வேண்டும். வணக்கம்.",
         "உங்கள் தொலைபேசி அமைப்பு இப்போது Hail உடன் இணைக்கப்பட்டுள்ளது. வணக்கம்.",
         "மன்னிக்கவும், ஒரு தொழில்நுட்பச் சிக்கலால் என் குரல் மாறிவிட்டது. நான்தான் பேசுகிறேன், தொடரலாம்.",
@@ -357,7 +357,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "இந்த அழைப்பு பதிவு செய்யப்படுகிறது.",
     ),
     "te": SpokenLines(
-        "క్షమించండి, ఈ కాల్ సమయ పరిమితి ముగిసింది. మాట్లాడినందుకు ధన్యవాదాలు. ఇప్పుడు కాల్‌ను ముగిస్తున్నాను. సెలవు.",
+        "క్షమించండి, ఈ కాల్ సమయ పరిమితి ముగిసింది, కాబట్టి కాల్‌ను ఇప్పుడు ముగించాలి. సెలవు.",
         "క్షమించండి, ఈ కాల్‌ను నడిపే సేవను చేరుకోవడంలో సమస్య ఉంది, కాబట్టి కాల్‌ను ఇక్కడే ముగించాలి. సెలవు.",
         "మీ ఫోన్ సిస్టమ్ ఇప్పుడు Hail కు కనెక్ట్ అయింది. సెలవు.",
         "క్షమించండి, సాంకేతిక సమస్య వల్ల నా గొంతు మారింది. నేనే మాట్లాడుతున్నాను, కొనసాగిద్దాం.",
@@ -367,7 +367,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "ఈ కాల్ రికార్డ్ చేయబడుతోంది.",
     ),
     "th": SpokenLines(
-        "ขออภัย การโทรนี้ถึงเวลาที่กำหนดแล้ว ขอบคุณที่สนทนา ขอวางสายก่อน สวัสดี",
+        "ขออภัย การโทรนี้ถึงเวลาที่กำหนดแล้ว จึงต้องวางสายตอนนี้ สวัสดี",
         "ขออภัย ไม่สามารถเชื่อมต่อกับบริการที่ใช้ในการโทรนี้ได้ จึงต้องวางสายตรงนี้ สวัสดี",
         "ระบบโทรศัพท์ของคุณเชื่อมต่อกับ Hail แล้ว สวัสดี",
         "ขออภัย ปัญหาทางเทคนิคทำให้เสียงเปลี่ยนไป แต่ยังเป็นผู้ช่วยคนเดิม มาคุยกันต่อ",
@@ -377,7 +377,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "การโทรนี้มีการบันทึกเสียง",
     ),
     "tl": SpokenLines(
-        "Paumanhin, naabot na natin ang limitasyon sa oras ng tawag na ito. Salamat sa pakikipag-usap, tatapusin ko na ang tawag. Paalam.",
+        "Paumanhin, naabot na ng tawag na ito ang limitasyon sa oras at kailangan na itong tapusin ngayon. Paalam.",
         "Paumanhin, nahihirapan akong maabot ang serbisyong nagpapatakbo ng tawag na ito, kaya kailangan ko na itong tapusin. Paalam.",
         "Nakakonekta na sa Hail ang iyong phone system. Paalam.",
         "Paumanhin, binago ng isang teknikal na problema ang boses ko. Ako pa rin ito, ituloy natin.",
@@ -387,7 +387,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Nire-record ang tawag na ito.",
     ),
     "tr": SpokenLines(
-        "Üzgünüm, bu görüşmenin süre sınırına ulaştık. Görüşme için teşekkürler, şimdi kapatıyorum. Hoşça kalın.",
+        "Üzgünüm, bu görüşme süre sınırına ulaştı ve şimdi sona ermesi gerekiyor. Hoşça kalın.",
         "Üzgünüm, bu görüşmeyi sağlayan hizmete ulaşamıyorum, bu yüzden görüşmeyi burada bitirmem gerekiyor. Hoşça kalın.",
         "Telefon sisteminiz artık Hail'e bağlı. Hoşça kalın.",
         "Özür dilerim, teknik bir sorun sesimi değiştirdi. Hâlâ benim, devam edelim.",
@@ -397,7 +397,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Bu arama kaydediliyor.",
     ),
     "uk": SpokenLines(
-        "Вибачте, час цього дзвінка вичерпано. Дякую за розмову, зараз я завершу дзвінок. До побачення.",
+        "Вибачте, час цього дзвінка вичерпано, тож зараз він завершиться. До побачення.",
         "Вибачте, не вдається з'єднатися із сервісом, який обслуговує цей дзвінок, тому мушу його завершити. До побачення.",
         "Ваша телефонна система тепер підключена до Hail. До побачення.",
         "Вибачте, через технічну проблему змінився мій голос. Це все ще я, продовжимо.",
@@ -407,7 +407,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Ця розмова записується.",
     ),
     "vi": SpokenLines(
-        "Xin lỗi, cuộc gọi này đã đến giới hạn thời gian. Cảm ơn bạn đã trò chuyện, tôi xin phép kết thúc cuộc gọi. Tạm biệt.",
+        "Xin lỗi, cuộc gọi này đã đến giới hạn thời gian và phải kết thúc bây giờ. Tạm biệt.",
         "Xin lỗi, tôi không kết nối được với dịch vụ vận hành cuộc gọi này, nên phải kết thúc cuộc gọi tại đây. Tạm biệt.",
         "Hệ thống điện thoại của bạn đã được kết nối với Hail. Tạm biệt.",
         "Xin lỗi, một sự cố kỹ thuật đã làm thay đổi giọng của tôi. Vẫn là tôi đây, chúng ta tiếp tục nhé.",
@@ -417,7 +417,7 @@ SPOKEN_LINES: dict[str, SpokenLines] = {
         "Cuộc gọi này đang được ghi âm.",
     ),
     "zh": SpokenLines(
-        "抱歉，本次通话已达到时间上限。感谢您的交谈，现在为您挂断。再见。",
+        "抱歉，本次通话已达到时间上限，现在必须结束。再见。",
         "抱歉，我无法连接到支持本次通话的服务，只能在此结束通话。再见。",
         "您的电话系统已连接到 Hail。再见。",
         "抱歉，因技术问题我的声音变了。还是我，我们继续吧。",

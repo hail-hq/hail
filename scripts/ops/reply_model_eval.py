@@ -222,7 +222,7 @@ def client_for(provider):
         return openai.AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"], max_retries=0)
     if provider == "google":
         return openai.AsyncOpenAI(
-            api_key=os.environ["GOOGLE_API_KEY"],
+            api_key=os.environ["GEMINI_API_KEY"],
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             max_retries=0,
         )

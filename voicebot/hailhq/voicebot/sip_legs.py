@@ -7,14 +7,10 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.call_limits import HANDOVER_SILENCE_SECONDS
 from livekit.api import RoomParticipantIdentity
 
 logger = logging.getLogger("hailhq.voicebot")
-
-# How long nobody on the contact's side may stay silent after pickup before
-# the agent takes the caller back. A person speaks well within it (the
-# slowest seen spoke 7 s in); some mailboxes answer and never make a sound.
-HANDOVER_SILENCE_SECONDS = 15.0
 
 # SIP final responses that mean the person is there but declined / busy, and
 # the ones that mean nobody picked up. Anything else is a failed dial.

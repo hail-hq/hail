@@ -127,7 +127,13 @@ def _offer(provider: str) -> CarrierOffer:
 @pytest.mark.parametrize("name", list(CARRIERS))
 def test_every_carrier_has_the_whole_interface(name: str) -> None:
     entry = carrier(name)
-    for fn in (entry.offers, entry.place_order, entry.order_outcome, entry.release):
+    for fn in (
+        entry.offers,
+        entry.stock,
+        entry.place_order,
+        entry.order_outcome,
+        entry.release,
+    ):
         assert inspect.iscoroutinefunction(fn)
 
 
@@ -161,6 +167,17 @@ async def test_offers_reach_the_carrier(monkeypatch, name, inner, args) -> None:
     )
     assert found.await_args.kwargs["city"] == "Phoenix"
     assert found.await_args.kwargs["region"] == "AZ"
+
+
+@pytest.mark.parametrize("name", list(CARRIERS))
+async def test_stock_reaches_the_carrier(monkeypatch, name) -> None:
+    found = AsyncMock(return_value=["AZ", None])
+    monkeypatch.setattr(f"{VOICE}.{name}.{name}_stock", found)
+    regions = await carrier(name).stock("US", "local", ["voice"], "Phoenix", "AZ", 5)
+    assert regions == ["AZ", None]
+    # Telnyx also gets its shared HTTP client.
+    assert found.await_args.args[:3] == ("US", "local", ["voice"])
+    assert found.await_args.kwargs == {"city": "Phoenix", "region": "AZ", "count": 5}
 
 
 async def test_place_order_reaches_each_carrier(monkeypatch) -> None:

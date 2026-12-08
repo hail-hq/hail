@@ -404,7 +404,8 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide); a saved agent's "
+            "(end_call, extend_call, send_dtmf and Hail's settings guide); a "
+            "saved agent's "
             "HTTP tools stay on. "
             "Tool names are validated "
             "against the server's registry."
@@ -985,7 +986,7 @@ class NumberQuoteRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=64,
-        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.",
+        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart. For what a person typed (a nickname like NYC, a borough), GET /numbers/places first and send a place's city and region.",
     )
     region: str | None = Field(
         default=None,
@@ -1170,6 +1171,27 @@ class NumberQuoteRequest(BaseModel):
                 "city and the digits, or with the digits alone"
             )
         return self
+
+
+class NumberPlace(BaseModel):
+    city: str = Field(
+        description="City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes."
+    )
+    region: str | None = Field(
+        description="US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes."
+    )
+    label: str = Field(
+        description="The place in words, to show a person, such as Brooklyn, New York, NY, USA."
+    )
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace] = Field(
+        description="Up to 5 places with local numbers in stock, best match first. Empty when none has stock."
+    )
+    incomplete: bool = Field(
+        description="True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment."
+    )
 
 
 class PhoneNumberResponse(BaseModel):
@@ -1572,6 +1594,7 @@ RESERVED_TOOL_NAMES = frozenset(
     {
         "cancel_transfer",
         "end_call",
+        "extend_call",
         "hail_settings_help",
         "list_contacts",
         "read_browser_inbox",
@@ -1938,7 +1961,8 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide). HTTP tools stay "
+            "(end_call, extend_call, send_dtmf and Hail's settings guide). "
+            "HTTP tools stay "
             "on."
         ),
     )
@@ -1946,7 +1970,7 @@ class AgentCreate(BaseModel):
         default=None,
         ge=60,
         le=3600,
-        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit.",
+        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -2061,14 +2085,14 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, send_dtmf and Hail's settings guide."
+            "end_call, extend_call, send_dtmf and Hail's settings guide."
         ),
     )
     max_duration_seconds: int | None = Field(
         default=None,
         ge=60,
         le=3600,
-        description="New soft cap per call; null returns to the workspace limit.",
+        description="New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -2151,7 +2175,7 @@ class AgentResponse(BaseModel):
     voice_config: dict = Field(description="TTS voice and language settings.")
     tools: list[str] | None = Field(description="Allowed tools; null means all.")
     max_duration_seconds: int | None = Field(
-        description="Soft cap per call; null means the workspace limit."
+        description="Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it."
     )
     handover_max_duration_seconds: int | None = Field(
         description="Call limit after a handover contact answers; null means 1800 (30 minutes)."

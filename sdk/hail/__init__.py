@@ -58,6 +58,8 @@ from hail.models import (
     KnowledgeTagType,
     LLMConfig,
     NumberOffer,
+    NumberPlace,
+    NumberPlacesResponse,
     NumberQuotesResponse,
     NumberRegion,
     NumberRegionsResponse,
@@ -79,7 +81,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.31.0"
+__version__ = "0.32.0"
 
 __all__ = [
     # helpers
@@ -135,6 +137,8 @@ __all__ = [
     "KnowledgeTagType",
     "LLMConfig",
     "NumberOffer",
+    "NumberPlace",
+    "NumberPlacesResponse",
     "NumberQuotesResponse",
     "NumberRegion",
     "NumberRegionsResponse",

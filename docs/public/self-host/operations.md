@@ -95,6 +95,8 @@ Commit `openapi/openapi.yaml` and `cli/internal/client/client.gen.go` together w
 
 1. Add the field to `core/hailhq/core/config.py` `Settings` class.
 2. Add the env line to `.env.example` under the right provider section (provider-grouped convention).
+   - An API key is named after the API it calls (`GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY`), never after the vendor alone. Reuse a key that already calls that API.
+   - Put a comment right above it: the API it calls and what Hail uses it for.
 3. If code consumes the value, reference `settings.<field>`. If a LiveKit plugin consumes the value implicitly through `os.environ`, the Settings declaration is **documentation only**. In that case, the runtime path is `docker compose env_file: .env`, which exports the value to the container.
 
 ### Adding a new provider adapter
@@ -110,13 +112,35 @@ Put new adapters under `core/hailhq/core/providers/<channel>/<name>.py`. Each ad
 - **LiveKit Cloud**: project + URL + API key + secret + an outbound SIP trunk (`LIVEKIT_TWILIO_SIP_OUTBOUND_TRUNK_ID`) + one inbound trunk shared by every carrier (`LIVEKIT_SIP_INBOUND_TRUNK_ID`, [LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)), or one per carrier locked to that carrier (`LIVEKIT_<CARRIER>_SIP_INBOUND_TRUNK_ID`). Optional per-carrier trunks: `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID`, `LIVEKIT_DIDWW_SIP_OUTBOUND_TRUNK_ID` ([DIDWW](./didww.md)).
 - **Deepgram** (STT): API key. Required; used for semantic turn detection and as the fallback when Speechmatics is unavailable.
 - **Speechmatics** (STT, optional): API key. Enables language-specific STT routing and end-of-utterance detection for 22 languages. Deepgram-only self-hosts keep working; if absent, calls fall back to Deepgram with VAD turn detection.
-- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini (`GOOGLE_API_KEY`, or `GOOGLE_CLOUD_PROJECT` with Cloud credentials), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
+- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini (`GEMINI_API_KEY`, or `GOOGLE_CLOUD_PROJECT` with Cloud credentials), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
 - **At least one LLM provider**: OpenAI / Gemini / Anthropic API key. The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
+- **Google Cloud API key** (optional): `GOOGLE_CLOUD_API_KEY` lets the number place search understand nicknames and neighborhoods ("NYC", "Brooklyn"). Without it, place search matches exact city names. See [Google Cloud API key](#google-cloud-api-key).
 
 For detailed setup walkthroughs, see [Twilio](./twilio.md),
 [LiveKit Cloud](./livekit-cloud.md), and [MCP](../mcp.md). To run the stack on a
 single Ubuntu VM with HTTPS and automatic deployment from `main`, see the
 [VM deployment guide](./vm-deploy.md).
+
+### Google Cloud API key
+
+Hail uses two Google keys, one per API family:
+
+- `GEMINI_API_KEY`: Gemini (chat model, speech, knowledge base embeddings).
+  Google binds new Gemini keys to a service account, so this key calls Gemini only.
+- `GOOGLE_CLOUD_API_KEY`: every other Google Cloud API, today the number place
+  search (Places API (New)). Optional: without it, place search matches
+  exact city names.
+
+To make `GOOGLE_CLOUD_API_KEY` ([Google's setup guide](https://developers.google.com/maps/documentation/places/web-service/get-api-key)):
+
+1. In the Google Cloud console, pick a project with billing on and turn on
+   **Places API (New)** in the API Library.
+2. Open **APIs & Services > Credentials**, click **Create credentials > API key**,
+   and allow only **Places API (New)**.
+3. Put the key in `GOOGLE_CLOUD_API_KEY` in `.env` and restart the API.
+
+To let the key call another Google Cloud API later, turn that API on and add it
+to the key's allowed APIs. The key stays the same.
 
 ### Authentication
 
@@ -828,7 +852,7 @@ psql "$DATABASE_URL" -c \
   module grants it).
 - Embeddings come from a hosted, OpenAI-compatible `/embeddings` API. The
   default is Gemini's (`gemini-embedding-001`, 1536 dimensions) with
-  `GOOGLE_API_KEY`. Another provider: set `HAIL_EMBEDDING_BASE_URL`,
+  `GEMINI_API_KEY`. Another provider: set `HAIL_EMBEDDING_BASE_URL`,
   `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and
   `HAIL_EMBEDDING_MIN_SIMILARITY`; the ingest worker re-embeds every piece,
   and keyword search works meanwhile. With no key, the knowledge base

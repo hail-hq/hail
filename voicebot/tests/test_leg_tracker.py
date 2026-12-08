@@ -113,3 +113,14 @@ def test_leg_roles_call_and_forward():
     )
     assert forward.to_e164 == "+14155550161"
     assert (handover.role, handover.direction) == ("handover", "outbound")
+
+
+def test_any_up_until_every_leg_left():
+    legs = _tracker(True)
+    assert legs.any_up() is False
+    caller = _p("sip_caller")
+    legs.seen(caller)
+    legs.seen(_p("agent", kind=rtc.ParticipantKind.PARTICIPANT_KIND_AGENT))
+    assert legs.any_up() is True
+    legs.left(caller)
+    assert legs.any_up() is False

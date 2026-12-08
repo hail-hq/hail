@@ -99,6 +99,50 @@ async def test_a_tools_list_keeps_every_call_tools(db):
             await api.aclose()
 
 
+class _Limit:
+    """Stands in for the voicebot's CallLimit."""
+
+    limit_seconds = 300
+
+
+async def test_extend_call_ignores_the_tools_list(monkeypatch):
+    """extend_call is on every call with a time limit and the API, even
+    with `tools: []` (ToolSpec.on_every_call plus ToolSpec.needs)."""
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
+    tools, api = await build_agent_tools(
+        {"organization_id": str(uuid.uuid4()), "tools": []},
+        call_id=uuid.uuid4(),
+        hangup=None,
+        send_dtmf=None,
+        time_limit=_Limit(),
+    )
+    try:
+        assert "extend_call" in {t.info.name for t in tools}
+        assert api is not None
+    finally:
+        if api is not None:
+            await api.aclose()
+
+
+@pytest.mark.parametrize("secret,limit", [("", _Limit()), ("test-secret", None)])
+async def test_extend_call_hidden_without_api_or_limit(monkeypatch, secret, limit):
+    monkeypatch.setattr(settings, "hail_internal_secret", secret)
+    tools, api = await build_agent_tools(
+        {"organization_id": str(uuid.uuid4()), "tools": []},
+        call_id=uuid.uuid4(),
+        hangup=None,
+        send_dtmf=None,
+        time_limit=limit,
+    )
+    try:
+        assert [t.info.name for t in tools] == EVERY_CALL
+        # No tool left that would use it: no client either.
+        assert api is None
+    finally:
+        if api is not None:
+            await api.aclose()
+
+
 async def test_missing_organization_id_keeps_only_every_call_tools():
     """No org tools without an org, but the call can still hang up."""
     tools, api = await build_agent_tools(

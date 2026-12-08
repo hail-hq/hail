@@ -38,6 +38,7 @@ existing number doesn't support.`,
 	}
 	cmd.AddCommand(newNumberAcquireCmd(opts))
 	cmd.AddCommand(newNumberQuotesCmd(opts))
+	cmd.AddCommand(newNumberPlacesCmd(opts))
 	cmd.AddCommand(newNumberListCmd(opts))
 	cmd.AddCommand(newNumberGetCmd(opts))
 	cmd.AddCommand(newNumberEnableSmsCmd(opts))
@@ -475,6 +476,114 @@ func printQuotes(opts *Options, body *client.NumberQuotesResponse) error {
 	}
 	if body.Incomplete {
 		fmt.Fprintln(opts.Stdout, "\nSome offers did not load; the list may be incomplete. Try again later.")
+	}
+	return nil
+}
+
+// --------------------------------------------------------------------------- //
+// places
+// --------------------------------------------------------------------------- //
+
+type numberPlacesFlags struct {
+	country      string
+	capabilities []string
+}
+
+func newNumberPlacesCmd(opts *Options) *cobra.Command {
+	f := &numberPlacesFlags{}
+	cmd := &cobra.Command{
+		Use:   "places <query>",
+		Short: "Find places with local numbers in stock from a city, a nickname or a borough",
+		Long: `hail numbers places: turn what you typed into places with local numbers in stock.
+
+It calls GET /numbers/places. A city, a nickname (NYC) or a part of a city
+(Brooklyn), 2 to 64 characters, becomes up to 5 places, best match first,
+each with a local number that has every --capability in stock now. Each
+line shows the city, the region (a US state or Canadian province, or
+empty) and the place in words. Pass the city and region to
+"hail numbers quotes --type local --city <city> --region <region>". When
+the region is empty, leave out --region. Ask quotes for the same channels:
+both by default, --voice-only for --capability voice, --sms-only for
+--capability sms.
+
+Examples:
+  hail numbers places nyc --country US
+  hail numbers places "san fran" --country US --capability voice --capability sms
+  hail numbers places manchester --country GB --json`,
+		Args:    cobra.ExactArgs(1),
+		PreRunE: requireMarkedFlags,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runNumberPlaces(cmd.Context(), cmd, opts, f, args[0])
+		},
+	}
+	cmd.Flags().StringVar(&f.country, "country", "", "ISO 3166-1 alpha-2 country code (e.g. US)")
+	cmd.Flags().StringArrayVar(&f.capabilities, "capability", nil, "Channel the number must support: voice or sms. Repeat for both (default: both)")
+	cmd.MarkFlagRequired("country")
+	return cmd
+}
+
+func runNumberPlaces(ctx context.Context, cmd *cobra.Command, opts *Options, f *numberPlacesFlags, query string) error {
+	query = strings.TrimSpace(query)
+	if n := len([]rune(query)); n < 2 || n > 64 {
+		return helpAndFail(cmd, "give 2 to 64 characters to search for, such as nyc or London")
+	}
+	var caps []client.FindNumberPlacesV1NumbersPlacesGetParamsCapabilities
+	seen := map[string]bool{}
+	for _, c := range f.capabilities {
+		if c != "voice" && c != "sms" {
+			return helpAndFail(cmd, "--capability must be 'voice' or 'sms'")
+		}
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		caps = append(caps, client.FindNumberPlacesV1NumbersPlacesGetParamsCapabilities(c))
+	}
+	params := &client.FindNumberPlacesV1NumbersPlacesGetParams{
+		CountryCode: f.country,
+		Query:       query,
+	}
+	if len(caps) > 0 {
+		params.Capabilities = &caps
+	}
+	apiClient, err := opts.newClient()
+	if err != nil {
+		return err
+	}
+	resp, err := apiClient.FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx, params)
+	if err != nil {
+		return fmt.Errorf("numbers API: %w", err)
+	}
+	if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
+		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+	}
+	return printPlaces(opts, resp.JSON200)
+}
+
+// printPlaces prints one line per place: city, region (empty when there is
+// none, so nobody passes a placeholder as --region), label.
+func printPlaces(opts *Options, body *client.NumberPlacesResponse) error {
+	if opts.JSON {
+		return printJSON(opts.Stdout, body)
+	}
+	if len(body.Places) == 0 {
+		fmt.Fprintln(opts.Stdout, "(no places with local numbers in stock)")
+	} else {
+		w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "CITY\tREGION\tPLACE")
+		for _, p := range body.Places {
+			region := ""
+			if p.Region != nil {
+				region = *p.Region
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", p.City, region, p.Label)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	if body.Incomplete {
+		fmt.Fprintln(opts.Stdout, "\nSome places could not be checked; the list may be incomplete. Try again in a moment.")
 	}
 	return nil
 }

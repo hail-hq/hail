@@ -149,12 +149,12 @@ def embedding_config() -> EmbeddingConfig | None:
         )
         return None
     if not api_key and host == _GOOGLE_HOST:
-        api_key = settings.google_api_key
+        api_key = settings.gemini_api_key
     model, dims = settings.hail_embedding_model, settings.hail_embedding_dimensions
     if not api_key or not model:
         _warn_once(
             "knowledge base: no embedding API key (HAIL_EMBEDDING_API_KEY, or "
-            "GOOGLE_API_KEY for the default Gemini URL); "
+            "GEMINI_API_KEY for the default Gemini URL); "
             "search uses keywords only"
         )
         return None

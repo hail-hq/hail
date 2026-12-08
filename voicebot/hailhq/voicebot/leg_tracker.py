@@ -88,6 +88,10 @@ class LegTracker:
             self.seen(participant)
             leg["left_at"] = _now()
 
+    def any_up(self) -> bool:
+        """A phone leg joined and has not left (as far as room events said)."""
+        return any(leg["left_at"] is None for leg in self._legs.values())
+
     def records(self) -> list[LegRecord]:
         """Every leg seen so far. A leg still in the room ends now."""
         now = _now()
