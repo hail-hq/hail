@@ -1,6 +1,8 @@
 from pathlib import Path
 
 from fastapi import FastAPI
+from hailhq.core.config import settings
+from hailhq.core.urls import url_variants
 from starlette.datastructures import URL
 from starlette.routing import Match, Route
 from starlette.staticfiles import StaticFiles
@@ -18,6 +20,11 @@ class _CloudVerificationRoute(Route):
 def register_verification_files(
     app: FastAPI, *, public_dir: Path = Path(__file__).parent / "public"
 ) -> None:
+    if settings.hail_api_key or settings.hail_auth_url not in url_variants(
+        "https://hail.so/api/auth"
+    ):
+        return
+
     static_files = StaticFiles(directory=public_dir, check_dir=False)
     for path in sorted((public_dir / ".well-known").glob("*")):
         if path.is_file():

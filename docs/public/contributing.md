@@ -89,7 +89,7 @@ Put the exact file the verifier requests in the app that owns the requested host
 - For `https://mcp.hail.so/.well-known/<filename>`, add the file under `mcp/hailhq/mcp/public/.well-known/`.
 - For `https://hail.so/<path>`, add the file at the matching path under `hail-website/public/`. Root-level `/.well-known/` files belong to the website app even when verifying content under `/docs` or `/costs`.
 
-The API and MCP apps pick up files at startup and serve them at their exact public URLs. The directory can be absent until the first file is needed. API and MCP files ship through the normal VM rollout, and website files ship through Vercel. Keep generated responses such as OAuth discovery and the MCP registry manifest in their existing handlers.
+The API and MCP apps register files at startup on Hail Cloud. The directory can be absent until the first file is needed. API and MCP files ship through the normal VM rollout, and website files ship through Vercel. Keep generated responses such as OAuth discovery and the MCP registry manifest in their existing handlers.
 
 After rollout, request the exact HTTPS URL without credentials. Check for HTTP 200, the expected content type, and a response body that matches the file byte for byte.
 
