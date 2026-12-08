@@ -628,12 +628,18 @@ async def delete_flow(db: AsyncSession, number: PhoneNumber) -> bool:
 
 
 async def dialable_targets(
-    db: AsyncSession, organization_id: UUID, wire_ids: Iterable[str]
+    db: AsyncSession,
+    organization_id: UUID,
+    wire_ids: Iterable[str],
+    *,
+    extensions: bool,
 ) -> list[str]:
     """The targets Hail can ring, in input order: the person is a contact or
     member of the workspace, and their current phone has a verified, not
-    stopped check. A contact with only a phone system extension counts:
-    its phone system passed its own check."""
+    stopped check. With ``extensions`` (a handover ring on a phone system
+    number), a contact with only a phone system extension counts too: its
+    phone system passed its own check. A forward ring, or a number that is
+    not on a phone system, cannot ring an extension."""
     wires = list(wire_ids)
     people = await resolve_people(db, organization_id, wires)
     phones = {p.phone_e164 for p in people.values() if p.phone_e164}
@@ -649,7 +655,7 @@ async def dialable_targets(
         if person.phone_e164:
             if person.phone_e164 in checked:
                 kept.append(wire)
-        elif pbx_extension(person.extension):
+        elif extensions and pbx_extension(person.extension):
             kept.append(wire)
     return kept
 
@@ -700,11 +706,28 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 if t.contact_id is not None
                 else contact_wire_id("member", t.user_id)
             )
-    dialable = set(
-        await dialable_targets(
-            db, row.organization_id, [w for ws in wires.values() for w in ws]
-        )
+    every = [w for ws in wires.values() for w in ws]
+    phones_only = set(
+        await dialable_targets(db, row.organization_id, every, extensions=False)
     )
+    # A handover ring on a phone system number may ring an extension; any
+    # other ring rings phone numbers only.
+    pbx = (
+        await db.scalar(
+            select(PhoneNumber.sip_connection_id).where(PhoneNumber.id == number_id)
+        )
+        is not None
+    )
+    handover = {keys[e.to_id] for e in edges if e.kind == "handover"}
+    with_extensions = (
+        set(await dialable_targets(db, row.organization_id, every, extensions=True))
+        if pbx and handover
+        else phones_only
+    )
+
+    def _dialable(n: CallFlowNode) -> set[str]:
+        return with_extensions if n.key in handover else phones_only
+
     return FlowOut(
         nodes=[
             FlowNodeOut(
@@ -715,7 +738,7 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 answer_check=n.answer_check,
                 targets=wires[n.id],
                 needs_targets=n.kind == "ring"
-                and not any(w in dialable for w in wires[n.id]),
+                and not any(w in _dialable(n) for w in wires[n.id]),
             )
             for n in nodes
         ],

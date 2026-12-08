@@ -229,7 +229,10 @@ What is refused, and where:
 - **Save**: `PUT /v1/numbers/{id}/call-flow` answers 422 for a forward
   `ring` step whose person has only an extension (`EXTENSION_FORWARD` in
   `hailhq.api.routes.call_flows`), naming the step. A handover ring keeps
-  extension targets.
+  extension targets only on a phone system number (the agent's handover
+  dials the extension inside it); on any other number it refuses them too
+  (`EXTENSION_NO_PHONE_SYSTEM`), since a carrier cannot dial an extension.
+  A ring step with nobody it can ring shows `needs_targets`.
 - **Dial time**: `approve_forward` dials the person's phone number only. A
   person with only an extension is skipped with the audit reason
   `extension` (`call.forward.blocked`), never dialed.
@@ -270,7 +273,8 @@ same PR.
 - **Webhook** `call.forwarded`, once per call, when a target is connected.
 - **Audit** `call.forward.blocked`, one per refused target, with the reason
   (`insufficient_funds`, `carrier_route_failed`, `no_contact`, `no_phone`,
-  `contact_is_on_call`, `unchecked_phone`, `on_live_forward`, or a dial
+  `extension` (the person has only a phone system extension, which a forward
+  ring never rings), `contact_is_on_call`, `unchecked_phone`, `on_live_forward`, or a dial
   check reason).
 - **Call legs**: each dial writes a `call_legs` row with role `forward` at
   dial time (loop guard 2). Its SIP ids and cost are filled in when the call

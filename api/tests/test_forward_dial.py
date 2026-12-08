@@ -387,6 +387,50 @@ async def test_forward_never_rings_an_extension_on_a_phone_system_call(
     assert await _legs(async_session, call) == []
 
 
+async def test_phone_system_call_forwards_to_a_phone_number(
+    async_session, add_phone_number, quotes_off
+):
+    """A phone system call forwards to the person's phone number, through
+    the phone system's trunk, showing the Hail number, after the full phone
+    checks (an extension does not skip them on a forward)."""
+    call, _ = await _pbx_call(async_session, e164="+14155550104")
+    checked = Contact(
+        organization_id=call.organization_id,
+        name="Kai Park",
+        phone_e164="+14155550161",
+        extension="102",
+    )
+    unchecked = Contact(
+        organization_id=call.organization_id,
+        name="Sam Lee",
+        phone_e164="+14155550162",
+        extension="103",
+    )
+    async_session.add_all([checked, unchecked])
+    async_session.add(
+        PhoneCheck(
+            organization_id=call.organization_id,
+            phone_e164="+14155550161",
+            method="sms",
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    routes = await approve_forward(
+        async_session,
+        call.id,
+        _ring(str(checked.id), str(unchecked.id)),
+        show_caller_number=True,
+        skip_forward=False,
+    )
+    (route,) = routes
+    assert route.to_e164 == "+14155550161"
+    assert route.trunk_id == "ST_out_pbx"
+    assert route.from_e164 == route.hail_number == "+14155550104"
+    assert route.shows_caller is False
+    assert await _reasons(async_session, call) == ["unchecked_phone"]
+
+
 async def test_forward_never_rings_an_extension_on_a_carrier_call(
     async_session, add_phone_number, quotes_off
 ):

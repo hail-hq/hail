@@ -948,10 +948,58 @@ async def test_check_targets_forward_ring_refuses_an_extension(async_session) ->
 
 
 async def test_check_targets_handover_ring_keeps_an_extension(async_session) -> None:
+    """On a phone system number the agent's handover dials the extension
+    inside that phone system."""
     org_id, _k, _p = await insert_org_and_key(async_session)
     contact = await _contact(async_session, org_id, phone=None, extension="204")
     flow = _handover_ring_flow([str(contact.id)])
-    assert await check_targets(async_session, org_id, flow) == []
+    assert await check_targets(async_session, org_id, flow, pbx=True) == []
+
+
+async def test_check_targets_carrier_handover_ring_refuses_an_extension(
+    async_session,
+) -> None:
+    """A number that is not on a phone system cannot dial an extension."""
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    flow = _handover_ring_flow([str(contact.id)])
+    errs = await check_targets(async_session, org_id, flow, pbx=False)
+    assert [e.key for e in errs] == ["ring"]
+    assert errs[0].msg == (
+        "Sam Lee has only an extension, and only a connected phone system can "
+        "ring one. Add a phone number for Sam Lee, or choose someone else."
+    )
+
+
+NO_PHONE = "Sam Lee has no phone number. Add one, or choose someone else."
+NO_PHONE_OR_EXTENSION = (
+    "Sam Lee has no phone number or extension. Add one, or choose someone else."
+)
+
+
+@pytest.mark.parametrize(
+    ("handover", "pbx", "msg"),
+    [
+        (False, False, NO_PHONE),
+        (False, True, NO_PHONE),
+        (True, False, NO_PHONE),
+        (True, True, NO_PHONE_OR_EXTENSION),
+    ],
+)
+async def test_check_targets_person_with_nothing_to_ring(
+    async_session, handover, pbx, msg
+) -> None:
+    """The message asks for what this ring can ring: an extension only
+    where a handover ring on a phone system can ring one."""
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    # An email only: nothing a ring can dial.
+    contact = Contact(organization_id=org_id, name="Sam Lee", email="sam@a.test")
+    async_session.add(contact)
+    await async_session.commit()
+    wires = [str(contact.id)]
+    flow = _handover_ring_flow(wires) if handover else _ring_flow(wires)
+    errs = await check_targets(async_session, org_id, flow, pbx=pbx)
+    assert [(e.key, e.msg) for e in errs] == [("ring", msg)]
 
 
 async def test_check_targets_unverified_phone(async_session) -> None:

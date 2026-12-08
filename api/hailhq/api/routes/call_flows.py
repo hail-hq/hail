@@ -64,6 +64,16 @@ EXTENSION_FORWARD = (
     "{name} has only an extension, and this ring step rings phone numbers. "
     "To reach an extension, let an agent hand the call over."
 )
+# A handover ring target with only an extension, on a number that is not on
+# a phone system.
+EXTENSION_NO_PHONE_SYSTEM = (
+    "{name} has only an extension, and only a connected phone system can "
+    "ring one. Add a phone number for {name}, or choose someone else."
+)
+NO_PHONE = "{name} has no phone number. Add one, or choose someone else."
+NO_PHONE_OR_EXTENSION = (
+    "{name} has no phone number or extension. Add one, or choose someone else."
+)
 
 router = APIRouter(
     prefix="/numbers", tags=["numbers"], responses=GENERAL_RATE_LIMITED_RESPONSES
@@ -116,8 +126,21 @@ def _flow_422(errors: list[FlowError]) -> HTTPException:
 
 
 async def _target_errors(
-    db: AsyncSession, org_id: UUID, key: str, wires: list[str], *, forward: bool
+    db: AsyncSession,
+    org_id: UUID,
+    key: str,
+    wires: list[str],
+    *,
+    forward: bool,
+    pbx: bool,
 ) -> list[FlowError]:
+    # Only a handover ring on a phone system number rings an extension: the
+    # agent's handover dials it inside that phone system, which checked it.
+    # A forward ring rings phone numbers only (an extension could forward
+    # the call back to the Hail number and loop: docs/operations/
+    # call-flows.md, "Forward rings to phone system extensions (parked)"),
+    # and a carrier number cannot dial an extension.
+    extensions = pbx and not forward
     errs: list[FlowError] = []
     parsed: list[str] = []
     for wire in wires:
@@ -135,22 +158,17 @@ async def _target_errors(
             continue
         phone = person.phone_e164
         if not phone:
-            if forward and pbx_extension(person.extension):
-                # A forward ring rings phone numbers only: an extension could
-                # forward the call back to the Hail number and loop
-                # (docs/operations/call-flows.md, "Forward rings to phone
-                # system extensions (parked)").
-                errs.append(FlowError(key, EXTENSION_FORWARD.format(name=person.name)))
-            # A handover dials it inside the customer's phone system: it
-            # checked it.
-            elif not pbx_extension(person.extension):
-                errs.append(
-                    FlowError(
-                        key,
-                        f"{person.name} has no phone number or extension. "
-                        "Add one, or choose someone else.",
+            has_extension = bool(pbx_extension(person.extension))
+            if extensions:
+                if not has_extension:
+                    errs.append(
+                        FlowError(key, NO_PHONE_OR_EXTENSION.format(name=person.name))
                     )
-                )
+            elif has_extension:
+                msg = EXTENSION_FORWARD if forward else EXTENSION_NO_PHONE_SYSTEM
+                errs.append(FlowError(key, msg.format(name=person.name)))
+            else:
+                errs.append(FlowError(key, NO_PHONE.format(name=person.name)))
             continue
         country = country_of(phone)
         try:
@@ -193,13 +211,14 @@ async def _target_errors(
 
 
 async def check_targets(
-    db: AsyncSession, org_id: UUID, flow: FlowIn
+    db: AsyncSession, org_id: UUID, flow: FlowIn, *, pbx: bool = False
 ) -> list[FlowError]:
     """The save checks for each person a ring step rings: in the workspace,
     a country Hail calls, allowed by the compliance gate, not a Hail number,
     and a verified phone check. A person with only a phone system extension
-    skips the phone checks on a handover ring, and is refused on a forward
-    ring (it rings phone numbers only). Does not run :func:`check_graph`.
+    skips the phone checks on a handover ring of a phone system number
+    (``pbx``); any other ring refuses them, since it rings phone numbers
+    only. Does not run :func:`check_graph`.
 
     A ring step with more people than allowed is skipped: ``check_graph``
     already refuses it, and the checks stay bounded."""
@@ -216,6 +235,7 @@ async def check_targets(
                 node.key,
                 node.targets,
                 forward=ring_kind(flow, node.key) == "forward",
+                pbx=pbx,
             )
         )
     return errs
@@ -278,7 +298,9 @@ async def _save_errors(
     if len(flow.nodes) > MAX_NODES or len(flow.edges) > MAX_EDGES:
         return errs
     errs.extend(await _agent_errors(db, org_id, flow))
-    errs.extend(await check_targets(db, org_id, flow))
+    errs.extend(
+        await check_targets(db, org_id, flow, pbx=number.sip_connection_id is not None)
+    )
     return errs
 
 
