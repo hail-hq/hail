@@ -104,8 +104,9 @@ On Hail's keys, backups on another provider come first: a quota or an outage
 takes down every voice on one provider. Within each group, backups of the same
 gender come first, then those of unknown gender, then the others. So a backup of unknown gender on another provider (Cartesia's default voice, xAI, AssemblyAI) comes before a same-gender backup on the call's own provider: when that provider fails, the caller may hear another gender. A call whose
 voice has no known gender keeps the default order. A workspace speaking on its
-own key keeps the default order of Hail's backups, with their voices chosen by
-gender.
+own key keeps the default order of Hail's backups. Their voices have the
+gender of the call's chosen voice when Hail's chain starts with it, else of
+the workspace's own voice.
 
 When every voice has failed with nothing spoken in between (one sentence
 every voice rejects, or a short outage before the call's first words), every

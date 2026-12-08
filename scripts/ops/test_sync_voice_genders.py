@@ -78,9 +78,11 @@ def test_an_env_file_key_may_start_with_export(tmp_path, monkeypatch):
     env = tmp_path / ".env"
     env.write_text('export SYNC_TEST_KEY="value"\n')
     monkeypatch.delenv("SYNC_TEST_KEY", raising=False)
-    svg.load_env_file(env)
-    assert svg.os.environ["SYNC_TEST_KEY"] == "value"
-    monkeypatch.delenv("SYNC_TEST_KEY")
+    try:
+        svg.load_env_file(env)
+        assert svg.os.environ["SYNC_TEST_KEY"] == "value"
+    finally:
+        svg.os.environ.pop("SYNC_TEST_KEY", None)
 
 
 def test_an_unchanged_list_writes_the_same_bytes(tmp_path, monkeypatch):

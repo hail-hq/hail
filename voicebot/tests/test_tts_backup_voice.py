@@ -203,6 +203,24 @@ def test_a_workspace_call_backs_up_the_voice_it_chose(prod_like):
     assert all(voice_gender("elevenlabs", voice) == "male" for voice in backups)
 
 
+def test_a_workspace_voice_keeps_its_gender_when_the_chosen_voice_is_last(
+    prod_like,
+):
+    # The workspace key speaks its own female voice; the chosen Gemini voice
+    # is the last of Hail's backups, so the others follow the workspace's.
+    female = next(v for v in APPROVED_VOICES["en"] if v.gender == "female")
+    male_pick = PRESET_BACKUP_VOICES["gemini"]["male"][0]
+    org = ResolvedLayer(
+        "elevenlabs", "workspace-key", {"voice_id": female.voice_id}, True
+    )
+    chain = build_tts(
+        org, male_pick, "en", voice_id_explicit=True, voice_provider="gemini"
+    )
+    backups = [i for i in chain._tts_instances[1:] if i.provider == "elevenlabs"]
+    assert backups
+    assert all(voice_gender("elevenlabs", i.voice) == "female" for i in backups)
+
+
 def test_when_gemini_cannot_start_the_call_its_approved_voice_does(
     prod_like, monkeypatch
 ):
@@ -268,7 +286,8 @@ def test_a_voice_of_no_known_provider_sets_up_only_its_chain(prod_like, monkeypa
     # starts on another Gemini voice, and only that voice is set up.
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    chain = build_tts(voice_id_override="Kore", language="en")
+    female = next(v for v in APPROVED_VOICES["en"] if v.gender == "female")
+    chain = build_tts(voice_id_override=female.voice_id, language="en")
     _assert_only_chain_voices_were_set_up(chain, prod_like)
 
 

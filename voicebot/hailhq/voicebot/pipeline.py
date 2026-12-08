@@ -1099,25 +1099,37 @@ def build_tts(
             )
         if org.fallback_enabled:
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")
-            if fallback_voice:
-                # Hail's chain speaks the call's chosen voice first.
-                gender = _spoken_gender(voice_provider, fallback_voice)
-            else:
-                gender = voice_gender(
-                    org.provider,
-                    primary_voice
-                    or org.params.get("voice_id")
-                    or (tts_preset(org.provider)[0] if preset_provider else None),
-                )
-            house = _Voices().build_all(
-                _house_tts(
+
+            def house_plan(gender: Gender | None) -> list[_Speaker]:
+                return _house_tts(
                     fallback_voice,
                     language,
                     gemini_last=org.provider == "gemini" or bool(explicit_legacy_voice),
                     voice_provider=None if preset_provider else voice_provider,
                     gender=gender,
                 )
+
+            # Hail's backups have the gender of the voice its chain starts
+            # with: the call's chosen voice where it leads, else the
+            # workspace's own voice.
+            plan = (
+                house_plan(_spoken_gender(voice_provider, fallback_voice))
+                if fallback_voice
+                else []
             )
+            if (
+                not plan
+                or (plan[0].voice or "").casefold() != (fallback_voice or "").casefold()
+            ):
+                plan = house_plan(
+                    voice_gender(
+                        org.provider,
+                        primary_voice
+                        or org.params.get("voice_id")
+                        or (tts_preset(org.provider)[0] if preset_provider else None),
+                    )
+                )
+            house = _Voices().build_all(plan)
             if house:
                 # The house chain keeps its order: its copy of the workspace's
                 # voice is on Hail's key, which a workspace key failure spares.
