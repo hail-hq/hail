@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 
 import httpx
@@ -38,7 +39,7 @@ def _telnyx(monkeypatch, module, pages, seen=None):
         )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(module, "get_http_client", lambda: client)
+    monkeypatch.setattr(module.telnyx, "get_http_client", lambda: client)
 
 
 async def test_names_that_start_with_the_city_most_numbers_first(monkeypatch, places):
@@ -63,12 +64,19 @@ async def test_names_that_start_with_the_city_most_numbers_first(monkeypatch, pl
     assert [s["page[number]"] for s in seen] == ["1", "2"]
 
 
-async def test_the_exact_name_is_not_another_name(monkeypatch, places):
-    _telnyx(monkeypatch, places, [[("AUSTIN", 9), ("AUSTIN NORTH", 2)]])
-    assert await places.other_names("US", "TX", "austin") == ["AUSTIN NORTH"]
+async def test_a_carrier_with_the_city_s_own_name_has_no_other(monkeypatch, places):
+    """The carrier files Union under "UNION": "UNION CITY" is another town."""
+    _telnyx(monkeypatch, places, [[("UNION", 9), ("UNION CITY", 200)]])
+    assert await places.other_names("US", "NJ", "Union") == []
+
+
+async def test_other_words_after_the_name_are_another_town(monkeypatch, places):
+    _telnyx(monkeypatch, places, [[("YORK HAVEN", 9), ("YORKTOWN", 2)]])
+    assert await places.other_names("US", "PA", "York") == []
 
 
 async def test_punctuation_and_accents_do_not_matter(monkeypatch, places):
+    """A hyphen joins the city to another place in one rate center name."""
     _telnyx(monkeypatch, places, [[("OTTAWA-HULL", 9), ("MONTREAL ZONE 2", 3)]])
     assert await places.other_names("CA", "ON", "Ottawa") == ["OTTAWA-HULL"]
     assert await places.other_names("CA", "ON", "Montréal") == ["MONTREAL ZONE 2"]
@@ -82,16 +90,32 @@ async def test_a_state_is_read_once_a_day(monkeypatch, places):
     assert len(seen) == 1
 
 
-async def test_a_failed_read_gives_no_names_and_is_tried_again_later(
+async def test_a_failed_read_gives_unknown_names_and_is_tried_again_later(
     monkeypatch, places
 ):
+    """Unknown (None), not "no other names": an empty search is then not
+    final. Kept a few minutes, not a day."""
     seen: list[dict] = []
     _telnyx(monkeypatch, places, [500], seen)
-    assert await places.other_names("US", "NY", "New York") == []
-    assert await places.other_names("US", "NY", "New York") == []
-    # Kept a few minutes, not a day.
-    assert places._names[("US", "NY")][1] == {}
+    assert await places.other_names("US", "NY", "New York") is None
+    assert await places.other_names("US", "NY", "New York") is None
+    assert places._names[("US", "NY")][1] is None
     assert len(seen) == 1
+
+
+async def test_a_slow_read_gives_unknown_names_and_goes_on(monkeypatch, places):
+    monkeypatch.setattr(places, "_WAIT_SECONDS", 0.01)
+    gate = asyncio.Event()
+
+    async def slow(country, region, client=None):
+        await gate.wait()
+        return {"NEW YORK CITY": 3}
+
+    monkeypatch.setattr(places.telnyx, "place_names", slow)
+    assert await places.other_names("US", "NY", "New York") is None
+    gate.set()
+    await places._reading[("US", "NY")]
+    assert await places.other_names("US", "NY", "New York") == ["NEW YORK CITY"]
 
 
 @pytest.mark.parametrize(

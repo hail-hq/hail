@@ -196,8 +196,8 @@ async def test_discover_stock_gives_regions_from_every_carrier(monkeypatch):
     regions, unavailable = await number_offers.discover_stock(
         "US", "local", ["voice"], city="New York", region="NY", count=5
     )
-    # A number with no state for a US city names no city: left out.
-    assert sorted(regions) == ["NJ", "NY"]
+    # The state was asked: the carrier filtered by it.
+    assert sorted(regions, key=str) == ["NJ", "NY", None]
     assert unavailable == []
     for mock in calls.values():
         mock.assert_awaited_once()
@@ -295,18 +295,20 @@ async def test_no_other_names_asked_when_every_carrier_found_numbers(monkeypatch
     names.assert_not_awaited()
 
 
-async def test_a_failed_other_name_search_fails_the_carrier(monkeypatch):
+async def test_a_failed_other_name_search_keeps_the_carrier(monkeypatch):
+    """The carrier answered for the city's name: a failure under another
+    name is logged, and the next name is tried."""
     monkeypatch.setattr(
         number_offers.carrier_places,
         "other_names",
-        AsyncMock(return_value=["NEW YORK CITY"]),
+        AsyncMock(return_value=["NEW YORK CITY", "NEW YORK METRO"]),
     )
     calls = _stub_stock(monkeypatch)
 
     async def telnyx(country, kind, caps, client, city=None, region=None, count=None):
-        if city != "New York":
+        if city == "New York City":
             raise RuntimeError("down")
-        return []
+        return ["NY"] if city == "New York Metro" else []
 
     calls["telnyx"].side_effect = telnyx
 
@@ -314,27 +316,46 @@ async def test_a_failed_other_name_search_fails_the_carrier(monkeypatch):
         "US", "local", ["voice"], providers=["telnyx"], city="New York", region="NY"
     )
 
-    assert (regions, unavailable) == ([], ["telnyx"])
+    assert (regions, unavailable) == (["NY"], [])
+
+
+async def test_unknown_other_names_leave_an_empty_answer_unfinished(monkeypatch):
+    """The names carriers use could not be read: a carrier that found
+    nothing under the city's name counts as not answered, so the place
+    search does not keep that answer."""
+    monkeypatch.setattr(
+        number_offers.carrier_places, "other_names", AsyncMock(return_value=None)
+    )
+    _stub_stock(monkeypatch, twilio=["NY"])
+
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], city="New York", region="NY"
+    )
+
+    assert regions == ["NY"]
+    assert sorted(unavailable) == ["didww", "telnyx"]
 
 
 @pytest.mark.parametrize(
-    ("country", "city", "kept"),
+    ("country", "city", "region", "kept"),
     [
-        # A US city: a number with no state names no city.
-        ("US", "Austin", ["TX"]),
+        # A US city with no state asked: a number with no state names no city.
+        ("US", "Austin", None, ["TX"]),
+        # The state asked: the carrier filtered by it.
+        ("US", "Austin", "TX", ["TX", None]),
         # No city asked: every number counts.
-        ("US", None, ["TX", None]),
+        ("US", None, None, ["TX", None]),
         # Outside the US and Canada numbers have no state.
-        ("GB", "London", ["TX", None]),
+        ("GB", "London", None, ["TX", None]),
     ],
 )
 async def test_a_number_with_no_state_counts_only_where_states_do_not_apply(
-    monkeypatch, country, city, kept
+    monkeypatch, country, city, region, kept
 ):
     _stub_stock(monkeypatch, twilio=["TX", None])
 
     regions, _ = await number_offers.discover_stock(
-        country, "local", ["voice"], providers=["twilio"], city=city
+        country, "local", ["voice"], providers=["twilio"], city=city, region=region
     )
 
     assert regions == kept

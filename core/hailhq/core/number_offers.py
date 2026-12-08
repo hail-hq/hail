@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from itertools import zip_longest
-from typing import TypeVar
+from typing import Any, NamedTuple, TypeVar
 from uuid import UUID
 
 from hailhq.core import carrier_places, telephony_catalog
@@ -48,12 +47,28 @@ def toll_free_sms_ok(
     )
 
 
-def _spellings(provider: str, name: str) -> list[str]:
-    """How to ask ``provider`` for a place a carrier lists as ``name``
-    ("NEW YORK CITY"). Twilio writes zoned rate centers with "Zone" after
-    the name ("New York City Zone"), and has no list of its place names."""
-    title = name.title()
-    return [title, f"{title} Zone"] if provider == "twilio" else [title]
+def _spellings(provider: str, names: list[str]) -> list[str]:
+    """How to ask ``provider`` for places a carrier lists as ``names``
+    ("NEW YORK CITY"), each once. Twilio writes zoned rate centers with
+    "Zone" after the name ("New York City Zone"), and has no list of its
+    place names."""
+    out: list[str] = []
+    for name in names:
+        title = name.title()
+        tries = [title]
+        if provider == "twilio" and not title.casefold().endswith(" zone"):
+            tries.append(f"{title} Zone")
+        out.extend(t for t in tries if t not in out)
+    return out
+
+
+class CityAnswers(NamedTuple):
+    # Each carrier's answer, in the order asked: its numbers, or its error.
+    results: list[Any]
+    # Carriers that found nothing under the city's name while the names
+    # carriers use for it could not be read: their empty answer is not
+    # known to be final.
+    unsure: list[str]
 
 
 async def _city_search(
@@ -62,54 +77,60 @@ async def _city_search(
     city: str | None,
     region: str | None,
     search: Callable[[str, str | None], Awaitable[list[T]]],
-    by_name_only: bool,
-) -> list[list[T] | BaseException]:
+    has_digits: bool,
+) -> CityAnswers:
     """Each carrier's answer for a search, by ``city`` as given. For a US or
-    Canadian city a carrier finds nothing under that name, also the other
-    names carriers file it under (``carrier_places``: "NEW YORK CITY" for
-    New York), in turn, so one name does not fill the list. A failed other
-    name search counts only when no other found numbers.
-    ``by_name_only``: the search names digits, not only a place."""
+    Canadian city a carrier finds nothing under, also the other names
+    carriers file it under (``carrier_places``: "NEW YORK CITY" for New
+    York), one at a time, stopping at the first that finds numbers. A failed
+    search under another name is logged: the carrier did answer for the
+    city's name. ``has_digits``: the search names digits (an area code, a
+    number), not only a place."""
     results: list[list[T] | BaseException] = list(
         await asyncio.gather(*(search(p, city) for p in asked), return_exceptions=True)
     )
     empty = [i for i, r in enumerate(results) if isinstance(r, list) and not r]
-    if not city or by_name_only or not empty:
-        return results
+    if not city or has_digits or not empty:
+        return CityAnswers(results, [])
     names = await carrier_places.other_names(country, region, city)
+    if names is None:
+        return CityAnswers(results, [asked[i] for i in empty])
     if not names:
-        return results
+        return CityAnswers(results, [])
 
     async def again(p: str) -> list[T]:
-        tries = [s for n in names for s in _spellings(p, n)]
-        answers = await asyncio.gather(
-            *(search(p, s) for s in tries), return_exceptions=True
-        )
-        lists = [a for a in answers if isinstance(a, list)]
-        for a in answers:
-            if isinstance(a, asyncio.CancelledError):
-                raise a
-        if not any(lists):
-            failure = next((a for a in answers if isinstance(a, BaseException)), None)
-            if failure is not None:
-                raise failure
-        largest = max((len(a) for a in lists), default=0)
-        mixed = [n for group in zip_longest(*lists) for n in group if n is not None]
-        return mixed[:largest]
+        for place in _spellings(p, names):
+            try:
+                found = await search(p, place)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Carrier search under another place name failed: provider=%s",
+                    p,
+                    exc_info=True,
+                )
+                continue
+            if found:
+                return found
+        return []
 
-    retried = await asyncio.gather(
-        *(again(asked[i]) for i in empty), return_exceptions=True
-    )
+    retried = await asyncio.gather(*(again(asked[i]) for i in empty))
     for i, result in zip(empty, retried):
         results[i] = result
-    return results
+    return CityAnswers(results, [])
 
 
-def _has_state(country: str, city: str | None, region: str | None) -> bool:
-    """False for a number found for a US or Canadian city whose state the
-    carrier does not give: such a row names the state or the country as its
-    place ("NEW YORK" for anywhere in the state), not the city."""
-    return not city or country not in REGIONS or region is not None
+def _has_state(
+    country: str, city: str | None, searched: str | None, region: str | None
+) -> bool:
+    """False for a number found for a US or Canadian city, with no state
+    asked, that the carrier gives no state for: such a row names the state
+    or the country as its place ("NEW YORK" for anywhere in the state), not
+    the city. With a state asked, the carrier filtered by it."""
+    return (
+        not city or country not in REGIONS or searched is not None or region is not None
+    )
 
 
 def rank_offers(
@@ -185,14 +206,16 @@ async def discover_offers(
             count,
         )
 
-    results = await _city_search(
-        asked,
-        country,
-        city,
-        region,
-        search,
-        by_name_only=bool(e164 or area_code or contains or ends_with),
-    )
+    results = (
+        await _city_search(
+            asked,
+            country,
+            city,
+            region,
+            search,
+            has_digits=bool(e164 or area_code or contains or ends_with),
+        )
+    ).results
     offers, unavailable = [], []
     for provider, result in zip(asked, results):
         if isinstance(result, asyncio.CancelledError):
@@ -213,8 +236,15 @@ async def discover_offers(
             )
         else:
             offers.extend(result)
-    offers = [o for o in offers if _has_state(country, city, o.region)]
-    return rank_offers(offers), unavailable
+    seen: set[tuple[str, str | None]] = set()
+    kept = []
+    for o in offers:
+        key = (o.provider, o.e164)
+        if not _has_state(country, city, region, o.region) or (o.e164 and key in seen):
+            continue
+        seen.add(key)
+        kept.append(o)
+    return rank_offers(kept), unavailable
 
 
 async def discover_stock(
@@ -238,7 +268,7 @@ async def discover_stock(
         for p in PROVIDERS
         if p in providers and toll_free_sms_ok(p, country, kind, capabilities)
     ]
-    results = await _city_search(
+    answers = await _city_search(
         asked,
         country,
         city,
@@ -246,8 +276,9 @@ async def discover_stock(
         lambda p, place: carrier(p).stock(
             country, kind, capabilities, place, region, count
         ),
-        by_name_only=False,
+        has_digits=False,
     )
+    results = answers.results
     regions: list[str | None] = []
     unavailable: list[str] = []
     for provider, result in zip(asked, results):
@@ -259,7 +290,10 @@ async def discover_stock(
             )
             unavailable.append(provider)
         else:
-            regions.extend(r for r in result if _has_state(country, city, r))
+            regions.extend(r for r in result if _has_state(country, city, region, r))
+    # Not known to be final: the names carriers use for the city could not
+    # be read. Counted as not answered, so the answer is not kept.
+    unavailable.extend(p for p in answers.unsure if p not in unavailable)
     return regions, unavailable
 
 
