@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
+
 ## [0.52.0] (2026-12-07)
 
 Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
