@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import { llm, stt, tts } from "@/lib/costs";
 import { CompareModels } from "@/components/compare-picker";
 import { featuredPairs } from "@/lib/featured";
@@ -40,9 +39,12 @@ export default function ComparePage() {
         </div>
       </header>
 
-      <Suspense fallback={null}>
-        <CompareModels llm={llm.models} stt={stt.models} tts={tts.models} />
-      </Suspense>
+      <CompareModels
+        llm={llm.models}
+        stt={stt.models}
+        tts={tts.models}
+        renderedAt={Date.now()}
+      />
 
       <section className="costs-popular">
         <div className="wrap">
