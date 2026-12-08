@@ -5079,10 +5079,11 @@ class FlowIn(BaseModel):
         return v
 
     show_caller_number: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Show the caller's number on the phones that ring, not the Hail number. "
-            "Not available yet: a save with `true` is refused."
+            "When the caller's number cannot be shown (a hidden caller, or the "
+            "number's carrier does not pass it on), the phones show the Hail number."
         ),
     )
     recording_enabled: bool = Field(

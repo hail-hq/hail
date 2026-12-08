@@ -3997,7 +3997,7 @@ type FlowIn struct {
 	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The version you last read. Hail refuses the save if the flow changed since.
@@ -4081,7 +4081,7 @@ type FlowOut struct {
 	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The flow's version. Send it back with your next save.

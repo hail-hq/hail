@@ -259,3 +259,60 @@ async def test_approve_forward_call_not_in_progress(
     call.end_reason = "normal_hangup"
     await async_session.commit()
     assert await _approve(async_session, call, _ring(wire)) == []
+
+
+# --- the caller's number ------------------------------------------------------
+
+
+async def _approve_showing(s, call, node):
+    return await approve_forward(
+        s, call.id, node, show_caller_number=True, skip_forward=False
+    )
+
+
+async def test_show_caller_number_presents_caller(
+    async_session, add_phone_number, quotes_off, monkeypatch
+):
+    monkeypatch.setattr(forward_dial, "CALLER_NUMBER_CARRIERS", frozenset({"twilio"}))
+    call = await _call(async_session, add_phone_number)
+    a = await _person(async_session, call, "+14155550161")
+    (route,) = await _approve_showing(async_session, call, _ring(a))
+    assert route.from_e164 == CALLER
+    assert route.shows_caller is True
+    assert route.hail_number == HAIL_NUMBER
+
+
+async def test_hidden_caller_gets_hail_number(
+    async_session, add_phone_number, quotes_off, monkeypatch
+):
+    from hailhq.core.schemas import CALLER_HIDDEN_META
+
+    monkeypatch.setattr(forward_dial, "CALLER_NUMBER_CARRIERS", frozenset({"twilio"}))
+    call = await _call(async_session, add_phone_number)
+    call.metadata_ = {**call.metadata_, CALLER_HIDDEN_META: "anonymous"}
+    await async_session.commit()
+    a = await _person(async_session, call, "+14155550161")
+    (route,) = await _approve_showing(async_session, call, _ring(a))
+    assert route.from_e164 == HAIL_NUMBER and route.shows_caller is False
+
+
+async def test_unlisted_carrier_presents_hail_number(
+    async_session, add_phone_number, quotes_off
+):
+    # The list starts empty: no carrier passed its test call yet.
+    assert forward_dial.CALLER_NUMBER_CARRIERS == frozenset()
+    call = await _call(async_session, add_phone_number)
+    a = await _person(async_session, call, "+14155550161")
+    (route,) = await _approve_showing(async_session, call, _ring(a))
+    assert route.from_e164 == HAIL_NUMBER and route.shows_caller is False
+
+
+def test_caller_id_needs_a_full_number(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(forward_dial, "CALLER_NUMBER_CARRIERS", frozenset({"twilio"}))
+    number = SimpleNamespace(provider="twilio", e164=HAIL_NUMBER)
+    assert forward_dial.caller_id(number, CALLER, True) == (CALLER, {})
+    assert forward_dial.caller_id(number, CALLER, False) == (HAIL_NUMBER, {})
+    assert forward_dial.caller_id(number, "anonymous", True) == (HAIL_NUMBER, {})
+    assert forward_dial.caller_id(number, None, True) == (HAIL_NUMBER, {})

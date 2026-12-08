@@ -28,7 +28,6 @@ from hailhq.core.call_flows import (
     FOREIGN_AGENT,
     FOREIGN_TARGET,
     NOT_AVAILABLE_YET,
-    NOT_AVAILABLE_YET_SETTING,
 )
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
@@ -298,23 +297,25 @@ def test_delete_declares_only_its_own_errors() -> None:
     assert {"502", "503"} <= set(responses)
 
 
-@pytest.mark.parametrize("setting", ["show_caller_number"])
-async def test_settings_not_available_yet(
-    client, org, async_session, inbound_hooks, setting
+async def test_show_caller_number_default_is_true(
+    client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     agent = await _agent(async_session, org_id)
     body = _template(agent)
-    body[setting] = True
-    r = await client.put(
-        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
-    )
-    assert r.status_code == 422, r.text
-    assert NOT_AVAILABLE_YET_SETTING in _msgs(r)
-    assert (
-        await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
-    ).status_code == 404
+    body.pop("show_caller_number", None)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["show_caller_number"] is True
+    body["show_caller_number"] = False
+    body["version"] = 1
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert (await client.get(url, headers=headers)).json()[
+        "show_caller_number"
+    ] is False
 
 
 async def test_recording_enabled_flow_saves(

@@ -50,12 +50,15 @@ RING_SECONDS = (10, 60)
 # press_1``), counted from pickup. The voicebot's answer check waits this
 # long; the dial hold's pickup window covers it.
 ANSWER_KEY_SECONDS = 10
-# Ring nodes, `detect`, the caller number and recording stay refused until
-# the call runtime runs them.
+# Ring nodes and `detect` stay refused until the call runtime runs them.
 RING_NODES_ENABLED = False
 DETECT_ENABLED = False
-SHOW_CALLER_NUMBER_ENABLED = False
 FLOW_RECORDING_ENABLED = True
+# The carriers (``PhoneNumber.provider``) that showed the caller's number on
+# a forwarded leg in a real test call (see the call flows runbook). A flow's
+# ``show_caller_number`` is saved on every number; at dial time a number on
+# any other carrier shows the Hail number.
+CALLER_NUMBER_CARRIERS: frozenset[str] = frozenset()
 NOT_AVAILABLE_YET = "This step is not available yet. Remove it for now."
 NOT_AVAILABLE_YET_SETTING = "This setting is not available yet. Turn it off for now."
 MAX_EDGES = 30
@@ -99,9 +102,10 @@ def start_agent(flow: FlowIn) -> UUID | None:
 
 
 def is_plain_agent_flow(flow: FlowIn) -> bool:
-    """Just `start -> agent` with every setting at its default. The language
+    """Just `start -> agent` with recording at its default. The language
     is not read: only ring step lines use it, and this flow has none."""
-    if flow.show_caller_number or flow.recording_enabled:
+    # show_caller_number is not read either: only forward rings use it.
+    if flow.recording_enabled:
         return False
     if len(flow.nodes) != 2 or len(flow.edges) != 1:
         return False
@@ -379,8 +383,6 @@ def check_graph(flow: FlowIn) -> list[FlowError]:
     errs.extend(_edge_errors(flow, nodes))
     errs.extend(_ring_parent_errors(flow, nodes))
     errs.extend(_cycle_and_reach_errors(flow, nodes))
-    if flow.show_caller_number and not SHOW_CALLER_NUMBER_ENABLED:
-        errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     if flow.recording_enabled and not FLOW_RECORDING_ENABLED:
         errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     return errs

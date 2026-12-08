@@ -4,7 +4,6 @@ import pytest
 from hailhq.core import call_flows
 from hailhq.core.call_flows import (
     NOT_AVAILABLE_YET,
-    NOT_AVAILABLE_YET_SETTING,
     can_answer,
     check_graph,
     is_plain_agent_flow,
@@ -272,9 +271,15 @@ def test_detect_allowed_when_on(rings_on, monkeypatch):
     assert check_graph(f) == []
 
 
-def test_show_caller_number_refused():
+def test_show_caller_number_allowed():
+    # Saved on every number: at dial time an unlisted carrier shows the
+    # Hail number (hailhq.core.forward_dial.caller_id).
     f = t1().model_copy(update={"show_caller_number": True})
-    assert (None, NOT_AVAILABLE_YET_SETTING) in keys(f)
+    assert check_graph(f) == []
+
+
+def test_default_is_true():
+    assert FlowIn(nodes=[], edges=[]).show_caller_number is True
 
 
 def test_recording_allowed():
@@ -282,9 +287,7 @@ def test_recording_allowed():
     assert check_graph(f) == []
 
 
-def test_show_caller_number_allowed_when_on(monkeypatch):
-    monkeypatch.setattr(call_flows, "SHOW_CALLER_NUMBER_ENABLED", True)
-    monkeypatch.setattr(call_flows, "FLOW_RECORDING_ENABLED", True)
+def test_both_settings_allowed():
     f = t1().model_copy(update={"show_caller_number": True, "recording_enabled": True})
     assert check_graph(f) == []
 
@@ -421,10 +424,10 @@ def test_plain_agent_flow_false_variants():
         is_plain_agent_flow(t1().model_copy(update={"recording_enabled": True}))
         is False
     )
-    assert (
-        is_plain_agent_flow(t1().model_copy(update={"show_caller_number": True}))
-        is False
-    )
+    # The caller number setting is read by forward rings only.
+    for show in (True, False):
+        flow = t1().model_copy(update={"show_caller_number": show})
+        assert is_plain_agent_flow(flow) is True
 
 
 def test_edge_into_start():

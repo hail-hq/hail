@@ -458,3 +458,98 @@ async def test_target_hears_notice_before_join(world, monkeypatch, recording):
     leg = forward_identity(CALL_ID, 1)
     expected = [f"notice:{leg}:en", f"join:{leg}"] if recording else [f"join:{leg}"]
     assert order == expected
+
+
+# --- the caller's number on forwarded legs ---------------------------------------
+
+
+SHOWS = "contact-shows"
+
+
+@pytest.fixture
+def shows_caller():
+    import dataclasses
+
+    ROUTES[SHOWS] = dataclasses.replace(
+        _route(SHOWS, "+15555550163"), from_e164=CALLER_E164, shows_caller=True
+    )
+    yield
+    ROUTES.pop(SHOWS, None)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+async def test_show_caller_number_presents_caller(world, shows_caller):
+    ctx = _ctx()
+    world.keys = {forward_identity(CALL_ID, 1): 0}
+    result, _ = await _ring(ctx, world, _node(SHOWS), approved=(SHOWS,))
+    assert result.outcome == "answered"
+    (call,) = ctx.api.sip.create_sip_participant.await_args_list
+    assert call.args[0].sip_number == CALLER_E164
+
+
+async def test_carrier_refusal_redials_with_hail_number_same_hold(world, shows_caller):
+    dials = []
+
+    async def dial(req):
+        dials.append((req.sip_number, req.ringing_timeout.seconds))
+        if len(dials) == 1:
+            raise _sip_error(403)
+        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
+            identity=req.participant_identity, track_publications={}
+        )
+
+    ctx = _ctx(dial=dial)
+    approved = []
+    approve = world.approve(SHOWS)
+
+    async def counted(*a, **k):
+        approved.append(1)
+        return await approve(*a, **k)
+
+    world.approve = lambda *_c: counted
+    world.keys = {forward_identity(CALL_ID, 1): 0}
+    result, state = await _ring(ctx, world, _node(SHOWS), approved=(SHOWS,))
+    assert result.outcome == "answered"
+    assert [d[0] for d in dials] == [CALLER_E164, "+15555550100"]
+    # One approval, one dial hold, one leg: the redial is the same target.
+    assert approved == [1]
+    assert state["forward"]["dials"] == 1
+    assert world.recorded == [(SHOWS, "answered")]
+
+
+async def test_redial_rings_only_remaining_time(world, shows_caller, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(forward_ring, "time", clock)
+    dials = []
+
+    async def dial(req):
+        dials.append(req.ringing_timeout.seconds)
+        if len(dials) == 1:
+            clock.now += 7  # the carrier refused after 7 s
+            raise _sip_error(603)
+        raise asyncio.TimeoutError
+
+    ctx = _ctx(dial=dial)
+    result, _ = await _ring(ctx, world, _node(SHOWS), approved=(SHOWS,))
+    assert dials == [20, 13]
+    assert result.outcome == "no_answer"
+
+
+async def test_other_refusal_is_not_redialed(world, shows_caller):
+    ctx = _ctx(dial=_sip_error(486))
+    result, _ = await _ring(ctx, world, _node(SHOWS), approved=(SHOWS,))
+    assert ctx.api.sip.create_sip_participant.await_count == 1
+    assert result.outcome == "failed"
+
+
+async def test_hail_number_leg_is_not_redialed(world):
+    ctx = _ctx(dial=_sip_error(403))
+    await _ring(ctx, world, _node(A), approved=(A,))
+    assert ctx.api.sip.create_sip_participant.await_count == 1

@@ -701,7 +701,7 @@ class CallFlow(Base):
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
     show_caller_number: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("false"), nullable=False
+        Boolean, server_default=text("true"), nullable=False
     )
     recording_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), nullable=False

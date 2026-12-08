@@ -12165,9 +12165,10 @@ components:
           type: boolean
           title: Show Caller Number
           description:
-            "Show the caller's number on the phones that ring, not the
-            Hail number. Not available yet: a save with `true` is refused."
-          default: false
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
         recording_enabled:
           type: boolean
           title: Recording Enabled
@@ -12399,9 +12400,10 @@ components:
           type: boolean
           title: Show Caller Number
           description:
-            "Show the caller's number on the phones that ring, not the
-            Hail number. Not available yet: a save with `true` is refused."
-          default: false
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
         recording_enabled:
           type: boolean
           title: Recording Enabled

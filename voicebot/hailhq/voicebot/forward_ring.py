@@ -44,6 +44,10 @@ logger = logging.getLogger("hailhq.voicebot")
 LATE_LEG_SECONDS = 70
 # How long the ring's end waits for the text and email posts.
 NOTICE_WAIT_SECONDS = 5.0
+# The SIP answers with which a carrier refuses a leg that shows the caller's
+# number (not the number the trunk owns): that target is dialed once more,
+# showing the Hail number.
+CALLER_ID_REFUSED = frozenset({403, 603})
 
 Outcome = Literal["answered", "no_answer", "failed"]
 
@@ -272,24 +276,62 @@ async def run_forward_ring(
     started = time.monotonic()
     results: dict[str, tuple[str, int | None, int]] = {}
 
-    async def _leg(identity: str, route: ForwardRoute) -> tuple[str, int | None, int]:
+    ring_seconds = int(node.ring_seconds or 30)
+
+    def _request(
+        identity: str, route: ForwardRoute, seconds: int, *, show: bool
+    ) -> CreateSIPParticipantRequest:
+        headers = dict(route.headers or {})
+        if show:
+            headers.update(route.caller_headers or {})
         request = CreateSIPParticipantRequest(
             sip_trunk_id=route.trunk_id,
             sip_call_to=route.to_e164,
-            sip_number=route.from_e164,
+            sip_number=route.from_e164 if show else route.hail_number,
             room_name=ctx.room.name,
             participant_identity=identity,
             participant_name=route.name,
-            headers=route.headers or {},
+            headers=headers,
             wait_until_answered=True,
-            ringing_timeout=Duration(seconds=int(node.ring_seconds or 30)),
+            ringing_timeout=Duration(seconds=seconds),
             play_dialtone=False,
         )
         if route.country:
             # Upper case: LiveKit refuses a lower case country.
             request.destination.CopyFrom(Destination(country=route.country.upper()))
+        return request
+
+    async def _dial(identity: str, route: ForwardRoute) -> None:
+        """Dial until answered. A leg that shows the caller's number and that
+        the carrier refuses for it is dialed once more with the Hail number,
+        for what is left of the ring (the same dial hold covers it)."""
+        show = route.shows_caller and bool(route.hail_number)
         try:
-            await ctx.api.sip.create_sip_participant(request)
+            await ctx.api.sip.create_sip_participant(
+                _request(identity, route, ring_seconds, show=show)
+            )
+            return
+        except SipCallError as exc:
+            if not show or exc.sip_status_code not in CALLER_ID_REFUSED:
+                raise
+            left = ring_seconds - int(time.monotonic() - started)
+            if left < 1:
+                raise
+            logger.info(
+                "call_id=%s carrier refused the caller's number (sip %s), "
+                "redialing with the Hail number",
+                call_id,
+                exc.sip_status_code,
+            )
+        if identity in ctx.room.remote_participants:
+            await remove_leg(ctx, identity, call_id)
+        await ctx.api.sip.create_sip_participant(
+            _request(identity, route, left, show=False)
+        )
+
+    async def _leg(identity: str, route: ForwardRoute) -> tuple[str, int | None, int]:
+        try:
+            await _dial(identity, route)
         except SipCallError as exc:
             code = exc.sip_status_code
             logger.info("call_id=%s forward dial ended (sip %s)", call_id, code)
