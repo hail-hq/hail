@@ -3164,3 +3164,133 @@ def test_late_leg_watch_outlasts_the_longest_ring() -> None:
     from hailhq.core.call_flows import RING_SECONDS
 
     assert agent_mod.LATE_LEG_WATCH_SECONDS == RING_SECONDS[1] + 10
+
+
+# --- the call flow walk inside the job ----------------------------------------
+
+
+def _ring_first_metadata() -> dict:
+    return {
+        "call_id": CALL_ID,
+        "direction": "inbound",
+        "flow_step": "ring",
+        "flow": {
+            "version": 1,
+            "language": "en",
+            "show_caller_number": True,
+            "recording_enabled": False,
+            "nodes": [
+                {"key": "start", "kind": "start"},
+                {"key": "ring", "kind": "ring", "targets": ["c"], "ring_seconds": 20},
+                {"key": "desk", "kind": "agent", "agent_id": str(CALL_ID)},
+            ],
+            "edges": [["start", "next", "ring"], ["ring", "no_answer", "desk"]],
+        },
+    }
+
+
+def test_walks_first_only_for_a_flow_that_starts_without_an_agent() -> None:
+    md = _ring_first_metadata()
+    assert agent_mod.walks_first(md) is True
+    assert agent_mod.walks_first({**md, "flow_step": "desk"}) is False
+    assert agent_mod.walks_first({"call_id": CALL_ID}) is False
+    assert agent_mod.walks_first({**md, "flow_step": "gone"}) is False
+
+
+@pytest.fixture()
+def walk_job(monkeypatch):
+    """_walk_flow's outside world: the walk itself, the call row and the
+    legs, recorded."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.leg_tracker import LegTracker
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "")
+    seen: dict[str, list] = {"ended": [], "legs": [], "finished": [], "stopped": []}
+    walk_result: dict[str, Any] = {"metadata": None, "recording": False}
+
+    async def on_end(_call_id, _room, **kw):
+        seen["ended"].append(kw)
+
+    async def record_legs(_call_id, legs):
+        seen["legs"].append(legs)
+
+    async def finish(_state, call_id):
+        seen["finished"].append(call_id)
+
+    async def stop(call_id, _api, _room):
+        seen["stopped"].append(call_id)
+
+    async def walk(_ctx, _md, state, *, captured, **_kw):
+        captured["status"] = "no_answer"
+        captured["end_reason"] = "user_unavailable"
+        if walk_result["recording"]:
+            done = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            state["recording_task"] = done
+        return walk_result["metadata"]
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_end)
+    monkeypatch.setattr(agent_mod, "record_call_legs", record_legs)
+    monkeypatch.setattr(agent_mod, "finish_forward", finish)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    monkeypatch.setattr(agent_mod, "walk_until_agent", walk)
+    monkeypatch.setattr(agent_mod, "flush_telemetry", lambda: None)
+
+    ctx = FakeJobContext()
+    callbacks: list = []
+    ctx.add_shutdown_callback = callbacks.append  # type: ignore[attr-defined]
+    ctx.proc = SimpleNamespace(userdata={})  # type: ignore[attr-defined]
+    state: dict[str, Any] = {}
+    captured: dict[str, Any] = {"status": None, "end_reason": None}
+
+    async def run():
+        return await agent_mod._walk_flow(
+            ctx,  # type: ignore[arg-type]
+            _ring_first_metadata(),
+            state,
+            captured,
+            LegTracker(True, lambda _i: False),
+            caller_identity="sip_caller",
+            answer_event=asyncio.Event(),
+            answer_tasks=set(),
+            telemetry_span=None,
+            settlement_registered=[False],
+        )
+
+    return SimpleNamespace(
+        run=run, callbacks=callbacks, seen=seen, state=state, result=walk_result
+    )
+
+
+async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
+    assert await walk_job.run() is None
+    (shutdown,) = walk_job.callbacks
+    await shutdown()
+    assert walk_job.seen["ended"] == [
+        {
+            "status_override": "no_answer",
+            "end_reason_override": "user_unavailable",
+            "failure_code": None,
+        }
+    ]
+    assert len(walk_job.seen["legs"]) == 1
+    assert walk_job.seen["finished"] == [CALL_ID]
+    # Nothing was recorded: no recording to stop.
+    assert walk_job.seen["stopped"] == []
+
+
+async def test_walk_shutdown_stops_the_recording_it_started(walk_job) -> None:
+    walk_job.result["recording"] = True
+    await walk_job.run()
+    await walk_job.callbacks[0]()
+    assert walk_job.seen["stopped"] == [CALL_ID]
+    assert len(walk_job.seen["ended"]) == 1
+
+
+async def test_walk_shutdown_does_nothing_once_the_agent_started(walk_job) -> None:
+    walk_job.result["metadata"] = {"agent_id": "x"}
+    assert await walk_job.run() == {"agent_id": "x"}
+    # The agent path sets it when it registers its own shutdown.
+    walk_job.state["agent_started"] = True
+    await walk_job.callbacks[0]()
+    assert walk_job.seen["ended"] == [] and walk_job.seen["legs"] == []
