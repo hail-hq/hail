@@ -51,7 +51,6 @@ from hailhq.core.call_limits import (
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
 )
-from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone
 from hailhq.core.disclosure import after_greeting_text, disclosure_text
@@ -125,7 +124,7 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
-from hailhq.voicebot.call_time import CallLimit, warn_before_end
+from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
@@ -3444,14 +3443,10 @@ async def _run_call(
             return None
         return None if fit_task.cancelled() else fit_task.result()
 
-    soft_cap_seconds = metadata.get(
-        "max_duration_seconds", settings.hail_voice_max_duration_seconds
-    )
+    soft_cap_seconds = call_limit_seconds(metadata)
     # One deadline for the time-limit goodbye, the soft-end note and
-    # extend_call (hailhq.voicebot.call_time).
-    call_limit = (
-        CallLimit(soft_cap_seconds, bridge_state) if soft_cap_seconds > 0 else None
-    )
+    # extend_call (hailhq.voicebot.call_time). Every call has one.
+    call_limit = CallLimit(soft_cap_seconds, bridge_state)
     agent_tools, agent_api = await build_tools_safely(
         metadata,
         call_id,
@@ -3561,46 +3556,45 @@ async def _run_call(
 
     soft_cap_task: asyncio.Task[None] | None = None
     soft_end_task: asyncio.Task[None] | None = None
-    if call_limit is not None:
-        # The limit counts from here, before AMD and before the greeting, so
-        # it bounds the whole call from pickup. Starting it after those
-        # would let a 20s detection window plus greeting playout
-        # (`session.say` awaits full playout) push the real ceiling ~30s
-        # past what the operator configured. The CallLimit was built
-        # earlier for the tools; arm() starts its clock now, so building
-        # the tools does not take seconds off the call. The cap task is
-        # cancelled in `_shutdown` on every other exit path.
-        call_limit.arm()
-        #
-        # When the cap actually fires (vs being cancelled by a natural
-        # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'
-        # before ctx.shutdown so the shutdown callback writes it.
-        soft_cap_task = asyncio.create_task(
-            soft_cap_announce_and_hangup(
-                ctx,
-                session,
-                call_id,
-                soft_cap_seconds,
-                on_fire=_on_soft_cap_fired,
-                bridge_state=bridge_state,
-                language=language,
-                limit=call_limit,
-            )
+    # The limit counts from here, before AMD and before the greeting, so
+    # it bounds the whole call from pickup. Starting it after those
+    # would let a 20s detection window plus greeting playout
+    # (`session.say` awaits full playout) push the real ceiling ~30s
+    # past what the operator configured. The CallLimit was built
+    # earlier for the tools; arm() starts its clock now, so building
+    # the tools does not take seconds off the call. The cap task is
+    # cancelled in `_shutdown` on every other exit path.
+    call_limit.arm()
+    #
+    # When the cap actually fires (vs being cancelled by a natural
+    # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'
+    # before ctx.shutdown so the shutdown callback writes it.
+    soft_cap_task = asyncio.create_task(
+        soft_cap_announce_and_hangup(
+            ctx,
+            session,
+            call_id,
+            soft_cap_seconds,
+            on_fire=_on_soft_cap_fired,
+            bridge_state=bridge_state,
+            language=language,
+            limit=call_limit,
         )
-        # The bridge handle cancels it when the handover contact answers.
-        bridge_state["soft_cap_task"] = soft_cap_task
-        # The private note shortly before the limit: finish, confirm the
-        # outcome, or extend. Only once the agent may speak freely.
-        soft_end_task = asyncio.create_task(
-            warn_before_end(
-                session,
-                call_limit,
-                call_id,
-                has_extend_tool=extend_call.NAME in tool_names,
-                ready=lambda: not agent._opening_pending
-                and not (agent.phone_menu is not None and agent.phone_menu.active),
-            )
+    )
+    # The bridge handle cancels it when the handover contact answers.
+    bridge_state["soft_cap_task"] = soft_cap_task
+    # The private note shortly before the limit: finish, confirm the
+    # outcome, or extend. Only once the agent may speak freely.
+    soft_end_task = asyncio.create_task(
+        warn_before_end(
+            session,
+            call_limit,
+            call_id,
+            has_extend_tool=extend_call.NAME in tool_names,
+            ready=lambda: not agent._opening_pending
+            and not (agent.phone_menu is not None and agent.phone_menu.active),
         )
+    )
 
     if llm_cfg is not None:
         # Mode B (per-call BYO endpoint) only, see arm_byo_llm_giveup. Mode A

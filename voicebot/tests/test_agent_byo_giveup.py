@@ -346,9 +346,6 @@ async def _drive_entrypoint(
     # The per-call base_url is re-resolved off the event loop at call time;
     # keep the test off the network.
     monkeypatch.setattr(agent_mod, "assert_public_https_url", lambda url: url)
-    monkeypatch.setattr(
-        agent_mod.settings, "hail_voice_max_duration_seconds", 0, raising=False
-    )
 
     metadata: dict[str, Any] = {
         "call_id": str(call_id),

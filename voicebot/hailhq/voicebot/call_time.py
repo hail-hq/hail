@@ -30,6 +30,7 @@ from hailhq.core.call_limits import (
     duration_words,
     soft_end_lead_seconds,
 )
+from hailhq.core.config import settings
 
 logger = logging.getLogger("hailhq.voicebot")
 
@@ -38,6 +39,22 @@ PAUSE_SECONDS = 1.0
 _POLL_SECONDS = 0.2
 # Closer to the end than this, the note is skipped: the goodbye is next.
 SOFT_END_MIN_SECONDS = 10.0
+# The limit when neither the call nor the deployment sets a positive one.
+DEFAULT_LIMIT_SECONDS = 300
+
+
+def call_limit_seconds(metadata: dict[str, Any]) -> int:
+    """Every call has a time limit: the call's own when it is a positive
+    number, else the deployment's, else ``DEFAULT_LIMIT_SECONDS``. So a hold
+    or a silent line always ends, at the latest at the limit."""
+    for value in (
+        metadata.get("max_duration_seconds"),
+        settings.hail_voice_max_duration_seconds,
+    ):
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if number and value > 0:
+            return int(value)
+    return DEFAULT_LIMIT_SECONDS
 
 
 class CallLimit:
