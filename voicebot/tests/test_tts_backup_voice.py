@@ -276,7 +276,9 @@ def _assert_only_chain_voices_were_set_up(chain, built) -> None:
     # the chain would never be closed.
     instances = getattr(chain, "_tts_instances", [chain])
     # Each voice is set up once, in the order of the chain.
-    assert [id(i) for i in built] == [id(i) for i in instances]
+    # A voice that cannot read spelling tags is set up inside a wrapper.
+    inner = [getattr(i, "_wrapped", i) for i in instances]
+    assert [id(i) for i in built] == [id(i) for i in inner]
 
 
 @pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))

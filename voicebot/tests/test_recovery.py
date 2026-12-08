@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from hailhq.voicebot.recovery import ConversationRecovery
+from hailhq.voicebot.recovery import CANT_HEAR, STILL_THERE, ConversationRecovery
 
 
 class Session:
@@ -130,3 +130,34 @@ async def test_empty_transcripts_do_not_mask_a_stall(recovery):
     session.emit("user_input_transcribed", transcript="  ", is_final=True)
     await watcher.check()
     session.generate_reply.assert_called_once()
+
+
+async def test_audio_without_words_asks_them_to_repeat(recovery):
+    watcher, session, now, _, _ = recovery
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = 20
+    await watcher.check()
+    assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR
+
+
+async def test_a_silent_line_asks_whether_they_are_still_there(recovery):
+    """Nobody spoke: the agent never asks them to repeat something."""
+    watcher, session, now, _, _ = recovery
+    # Audio before the agent's last turn does not count.
+    session.emit("user_state_changed", new_state="speaking")
+    session.emit("agent_state_changed", new_state="speaking")
+    session.emit("agent_state_changed", new_state="listening")
+    now[0] = 20
+    await watcher.check()
+    assert session.generate_reply.call_args.kwargs["instructions"] == STILL_THERE
+
+
+async def test_words_that_got_no_reply_ask_them_to_repeat(recovery):
+    """They spoke but the agent did not answer (a dropped turn): ask them to
+    say it again, not whether they are there."""
+    watcher, session, now, _, _ = recovery
+    session.emit("user_state_changed", new_state="speaking")
+    session.emit("user_input_transcribed", transcript="yes", is_final=True)
+    now[0] = 20
+    await watcher.check()
+    assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR

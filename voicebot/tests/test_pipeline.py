@@ -400,7 +400,8 @@ def test_build_tts_elevenlabs_only_returns_single_instance(
     monkeypatch.setattr(settings, "cartesia_api_key", "")
 
     inst = build_tts()
-    assert isinstance(inst, elevenlabs_plugin.TTS)
+    # ElevenLabs does not read <spell> tags: it gets text without them.
+    assert isinstance(inst._wrapped, elevenlabs_plugin.TTS)
 
 
 def test_build_tts_no_keys_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -426,7 +427,7 @@ def test_build_tts_language_applies_to_every_instance() -> None:
 
     adapter = build_tts(language="fr")
     for inst in adapter._tts_instances:
-        assert inst._opts.language == "fr"
+        assert getattr(inst, "_wrapped", inst)._opts.language == "fr"
 
 
 def test_build_tts_no_language_keeps_plugin_default() -> None:
@@ -967,9 +968,8 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     )
     tts = build_tts(org=org, language="tl")
     assert isinstance(tts, agents_tts.FallbackAdapter)
-    eleven = [
-        inst for inst in tts._tts_instances if isinstance(inst, elevenlabs_plugin.TTS)
-    ]
+    voices = [getattr(inst, "_wrapped", inst) for inst in tts._tts_instances]
+    eleven = [inst for inst in voices if isinstance(inst, elevenlabs_plugin.TTS)]
     assert len(eleven) == 2
     assert {inst._opts.language.language for inst in eleven} == {"fil"}
 

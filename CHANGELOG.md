@@ -4,10 +4,27 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
+
 ### Changed
 
 - If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 - Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+- Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
+
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long spelled numbers and codes are read in short groups, with a pause between them.
+- Calls: no voice reads the agent's spelling markup aloud when it spells out a code or number.
+- Calls: a word heard inside hold music no longer ends a hold, and music on the line no longer makes the agent ask whether it can be heard.
+- Calls: after a silent stretch the agent asks whether the other person is still there, not to repeat themselves.
+- Calls: the agent acknowledges a request to wait once.
+- Calls: the agent gives details when asked, not before.
+- Calls: the agent presses a menu key only after the menu offers it.
+- Calls: the agent confirms the result before it ends a business call.
 
 ## [0.52.0] (2026-12-07)
 
