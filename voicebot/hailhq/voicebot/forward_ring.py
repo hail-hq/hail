@@ -97,6 +97,9 @@ async def _drop(
             await _end_call(ctx, state, call_id)
         fw["open"].discard(identity)
         return
+    if seconds <= 0:
+        fw["open"].discard(identity)
+        return
 
     async def _when_it_joins() -> None:
         joined = asyncio.Event()
@@ -249,6 +252,7 @@ async def run_forward_ring(
         live[identity] = route.live_leg_id
         fw["open"].add(identity)
     hold_failed: set[str] = set()
+    ended: set[str] = set()
     leg_tasks: dict[str, asyncio.Task] = {}
 
     def _hold_failed(identity: str) -> None:
@@ -289,6 +293,8 @@ async def run_forward_ring(
         except SipCallError as exc:
             code = exc.sip_status_code
             logger.info("call_id=%s forward dial ended (sip %s)", call_id, code)
+            # A final SIP answer: this leg never joins later.
+            ended.add(identity)
             return sip_outcome(code), code, _ms()
         except TimeoutError:
             return "no_answer", None, _ms()
@@ -379,7 +385,13 @@ async def run_forward_ring(
                 if task in done and identity not in results:
                     results[identity] = _result_of(task)
                     if results[identity][0] != "answered":
-                        await _drop(ctx, call_id, state, identity, LATE_LEG_SECONDS)
+                        await _drop(
+                            ctx,
+                            call_id,
+                            state,
+                            identity,
+                            0 if identity in ended else LATE_LEG_SECONDS,
+                        )
                         # This phone may ring for another call now.
                         await _close(identity)
             if fw["bridged"] is not None:

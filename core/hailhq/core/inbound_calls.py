@@ -87,6 +87,7 @@ from hailhq.core.internal_webhook import (
 from hailhq.core.models import (
     Agent,
     Call,
+    CallBalanceHold,
     CallEvent,
     Organization,
     OrganizationCallSettings,
@@ -94,7 +95,11 @@ from hailhq.core.models import (
 )
 from hailhq.core.plans import call_limit_reached
 from hailhq.core.recordings import recording_call_metadata
-from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
+from hailhq.core.schemas import (
+    CALLER_HIDDEN_META,
+    CALLER_HIDDEN_OWN_NUMBER,
+    TERMINAL_CALL_STATUSES,
+)
 from hailhq.core.sip_connections import (
     CHECK_CODE_META,
     CHECK_EVENT_KIND,
@@ -722,6 +727,74 @@ def _agent_metadata(
     }
     if ring is not None:
         block["handover_ring"] = _ring_meta(ring)
+    return block
+
+
+# The keys of an agent block that come from the call's snapshot, not from a
+# fresh read of the agent: the walk keeps them from the job metadata.
+_SNAPSHOT_KEYS = ("handover_targets", "handover_ring", "org_name")
+
+
+async def start_agent_step(
+    db: AsyncSession, call_id: UUID, agent_id: UUID
+) -> dict[str, Any] | None:
+    """A call flow walk reached an agent step that is not the first step
+    (``ring -> agent``): the agent takes over the call.
+
+    Re-reads the agent (live, voice on, the call's workspace) and sets the
+    call's agent, voice settings, prompt and time limit. The limit is the
+    agent's, else the workspace's, else the default, counted from the
+    call's start; a call the plan alone pays for keeps the shorter limit
+    its hold was sized for. Recording turns on when this agent records and
+    the call does not yet. Returns the agent's fresh metadata keys with
+    ``max_duration_seconds`` set to the seconds left (at least 1), or None
+    when the agent cannot answer (the call ends ``no_agent``). Commits."""
+    call = await db.get(Call, call_id, with_for_update=True)
+    if call is None or call.status in TERMINAL_CALL_STATUSES:
+        return None
+    org_id = call.organization_id
+    agent = await db.get(Agent, agent_id)
+    if (
+        agent is None
+        or agent.organization_id != org_id
+        or agent.status != "live"
+        or not agent.voice_enabled
+    ):
+        return None
+    workspace = await db.get(OrganizationCallSettings, org_id)
+    limit = (
+        agent.max_duration_seconds
+        or (workspace.max_duration_seconds if workspace else None)
+        or settings.hail_voice_max_duration_seconds
+    )
+    if await db.get(CallBalanceHold, call.id) is not None and call.max_duration_seconds:
+        # The hold set aside minutes for the limit set at call start: the
+        # agent may not run past what it pays for.
+        limit = min(limit, call.max_duration_seconds)
+    now = datetime.now(timezone.utc)
+    since = call.answered_at or call.started_at or now
+    left = max(1, int(limit - (now - since).total_seconds()))
+    call.agent_id = agent.id
+    call.voice_config = dict(agent.voice_config)
+    call.initial_prompt = agent.system_prompt
+    call.max_duration_seconds = limit
+    meta = dict(call.metadata_ or {})
+    if meta.get("recording_status") == "disabled":
+        # The agent's own choice; None follows the workspace, as at call
+        # start.
+        turned_on = recording_call_metadata(
+            workspace,
+            override=agent.recording_enabled,
+            self_hosted=org_id == SELF_HOSTED_ORG_ID,
+        )
+        if turned_on["recording_enabled"]:
+            meta.update(turned_on)
+            call.metadata_ = meta
+    await db.commit()
+    block = _agent_metadata(agent, workspace, None, [])
+    for key in _SNAPSHOT_KEYS:
+        block.pop(key, None)
+    block["max_duration_seconds"] = left
     return block
 
 

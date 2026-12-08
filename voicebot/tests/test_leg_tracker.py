@@ -87,3 +87,29 @@ def test_a_leg_still_in_the_room_ends_at_records():
     legs.seen(_p("sip_caller"))
     (leg,) = legs.records()
     assert leg.left_at is not None and leg.left_at >= leg.joined_at
+
+
+def test_leg_roles_call_and_forward():
+    from hailhq.voicebot.forward_ring import forward_identity, is_forward_leg
+
+    leg = forward_identity(CALL_ID, 1)
+    row_id = uuid4()
+    legs = LegTracker(
+        True,
+        lambda identity: is_handover_leg(identity, CALL_ID),
+        lambda identity: is_forward_leg(identity, CALL_ID),
+        {leg: row_id},
+    )
+    legs.seen(_p("sip_caller", **{"sip.trunkPhoneNumber": "+14155550100"}))
+    legs.seen(_p(leg, **{"sip.phoneNumber": "+14155550161"}))
+    legs.seen(_p(human_identity(CALL_ID)))
+    call, forward, handover = legs.records()
+    assert (call.role, call.direction, call.row_id) == ("call", "inbound", None)
+    # The forward leg updates the row the ring wrote at dial time.
+    assert (forward.role, forward.direction, forward.row_id) == (
+        "forward",
+        "outbound",
+        row_id,
+    )
+    assert forward.to_e164 == "+14155550161"
+    assert (handover.role, handover.direction) == ("handover", "outbound")

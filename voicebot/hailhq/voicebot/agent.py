@@ -117,6 +117,12 @@ from hailhq.voicebot.amd import (
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.chat_loop import run_chat
+from hailhq.voicebot.flow_walk import cancel_flow_cap, walk_until_agent
+from hailhq.voicebot.forward_ring import (
+    finish_forward,
+    forward_leg_open,
+    is_forward_leg,
+)
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
@@ -587,8 +593,13 @@ def is_handover_leg(identity: str, call_id: UUID) -> bool:
 
 def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
     """True while a contact leg may be in the room or still ring: the
-    current dial, or a cancelled one whose leg could not be removed."""
-    return bool(bridge_state.get("human") or bridge_state.get("stray_legs"))
+    current dial, or a cancelled one whose leg could not be removed, or a
+    call flow forward ring's leg."""
+    return bool(
+        bridge_state.get("human")
+        or bridge_state.get("stray_legs")
+        or forward_leg_open(bridge_state)
+    )
 
 
 async def _remove_or_end(
@@ -1670,6 +1681,19 @@ def handle_sip_disconnect(
         # A handover teardown already deleted the room; this is the other
         # leg leaving because of it.
         return
+    if is_forward_leg(participant.identity, call_id):
+        forward = bridge_state.get("forward") or {}
+        forward.get("open", set()).discard(participant.identity)
+        if participant.identity != forward.get("bridged"):
+            # Ringing, checked or removed: the forward ring reports it.
+            return
+        logger.info("call_id=%s forwarded person hung up, ending call", call_id)
+        if captured["end_reason"] is None:
+            captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
+        bridge_state["ending"] = True
+        asyncio.ensure_future(_drop_room(ctx, call_id))
+        ctx.shutdown(reason="forward_ended")
+        return
     # Match the contact's leg by its fixed identity, not by
     # bridge_state["human"]: the handle clears that on a failed dial, and
     # the leg's own disconnect can arrive after it.
@@ -2735,6 +2759,157 @@ async def _run_traced_call(ctx: JobContext, parent) -> None:
         otel_context.detach(token)
 
 
+def walks_first(metadata: dict[str, Any]) -> bool:
+    """True when an inbound call's flow starts with a step other than an
+    agent: the walk runs before any session is built."""
+    flow = metadata.get("flow")
+    step = metadata.get("flow_step")
+    if not isinstance(flow, dict) or not step:
+        return False
+    node = next((n for n in flow.get("nodes") or [] if n.get("key") == step), None)
+    return node is not None and node.get("kind") != "agent"
+
+
+def _caller_identity(
+    ctx: JobContext, callers: list[rtc.Participant], call_id: UUID
+) -> str:
+    """The inbound caller's room identity (assigned by LiveKit)."""
+    if callers:
+        return callers[0].identity
+    for participant in ctx.room.remote_participants.values():
+        identity = participant.identity
+        if participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP and not (
+            is_handover_leg(identity, call_id) or is_forward_leg(identity, call_id)
+        ):
+            return identity
+    return ""
+
+
+# How long the walk's shutdown waits for a ring to hang up its legs and
+# record their outcomes.
+WALK_CLEANUP_SECONDS = 10.0
+
+
+async def _walk_flow(
+    ctx: JobContext,
+    metadata: dict[str, Any],
+    bridge_state: dict[str, Any],
+    captured: dict[str, Any],
+    legs: LegTracker,
+    *,
+    caller_identity: str,
+    answer_event: asyncio.Event,
+    answer_tasks: set[asyncio.Task[None]],
+    telemetry_span: Any,
+    settlement_registered: list[bool] | None,
+) -> dict[str, Any] | None:
+    """Run the call flow before any agent (:mod:`hailhq.voicebot.flow_walk`).
+
+    Until an agent takes over, this function's shutdown callback ends the
+    call: it stops the walk (the ring hangs up its legs), records the legs
+    and closes the call row. It does nothing once ``agent_started`` is set,
+    since the agent path's own shutdown then owns the end. Returns the
+    agent's metadata, or None when no agent runs."""
+    call_id: UUID = metadata["call_id"]
+    room_name = ctx.room.name
+    api = (
+        AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+        if settings.hail_internal_secret
+        else None
+    )
+    shutdown_identity = get_identity()
+
+    async def _walk_shutdown_body() -> None:
+        recorded = False
+        try:
+            walk = bridge_state.get("walk_task")
+            if walk is not None and not walk.done():
+                walk.cancel()
+                await asyncio.wait({walk}, timeout=WALK_CLEANUP_SECONDS)
+            await cancel_flow_cap(bridge_state)
+            # Worker shutdown while a leg rings or is connected: drop both.
+            await drop_handover_leg(ctx, bridge_state, call_id)
+            await record_call_legs(call_id, legs.records())
+            recorded = True
+            await finish_forward(bridge_state, call_id)
+            if answer_tasks:
+                await asyncio.gather(*list(answer_tasks), return_exceptions=True)
+            if api is not None:
+                await api.aclose()
+            await on_call_end(
+                call_id,
+                room_name,
+                status_override=captured["status"],
+                end_reason_override=captured["end_reason"],
+                failure_code=captured.get("failure_code"),
+            )
+        finally:
+            if not recorded:
+                await record_call_legs(call_id, legs.records())
+            if telemetry_span is not None:
+                telemetry_span.set_attribute(
+                    "call.status", captured["status"] or "completed"
+                )
+                telemetry_span.set_attribute(
+                    "call.end_reason", captured["end_reason"] or ""
+                )
+                telemetry_span.end()
+            await asyncio.to_thread(flush_telemetry)
+
+    async def _walk_shutdown() -> None:
+        if bridge_state.get("agent_started"):
+            return
+        with identity_scope(shutdown_identity):
+            await _walk_shutdown_body()
+
+    ctx.add_shutdown_callback(_walk_shutdown)
+    if settlement_registered is not None:
+        settlement_registered[0] = True
+
+    async def _say(line: str, language: str | None, seconds: float) -> None:
+        await say_fixed_line(ctx, line, language, seconds)
+
+    walk = asyncio.ensure_future(
+        walk_until_agent(
+            ctx,
+            metadata,
+            bridge_state,
+            captured=captured,
+            caller_identity=caller_identity,
+            say=_say,
+            answered=answer_event,
+            org_cfgs=await _detect_configs(metadata),
+            vad=ctx.proc.userdata.get("vad"),
+            api=api,
+        )
+    )
+    bridge_state["walk_task"] = walk
+    try:
+        walked = await walk
+    except asyncio.CancelledError:
+        if walk.cancelled():
+            return None  # the shutdown stopped the walk
+        raise
+    if walked is not None and api is not None:
+        await api.aclose()
+    return walked
+
+
+async def _detect_configs(metadata: dict[str, Any]) -> dict | None:
+    """The workspace's model settings, for a ring step that uses the
+    ``detect`` answer check; None otherwise or on any error (the check
+    then uses Hail's models)."""
+    flow = metadata.get("flow") or {}
+    if not any(n.get("answer_check") == "detect" for n in flow.get("nodes") or []):
+        return None
+    try:
+        org_raw = metadata.get("organization_id")
+        return await resolve_org_configs(UUID(org_raw) if org_raw else None)
+    except Exception:
+        logger.warning("call_id=%s workspace models unavailable", metadata["call_id"])
+        return None
+
+
 async def _run_call(
     ctx: JobContext, telemetry_span=None, settlement_registered=None
 ) -> None:
@@ -2811,7 +2986,12 @@ async def _run_call(
     bridge_state: dict[str, Any] = {"human": None, "connected": False}
 
     # Every SIP leg of the call, for its carrier cost (hailhq.core.call_legs).
-    legs = LegTracker(inbound, lambda identity: is_handover_leg(identity, call_id))
+    legs = LegTracker(
+        inbound,
+        lambda identity: is_handover_leg(identity, call_id),
+        lambda identity: is_forward_leg(identity, call_id),
+        bridge_state.setdefault("live_legs", {}),
+    )
 
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
@@ -2885,6 +3065,24 @@ async def _run_call(
         ctx.shutdown(reason="caller_left")
         return
 
+    if inbound and walks_first(metadata):
+        # The call flow rings a phone (or ends) before any agent runs.
+        walked = await _walk_flow(
+            ctx,
+            metadata,
+            bridge_state,
+            captured,
+            legs,
+            caller_identity=_caller_identity(ctx, callers, call_id),
+            answer_event=answer_event,
+            answer_tasks=answer_tasks,
+            telemetry_span=telemetry_span,
+            settlement_registered=settlement_registered,
+        )
+        if walked is None:
+            return
+        metadata = walked
+
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
     voice_id_override = voice_cfg.get("voice_id")
@@ -2956,6 +3154,9 @@ async def _run_call(
         # fails before we ever reach that line. Finalize directly here so a
         # BYO build failure still releases the pool reservation and closes
         # out the Call row, exactly like every other terminal path does.
+        # This path ends the call itself: a call flow walk before it no
+        # longer does.
+        bridge_state["agent_started"] = True
         await on_call_end(
             call_id,
             ctx.room.name,
@@ -3265,6 +3466,8 @@ async def _run_call(
         finally:
             await finish_recording()
 
+    # From here this shutdown ends the call; a call flow walk's no longer.
+    bridge_state["agent_started"] = True
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:
         settlement_registered[0] = True

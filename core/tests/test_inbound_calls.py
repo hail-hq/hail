@@ -1674,3 +1674,95 @@ async def test_agent_first_recording_none_follows_workspace(
     call = (await async_session.execute(select(Call))).scalar_one()
     # No workspace choice means on (recordings.recording_enabled).
     assert call.metadata_["recording_enabled"] is (workspace is not False)
+
+
+# --- start_agent_step: ring -> agent --------------------------------------
+
+
+async def _ring_then_agent_call(session, **agent_over):
+    org, agent, number = await _seed(session)
+    for key, value in agent_over.items():
+        setattr(agent, key, value)
+    call = Call(
+        organization_id=org,
+        to_number_id=number.id,
+        direction="inbound",
+        from_e164=CALLER,
+        to_e164=DIALED,
+        status="in_progress",
+        provider="twilio",
+        voice_config={},
+        max_duration_seconds=300,
+        started_at=datetime.now(timezone.utc) - timedelta(seconds=40),
+        answered_at=datetime.now(timezone.utc) - timedelta(seconds=40),
+        metadata_={"recording_enabled": False, "recording_status": "disabled"},
+    )
+    session.add(call)
+    await session.commit()
+    return call, agent
+
+
+async def test_start_agent_step_sets_agent_and_limit(async_session) -> None:
+    call, agent = await _ring_then_agent_call(async_session)
+    block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
+    assert block is not None
+    assert block["agent_id"] == str(agent.id)
+    assert block["voice_config"] == {"voice_id": "v1", "language": "fr"}
+    assert block["system_prompt"] == "Book appointments."
+    # The snapshot's keys stay those of the job metadata.
+    assert "handover_targets" not in block and "org_name" not in block
+    # The agent's 600 s count from the call's start: 40 s already rang.
+    assert 555 <= block["max_duration_seconds"] <= 560
+    await async_session.refresh(call)
+    assert call.agent_id == agent.id
+    assert call.initial_prompt == "Book appointments."
+    assert call.max_duration_seconds == 600
+
+
+async def test_start_agent_step_keeps_the_plan_hold_limit(async_session) -> None:
+    from hailhq.core.models import CallBalanceHold
+
+    call, agent = await _ring_then_agent_call(async_session)
+    async_session.add(
+        CallBalanceHold(
+            call_id=call.id,
+            cents=0,
+            hold_until=datetime.now(timezone.utc) + timedelta(minutes=10),
+        )
+    )
+    await async_session.commit()
+    block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
+    # The hold paid for 300 s from the start, not the agent's 600.
+    assert block is not None and block["max_duration_seconds"] <= 260
+    await async_session.refresh(call)
+    assert call.max_duration_seconds == 300
+
+
+async def test_start_agent_step_agent_deleted_is_none(async_session) -> None:
+    call, agent = await _ring_then_agent_call(async_session)
+    agent.status = "paused"
+    await async_session.commit()
+    assert (
+        await inbound_calls.start_agent_step(async_session, call.id, agent.id) is None
+    )
+    other = await inbound_calls.start_agent_step(async_session, call.id, uuid.uuid4())
+    assert other is None
+
+
+async def test_start_agent_step_turns_recording_on(async_session, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    call, agent = await _ring_then_agent_call(async_session, recording_enabled=True)
+    await inbound_calls.start_agent_step(async_session, call.id, agent.id)
+    await async_session.refresh(call)
+    assert call.metadata_["recording_enabled"] is True
+    assert call.metadata_["recording_status"] == "requested"
+
+
+async def test_start_agent_step_agent_off_keeps_recording_off(
+    async_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    call, agent = await _ring_then_agent_call(async_session, recording_enabled=False)
+    await inbound_calls.start_agent_step(async_session, call.id, agent.id)
+    await async_session.refresh(call)
+    assert call.metadata_["recording_status"] == "disabled"
