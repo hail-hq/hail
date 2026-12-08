@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.routes.internal.agent import AgentHandoverNoticeRequest, _notice_text
 from hailhq.core import hmac_signing
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression
@@ -1436,67 +1437,53 @@ def test_forward_sms_text_hidden_caller():
 
 
 def test_forward_sms_text_extension_caller():
-    assert forward_sms_text("+15555550100", "201") == (
+    # Only a phone system call names an extension.
+    assert forward_sms_text("+15555550100", "201", pbx=True) == (
         "A call to +15555550100 from 201 is ringing you now."
+    )
+    assert forward_sms_text("+15555550100", "201") == (
+        "A call to +15555550100 from a hidden number is ringing you now."
     )
 
 
 def test_handover_sms_text_extension_caller():
-    assert handover_sms_text("Desk", "201", None) == (
+    assert handover_sms_text("Desk", "201", None, pbx=True) == (
         "Desk (AI agent) is calling you now to connect a caller (201)."
     )
-    assert handover_sms_text("Desk", "anonymous", None) == (
-        "Desk (AI agent) is calling you now to connect a caller."
+    for caller in ("201", "anonymous"):
+        assert handover_sms_text("Desk", caller, None) == (
+            "Desk (AI agent) is calling you now to connect a caller."
+        )
+
+
+def _notice(call, kind):
+    return AgentHandoverNoticeRequest(
+        tool_invocation_id=uuid.uuid4(),
+        call_id=call.id,
+        contact_id=str(uuid.uuid4()),
+        kind=kind,
     )
 
 
-async def test_handover_text_names_an_extension_caller(
-    client, async_session, add_phone_number, sms_mock
+async def test_notices_name_an_extension_caller_on_a_phone_system_call(
+    async_session,
 ):
-    """The agent hands over a colleague calling from extension 201: the text
-    names the extension (the email uses the same words)."""
-    call, linked = await _seed(async_session, add_phone_number)
-    call.to_e164 = "201"
-    await approve_us_sms(async_session, call.organization_id)
-    await async_session.commit()
-    payload = _sms_payload(call, linked, reason="")
-    assert (await _post(client, "/internal/agent/handover-sms", payload)).json() == {
-        "sms": "sent"
-    }
-    [sms] = (await async_session.execute(select(Sms))).scalars().all()
-    assert sms.body.startswith(
-        "Desk (AI agent) is calling you now to connect a caller (201)."
-    )
+    """A colleague calls from extension 201 of the phone system: the text
+    and the email name the extension."""
+    call, _ = await _seed_pbx(async_session, caller="201")
+    _, words = await _notice_text(async_session, call, _notice(call, "handover"))
+    assert words == "Desk (AI agent) is calling you now to connect a caller (201)."
+    _, words = await _notice_text(async_session, call, _notice(call, "forward"))
+    assert words == "A call to +14155550100 from 201 is ringing you now."
 
 
-async def test_forward_notices_name_an_extension_caller(
-    client, async_session, add_phone_number, sms_mock, email_mock
-):
-    """A colleague calls from a phone system extension: the text and the
-    email name the extension, not a hidden number."""
-    call, linked = await _seed(async_session, add_phone_number)
-    call.agent_id = None
-    # The other party on the call is extension 201.
-    call.to_e164 = "201"
-    await approve_us_sms(async_session, call.organization_id)
-    person = await _flow_target(async_session, call, email="kai@a.test")
-    await _with_sender(async_session, call, linked, email="sam@a.test")
-    payload = {
-        **_sms_payload(call, person, reason=""),
-        "flow_targets": [str(person.id)],
-        "kind": "forward",
-    }
-    assert (await _post(client, "/internal/agent/handover-sms", payload)).json() == {
-        "sms": "sent"
-    }
-    assert (await _post(client, "/internal/agent/handover-email", payload)).json() == {
-        "email": "sent"
-    }
-    words = f"A call to {call.from_e164} from 201 is ringing you now."
-    [sms] = (await async_session.execute(select(Sms))).scalars().all()
-    assert sms.body.startswith(words)
-    [email] = (await async_session.execute(select(Email))).scalars().all()
-    assert email.body_text == words
+async def test_notices_name_no_short_code_on_a_carrier_call(async_session):
+    """A carrier call from a short code: no number to call back."""
+    call, _ = await _seed_pbx(async_session, caller="201", provider="twilio")
+    _, words = await _notice_text(async_session, call, _notice(call, "handover"))
+    assert words == "Desk (AI agent) is calling you now to connect a caller."
+    _, words = await _notice_text(async_session, call, _notice(call, "forward"))
+    assert words == "A call to +14155550100 from a hidden number is ringing you now."
 
 
 async def test_handover_result_records_flow_target(

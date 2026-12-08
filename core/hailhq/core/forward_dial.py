@@ -19,7 +19,12 @@ from uuid import UUID
 from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_allowance import dial_cap
 from hailhq.core.call_flows import CALLER_NUMBER_CARRIERS
-from hailhq.core.call_legs import close_live_leg, open_live_leg, phone_on_live_forward
+from hailhq.core.call_legs import (
+    close_live_leg,
+    extension_loops_back,
+    open_live_leg,
+    phone_on_live_forward,
+)
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.db import independent_session_scope
 from hailhq.core.flow_runtime import SnapNode
@@ -182,14 +187,25 @@ async def approve_forward(
             if refused is not None:
                 await _blocked(call, wire, refused)
                 continue
-            if await phone_on_live_forward(
-                db, target, None if target.startswith("+") else org
-            ):
-                # Loop guard 2: a forward ring of another call rings it now
-                # (an extension that forwards back to the Hail number shows
-                # the first caller, so guard 1 misses it). An extension is
-                # matched in this workspace only: another workspace's
-                # extension 101 is a different phone.
+            if target.startswith("+"):
+                # Loop guard 2: a forward ring of another call rings it now.
+                looped = await phone_on_live_forward(db, target)
+            else:
+                # An extension that forwards back to the Hail number shows the
+                # first caller, so guard 1 misses that loop: the same caller
+                # back on the same phone system. A hidden caller cannot be
+                # compared: any live forward to it there counts (fail closed).
+                known = caller if caller and PBX_CALLER_ID.fullmatch(caller) else None
+                looped = bool(
+                    number.sip_connection_id is not None
+                    and await extension_loops_back(
+                        db,
+                        target,
+                        sip_connection_id=number.sip_connection_id,
+                        caller=known,
+                    )
+                )
+            if looped:
                 await _blocked(call, wire, "on_live_forward")
                 continue
             if via_pbx:

@@ -742,17 +742,14 @@ _SNAPSHOT_KEYS = ("handover_targets", "handover_ring", "org_name")
 
 async def _plan_only(db: AsyncSession, call: Call) -> bool:
     """Only the plan pays for ``call``: marked at call start. A call opened
-    before the mark existed counts when its hold is still the call-start
-    one: plan minutes, no cents, no dial."""
+    before the mark existed counts when its hold was written with the call
+    (one transaction, so both rows carry the same ``now()``): only a
+    plan-only call start writes a hold then. Plan minutes alone do not tell:
+    dials and call extensions write them on any call."""
     if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY):
         return True
     hold = await db.get(CallBalanceHold, call.id)
-    return bool(
-        hold is not None
-        and hold.plan_minutes > 0
-        and hold.cents == 0
-        and not hold.dials
-    )
+    return hold is not None and hold.created_at == call.created_at
 
 
 async def start_agent_step(

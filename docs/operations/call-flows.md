@@ -224,6 +224,14 @@ starts with a ring records nothing until an agent that records takes over.
   `forward` rows of `call_legs`). It catches two workspaces that forward to
   each other's phones. A row of a call that ended is not live, even when a
   worker crashed before it closed the row.
+- **Guard 2 for an extension** (`extension_loops_back`): an extension is
+  refused only when the call came back from it: a live forward to that
+  extension, on the same phone system, of a call from the same caller (the
+  extension forwarded the call back to the Hail number, showing its caller).
+  A second caller to a shared reception or ring group extension rings it,
+  and extension 101 of another phone system is a different phone. A hidden
+  caller cannot be compared: then any live forward to that extension on the
+  same phone system refuses it.
 
 ## Reading a forward
 

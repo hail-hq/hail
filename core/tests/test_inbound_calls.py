@@ -1681,7 +1681,9 @@ async def test_agent_first_recording_none_follows_workspace(
 # --- start_agent_step: ring -> agent --------------------------------------
 
 
-async def _ring_then_agent_call(session, **agent_over):
+async def _ring_then_agent_call(session, *, start_hold=None, **agent_over):
+    """``start_hold``: a CallBalanceHold's fields, written with the call in
+    one transaction, as the call start writes its plan hold."""
     org, agent, number = await _seed(session)
     for key, value in agent_over.items():
         setattr(agent, key, value)
@@ -1700,6 +1702,9 @@ async def _ring_then_agent_call(session, **agent_over):
         metadata_={"recording_enabled": False, "recording_status": "disabled"},
     )
     session.add(call)
+    if start_hold is not None:
+        await session.flush()
+        session.add(CallBalanceHold(call_id=call.id, **start_hold))
     await session.commit()
     return call, agent
 
@@ -1747,17 +1752,17 @@ async def test_start_agent_step_unmarked_plan_hold_keeps_its_limit(
     async_session,
 ) -> None:
     """A call opened before the plan-only mark existed: its call-start hold
-    (plan minutes only, no dial yet) still keeps the limit."""
-    call, agent = await _ring_then_agent_call(async_session)
-    async_session.add(
-        CallBalanceHold(
-            call_id=call.id,
-            cents=0,
-            hold_until=datetime.now(timezone.utc) + timedelta(minutes=10),
-            plan_minutes=5,
-        )
+    (written with the call) keeps the limit, also after a per-call fee from
+    the balance and a dial grew it."""
+    call, agent = await _ring_then_agent_call(
+        async_session,
+        start_hold={
+            "cents": 7,
+            "hold_until": datetime.now(timezone.utc) + timedelta(minutes=10),
+            "plan_minutes": 5,
+            "dials": 1,
+        },
     )
-    await async_session.commit()
     block = await inbound_calls.start_agent_step(async_session, call.id, agent.id)
     assert block is not None and block["max_duration_seconds"] <= 260
     await async_session.refresh(call)
@@ -1778,6 +1783,9 @@ async def test_start_agent_step_balance_call_with_dial_hold_keeps_agent_limit(
             cents_per_minute=20,
             cents_per_call=5,
             dials=1,
+            # The plan paid part of the dial: plan minutes alone do not
+            # make a plan-only call.
+            plan_minutes=3,
         )
     )
     await async_session.commit()

@@ -2299,13 +2299,15 @@ async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRe
     """The agent's name and the words of the text and the email. A forward
     ring names no agent: the name is None."""
     caller = _other_party(call)
-    # A colleague's extension is named too: it is no hidden number.
-    shown = caller if is_e164(caller) or caller_extension(caller) else None
+    # On a phone system call a colleague's extension is named too: it is no
+    # hidden number. A carrier call names only a full number.
+    pbx = call.provider == PBX
+    shown = caller if is_e164(caller) or (pbx and caller_extension(caller)) else None
     if body.kind == "forward":
-        return None, forward_sms_text(_hail_number(call), shown)
+        return None, forward_sms_text(_hail_number(call), shown, pbx=pbx)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"
-    words = handover_sms_text(agent_name, shown, body.reason)
+    words = handover_sms_text(agent_name, shown, body.reason, pbx=pbx)
     return agent_name, words
 
 

@@ -99,13 +99,17 @@ def caller_extension(caller: str | None) -> str | None:
     return caller if caller and _CALLER_EXTENSION.fullmatch(caller) else None
 
 
-def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -> str:
+def handover_sms_text(
+    agent_name: str, caller: str | None, reason: str | None, *, pbx: bool = False
+) -> str:
     """The text a handover contact gets while the agent dials them: who is
     calling, the caller's number to call back, and the reason. The reason is
     LLM-written and a caller can steer it, so it is attributed ("Reason
     given: ..."), kept short, and links, emails and phone numbers are
-    removed. The email to the contact uses the same words."""
-    shown = caller and (caller.startswith("+") or caller_extension(caller))
+    removed. The email to the contact uses the same words. ``pbx``: a
+    connected phone system call, where an extension caller is a colleague
+    and is named."""
+    shown = caller and (caller.startswith("+") or (pbx and caller_extension(caller)))
     who = f"a caller ({caller})" if shown else "a caller"
     text = f"{agent_name} (AI agent) is calling you now to connect {who}."
     said = " ".join(_strip_links(reason or "").split())[:HANDOVER_SMS_REASON_CHARS]
@@ -115,11 +119,12 @@ def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -
     return text
 
 
-def forward_sms_text(hail_number: str, caller: str | None) -> str:
+def forward_sms_text(hail_number: str, caller: str | None, *, pbx: bool = False) -> str:
     """The text and email a call flow forward ring's target gets while it
     rings: which Hail number was called, and by whom (the number to call
-    back, or the extension of a colleague), or that the number is hidden."""
-    shown = caller and (caller.startswith("+") or caller_extension(caller))
+    back, or on a connected phone system call (``pbx``) the extension of a
+    colleague), or that the number is hidden."""
+    shown = caller and (caller.startswith("+") or (pbx and caller_extension(caller)))
     who = caller if shown else "a hidden number"
     return f"A call to {hail_number} from {who} is ringing you now."
 
