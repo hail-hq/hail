@@ -9,7 +9,7 @@ import responses
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.config import settings
 from hailhq.core.providers.voice import didww as mod
-from hailhq.core.providers.voice.didww import didww_offers
+from hailhq.core.providers.voice.didww import didww_offers, didww_stock
 
 BASE = "https://sandbox-api.didww.com/v3"
 ORG = uuid4()
@@ -440,3 +440,86 @@ async def test_count_sets_how_many_offers(count, found, page):
     offers = await didww_offers(ORG, "PT", "national", ["voice"], count=count)
     assert len(offers) == found
     assert f"page%5Bsize%5D={page}" in responses.calls[2].request.url
+
+
+@responses.activate
+async def test_stock_asks_no_registration_lookup():
+    """Stock is the inventory search alone: no addresses lookup. Numbers
+    DIDWW cannot sell are still dropped from the search answer."""
+    _static()
+    _inventory(numbers=("351300000001", "351300000002"))
+    regions = await didww_stock("PT", "national", ["voice"], count=5)
+    assert regions == [None, None]
+    assert not any("/addresses" in c.request.url for c in responses.calls)
+
+
+@responses.activate
+async def test_stock_drops_a_group_without_a_metered_price():
+    _static()
+    _inventory(skus=[])
+    assert await didww_stock("PT", "national", ["voice"], count=5) == []
+
+
+@responses.activate
+async def test_stock_gives_the_state_code(monkeypatch):
+    monkeypatch.setattr(
+        mod, "lookup_ids", lambda country: (COUNTRY_ID, {"local": "t-local"})
+    )
+    _cities(("city-az", "region-az"))
+    responses.add(
+        responses.GET,
+        f"{BASE}/regions",
+        json={"data": [{"id": "region-az", "type": "regions"}]},
+    )
+    responses.add(
+        responses.GET,
+        f"{BASE}/available_dids",
+        json={
+            "data": [
+                {
+                    "id": "a-1",
+                    "type": "available_dids",
+                    "attributes": {"number": "16235550100"},
+                    "relationships": {
+                        "did_group": {"data": {"id": GROUP_ID, "type": "did_groups"}}
+                    },
+                }
+            ],
+            "included": [
+                {
+                    "id": GROUP_ID,
+                    "type": "did_groups",
+                    "attributes": {"features": ["voice_in", "voice_out"]},
+                    "relationships": {
+                        "stock_keeping_units": {
+                            "data": [{"id": SKU_ID, "type": "stock_keeping_units"}]
+                        },
+                        "region": {"data": {"id": "region-az", "type": "regions"}},
+                    },
+                },
+                {
+                    "id": SKU_ID,
+                    "type": "stock_keeping_units",
+                    "attributes": {
+                        "monthly_price": "1.0",
+                        "channels_included_count": 0,
+                    },
+                },
+                {
+                    "id": "region-az",
+                    "type": "regions",
+                    "attributes": {"name": "Arizona", "iso": "US-AZ"},
+                },
+            ],
+        },
+    )
+    regions = await didww_stock(
+        "US", "local", ["voice"], city="Phoenix", region="AZ", count=5
+    )
+    assert regions == ["AZ"]
+
+
+async def test_stock_for_sms_or_without_a_trunk_is_empty(monkeypatch):
+    assert await didww_stock("PT", "national", ["voice", "sms"]) == []
+    monkeypatch.setattr(settings, "livekit_didww_sip_outbound_trunk_id", "")
+    assert await didww_stock("PT", "national", ["voice"]) == []

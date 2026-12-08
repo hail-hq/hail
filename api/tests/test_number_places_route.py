@@ -2,7 +2,6 @@
 
 import uuid
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -149,8 +148,8 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_city_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_no_city_cache", _TtlCache(10, 60))
-    discover = AsyncMock(return_value=([SimpleNamespace(region=None)], []))
-    monkeypatch.setattr(number_places, "discover_offers", discover)
+    discover = AsyncMock(return_value=([None], []))
+    monkeypatch.setattr(number_places, "discover_stock", discover)
 
     resp = await client.get(
         "/numbers/places",
@@ -162,7 +161,7 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
         "places": [{"city": "London", "region": None, "label": "London"}],
         "incomplete": False,
     }
-    assert discover.await_args.args[2] == "local"
+    assert discover.await_args.args[1] == "local"
     assert discover.await_args.kwargs["city"] == "London"
     assert discover.await_args.kwargs["region"] is None
 
