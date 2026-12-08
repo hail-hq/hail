@@ -67,6 +67,10 @@
         "href": "/integrations"
       },
       {
+        "label": "Zendesk integration",
+        "href": "/integrations/zendesk"
+      },
+      {
         "label": "Compare",
         "href": "/compare"
       },
