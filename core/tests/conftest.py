@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core import voice_catalog
 from hailhq.core.knowledge import tagger
+from hailhq.core.providers.voice import twilio
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +19,12 @@ def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
     )
     yield
     voice_catalog.reset_preset_voice_cache()
+
+
+@pytest.fixture(autouse=True)
+def no_kept_twilio_prices(monkeypatch: pytest.MonkeyPatch):
+    """Each test starts with no Twilio price kept from another test."""
+    monkeypatch.setattr(twilio, "_priced", {})
 
 
 @pytest.fixture(autouse=True)

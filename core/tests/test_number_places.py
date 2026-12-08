@@ -923,8 +923,9 @@ async def test_real_city_not_done_in_the_late_seconds_is_incomplete(monkeypatch)
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
     assert found == PlaceSearch([], True)
-    while number_places._unwaited:
-        await asyncio.sleep(0.01)
+    if number_places._unwaited:
+        await asyncio.wait(list(number_places._unwaited), timeout=2)
+    assert not number_places._unwaited
 
 
 async def test_a_later_place_needing_its_city_is_asked_after_the_checks(

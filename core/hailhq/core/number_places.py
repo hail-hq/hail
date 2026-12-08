@@ -87,8 +87,9 @@ _CARRIER_CHECKS = 16
 _CHECK_DEADLINE_SECONDS = 8.0
 # The text as typed is checked after the first round, in its own few
 # seconds, so a slow first round does not leave it no time. A real city's
-# check runs next to the first round, with as long as that round, and the
-# search waits for it at most this long after the round ends.
+# check runs next to the first round, with as long as that round; the
+# search waits for it at most this long after the later of the round's end
+# and Google's answer (Google has its own time limit).
 _TYPED_DEADLINE_SECONDS = 3.0
 # What a number must support when the caller does not say: voice and SMS,
 # as quote_numbers and the CLI's quotes ask by default.

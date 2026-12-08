@@ -201,9 +201,20 @@ _USUAL_OFFERS = 3
 # stock search keeps whether a type has a price it can sell at for this
 # long, so it adds no request to most searches.
 _PRICED_TTL_SECONDS = 600.0
-_priced: dict[tuple[str, str], tuple[float, int]] = {}
-# One price request at a time: parallel stock checks of one search share it.
-_priced_lock = threading.Lock()
+# A failed price lookup is kept this long, so parallel stock checks do not
+# each wait for Twilio again.
+_PRICE_FAILED_TTL_SECONDS = 60.0
+# (country, kind) -> (kept until, monthly cents, or None when the lookup
+# failed).
+_priced: dict[tuple[str, str], tuple[float, int | None]] = {}
+# One price request at a time per (country, kind): parallel stock checks of
+# one search share it, and other countries do not wait for it.
+_priced_locks: dict[tuple[str, str], threading.Lock] = {}
+_priced_locks_lock = threading.Lock()
+
+
+class TwilioPriceUnavailable(Exception):
+    """Twilio's price lookup failed recently: the stock is unknown."""
 
 
 def _monthly_cents_sync(api: TwilioClient, country: str, kind: NumberType) -> int:
@@ -224,22 +235,23 @@ def _monthly_cents_sync(api: TwilioClient, country: str, kind: NumberType) -> in
 
 def _sellable_sync(api: TwilioClient, country: str, kind: NumberType) -> bool:
     """Whether ``kind`` in ``country`` has a price offers can use, kept for
-    ``_PRICED_TTL_SECONDS``. When Twilio does not answer, the numbers count:
-    a short price outage must not hide stock. The quote asks again."""
-    with _priced_lock:
-        hit = _priced.get((country, kind))
+    ``_PRICED_TTL_SECONDS``. A failed lookup raises, so the stock search
+    counts Twilio as unavailable and the answer is not kept; the failure is
+    kept ``_PRICE_FAILED_TTL_SECONDS``."""
+    key = (country, kind)
+    with _priced_locks_lock:
+        lock = _priced_locks.setdefault(key, threading.Lock())
+    with lock:
+        hit = _priced.get(key)
         if hit is not None and hit[0] > time.monotonic():
+            if hit[1] is None:
+                raise TwilioPriceUnavailable(f"{country} {kind}")
             return hit[1] > 0
         try:
             return _monthly_cents_sync(api, country, kind) > 0
         except Exception:
-            logger.warning(
-                "Twilio price lookup failed: country=%s kind=%s",
-                country,
-                kind,
-                exc_info=True,
-            )
-            return True
+            _priced[key] = (time.monotonic() + _PRICE_FAILED_TTL_SECONDS, None)
+            raise
 
 
 def _inventory_sync(
