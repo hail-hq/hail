@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
@@ -195,6 +196,38 @@ def _place_name(name: str | None) -> str | None:
 # Offers in a plain look, when the caller asks for no count.
 _USUAL_OFFERS = 3
 
+# Twilio prices a number type per country, the same for every number. The
+# stock search keeps whether a type has a price it can sell at for this
+# long, so it adds no request to most searches.
+_PRICED_TTL_SECONDS = 600.0
+_priced: dict[tuple[str, str], tuple[float, int]] = {}
+
+
+def _monthly_cents_sync(api: TwilioClient, country: str, kind: NumberType) -> int:
+    """Twilio's monthly price for ``kind`` in ``country`` in US cents; 0 when
+    it has none in US dollars (no offer can be sold then)."""
+    pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
+    if (pricing.price_unit or "").upper() != "USD":
+        return 0
+    prices = [
+        p
+        for p in (pricing.phone_number_prices or [])
+        if p["number_type"].replace("-", "_").replace(" ", "_") == kind
+    ]
+    return max(cents(prices[0]["current_price"]), 0) if prices else 0
+
+
+def _sellable_sync(api: TwilioClient, country: str, kind: NumberType) -> bool:
+    """Whether ``kind`` in ``country`` has a price offers can use, kept for
+    ``_PRICED_TTL_SECONDS``."""
+    now = time.monotonic()
+    hit = _priced.get((country, kind))
+    if hit is not None and hit[0] > now:
+        return hit[1] > 0
+    monthly = _monthly_cents_sync(api, country, kind)
+    _priced[(country, kind)] = (now + _PRICED_TTL_SECONDS, monthly)
+    return monthly > 0
+
 
 def _inventory_sync(
     api: TwilioClient,
@@ -288,14 +321,16 @@ async def twilio_stock(
     count: int | None = None,
 ) -> list[str | None]:
     """The region of each number Twilio has for this search (None for a
-    number with no region), from the inventory request alone. ``offers``
-    can still drop a number for its price or rules."""
+    number with no region), from the inventory request, and none when the
+    number type has no price ``offers`` can sell at (that answer is kept 10
+    minutes). ``offers`` can still drop a number for its rules."""
     if not settings.twilio_account_sid or not settings.twilio_auth_token:
         return []
 
     def search() -> list[str | None]:
+        api = _order_client()
         inventory = _inventory_sync(
-            _order_client(),
+            api,
             country,
             kind,
             capabilities,
@@ -303,6 +338,8 @@ async def twilio_stock(
             region=region,
             count=count,
         )
+        if not inventory or not _sellable_sync(api, country, kind):
+            return []
         return [_region(n, country) for n in inventory]
 
     return await asyncio.to_thread(search)
@@ -346,17 +383,7 @@ async def twilio_offers(
         )
         if not inventory:
             return []
-        pricing = api.pricing.v1.phone_numbers.countries(country).fetch()
-        if (pricing.price_unit or "").upper() != "USD":
-            return []
-        prices = [
-            p
-            for p in (pricing.phone_number_prices or [])
-            if p["number_type"].replace("-", "_").replace(" ", "_") == kind
-        ]
-        if not prices:
-            return []
-        monthly_cents = cents(prices[0]["current_price"])
+        monthly_cents = _monthly_cents_sync(api, country, kind)
         if monthly_cents <= 0:
             return []
         compliance = api.numbers.v2.regulatory_compliance

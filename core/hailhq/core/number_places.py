@@ -87,7 +87,8 @@ _CARRIER_CHECKS = 16
 _CHECK_DEADLINE_SECONDS = 8.0
 # The text as typed is checked after the first round, in its own few
 # seconds, so a slow first round does not leave it no time. A real city's
-# check has as long, from when it starts.
+# check runs next to the first round, with as long as that round, and the
+# search waits for it at most this long after the round ends.
 _TYPED_DEADLINE_SECONDS = 3.0
 # What a number must support when the caller does not say: voice and SMS,
 # as quote_numbers and the CLI's quotes ask by default.
@@ -420,11 +421,12 @@ async def find_number_places(
     }
 
     async def real_place(
-        echo: NumberPlace,
+        echo: NumberPlace, seconds: float
     ) -> tuple[NumberPlace | None, _Stock, bool]:
         """The town or city Google puts ``echo`` in, as a place in the same
-        region, and its stock; None when Google names no other city or it
-        is already a candidate. Also whether Google failed."""
+        region, and its stock, checked for at most ``seconds``; None when
+        Google names no other city or it is already a candidate. Also
+        whether Google failed."""
         city, failed = await _real_city(needs[(echo.city, echo.region, echo.label)])
         if city is None or _normal(city) == _normal(echo.city):
             return None, _UNCHECKED, failed
@@ -434,24 +436,43 @@ async def find_number_places(
             for c in candidates
         ):
             return None, _UNCHECKED, failed
-        return real, (await check([real], _TYPED_DEADLINE_SECONDS))[0], failed
+        return real, (await check([real], seconds))[0], failed
 
     async def stop(task: asyncio.Task | None) -> None:
         """Cancels ``task`` and waits for it to end. A stock check it runs
         follows ``check``'s rules: one still asking a carrier runs on."""
-        if task is not None and not task.done():
+        if task is None:
+            return
+        if not task.done():
             task.cancel()
             await asyncio.wait([task])
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "number place search: real city lookup failed: country=%s",
+                country,
+                exc_info=task.exception(),
+            )
 
     # The first such place's city is asked for now, and checked as soon as
     # Google names it, next to the other checks, so it does not wait for
     # them. One such place per search.
+    # A place already known to have stock needs no city: no Google request.
     first = next(
-        (i for i, c in enumerate(candidates) if (c.city, c.region, c.label) in needs),
+        (
+            i
+            for i, c in enumerate(candidates)
+            if (c.city, c.region, c.label) in needs
+            and not (
+                (hit := _stock_cache.get(_stock_key(country, capabilities, c), _now()))
+                and hit[0]
+            )
+        ),
         None,
     )
+    # It runs next to the first round, so it has as long as that round; the
+    # search then waits for it at most the few seconds a late check gets.
     early = (
-        asyncio.ensure_future(real_place(candidates[first]))
+        asyncio.ensure_future(real_place(candidates[first], _CHECK_DEADLINE_SECONDS))
         if first is not None
         else None
     )
@@ -470,12 +491,18 @@ async def find_number_places(
             None,
         )
         if at is not None and at == first:
-            real, real_stock, city_failed = await early
+            done, _ = await asyncio.wait([early], timeout=_TYPED_DEADLINE_SECONDS)
+            if early in done:
+                real, real_stock, city_failed = early.result()
+            else:
+                # Not done in time: the list may be short. Try again.
+                await stop(early)
+                real, real_stock, city_failed = None, _UNCHECKED, True
         else:
             # Not needed, or (rare) a later place needs it: ask for that one.
             await stop(early)
             real, real_stock, city_failed = (
-                await real_place(candidates[at])
+                await real_place(candidates[at], _TYPED_DEADLINE_SECONDS)
                 if at is not None
                 else (None, _UNCHECKED, False)
             )

@@ -1068,9 +1068,16 @@ async def test_telnyx_stock_keeps_the_routing_gates(monkeypatch, unset, capabili
         assert await telnyx_stock("US", "local", capabilities, http) == []
 
 
-def _twilio_api(monkeypatch, numbers):
+def _twilio_api(monkeypatch, numbers, price_unit="USD", price="1.15"):
     api = MagicMock()
     api.available_phone_numbers.return_value.local.list.return_value = numbers
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = (
+        SimpleNamespace(
+            price_unit=price_unit,
+            phone_number_prices=[{"number_type": "local", "current_price": price}],
+        )
+    )
+    monkeypatch.setattr("hailhq.core.providers.voice.twilio._priced", {})
     monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
     monkeypatch.setattr(settings, "twilio_auth_token", "test")
     monkeypatch.setattr(
@@ -1079,15 +1086,18 @@ def _twilio_api(monkeypatch, numbers):
     return api
 
 
-async def test_twilio_stock_asks_no_prices_or_rules(monkeypatch):
-    def number(e164, region):
-        return SimpleNamespace(
-            phone_number=e164,
-            capabilities={"voice": True, "SMS": True},
-            address_requirements="none",
-            locality="New York",
-            region=region,
-        )
+def _twilio_number(e164, region):
+    return SimpleNamespace(
+        phone_number=e164,
+        capabilities={"voice": True, "SMS": True},
+        address_requirements="none",
+        locality="New York",
+        region=region,
+    )
+
+
+async def test_twilio_stock_asks_no_rules_and_keeps_the_price_check(monkeypatch):
+    number = _twilio_number
 
     # Twilio sometimes puts the country where the state goes: no region.
     api = _twilio_api(
@@ -1101,8 +1111,25 @@ async def test_twilio_stock_asks_no_prices_or_rules(monkeypatch):
     assert listing.call_args.kwargs["in_locality"] == "New York"
     assert listing.call_args.kwargs["in_region"] == "NY"
     assert listing.call_args.kwargs["limit"] == 5
-    assert not api.pricing.mock_calls
     assert not api.numbers.mock_calls
+    # The country's price is asked once, then kept.
+    await twilio_stock("US", "local", ["voice"], city="Boston", region="MA")
+    assert api.pricing.v1.phone_numbers.countries.return_value.fetch.call_count == 1
+
+
+@pytest.mark.parametrize(("unit", "price"), [("EUR", "1.15"), ("USD", "0")])
+async def test_twilio_stock_is_empty_where_offers_cannot_be_priced(
+    monkeypatch, unit, price
+):
+    """``offers`` sells nothing without a positive US dollar price: the
+    stock search finds nothing there either."""
+    _twilio_api(
+        monkeypatch,
+        [_twilio_number("+12125550100", "NY")],
+        price_unit=unit,
+        price=price,
+    )
+    assert await twilio_stock("US", "local", ["voice"]) == []
 
 
 async def test_twilio_stock_keeps_the_empty_inventory_rule(monkeypatch):
