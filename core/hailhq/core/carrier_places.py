@@ -33,7 +33,7 @@ __all__ = ["other_names", "plain"]
 # A state's place names change slowly: read once a day.
 NAMES_TTL_SECONDS = 86400.0
 # After a failed read, try again after this long.
-_FAILED_TTL_SECONDS = 300.0
+_FAILED_TTL_SECONDS = 60.0
 # The most other names searched for one city, most numbers first.
 MAX_NAMES = 2
 # A search waits at most this long for a state's names (about 1 to 3
@@ -99,7 +99,7 @@ async def other_names(country: str, region: str | None, city: str) -> list[str] 
     if names is None:
         return None
     want = plain(city)
-    if any(plain(name) == want and count > 0 for name, count in names.items()):
+    if any(plain(name) == want for name in names):
         return []
     found = sorted(
         (-count, name) for name, count in names.items() if _stands_for(city, name)
@@ -114,14 +114,9 @@ async def _state_names(country: str, region: str) -> dict[str, int] | None:
         return hit[1]
     loop = asyncio.get_running_loop()
     task = _reading.get(key)
-    if task is not None and not task.done() and task.get_loop() is not loop:
-        # A read left by an earlier event loop: stop it, read again here.
-        try:
-            task.cancel()
-        except RuntimeError:
-            pass  # Its loop is closed: nothing left to stop.
-        task = None
-    if task is None or task.done():
+    # A read started by another event loop cannot be awaited here (it may
+    # also still run there): this loop reads again.
+    if task is None or task.done() or task.get_loop() is not loop:
         task = loop.create_task(_read(country, region))
         _reading[key] = task
     done, _ = await asyncio.wait([task], timeout=_WAIT_SECONDS)

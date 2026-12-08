@@ -66,13 +66,11 @@ async def test_names_that_start_with_the_city_most_numbers_first(monkeypatch, pl
 
 async def test_a_carrier_with_the_city_s_own_name_has_no_other(monkeypatch, places):
     """The carrier files Union under "UNION": "UNION CITY" is another town."""
-    _telnyx(monkeypatch, places, [[("UNION", 9), ("UNION CITY", 200)]])
-    assert await places.other_names("US", "NJ", "Union") == []
-
-
-async def test_an_own_name_with_no_numbers_does_not_count(monkeypatch, places):
-    _telnyx(monkeypatch, places, [[("NEW YORK", 0), ("NEW YORK CITY", 70)]])
-    assert await places.other_names("US", "NY", "New York") == ["NEW YORK CITY"]
+    for union in (9, 0):
+        places._names.clear()
+        _telnyx(monkeypatch, places, [[("UNION", union), ("UNION CITY", 200)]])
+        # Even with none in stock under its own name right now.
+        assert await places.other_names("US", "NJ", "Union") == []
 
 
 async def test_a_town_named_with_hyphens_is_not_two_places(monkeypatch, places):

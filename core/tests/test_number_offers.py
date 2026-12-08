@@ -383,12 +383,37 @@ async def test_every_other_name_search_failing_fails_the_carrier(monkeypatch):
     )
 
     assert (regions, unavailable) == ([], ["twilio"])
-    # Both spellings of the one name were asked, at once.
     assert [c.kwargs["city"] for c in calls["twilio"].await_args_list] == [
         "New York",
         "New York City",
         "New York City Zone",
     ]
+
+
+async def test_one_failed_other_name_with_none_found_fails_the_carrier(
+    monkeypatch,
+):
+    """One name answered with nothing, another failed: the failed one could
+    have had numbers, so the carrier counts as not answered."""
+    monkeypatch.setattr(
+        number_offers.carrier_places,
+        "other_names",
+        AsyncMock(return_value=["NEW YORK CITY"]),
+    )
+    calls = _stub_stock(monkeypatch)
+
+    async def twilio(country, kind, caps, city=None, region=None, count=None):
+        if city == "New York City Zone":
+            raise RuntimeError("rate limited")
+        return []
+
+    calls["twilio"].side_effect = twilio
+
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], providers=["twilio"], city="New York", region="NY"
+    )
+
+    assert (regions, unavailable) == ([], ["twilio"])
 
 
 async def test_a_quote_with_unknown_other_names_offers_a_retry(monkeypatch):
@@ -411,6 +436,13 @@ def test_a_zoned_name_gets_no_second_zone():
     assert number_offers._spellings("twilio", ["MONTREAL ZONE 2"]) == [
         "Montreal Zone 2"
     ]
+    # Twilio writes "Zone" where Telnyx writes "ZN".
+    assert number_offers._spellings("twilio", ["NEW YORK CITY ZN"]) == [
+        "New York City Zone"
+    ]
+    # An apostrophe does not start a word.
+    assert number_offers._spellings("telnyx", ["ST. JOHN'S"]) == ["St. John's"]
+    assert number_offers._spellings("telnyx", ["OTTAWA-HULL"]) == ["Ottawa-Hull"]
     assert number_offers._spellings("twilio", ["NEW YORK CITY"]) == [
         "New York City",
         "New York City Zone",

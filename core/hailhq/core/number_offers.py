@@ -47,19 +47,31 @@ def toll_free_sms_ok(
     )
 
 
+def _title(name: str) -> str:
+    """A carrier's place name ("ST. JOHN'S CITY") in the case carriers
+    search by ("St. John's City"): a capital at the start of each word and
+    after a hyphen only."""
+    return " ".join(
+        "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-"))
+        for word in name.split()
+    )
+
+
 def _spellings(provider: str, names: list[str]) -> list[str]:
     """How to ask ``provider`` for places a carrier lists as ``names``
-    ("NEW YORK CITY"), each once. Twilio writes zoned rate centers with
-    "Zone" after the name ("New York City Zone"), and has no list of its
-    place names."""
+    ("NEW YORK CITY"), each once, in order. Twilio writes zoned rate centers
+    with "Zone" after the name ("New York City Zone", where Telnyx may write
+    "ZN"), and has no list of its place names."""
     out: list[str] = []
     for name in names:
-        title = name.title()
+        title = _title(name)
         tries = [title]
-        if provider == "twilio" and not {"zone", "zn"} & set(
-            carrier_places.plain(title).split()
-        ):
-            tries.append(f"{title} Zone")
+        if provider == "twilio":
+            words = title.split()
+            if words and words[-1].casefold() == "zn":
+                tries = [" ".join([*words[:-1], "Zone"])]
+            elif "zone" not in {w.casefold() for w in words}:
+                tries.append(f"{title} Zone")
         out.extend(t for t in tries if t not in out)
     return out
 
@@ -84,10 +96,11 @@ async def _city_search(
     """Each carrier's answer for a search, by ``city`` as given. For a US or
     Canadian city a carrier finds nothing under, also the other names
     carriers file it under (``carrier_places``: "NEW YORK CITY" for New
-    York), one at a time, stopping at the first that finds numbers. A failed
-    search under another name is logged: the carrier did answer for the
-    city's name. ``has_digits``: the search names digits (an area code, a
-    number), not only a place."""
+    York), one at a time, stopping at the first that finds numbers. When
+    none finds numbers and one failed, the carrier counts as not answered
+    (its failure): the name that failed could have had numbers.
+    ``has_digits``: the search names digits (an area code, a number), not
+    only a place."""
     results: list[list[T] | BaseException] = list(
         await asyncio.gather(*(search(p, city) for p in asked), return_exceptions=True)
     )
@@ -101,32 +114,23 @@ async def _city_search(
         return CityAnswers(results, [])
 
     async def again(p: str) -> list[T]:
-        """The other names one at a time (one name's spellings at once),
-        stopping at the first that finds numbers. When every search failed,
-        the last failure: the carrier did not answer for these names."""
-        failure: BaseException | None = None
-        answered = False
-        for name in names:
-            answers = await asyncio.gather(
-                *(search(p, place) for place in _spellings(p, [name])),
-                return_exceptions=True,
-            )
-            for answer in answers:
-                if isinstance(answer, asyncio.CancelledError):
-                    raise answer
-                if isinstance(answer, BaseException):
-                    logger.warning(
-                        "Carrier search under another place name failed: "
-                        "provider=%s",
-                        p,
-                        exc_info=answer,
-                    )
-                    failure = answer
-                    continue
-                answered = True
-                if answer:
-                    return answer
-        if not answered and failure is not None:
+        failure: Exception | None = None
+        for place in _spellings(p, names):
+            try:
+                found = await search(p, place)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Carrier search under another place name failed: provider=%s",
+                    p,
+                    exc_info=True,
+                )
+                failure = exc
+                continue
+            if found:
+                return found
+        if failure is not None:
             raise failure
         return []
 
