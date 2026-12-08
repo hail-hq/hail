@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from hailhq.core.handover import caller_extension
 from hailhq.core.languages import by_language
 
 __all__ = ["SPOKEN_LINES", "SpokenLines", "say_caller", "spoken_lines"]
@@ -395,7 +396,10 @@ def spoken_lines(language: str | None) -> SpokenLines:
 
 def say_caller(e164: str | None, lines: SpokenLines) -> str:
     """The caller's number as the prompt says it: each digit alone. A
-    hidden, anonymous or extension caller is ``lines.hidden_caller``."""
+    colleague on a phone system extension is its digits the same way. A
+    hidden or anonymous caller is ``lines.hidden_caller``."""
+    if caller_extension(e164):
+        return " ".join(e164 or "")
     if not e164 or not e164.startswith("+") or not e164[1:].isdigit():
         return lines.hidden_caller
     return " ".join(e164[1:])

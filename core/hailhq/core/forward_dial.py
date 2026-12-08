@@ -19,7 +19,7 @@ from uuid import UUID
 from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_allowance import dial_cap
 from hailhq.core.call_flows import CALLER_NUMBER_CARRIERS
-from hailhq.core.call_legs import open_live_leg, phone_on_live_forward
+from hailhq.core.call_legs import close_live_leg, open_live_leg, phone_on_live_forward
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.db import independent_session_scope
 from hailhq.core.flow_runtime import SnapNode
@@ -160,68 +160,83 @@ async def approve_forward(
     hail_number = hail_number_of(call)
     people = await resolve_people(db, org, list(node.targets))
     routes: list[ForwardRoute] = []
-    for wire in node.targets:
-        person = people.get(wire)
-        if person is None:
-            await _blocked(call, wire, "no_contact")
-            continue
-        # On a connected call the extension wins: the phone system dials it.
-        extension = pbx_extension(person.extension) if via_pbx else None
-        target = extension or person.phone_e164
-        if not target:
-            await _blocked(call, wire, "no_phone")
-            continue
-        if target == caller:
-            # It would ring the phone already on the call.
-            await _blocked(call, wire, "contact_is_on_call")
-            continue
-        refused = await dial_check(
-            db, org, person, via_pbx=via_pbx, need_phone_check=True
-        )
-        if refused is not None:
-            await _blocked(call, wire, refused)
-            continue
-        if await phone_on_live_forward(db, target):
-            # Loop guard 2: a forward ring of another call rings it now.
-            await _blocked(call, wire, "on_live_forward")
-            continue
-        if via_pbx:
-            # A connected call shows the person on the line; a withheld or
-            # unusable caller ID shows the Hail number instead.
-            shown = bool(caller and PBX_CALLER_ID.fullmatch(caller))
-            from_e164 = caller if shown and caller else hail_number
-            shows_caller, caller_headers = False, {}
-        else:
-            shown, caller_headers = caller_id(
-                number, None if hidden else caller, show_caller_number
-            )
-            shows_caller = shown != number.e164
-            from_e164 = shown if shows_caller else hail_number
-        max_seconds = None
-        if billed and quotes_enabled():
-            max_seconds = await dial_cap(
-                db, call, target, hail_number, limit=handover_limit(None)
-            )
-            if max_seconds == 0:
-                await _blocked(call, wire, "insufficient_funds")
+    try:
+        for wire in node.targets:
+            person = people.get(wire)
+            if person is None:
+                await _blocked(call, wire, "no_contact")
                 continue
-        country = country_of(target) if target.startswith("+") else None
-        routes.append(
-            ForwardRoute(
-                contact_id=wire,
-                name=person.name,
-                to_e164=target,
-                from_e164=from_e164,
-                trunk_id=trunk_id,
-                headers=headers or None,
-                max_seconds=max_seconds,
-                country=country.upper() if country else None,
-                live_leg_id=await open_live_leg(call.id, target),
-                hail_number=hail_number,
-                shows_caller=shows_caller,
-                caller_headers=caller_headers or None,
+            # On a connected call the extension wins: the phone system dials it.
+            extension = pbx_extension(person.extension) if via_pbx else None
+            target = extension or person.phone_e164
+            if not target:
+                await _blocked(call, wire, "no_phone")
+                continue
+            if target == caller:
+                # It would ring the phone already on the call.
+                await _blocked(call, wire, "contact_is_on_call")
+                continue
+            refused = await dial_check(
+                db, org, person, via_pbx=via_pbx, need_phone_check=True
             )
-        )
+            if refused is not None:
+                await _blocked(call, wire, refused)
+                continue
+            if target.startswith("+") and await phone_on_live_forward(db, target):
+                # Loop guard 2: a forward ring of another call rings it now. Only
+                # a phone number can loop back through the phone network; an
+                # extension belongs to one phone system, so another workspace's
+                # extension 101 is a different phone.
+                await _blocked(call, wire, "on_live_forward")
+                continue
+            if via_pbx:
+                # A connected call shows the person on the line when the flow
+                # says so; a withheld or unusable caller ID shows the Hail number
+                # instead.
+                shown = bool(
+                    show_caller_number and caller and PBX_CALLER_ID.fullmatch(caller)
+                )
+                from_e164 = caller if shown and caller else hail_number
+                shows_caller, caller_headers = from_e164 != hail_number, {}
+            else:
+                shown, caller_headers = caller_id(
+                    number, None if hidden else caller, show_caller_number
+                )
+                shows_caller = shown != number.e164
+                from_e164 = shown if shows_caller else hail_number
+            max_seconds = None
+            if billed and quotes_enabled():
+                max_seconds = await dial_cap(
+                    db, call, target, hail_number, limit=handover_limit(None)
+                )
+                if max_seconds == 0:
+                    await _blocked(call, wire, "insufficient_funds")
+                    continue
+            country = country_of(target) if target.startswith("+") else None
+            routes.append(
+                ForwardRoute(
+                    contact_id=wire,
+                    name=person.name,
+                    to_e164=target,
+                    from_e164=from_e164,
+                    trunk_id=trunk_id,
+                    headers=headers or None,
+                    max_seconds=max_seconds,
+                    country=country.upper() if country else None,
+                    live_leg_id=await open_live_leg(call.id, target),
+                    hail_number=hail_number,
+                    shows_caller=shows_caller,
+                    caller_headers=caller_headers or None,
+                )
+            )
+    except BaseException:
+        # A gate raised (or the ring was cancelled) after some targets got
+        # their live leg row: close them, so loop guard 2 does not keep
+        # refusing those phones while this call goes on.
+        for route in routes:
+            if route.live_leg_id is not None:
+                await close_live_leg(route.live_leg_id)
+        raise
     return routes
 
 

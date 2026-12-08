@@ -103,11 +103,23 @@ def handover_sms_text(agent_name: str, caller: str | None, reason: str | None) -
     return text
 
 
+# A caller on a connected phone system's own extension, as the inbound side
+# keeps it: 1 to 6 ASCII digits, no "+".
+_CALLER_EXTENSION = re.compile(r"[0-9]{1,6}")
+
+
+def caller_extension(caller: str | None) -> str | None:
+    """``caller`` when it is a phone system extension (a colleague calling
+    from inside the phone system), else None."""
+    return caller if caller and _CALLER_EXTENSION.fullmatch(caller) else None
+
+
 def forward_sms_text(hail_number: str, caller: str | None) -> str:
     """The text and email a call flow forward ring's target gets while it
     rings: which Hail number was called, and by whom (the number to call
-    back), or that the number is hidden."""
-    who = caller if caller and caller.startswith("+") else "a hidden number"
+    back, or the extension of a colleague), or that the number is hidden."""
+    shown = caller and (caller.startswith("+") or caller_extension(caller))
+    who = caller if shown else "a hidden number"
     return f"A call to {hail_number} from {who} is ringing you now."
 
 

@@ -38,6 +38,13 @@ logger = logging.getLogger(__name__)
 # pool.CALL_META_FROM_POOL.
 CALL_META_BILLED = "billed"
 
+# Key stamped into an inbound call's metadata at call start when only the
+# plan pays for it (the balance is 0 or below): its time limit is the one its
+# plan hold was sized for, and a later agent step keeps it
+# (hailhq.core.inbound_calls). A hold row alone does not say this: forward
+# and handover dials write the same row.
+CALL_META_PLAN_ONLY = "plan_only"
+
 # Reason stamped when a forward is skipped because the org has no credit. The
 # ingest check and the forward worker's send-time check both write it.
 INSUFFICIENT_FUNDS = "insufficient_funds"
@@ -47,6 +54,7 @@ FundsCheck = Callable[[AsyncSession, uuid.UUID], Awaitable[bool]]
 
 __all__ = [
     "CALL_META_BILLED",
+    "CALL_META_PLAN_ONLY",
     "INSUFFICIENT_FUNDS",
     "FundsCheck",
     "get_balance_cents",

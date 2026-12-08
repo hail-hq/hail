@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import array
 import asyncio
+import contextlib
 import logging
 import math
 import time
-from collections.abc import Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection
 from typing import Any, Literal
 from uuid import UUID
 
@@ -347,6 +348,25 @@ class LegAudio:
             await self._unpublish(sid)
 
 
+@contextlib.asynccontextmanager
+async def held_apart(ctx: Any, call_id: UUID, leg: str) -> AsyncIterator[None]:
+    """Hold ``leg`` apart from everyone while the block runs: it hears
+    nobody, nobody hears it, also a track it publishes later. For a ring leg
+    that joins after its ring's :class:`LegAudio` closed (it picked up late),
+    held until it is removed. Best effort: a refused change is logged and the
+    block still runs, since it removes the leg."""
+    audio = LegAudio(ctx, call_id, "", lambda identity: identity == leg)
+    audio.watch()
+    try:
+        try:
+            await audio.hold_apart(leg)
+        except HoldError:
+            logger.warning("call_id=%s late leg not held apart", call_id)
+        yield
+    finally:
+        await audio.aclose()
+
+
 async def notice_to_leg(audio: LegAudio, leg: str, language: str | None) -> None:
     """A person the ``detect`` check found hears that the call is recorded
     before they join it (``press_1`` says it inside the prompt)."""
@@ -488,6 +508,7 @@ __all__ = [
     "HoldError",
     "LegAudio",
     "detect",
+    "held_apart",
     "press_1",
     "prompt_text",
     "ringback_samples",

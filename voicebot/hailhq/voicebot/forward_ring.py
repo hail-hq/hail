@@ -48,8 +48,9 @@ LATE_LEG_SECONDS = 70
 NOTICE_WAIT_SECONDS = 5.0
 # The SIP answers with which a carrier refuses a leg that shows the caller's
 # number (not the number the trunk owns): that target is dialed once more,
-# showing the Hail number.
-CALLER_ID_REFUSED = frozenset({403, 603})
+# showing the Hail number. Not 603 Decline: that is the person refusing the
+# call, and their phone must not ring again.
+CALLER_ID_REFUSED = frozenset({403})
 
 Outcome = Literal["answered", "no_answer", "failed"]
 
@@ -118,8 +119,11 @@ async def _drop(
         try:
             if identity not in ctx.room.remote_participants:
                 await asyncio.wait_for(joined.wait(), seconds)
-            if not await remove_leg(ctx, identity, call_id):
-                await _end_call(ctx, state, call_id)
+            # The ring's own hold has ended: hold this leg apart until it is
+            # gone, so it never hears the call or is heard.
+            async with answer_check.held_apart(ctx, call_id, identity):
+                if not await remove_leg(ctx, identity, call_id):
+                    await _end_call(ctx, state, call_id)
         except TimeoutError:
             pass
         finally:

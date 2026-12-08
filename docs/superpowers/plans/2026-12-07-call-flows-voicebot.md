@@ -68,9 +68,9 @@
   - `answer_check_prompt`: English `"Call from {caller}. Press 1 to take it."`, formatted with `caller`.
   - `hidden_caller`: English `"a hidden number"`, said in place of `{caller}`.
   - `recording_notice`: English `"This call is recorded."`.
-- `say_caller(e164: str | None, lines: SpokenLines) -> str` in the same module: the digits spaced (`"1 5 5 5 …"`) for a `+` number, else `lines.hidden_caller`.
+- `say_caller(e164: str | None, lines: SpokenLines) -> str` in the same module: the digits spaced (`"1 5 5 5 …"`) for a `+` number or a phone system extension (1 to 6 digits, a colleague calling), else `lines.hidden_caller`.
 
-- [ ] **Step 1: Write failing tests:** `test_every_supported_language_has_every_line` allows `{caller}` only in `answer_check_prompt` (exactly once, formats with no `{` left); `test_say_caller_spaces_digits` (`"+15555550100"` gives `"1 5 5 5 5 5 5 0 1 0 0"`); `test_say_caller_hidden` (`None`, `"anonymous"`, an extension) gives `hidden_caller` in that language.
+- [ ] **Step 1: Write failing tests:** `test_every_supported_language_has_every_line` allows `{caller}` only in `answer_check_prompt` (exactly once, formats with no `{` left); `test_say_caller_spaces_digits` (`"+15555550100"` gives `"1 5 5 5 5 5 5 0 1 0 0"`); `test_say_caller_hidden` (`None`, `"anonymous"`) gives `hidden_caller` in that language; an extension (`"201"`) gives `"2 0 1"` (review fix, 2026-12-08).
 - [ ] **Step 2: Run** `cd voicebot && uv run --frozen pytest tests/test_spoken_lines.py -v`. Expected: FAIL.
 - [ ] **Step 3: Add the 3 lines in every language** (gender-neutral, as the module docstring says) and `say_caller`.
 - [ ] **Step 4: Run.** Expected: PASS.
@@ -294,7 +294,7 @@
 - `CALLER_NUMBER_CARRIERS: frozenset[str]` in `call_flows.py` replaces `SHOW_CALLER_NUMBER_ENABLED`. It lists the carriers whose test call passed (Step 3), starting empty.
 - `caller_id(number: PhoneNumber, caller_e164: str | None, show: bool) -> tuple[str, dict[str, str]]` in `forward_dial.py`: the caller's number and any carrier setup (headers, `sip_source_call_id`) when `show`, the carrier is listed and the caller is a `+` number; else the Hail number.
 - No save check (Rulings, decision 2): `show_caller_number: true` is accepted on every number. At dial time, a number whose carrier is not on the passed list presents the Hail number. Flip the column default and the schema default to true in a migration (existing flows keep their saved value).
-- Redial: when a leg that showed the caller's number is refused by the carrier (SIP 403, 603 or the codes the test call shows), redial that target once with the Hail number, no new `dial_cap` call, `ringing_timeout` = what is left of `ring_seconds`.
+- Redial: when a leg that showed the caller's number is refused by the carrier (SIP 403 or the codes the test call shows; never 603 Decline, which is the person refusing), redial that target once with the Hail number, no new `dial_cap` call, `ringing_timeout` = what is left of `ring_seconds`.
 
 - [ ] **Step 1: Write failing tests:** `test_show_caller_number_presents_caller`; `test_carrier_refusal_redials_with_hail_number_same_hold` (dials count unchanged); `test_redial_rings_only_remaining_time`; `test_hidden_caller_gets_hail_number`; `test_unlisted_carrier_presents_hail_number`; `test_default_is_true`.
 - [ ] **Step 2: Run.** Expected: FAIL.

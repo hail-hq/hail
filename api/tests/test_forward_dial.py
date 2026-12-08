@@ -21,6 +21,8 @@ from hailhq.core.models import (
     CallLeg,
     Contact,
     PhoneCheck,
+    PhoneNumber,
+    SipConnection,
 )
 from sqlalchemy import select
 
@@ -316,3 +318,123 @@ def test_caller_id_needs_a_full_number(monkeypatch):
     assert forward_dial.caller_id(number, CALLER, False) == (HAIL_NUMBER, {})
     assert forward_dial.caller_id(number, "anonymous", True) == (HAIL_NUMBER, {})
     assert forward_dial.caller_id(number, None, True) == (HAIL_NUMBER, {})
+
+
+# --- connected phone systems --------------------------------------------------
+
+
+async def _pbx_call(s, *, e164, caller=CALLER, extension="101"):
+    """An inbound call to ``e164`` on a connected phone system, from
+    ``caller``, and one contact on extension ``extension``."""
+    org = uuid.uuid4()
+    conn = SipConnection(
+        organization_id=org,
+        label="Main office",
+        inbound_username="hail-" + uuid.uuid4().hex[:12],
+        encrypted_inbound_password="token",
+        default_region="US",
+        pbx_host="pbx.example.com",
+        livekit_outbound_trunk_id="ST_out_pbx",
+    )
+    s.add(conn)
+    await s.flush()
+    number = PhoneNumber(
+        organization_id=org,
+        e164=e164,
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="pbx",
+        provisioning_state="active",
+        sip_connection_id=conn.id,
+    )
+    s.add(number)
+    await s.flush()
+    call = Call(
+        organization_id=org,
+        to_number_id=number.id,
+        direction="inbound",
+        from_e164=caller,
+        to_e164=e164,
+        status="in_progress",
+        provider="pbx",
+        voice_config={},
+        answered_at=datetime.now(timezone.utc),
+        metadata_={},
+    )
+    person = Contact(organization_id=org, name="Front desk", extension=extension)
+    s.add_all([call, person])
+    await s.commit()
+    return call, str(person.id)
+
+
+async def test_same_extension_in_two_workspaces_is_not_a_loop(
+    async_session, add_phone_number, quotes_off
+):
+    """Loop guard 2 is for phone numbers: an extension belongs to one phone
+    system, so another workspace ringing its own extension 101 is no loop."""
+    other, _ = await _pbx_call(async_session, e164="+14155550102")
+    async_session.add(
+        CallLeg(
+            call_id=other.id,
+            role="forward",
+            provider="pbx",
+            direction="outbound",
+            to_e164="101",
+            joined_at=datetime.now(timezone.utc),
+            cost_status="missing",
+        )
+    )
+    await async_session.commit()
+    call, wire = await _pbx_call(async_session, e164="+14155550103")
+    (route,) = await _approve(async_session, call, _ring(wire))
+    assert route.to_e164 == "101"
+    assert await _reasons(async_session, call) == []
+
+
+@pytest.mark.parametrize("show", [True, False])
+async def test_pbx_forward_shows_caller_only_when_the_flow_says(
+    async_session, add_phone_number, quotes_off, show
+):
+    call, wire = await _pbx_call(async_session, e164="+14155550104")
+    (route,) = await approve_forward(
+        async_session,
+        call.id,
+        _ring(wire),
+        show_caller_number=show,
+        skip_forward=False,
+    )
+    assert route.from_e164 == (CALLER if show else "+14155550104")
+    # The voicebot dials with ``from_e164`` only for a route that shows the
+    # caller.
+    assert route.shows_caller is show
+    assert route.hail_number == "+14155550104"
+
+
+async def test_approve_forward_failure_closes_the_legs_it_opened(
+    async_session, add_phone_number, quotes_on, monkeypatch
+):
+    call = await _call(async_session, add_phone_number)
+    a = await _person(async_session, call, "+14155550161")
+    b = await _person(async_session, call, "+14155550162", name="Sam Lee")
+    caps = iter([600])
+
+    async def fake_cap(*_a, **_k):
+        try:
+            return next(caps)
+        except StopIteration:
+            raise RuntimeError("price check broke") from None
+
+    monkeypatch.setattr(forward_dial, "dial_cap", fake_cap)
+    with pytest.raises(RuntimeError):
+        await _approve(async_session, call, _ring(a, b))
+    call_id = call.id
+    await async_session.rollback()
+    legs = (
+        (await async_session.execute(select(CallLeg).where(CallLeg.call_id == call_id)))
+        .scalars()
+        .all()
+    )
+    # A's leg was opened before B failed: it is closed again.
+    assert [leg.to_e164 for leg in legs] == ["+14155550161"]
+    assert legs[0].left_at is not None

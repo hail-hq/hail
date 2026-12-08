@@ -52,7 +52,12 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.billing import (
+    CALL_META_BILLED,
+    CALL_META_PLAN_ONLY,
+    get_balance_cents,
+    has_funds,
+)
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
@@ -87,7 +92,6 @@ from hailhq.core.internal_webhook import (
 from hailhq.core.models import (
     Agent,
     Call,
-    CallBalanceHold,
     CallEvent,
     Organization,
     OrganizationCallSettings,
@@ -767,9 +771,10 @@ async def start_agent_step(
         or (workspace.max_duration_seconds if workspace else None)
         or settings.hail_voice_max_duration_seconds
     )
-    if await db.get(CallBalanceHold, call.id) is not None and call.max_duration_seconds:
-        # The hold set aside minutes for the limit set at call start: the
-        # agent may not run past what it pays for.
+    if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY) and call.max_duration_seconds:
+        # Only the plan pays: the call start held plan minutes for the limit
+        # set then, and the agent may not run past what they pay for. A
+        # balance-paid call's hold row (a forward dial's) does not count.
         limit = min(limit, call.max_duration_seconds)
     now = datetime.now(timezone.utc)
     since = call.answered_at or call.started_at or now
@@ -938,6 +943,7 @@ async def _answer_or_refuse(
         started_at=now,
         metadata_={
             CALL_META_BILLED: True,
+            **({CALL_META_PLAN_ONLY: True} if plan_hold is not None else {}),
             **_caller_meta(attrs),
             **recording_meta,
         },

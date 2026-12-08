@@ -546,7 +546,7 @@ async def test_redial_rings_only_remaining_time(world, shows_caller, monkeypatch
         dials.append(req.ringing_timeout.seconds)
         if len(dials) == 1:
             clock.now += 7  # the carrier refused after 7 s
-            raise _sip_error(603)
+            raise _sip_error(403)
         raise asyncio.TimeoutError
 
     ctx = _ctx(dial=dial)
@@ -566,3 +566,57 @@ async def test_hail_number_leg_is_not_redialed(world):
     ctx = _ctx(dial=_sip_error(403))
     await _ring(ctx, world, _node(A), approved=(A,))
     assert ctx.api.sip.create_sip_participant.await_count == 1
+
+
+async def test_declined_leg_is_not_redialed(world, shows_caller):
+    """603 Decline: the person pressed decline. Dialing them again with the
+    Hail number would ring a phone its owner just refused."""
+    ctx = _ctx(dial=_sip_error(603))
+    result, _ = await _ring(ctx, world, _node(SHOWS), approved=(SHOWS,))
+    assert ctx.api.sip.create_sip_participant.await_count == 1
+    assert result.outcome == "failed"
+
+
+# --- a leg that joins after the ring ended ------------------------------------
+
+
+async def test_late_leg_is_held_apart_before_it_is_removed(world):
+    leg_a, leg_b = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    order: list[tuple] = []
+
+    async def dial(req):
+        if req.participant_identity == leg_b:
+            await asyncio.Event().wait()  # still ringing when A takes it
+        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
+            identity=req.participant_identity, track_publications={"TR_a": object()}
+        )
+
+    async def subs(req):
+        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
+
+    async def remove(req):
+        order.append(("remove", req.identity))
+        ctx.room.remote_participants.pop(req.identity, None)
+
+    ctx = _ctx(dial=dial)
+    ctx.api.room.update_subscriptions.side_effect = subs
+    ctx.api.room.remove_participant.side_effect = remove
+    world.keys = {leg_a: 0}
+    result, state = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert result.identity == leg_a
+    (late,) = state["forward"]["late"]
+    order.clear()
+    # B's phone picks up after the ring ended: it joins the room.
+    joined = SimpleNamespace(identity=leg_b, track_publications={"TR_b": object()})
+    ctx.room.remote_participants[leg_b] = joined
+    ctx.room.emit("participant_connected", joined)
+    await asyncio.wait_for(late, 1)
+    assert order[-1] == ("remove", leg_b)
+    held = order[:-1]
+    # B hears neither the caller nor A; neither hears B.
+    assert any(
+        i == leg_b and {"TR_caller", "TR_a"} <= set(t) and not on
+        for _, i, t, on in held
+    )
+    assert ("subs", CALLER, ["TR_b"], False) in held
+    assert ("subs", leg_a, ["TR_b"], False) in held

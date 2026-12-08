@@ -11,7 +11,12 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api.number_orders import finish_order
 from hailhq.core import inbound_calls
-from hailhq.core.billing import get_balance_cents, has_funds, monthly_fee_ref
+from hailhq.core.billing import (
+    CALL_META_PLAN_ONLY,
+    get_balance_cents,
+    has_funds,
+    monthly_fee_ref,
+)
 from hailhq.core.call_allowance import (
     fees_from_plan,
     hold_parts,
@@ -525,6 +530,9 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     assert first.metadata["max_duration_seconds"] == 12 * 60 - 10
     hold = await async_session.get(CallBalanceHold, first.metadata["call_id"])
     assert (hold.cents, hold.plan_minutes) == (Decimal(0), Decimal(12))
+    # Marked, so a later agent step keeps the limit the hold was sized for.
+    call = await async_session.get(Call, first.metadata["call_id"])
+    assert call.metadata_[CALL_META_PLAN_ONLY] is True
     # The first call holds every plan minute: a second caller is refused.
     second = await _ring(async_session, 2)
     assert isinstance(second, inbound_calls.Rejected)
@@ -548,6 +556,8 @@ async def test_inbound_call_with_credits_is_not_priced(async_session, inbound):
     assert inbound.quotes == 0
     assert outcome.metadata["max_duration_seconds"] == 3600
     assert await async_session.get(CallBalanceHold, outcome.metadata["call_id"]) is None
+    call = await async_session.get(Call, outcome.metadata["call_id"])
+    assert CALL_META_PLAN_ONLY not in call.metadata_
 
 
 # ---------------------------------------------------------------------------

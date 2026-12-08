@@ -68,8 +68,25 @@ def test_say_caller_spaces_digits():
     assert say_caller("+15555550100", SPOKEN_LINES["en"]) == "1 5 5 5 5 5 5 0 1 0 0"
 
 
-@pytest.mark.parametrize("caller", [None, "", "anonymous", "201", "sip:201@pbx"])
+@pytest.mark.parametrize(
+    "caller", [None, "", "anonymous", "sip:201@pbx", "1234567", "\u0662\u0660\u0661"]
+)
 @pytest.mark.parametrize("language", ["en", "fr", "ja"])
 def test_say_caller_hidden(caller, language):
     lines = SPOKEN_LINES[language]
     assert say_caller(caller, lines) == lines.hidden_caller
+
+
+@pytest.mark.parametrize("language", ["en", "fr", "ja"])
+def test_say_caller_extension_says_its_digits(language):
+    """A colleague on the phone system calls from an extension: the prompt
+    says the extension, not a hidden number."""
+    lines = SPOKEN_LINES[language]
+    assert say_caller("201", lines) == "2 0 1"
+
+
+def test_answer_check_prompt_names_an_extension_caller():
+    from hailhq.voicebot.answer_check import prompt_text
+
+    prompt, _ = prompt_text("201", "en", recording=False)
+    assert prompt == "Call from 2 0 1. Press 1 to take it."

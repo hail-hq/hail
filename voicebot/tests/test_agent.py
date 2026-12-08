@@ -2805,6 +2805,46 @@ async def test_late_leg_that_will_not_drop_ends_the_call() -> None:
     assert state["ending"] is True
 
 
+async def test_late_leg_after_cancel_is_held_apart_before_removal() -> None:
+    """A contact picks up after the caller asked to stop: until the leg is
+    removed it hears nobody and nobody hears it."""
+    from types import SimpleNamespace
+
+    ctx = FakeJobContext()
+    order: list[tuple] = []
+
+    async def subs(req):
+        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
+
+    async def remove(req):
+        order.append(("remove", req.identity))
+        ctx.room.remote_participants.pop(req.identity, None)
+
+    ctx.api.room.update_subscriptions.side_effect = subs
+    ctx.api.room.remove_participant.side_effect = remove
+    ctx.room.remote_participants["sip_caller"] = SimpleNamespace(
+        identity="sip_caller", track_publications={"TR_caller": object()}
+    )
+    leg = f"human-{CALL_ID}-1"
+    state: dict = {"human": leg, "connected": False}
+    state["dial_task"] = asyncio.ensure_future(asyncio.sleep(3600))
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+    assert await cancel() is True
+    ctx.room.remote_participants[leg] = SimpleNamespace(
+        identity=leg, track_publications={"TR_leg": object()}
+    )
+    ctx.room.emit("participant_connected", FakeParticipant(leg, 0))
+    (late,) = state["late_leg_tasks"]
+    await asyncio.wait_for(late, timeout=3)
+    assert order[-1] == ("remove", leg)
+    # The leg hears neither the caller nor the agent's tracks.
+    assert any(
+        i == leg and "TR_caller" in t and "TR_audio" in t and not on
+        for _, i, t, on in order[:-1]
+    )
+    assert ("subs", "sip_caller", ["TR_leg"], False) in order[:-1]
+
+
 async def test_leg_that_hangs_up_at_once_gives_the_caller_back() -> None:
     """A carrier message ("this number is not available") makes a sound and
     hangs up: within the settle window that is no answer. The agent takes

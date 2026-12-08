@@ -112,6 +112,7 @@ from hailhq.core.handover import (
     ON_CALL_LINE,
     PBX_CALLER_ID,
     HandoverPerson,
+    caller_extension,
     country_of,
     dial_check,
     forward_sms_text,
@@ -2299,7 +2300,8 @@ async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRe
     ring names no agent: the name is None."""
     if body.kind == "forward":
         caller = _other_party(call)
-        shown = caller if is_e164(caller) else None
+        # A colleague's extension is named too: it is no hidden number.
+        shown = caller if is_e164(caller) or caller_extension(caller) else None
         return None, forward_sms_text(_hail_number(call), shown)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"

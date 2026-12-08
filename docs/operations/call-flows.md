@@ -166,10 +166,11 @@ only when:
 Otherwise the leg shows the Hail number. The list starts empty: until a
 carrier is added, every forwarded leg shows the Hail number.
 
-If a carrier refuses a leg that shows the caller's number (SIP 403 or 603,
+If a carrier refuses a leg that shows the caller's number (SIP 403,
 `CALLER_ID_REFUSED` in `hailhq.voicebot.forward_ring`), the voicebot dials
 that person once more showing the Hail number, for what is left of the ring.
-The same dial hold covers it.
+The same dial hold covers it. A 603 (Decline) is the person refusing the
+call: it is never redialed.
 
 To add a carrier, after one passing test call:
 

@@ -1046,7 +1046,10 @@ def make_bridge_cancel(
             if identity not in ctx.room.remote_participants:
                 await asyncio.wait_for(joined.wait(), LATE_LEG_WATCH_SECONDS)
             logger.info("call_id=%s dropping a leg that rang on", call_id)
-            await _remove_or_end(ctx, bridge_state, identity, call_id)
+            # Nobody holds it apart any more: it must not hear the call, or
+            # be heard, until it is gone.
+            async with answer_check.held_apart(ctx, call_id, identity):
+                await _remove_or_end(ctx, bridge_state, identity, call_id)
         except TimeoutError:
             pass
         finally:
