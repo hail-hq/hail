@@ -34,6 +34,7 @@ from hailhq.core.telemetry_identity import (
     set_identity,
 )
 from hailhq.core.urls import join_url
+from logfire.types import SpanLevel
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -78,7 +79,6 @@ CONTENT_FIELDS = frozenset(
 _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
 _API_SERVICE = "hail-api"
 _MCP_SERVICE = "hail-mcp"
-_API_FAST_SQL_NS = 250_000_000
 _SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
 # MCP spans that only answer discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
@@ -295,17 +295,9 @@ def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
         and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
         and span.status.status_code != StatusCode.ERROR
     ):
+        if service_name == _API_SERVICE:
+            return SpanLevel.from_span(span) < "warn"
         if attributes.get(DB_QUEUE_POLL) is True:
-            return True
-        # Keep SQL that explains request or delivery latency, plus slow
-        # standalone operations that need investigation.
-        if (
-            service_name == _API_SERVICE
-            and span.parent is None
-            and span.start_time is not None
-            and span.end_time is not None
-            and 0 <= span.end_time - span.start_time < _API_FAST_SQL_NS
-        ):
             return True
     route = attributes.get("http.route")
     if route == "/healthz":
