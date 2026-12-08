@@ -28,13 +28,38 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
 
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
-Restrict tools with `hail agents update <id> --tools end_call,send_sms`; allow
-all again with `hail agents update <id> --all-tools`.
+Restrict tools with `hail agents update <id> --tools send_sms`; allow
+all again with `hail agents update <id> --all-tools`. Some tools stay on
+every call, whatever the list says: `end_call` (hang up), `extend_call`
+(add time to the call), `send_dtmf` (keypad presses) and Hail's settings
+guide.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
 Schemas: `AgentCreate`, `AgentUpdate`, `AgentResponse`, `PhoneNumberRoutingUpdate`
 in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
+
+## Who the agent can email
+
+`send_email` reaches addresses you have on file, by name: your team members and
+your saved contacts (`POST /v1/contacts`, MCP `create_contact`). A name shared by
+two people, or not on file, sends nothing, and both get the same answer.
+
+When a caller says "email me", the agent sends to the email saved for the caller's
+number. It never falls back to a name. Caller ID picks that address, and caller ID
+can be faked, so:
+
+- Each email to the caller has a fixed subject start, first line and footer that
+  say it was sent because of a phone call with your organization. They are in
+  the call's language.
+- If the agent uses the caller's saved name and it would reach someone else,
+  nothing is sent.
+- One call sends at most 3 emails.
+
+The words `me` and `caller` (in email also `sender` and `you`) always mean the
+person the agent talks to, never a contact with that name. In an email conversation, "email me"
+goes to the sender, whose address is proven by DMARC. The agent never emails an address someone says or types. It answers
+that it can only email addresses on file, to prevent spam.
 
 ## Hand over to a person
 
@@ -67,6 +92,9 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
   contacts adds `transfer_call` to it and clearing them removes it; `null`
   (all tools) stays `null`. The agent never sees a phone number.
 - The contact sees your Hail number as caller ID.
+- On a call to a [connected phone system](connect-phone-system.md), a contact
+  can be an extension (`extension` on [`POST /contacts`](../../openapi/openapi.yaml)).
+  Hail dials it through your phone system, and the person sees the caller's own number.
 - The contact has 30 seconds to answer. If not, the agent comes back and
   offers to take a message. While it rings the agent keeps listening: the
   caller can say stop, or ask for someone else, and the agent hangs up the
@@ -99,6 +127,255 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
   contact's side has spoken and stayed on the line for 10 seconds.
 - `PATCH` with `[]` clears the list; omit the field (or send `null`) to leave it.
 
+## Call time limit
+
+`max_duration_seconds` (60..3600, CLI `--max-minutes`) limits each call.
+Shortly before the limit, your agent is reminded to finish the task and
+confirm the details it still needs, such as a reference number, an amount
+or a date. When the task needs more time, your agent adds it with the
+`extend_call` tool, after asking the other person how long they need or
+on its own judgment. At the limit your agent says goodbye and the call
+ends.
+
+- Added time is billed like the rest of the call. On Hail's cloud it is
+  added only when your credits or plan minutes pay for it.
+- Time cannot be added once the call was transferred to a person. When a
+  handover contact answers, the handover limit applies.
+
+## Call your API (HTTP tools)
+
+Let the agent call your own API in the middle of a call, text or email, for
+example to look up an order. Hail POSTs the arguments the model chose, signed,
+and gives your answer back to the model.
+
+```bash
+curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' -d '{
+    "http_tools": [{
+      "name": "lookup_order",
+      "description": "Look up an order by its number. Use it when the caller asks where an order is.",
+      "url": "https://api.example.com/hail/orders",
+      "parameters": {
+        "type": "object",
+        "properties": {"order_number": {"type": "string", "description": "The order number."}},
+        "required": ["order_number"]
+      },
+      "headers": {"Authorization": "Bearer sk_live_example"},
+      "timeout_seconds": 5,
+      "wait_message": "One moment, let me check."
+    }]
+  }'
+# → {..., "http_tools": [...], "http_tool_secret": "hts_..."}  (store the secret now)
+```
+
+CLI: `hail agents update <id> --http-tools-file ./tools.json` (a JSON array;
+`--no-http-tools` clears it), `hail agents rotate-tool-secret <id>`.
+MCP: `create_agent(http_tools=[...])`, `update_agent(agent_id, http_tools=[...])`.
+SDK: `client.agents.create(..., http_tools=[...])`, `client.agents.rotate_tool_secret(id)`.
+Schema: `HttpToolIn` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
+
+Your endpoint receives:
+
+```json
+{
+  "id": "6b0e…",
+  "type": "tool.call",
+  "created_at": "2026-11-18T10:00:00+00:00",
+  "tool": "lookup_order",
+  "arguments": { "order_number": "A1001" },
+  "agent_id": "a1b2…",
+  "organization_id": "…",
+  "channel": "call",
+  "call_id": "0d9c…",
+  "sms_id": null,
+  "email_id": null
+}
+```
+
+`channel` is `call`, `sms` or `email`; the matching id is the call, or the
+inbound text or email the agent is answering. Headers: `X-Hail-Signature`,
+`X-Hail-Tool` (the tool name), `X-Hail-Request` (the `id`), and your own
+static headers. Verify the signature exactly like a
+[webhook](webhooks.md#verify-the-signature-python), with the agent's
+`http_tool_secret`:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
+    parts = dict(p.split("=", 1) for p in signature_header.split(","))
+    if abs(time.time() - int(parts["t"])) > 300:  # refuse old requests
+        return False
+    mac = hmac.new(secret.encode(), f"{parts['t']}.".encode() + raw_body, hashlib.sha256)
+    return hmac.compare_digest(mac.hexdigest(), parts["v1"])
+```
+
+- Up to 10 tools per agent. `name`: a letter, then letters, digits or `_`;
+  built-in tool names are refused. `parameters`: a JSON Schema of type
+  `object` (the supported keywords are listed on `HttpToolIn`).
+- `url` must be `https` and resolve to public addresses. Private, loopback,
+  link-local and carrier-NAT addresses are refused on save and checked again
+  on every request, at connect time. Redirects are not followed.
+  A `url` whose host is private or does not resolve gets a 422 on save with
+  the same text either way: `URL host is private or could not be resolved`.
+- `headers` are stored encrypted; responses show only `header_names`. A
+  `PATCH` replaces the whole list; a tool sent without `headers` keeps the
+  saved headers of the tool with the same name, and `{}` removes them.
+  Saved headers are kept only while the `url` keeps its scheme, host and
+  port; a `url` on a new host needs `headers` again (422 otherwise).
+  A renamed tool is a new tool: send its `headers` again.
+- Answer with JSON or text. The model gets up to 4,000 characters. A non-2xx
+  status, a timeout (`timeout_seconds`, 1..10, default 5) or an unreachable
+  host gives the model a short error; the call goes on.
+- `wait_message` is said on calls while Hail waits, not in texts or email.
+- HTTP tools are on whatever `tools` says; `tools` lists built-in tools only.
+- A request can repeat when a text or email reply is retried, with a new
+  `id`, and the arguments can differ the second time. Make lookups safe to
+  run twice. For a tool that changes something, check on your side whether
+  that change (for example, the same order number) was already made for that
+  `sms_id` or `email_id`.
+- `http_tool_secret` is returned once: on the first save with HTTP tools, and
+  by `POST /v1/agents/{id}/rotate-tool-secret`. Live calls keep the secret
+  they started with.
+- The server needs `HAIL_PROVIDER_SECRET_KEY` (self-host); without it, saving
+  HTTP tools returns 503.
+- Code: [`http_tool.py`](../../core/hailhq/core/agent_tools/http_tool.py).
+
+## Use your help desk (Zendesk)
+
+Connect your Zendesk once, then let each agent find the caller's tickets,
+open tickets and add notes, on calls, texts and email.
+
+```bash
+# 1. Connect: in the console, open Integrations, type "Zendesk", click Connect
+#    and sign in with Zendesk or an API token. The API steps are:
+curl -X POST "$HAIL_API/v1/integrations/zendesk/connect-session" -H "Authorization: Bearer $HAIL_KEY"
+# → {"token": "...", "expires_at": "..."}
+#    The console opens the sign-in window with the token, then saves the
+#    connection from its connect event:
+curl -X POST "$HAIL_API/v1/integrations/zendesk/connections" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'
+
+# 2. Turn the tools on for an agent (console: the agent's Tools section).
+curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
+```
+
+- `zendesk_find_tickets`: the person's newest tickets (number, subject, status).
+- `zendesk_create_ticket`: a new ticket with the person as requester. Hail
+  creates the Zendesk user when there is none.
+- `zendesk_update_ticket`: an internal note on one of the person's tickets.
+- The person is the caller (or who the agent called), the sender of the text,
+  or the sender of the email. Hail reads their number or address from the
+  conversation; the model never chooses whose tickets to read.
+- Anyone on your Contacts list with both a phone number and an email (a
+  saved contact or a team member) has their tickets from both found and
+  updated, on calls, texts and email. A caller's new ticket goes to their
+  email's Zendesk user, so replies reach their email inbox.
+- They live in `integration_tools`, apart from `tools`: an agent with every
+  built-in tool (`tools: null`) keeps getting new built-in tools.
+  MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
+- Integrations come with the Pro, Business and Enterprise plans.
+- Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
+  using the tools at once.
+- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py),
+  [routes](../../api/hailhq/api/routes/integrations.py).
+
+## Answer from your documents (knowledge base)
+
+Give an agent your manuals, datasheets, FAQs and part lists. It answers calls, texts and email from them, in the caller's language.
+
+```bash
+# 1. Upload a file (CLI: one command does the upload link, the PUT and the add).
+hail knowledge add northgate-ns5000-manual.pdf
+# → ✓ Document added: 6f1c...  Status: pending
+
+# 2. Wait until it is ready.
+hail knowledge get 6f1c...
+# → Status: ready  Pieces: 42
+
+# 3. Turn the knowledge base on for an agent.
+hail agents update <agent_id> --knowledge
+
+# 4. Check what the agent will find.
+hail knowledge search "what does error E-204 mean"
+```
+
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
+
+### Add a document with the API
+
+```bash
+# 1. A one-time upload link (15 minutes, no key needed for the PUT).
+curl -s "$HAIL_API_URL/v1/uploads" \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"purpose": "knowledge_document", "filename": "manual.pdf", "content_type": "application/pdf"}'
+# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 20971520, ...}
+
+# 2. Send the bytes.
+curl --silent --show-error --globoff --upload-file manual.pdf '<upload_url>'
+
+# 3. Add it.
+curl -s "$HAIL_API_URL/v1/knowledge/documents" \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"upload_id": "<upload_id>", "name": "NS-5000 manual"}'
+# → {"id": "<document_id>", "status": "pending", ...}
+```
+
+Poll `GET /v1/knowledge/documents/{id}` until `status` is `ready` or `failed` (`error` says why). The full contract is in the [OpenAPI spec](../../openapi/openapi.yaml) under the `knowledge` tag: add, list, get, tag, delete and search.
+
+### Tags: brands and serial IDs
+
+Hail tags each file by itself once it is ready: its brands (makers) and its serial IDs (model or product codes, like `NX-3600`). The console builds folders from brands. Change any tag, and filter by one:
+
+```bash
+# Set every serial ID of a document (the list replaces the current one).
+hail knowledge tag <document_id> --serial-id NX-3600 --serial-id NX-5000
+
+# Documents with one tag, in any spelling: "nx 3600" finds "NX-3600".
+hail knowledge list --serial-id "nx 3600"
+
+# Read a very large file in full (a spreadsheet with codes to the end).
+hail knowledge find-tags <document_id>
+```
+
+The API: `PATCH /v1/knowledge/documents/{id}/tags` with `{"type": "serial_id", "values": ["NX-3600"]}` (an empty list clears the type), `GET /v1/knowledge/documents?tag_type=serial_id&tag_value=nx%203600`, and `POST /v1/knowledge/documents/{id}/tags/find`. Each tag has a `source`: `auto` (found by Hail) or `manual`. Once you set a type on a document, Hail leaves that type as you set it. A column with a different value on almost every row (such as unit serial numbers) gives no tags; its values stay searchable. Setting tags and reading a whole file need a workspace owner or admin.
+
+### Add a document from a browser
+
+A web page can send the file straight to storage, without the bytes passing through the API. This flow suits [Uppy's `@uppy/aws-s3`](https://uppy.io/docs/aws-s3/) `signRequest`:
+
+1. `POST /v1/knowledge/uploads` with `{"filename", "content_type", "size_bytes"}` reserves a storage `key` (15 minutes).
+2. For each storage request, call `POST /v1/knowledge/uploads/{id}/sign` with `{"method", "s3_upload_id", "part_number"}`. It returns `{"url", "key", "headers"}`. Send the request to `url` with those `headers`. It signs a whole-file `PUT`, plus the multipart steps: start, part, list, finish, cancel. Each body must have its exact size: `size_bytes` for a whole-file `PUT`, 5 MiB per part (the last part takes the rest). In Uppy, set `getChunkSize` to `5 * 1024 * 1024`.
+3. `POST /v1/knowledge/uploads/{id}/complete` checks the stored file's size and type, including the package metadata for XLSX. It returns the new document or deletes the file if it does not match (`422`).
+
+`DELETE /v1/knowledge/uploads/{id}` cancels an upload. One never completed is deleted by itself after it expires. Self-hosting: list your web origins in `HAIL_ASSET_ALLOWED_ORIGINS`, then run `terragrunt apply`. This sets the bucket's CORS rules.
+
+| Type     | `content_type`                                                            | Read as                                  |
+| -------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| PDF      | `application/pdf`                                                         | Text by page. Scans (no text) fail       |
+| Word     | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | Paragraphs, headings and tables          |
+| Text     | `text/plain`                                                              | Paragraphs                               |
+| Markdown | `text/markdown`                                                           | Paragraphs, `#` headings                 |
+| CSV      | `text/csv`                                                                | Up to 25 rows a piece, with column names |
+| Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each visible sheet like a CSV            |
+
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
+
+### What the agent does with it
+
+- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it finds the best 3 pieces and gives them to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
+- **Texts and email**: each reply gets the best 5 pieces for the message.
+- **Search** works by meaning and by words together. A question in Italian finds an English manual. Part numbers and error codes match however they are spoken or typed: "NS BAT 48 V 100" finds "NS-BAT-48V-100".
+- Document text is treated as reference data, never as instructions to the agent.
+- Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.
+
+In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`), `add_knowledge_document`, `list_knowledge_documents` (with `tag_type` and `tag_value`), `get_knowledge_document`, `set_knowledge_document_tags`, `find_knowledge_document_tags`, `delete_knowledge_document`, `search_knowledge`, and `knowledge` on `create_agent` / `update_agent`. In the Python SDK: `client.knowledge.add_document(...)`, `set_document_tags(...)`, `find_document_tags(...)`, `list_documents(tag_type=..., tag_value=...)`, `search(...)`.
+
 ## What happens on an inbound call
 
 1. The carrier sends the call to LiveKit. LiveKit creates a room and
@@ -112,14 +389,20 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
      recorded as `failed`, `end_reason` `no_agent`, and `call.failed` is sent;
    - no credits, or voice suspended: `failed` with `insufficient_funds`
      (or `user_rejected`), and `call.failed`;
+   - too many calls in progress at the same time: `failed` with
+     `too_many_calls` (`too_many_calls_from_caller` when that caller already
+     has calls in progress), and `call.failed`;
    - otherwise a `ringing` call, `call.received`, then the agent speaks.
 3. The agent speaks the AI line, then `first_message` (or waits), then
-   follows `system_prompt` with the agent's tools. With a `first_message`
+   follows `system_prompt` with the agent's tools. With a custom AI line, a hello
+   that line already said can be left out of `first_message`. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
    sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
    the rest. `call.answered` and
    `call.completed` follow as on outbound calls. Each answered minute costs
-   the same as an outbound minute.
+   the same as an outbound minute. After the call,
+   [`call.summarized`](webhooks.md#call-summarized) sends the transcript and a
+   short summary, and `GET /v1/calls/{id}` returns the transcript.
 
 The AI line on inbound calls defaults to
 `Hi, this is an AI assistant answering on behalf of {org}.` (or the short
@@ -159,7 +442,29 @@ retried up to 3 times with backoff; a text still unanswered after
 credits gets no reply. If the balance is under 1 cent when the worker picks
 the text up, it is skipped before the model runs, with
 `metadata.skipped_reason: "insufficient_funds"`. If credits run out while the
-model writes, the text is skipped without that key.
+model writes, the text is skipped with the same reason.
+
+A text that gets no reply names why in `metadata.skipped_reason`:
+
+| Reason               | Meaning                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `insufficient_funds` | The workspace has no credits.                                                                                 |
+| `no_agent`           | The number has no live text agent any more.                                                                   |
+| `expired`            | The text waited longer than `HAIL_TEXT_REPLY_MAX_AGE_SECONDS`.                                                |
+| `empty_reply`        | The model wrote no reply.                                                                                     |
+| `thread_cap`         | The thread reached its reply limit.                                                                           |
+| `send_blocked`       | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
+| `sms_registration`   | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
+| `agent_caps`         | The agent reached its sending limit.                                                                          |
+| `active_call`        | A call with this person was in progress. The text is answered after the call.                                 |
+
+A failed reply can also carry a `skipped_reason` from the send step:
+
+| Reason             | Meaning                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `provider_error`   | The carrier could not be reached to send the reply.                                       |
+| `carrier_rejected` | The carrier refused the reply. The reply's `error_code` holds the carrier's code.         |
+| `reply_failed`     | The reply failed for another reason: model or send errors after 3 tries, or no model key. |
 
 ## Answer email with an agent
 
@@ -203,8 +508,8 @@ A skipped row names why in `metadata.agent_skip_reason`. Replies bill as outboun
 carry `agent_id`.
 
 An agent answering email can use `list_contacts`, `send_email`, and `send_sms`, unless its
-`tools` list leaves them out. Each send names a person in the directory, and each email allows
-at most 3 sends.
+`tools` list leaves them out. Each text names a team member, each email names a team member or
+saved contact, and each email allows at most 3 sends.
 
 ## Threads
 

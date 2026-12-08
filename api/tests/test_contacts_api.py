@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from hailhq.api import deps
-from hailhq.core.models import Contact, OrganizationMember, User
+from hailhq.api.main import app
+from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core import call_flows, carrier_routing
+from hailhq.core.config import settings
+from hailhq.core.models import Contact, OrganizationMember, PhoneCheck, User
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.testing.fixtures import seed_member as _seed_member
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .conftest import insert_org_and_key  # noqa: F401
+from .conftest import insert_org_and_key
 
 # --------------------------------------------------------------------------- #
 # Helpers.
@@ -556,3 +563,259 @@ async def test_superadmin_sets_other_phone_with_no_membership_row(
         await async_session.execute(select(User).where(User.id == other_uid))
     ).scalar_one()
     assert row.phone_number == "+14155550210"
+
+
+# --------------------------------------------------------------------------- #
+# Extension contacts (a phone system extension, for handover)
+# --------------------------------------------------------------------------- #
+
+
+async def test_create_contact_with_extension_only(
+    client: httpx.AsyncClient, org_and_key: tuple
+) -> None:
+    _org, _key, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    body = await _create_manual(client, headers, name="Support line", extension="800")
+    assert body["extension"] == "800"
+    assert body["phone_e164"] is None
+    listed = (await client.get("/contacts", headers=headers)).json()["items"]
+    assert [c["extension"] for c in listed if c["kind"] == "manual"] == ["800"]
+
+
+@pytest.mark.parametrize("ext", ["1234567", "12a", ""])
+async def test_create_contact_rejects_bad_extension(
+    client: httpx.AsyncClient, org_and_key: tuple, ext: str
+) -> None:
+    _org, _key, plain = org_and_key
+    resp = await client.post(
+        "/contacts",
+        json={"name": "Desk", "extension": ext},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422
+
+
+async def test_patch_contact_cannot_clear_all_reachability(
+    client: httpx.AsyncClient, org_and_key: tuple
+) -> None:
+    _org, _key, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    row = await _create_manual(client, headers, name="Support line", extension="800")
+    resp = await client.patch(
+        f"/contacts/{row['id']}", json={"extension": None}, headers=headers
+    )
+    assert resp.status_code == 422
+    resp = await client.patch(
+        f"/contacts/{row['id']}", json={"extension": "*12#"}, headers=headers
+    )
+    assert resp.status_code == 200
+    assert resp.json()["extension"] == "*12#"
+
+
+# --------------------------------------------------------------------------- #
+# Registration re-check: a phone change or a delete re-checks every number
+# whose call flow rings the person.
+# --------------------------------------------------------------------------- #
+
+RING_PHONE = "+14155550111"
+
+
+@pytest.fixture()
+def inbound_hooks(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Twilio inbound configured, carrier hooks mocked."""
+    monkeypatch.setattr(settings, "livekit_twilio_sip_inbound_trunk_id", "ST_in_tw")
+    attach, detach = AsyncMock(), AsyncMock()
+    monkeypatch.setitem(
+        carrier_routing.CARRIERS,
+        "twilio",
+        dataclasses.replace(
+            carrier_routing.CARRIERS["twilio"],
+            attach_inbound=attach,
+            detach_inbound=detach,
+        ),
+    )
+    return {"attach": attach, "detach": detach}
+
+
+async def _verify(session: AsyncSession, org_id: uuid.UUID, phone: str) -> None:
+    session.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164=phone,
+            method="sms",
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    await session.commit()
+
+
+async def _ring_number(
+    session: AsyncSession, org_id, add_phone_number, livekit_mock, target: str
+):
+    """A number whose flow rings only ``target``, registered. Stored
+    directly: the API refuses ring steps until the voicebot runs them."""
+    number = await add_phone_number(session, org_id, e164="+14155550100")
+    flow = FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(
+                key="ring",
+                kind="ring",
+                ring_seconds=20,
+                answer_check="press_1",
+                targets=[target],
+            ),
+            FlowNodeIn(key="end", kind="end"),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="ring", kind="next"),
+            FlowEdgeIn(from_key="ring", to_key="end", kind="no_answer"),
+            FlowEdgeIn(from_key="ring", to_key="end", kind="failed"),
+        ],
+    )
+    await call_flows.replace_flow(session, number, flow)
+    await call_flows.refresh_registration(session, livekit_mock, number)
+    await session.commit()
+    assert number.inbound_registered_at is not None
+    return number
+
+
+async def _registered(session: AsyncSession, number) -> bool:
+    await session.refresh(number)
+    return number.inbound_registered_at is not None
+
+
+async def test_contact_phone_change_rechecks_ring_numbers(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    row = await _create_manual(client, headers, name="Sam Lee", phone_e164=RING_PHONE)
+    await _verify(async_session, org_id, RING_PHONE)
+    number = await _ring_number(
+        async_session, org_id, add_phone_number, livekit_mock, row["id"]
+    )
+    # A name change keeps the phone: still registered.
+    resp = await client.patch(
+        f"/contacts/{row['id']}", json={"name": "Sam L."}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert await _registered(async_session, number)
+    # The new phone has no check: the ring step has no one to ring.
+    resp = await client.patch(
+        f"/contacts/{row['id']}",
+        json={"phone_e164": "+14155550122"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["phone_e164"] == "+14155550122"
+    assert not await _registered(async_session, number)
+    inbound_hooks["detach"].assert_awaited_once()
+    # Back to the confirmed phone: registered again.
+    resp = await client.patch(
+        f"/contacts/{row['id']}", json={"phone_e164": RING_PHONE}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert await _registered(async_session, number)
+
+
+async def test_contact_delete_rechecks_ring_numbers(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    row = await _create_manual(client, headers, name="Sam Lee", phone_e164=RING_PHONE)
+    await _verify(async_session, org_id, RING_PHONE)
+    number = await _ring_number(
+        async_session, org_id, add_phone_number, livekit_mock, row["id"]
+    )
+    resp = await client.delete(f"/contacts/{row['id']}", headers=headers)
+    assert resp.status_code == 204, resp.text
+    assert not await _registered(async_session, number)
+
+
+async def test_contact_edit_succeeds_without_livekit(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    """A server with no LiveKit settings still saves the contact; the
+    number is re-checked at call time."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    row = await _create_manual(client, headers, name="Sam Lee", phone_e164=RING_PHONE)
+    await _verify(async_session, org_id, RING_PHONE)
+    number = await _ring_number(
+        async_session, org_id, add_phone_number, livekit_mock, row["id"]
+    )
+    app.dependency_overrides[get_livekit_optional] = lambda: None
+    resp = await client.patch(
+        f"/contacts/{row['id']}",
+        json={"phone_e164": "+14155550122"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["phone_e164"] == "+14155550122"
+    assert await _registered(async_session, number)
+    resp = await client.delete(f"/contacts/{row['id']}", headers=headers)
+    assert resp.status_code == 204, resp.text
+
+
+async def test_member_phone_change_rechecks_ring_numbers(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    uid = await _seed_member(
+        async_session, org_id, name="Kai Park", email="kai@acme.com", phone=RING_PHONE
+    )
+    await _verify(async_session, org_id, RING_PHONE)
+    number = await _ring_number(
+        async_session, org_id, add_phone_number, livekit_mock, f"member:{uid}"
+    )
+    resp = await client.put(
+        f"/members/{uid}/phone", json={"phone_e164": "+14155550122"}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert not await _registered(async_session, number)
+    resp = await client.put(
+        f"/members/{uid}/phone", json={"phone_e164": RING_PHONE}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert await _registered(async_session, number)
+    resp = await client.delete(f"/members/{uid}/phone", headers=headers)
+    assert resp.status_code == 204, resp.text
+    assert not await _registered(async_session, number)
+
+
+async def test_member_phone_change_rechecks_other_workspaces(
+    client, org_and_key, async_session, add_phone_number, livekit_mock, inbound_hooks
+) -> None:
+    """The phone is on the user: a change made in one workspace re-checks
+    the numbers of every workspace whose flow rings the member."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    other_org, _key, _plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    uid = await _seed_member(
+        async_session, org_id, name="Kai Park", email="kai@acme.com", phone=RING_PHONE
+    )
+    async_session.add(
+        OrganizationMember(
+            id=uuid.uuid4(),
+            user_id=uid,
+            organization_id=other_org,
+            role="member",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    await _verify(async_session, other_org, RING_PHONE)
+    number = await _ring_number(
+        async_session, other_org, add_phone_number, livekit_mock, f"member:{uid}"
+    )
+    assert await _registered(async_session, number)
+    resp = await client.put(
+        f"/members/{uid}/phone", json={"phone_e164": "+14155550122"}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert not await _registered(async_session, number)

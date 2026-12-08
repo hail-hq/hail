@@ -22,6 +22,7 @@ from hailhq.api.auth import hash_key
 from hailhq.api.main import app
 from hailhq.api.routes.calls import get_livekit, get_livekit_optional
 from hailhq.api.routes.email_domains import get_email_provider
+from hailhq.core import voice_catalog
 from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -29,6 +30,7 @@ from hailhq.core.models import (
     ApiKey,
     OrganizationMember,
     PhoneNumber,
+    SmsTrialPhone,
 )
 from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.base import (
@@ -46,7 +48,9 @@ from hailhq.core.testing.fixtures import (  # noqa: F401
     session_factory,
 )
 from jwt.algorithms import OKPAlgorithm as _OKPAlgorithm
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from twilio.request_validator import RequestValidator
 
 
 def mint_test_key() -> tuple[str, str]:
@@ -502,3 +506,143 @@ def base_claims() -> Callable[..., dict[str, Any]]:
         return claims
 
     return _make
+
+
+# ----------------------------------------------------------------------
+# US trial texting helpers.
+# ----------------------------------------------------------------------
+
+
+async def seed_sms_trial(
+    session: AsyncSession,
+    *,
+    e164: str = "+18005550199",
+    ready: bool = True,
+) -> PhoneNumber:
+    """A Hail pool toll-free number marked for trial texts, committed. With
+    ``ready`` its carrier approval is cached as approved."""
+    from hailhq.core.sms_trial import APPROVED_AT_KEY, POOL_PURPOSE
+
+    number = PhoneNumber(
+        id=uuid.uuid4(),
+        organization_id=None,
+        is_pool=True,
+        pool_purpose=POOL_PURPOSE,
+        e164=e164,
+        country_code="US",
+        number_type="toll_free",
+        capabilities=["sms"],
+        provider="twilio",
+        provider_resource_id="PN_trial",
+        provisioning_state="active",
+        provisioning_metadata=(
+            {APPROVED_AT_KEY: datetime.now(timezone.utc).isoformat()} if ready else {}
+        ),
+    )
+    session.add(number)
+    await session.commit()
+    return number
+
+
+async def set_sms_trial(session: AsyncSession, *, marked=True, ready=True) -> None:
+    """Change every seeded trial number: unmark it (no trial configured) or
+    drop its cached approval (configured, not available). Committed."""
+    from hailhq.core.sms_trial import APPROVED_AT_KEY, POOL_PURPOSE
+
+    numbers = (
+        (
+            await session.execute(
+                select(PhoneNumber).where(PhoneNumber.pool_purpose == POOL_PURPOSE)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for number in numbers:
+        if not marked:
+            number.pool_purpose = None
+        if not ready:
+            number.provisioning_metadata = {
+                k: v
+                for k, v in number.provisioning_metadata.items()
+                if k != APPROVED_AT_KEY
+            }
+    await session.commit()
+
+
+async def verify_trial_phone(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    phone: str = "+14155550142",
+    *,
+    status: str = "verified",
+) -> SmsTrialPhone:
+    """The workspace's trial phone row, committed."""
+    now = datetime.now(timezone.utc)
+    row = SmsTrialPhone(
+        organization_id=organization_id,
+        phone_e164=phone,
+        status=status,
+        verified_at=now if status == "verified" else None,
+        consent_version="test",
+        consent_at=now,
+    )
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def seed_trial_texts(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    n: int,
+    *,
+    status: str = "sent",
+    to: str = "+14155550142",
+) -> None:
+    """``n`` outbound trial texts of the workspace, committed."""
+    from hailhq.core.models import Sms
+    from hailhq.core.sms_trial import SMS_TRIAL_META_KEY
+
+    for _ in range(n):
+        session.add(
+            Sms(
+                organization_id=organization_id,
+                from_e164="+18005550199",
+                to_e164=to,
+                direction="outbound",
+                status=status,
+                body="[Hail trial] hi\nHail does not read replies.",
+                provider="twilio",
+                metadata_={SMS_TRIAL_META_KEY: True},
+            )
+        )
+    await session.commit()
+
+
+STATUS_AUTH_TOKEN = "test-twilio-auth-token"
+STATUS_URL = "http://t/sms/status"
+
+
+def _signed_status_form(
+    params: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    sig = RequestValidator(STATUS_AUTH_TOKEN).compute_signature(STATUS_URL, params)
+    return params, {"X-Twilio-Signature": sig}
+
+
+@pytest.fixture(autouse=True)
+def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
+    """Tests never load a provider's real voice list; each starts empty."""
+    voice_catalog.reset_preset_voice_cache()
+    monkeypatch.setattr(
+        voice_catalog, "_fetch_preset_voices", AsyncMock(return_value=[])
+    )
+    # Hail's picker cannot be checked, so no voice is refused for a key.
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": True}),
+    )
+    yield
+    voice_catalog.reset_preset_voice_cache()

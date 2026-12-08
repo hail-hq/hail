@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import respx
-from hail import Client, HailError
+from hail import Client, HailError, HailValidationError
 
 from tests.conftest import make_phone_number_response
 
@@ -259,6 +259,74 @@ async def test_numbers_regions(base_url: str, api_key: str) -> None:
 
 
 @respx.mock
+async def test_numbers_places(base_url: str, api_key: str) -> None:
+    place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
+    route = respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": False})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        result = await c.numbers.places(
+            "us", "nyc", capabilities=["voice", "voice", "sms"]
+        )
+    assert result.places[0].city == "New York"
+    assert result.places[0].region == "NY"
+    assert result.incomplete is False
+    params = route.calls.last.request.url.params
+    assert params["country_code"] == "US"
+    assert params["query"] == "nyc"
+    # Place search is for local numbers; repeats are sent once.
+    assert "number_type" not in params
+    assert params.get_list("capabilities") == ["voice", "sms"]
+
+
+@respx.mock
+async def test_numbers_places_defaults_no_region_and_incomplete(
+    base_url: str, api_key: str
+) -> None:
+    place = {"city": "Manchester", "region": None, "label": "Manchester, UK"}
+    route = respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": True})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        result = await c.numbers.places("GB", "manchester")
+    assert result.places[0].region is None
+    assert result.incomplete is True
+    # The API's default (voice and SMS) applies.
+    assert "capabilities" not in route.calls.last.request.url.params
+
+
+@respx.mock
+async def test_numbers_places_empty_capabilities_raise(
+    base_url: str, api_key: str
+) -> None:
+    """An empty list would send nothing and quietly mean the default."""
+    route = respx.get(f"{base_url}/numbers/places")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(ValueError, match="voice, sms or both"):
+            await c.numbers.places("US", "nyc", capabilities=[])
+    assert not route.called
+
+
+@respx.mock
+async def test_numbers_places_unsold_country_raises(
+    base_url: str, api_key: str
+) -> None:
+    detail = [
+        {
+            "loc": ["query", "country_code"],
+            "msg": "we don't offer local numbers in ZZ yet",
+            "type": "value_error",
+        }
+    ]
+    respx.get(f"{base_url}/numbers/places").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailValidationError):
+            await c.numbers.places("ZZ", "nyc")
+
+
+@respx.mock
 async def test_numbers_list_with_pagination(base_url: str, api_key: str) -> None:
     payload = {
         "items": [make_phone_number_response(), make_phone_number_response()],
@@ -352,6 +420,123 @@ async def test_quotes_never_send_a_carrier(base_url: str, api_key: str):
     async with Client(api_key=api_key, base_url=base_url) as c:
         await c.numbers.quotes(country="PT", capabilities=["voice"])
     assert "provider" not in json.loads(route.calls.last.request.content)
+
+
+@respx.mock
+async def test_quotes_send_digit_search_fields(base_url: str, api_key: str):
+    route = respx.post(f"{base_url}/numbers/quotes").mock(
+        return_value=_quotes_response([])
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        await c.numbers.quotes(
+            country="us", capabilities=["voice"], area_code="415", ends_with="2026"
+        )
+        await c.numbers.quotes(country="US", capabilities=["sms"], contains="777")
+        await c.numbers.quotes(
+            country="US",
+            capabilities=["voice", "sms"],
+            number_type="local",
+            e164="+14155550123",
+        )
+    bodies = [json.loads(call.request.content) for call in route.calls]
+    assert bodies[0]["area_code"] == "415"
+    assert bodies[0]["ends_with"] == "2026"
+    assert "contains" not in bodies[0] and "e164" not in bodies[0]
+    assert bodies[1]["contains"] == "777"
+    assert "ends_with" not in bodies[1] and "e164" not in bodies[1]
+    assert bodies[2] == {
+        "country_code": "US",
+        "capabilities": ["voice", "sms"],
+        "number_type": "local",
+        "e164": "+14155550123",
+    }
+
+
+@respx.mock
+async def test_quotes_digit_search_errors_come_from_the_api(
+    base_url: str, api_key: str
+):
+    msg = "Value error, send contains or ends_with, not both. Search with one of them"
+    respx.post(f"{base_url}/numbers/quotes").mock(
+        return_value=httpx.Response(
+            422,
+            json={"detail": [{"loc": ["body"], "msg": msg, "type": "value_error"}]},
+        )
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailValidationError) as exc:
+            await c.numbers.quotes(
+                country="US", capabilities=["voice"], contains="777", ends_with="2026"
+            )
+    assert exc.value.status_code == 422
+    assert exc.value.detail[0]["msg"] == msg
+
+
+@respx.mock
+async def test_numbers_acquire_passes_digit_search_to_quotes(
+    base_url: str, api_key: str
+) -> None:
+    quote_id = uuid4()
+    quotes_route = respx.post(f"{base_url}/numbers/quotes").mock(
+        return_value=_quotes_response([_offer(quote_id)])
+    )
+    route = respx.post(f"{base_url}/numbers").mock(
+        return_value=httpx.Response(201, json=make_phone_number_response())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        await c.numbers.acquire(country="US", city="Phoenix", contains="777")
+        await c.numbers.acquire(country="US", e164="+14155550123")
+    first, second = (json.loads(call.request.content) for call in quotes_route.calls)
+    assert (first["city"], first["contains"]) == ("Phoenix", "777")
+    assert second["e164"] == "+14155550123"
+    assert json.loads(route.calls.last.request.content)["quote_id"] == str(quote_id)
+
+
+@respx.mock
+async def test_numbers_acquire_explains_an_empty_digit_search(
+    base_url: str, api_key: str
+) -> None:
+    respx.post(f"{base_url}/numbers/quotes").mock(return_value=_quotes_response([]))
+    buy = respx.post(f"{base_url}/numbers")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailError, match="no free number in US has those digits"):
+            await c.numbers.acquire(country="us", ends_with="2026")
+        with pytest.raises(HailError, match=r"no mobile offer for \+14155550123"):
+            await c.numbers.acquire(
+                country="US", number_type="mobile", e164="+14155550123"
+            )
+    assert not buy.called
+
+
+@respx.mock
+async def test_numbers_acquire_exact_number_not_ready_needs_verification(
+    base_url: str, api_key: str
+) -> None:
+    respx.post(f"{base_url}/numbers/quotes").mock(
+        return_value=_quotes_response(
+            [_offer(uuid4(), readiness="verification_required")]
+        )
+    )
+    buy = respx.post(f"{base_url}/numbers")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailError, match="needs an approved verification") as exc:
+            await c.numbers.acquire(country="US", e164="+14155550123")
+    assert "number_type" not in str(exc.value)
+    assert not buy.called
+
+
+@pytest.mark.parametrize(
+    "search", [{"contains": "777"}, {"ends_with": "2026"}, {"e164": "+14155550123"}]
+)
+@respx.mock
+async def test_numbers_acquire_quote_id_refuses_digit_search(
+    base_url: str, api_key: str, search: dict
+) -> None:
+    buy = respx.post(f"{base_url}/numbers")
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailError, match="quote_id buys that one offer"):
+            await c.numbers.acquire(country="US", quote_id=uuid4(), **search)
+    assert not buy.called
 
 
 # --------------------------------------------------------------------------- #
@@ -508,6 +693,49 @@ async def test_agents_create_list_update_delete(base_url: str, api_key: str) -> 
         }
         await client.agents.delete(agent_id)
         assert delete.called
+
+
+@respx.mock
+async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None:
+    tool = {
+        "name": "lookup_order",
+        "description": "Find an order.",
+        "url": "https://api.example.com/orders",
+    }
+    created = _agent_json(
+        http_tools=[
+            {
+                **tool,
+                "parameters": {"type": "object", "properties": {}},
+                "header_names": ["Authorization"],
+                "timeout_seconds": 5,
+                "wait_message": None,
+            }
+        ],
+        http_tool_secret="hts_first",
+    )
+    agent_id = created["id"]
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=created)
+    )
+    rotate = respx.post(f"{base_url}/agents/{agent_id}/rotate-tool-secret").mock(
+        return_value=httpx.Response(
+            200, json=_agent_json(id=agent_id, http_tool_secret="hts_new")
+        )
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        a = await client.agents.create(
+            name="Front desk",
+            system_prompt="Book appointments.",
+            http_tools=[{**tool, "headers": {"Authorization": "Bearer x"}}],
+        )
+        sent = json.loads(create.calls.last.request.content)
+        assert sent["http_tools"][0]["headers"] == {"Authorization": "Bearer x"}
+        assert a.http_tool_secret == "hts_first"
+        assert a.http_tools[0].header_names == ["Authorization"]
+        rotated = await client.agents.rotate_tool_secret(agent_id)
+        assert rotated.http_tool_secret == "hts_new"
+        assert rotate.called
 
 
 @respx.mock

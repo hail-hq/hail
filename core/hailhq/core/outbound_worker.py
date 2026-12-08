@@ -47,6 +47,7 @@ from hailhq.core.providers.email.base import EmailProvider, ProviderAttachment
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_outbound_email,
@@ -169,7 +170,9 @@ class OutboundForwardWorker:
                     .limit(1)
                     .with_for_update(skip_locked=True)
                 )
-                row = (await session.execute(stmt)).scalar_one_or_none()
+                # Skip traces for the queue check and its connection checkout.
+                with db_queue_poll():
+                    row = (await session.execute(stmt)).scalar_one_or_none()
                 if row is None:
                     return processed
                 outcome = await self._send_one(session, row)

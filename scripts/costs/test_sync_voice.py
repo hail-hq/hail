@@ -201,7 +201,7 @@ def test_main_writes_twilio_and_reports_the_others(tmp_path, monkeypatch):
     jsonschema.validate(data, SCHEMA)
     text = summary.read_text()
     assert "- telnyx: no rate API known yet" in text
-    assert "- didww: no rate API known yet" in text
+    assert "- didww: not synced yet" in text
     assert "## twilio" in text
 
 

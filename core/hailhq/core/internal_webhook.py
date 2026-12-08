@@ -23,7 +23,7 @@ import json
 import logging
 import time
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 from hailhq.core.config import settings
@@ -174,15 +174,77 @@ def quotes_enabled() -> bool:
     return bool(settings.hail_base_url and settings.hail_internal_secret)
 
 
+class CallQuote(NamedTuple):
+    """A call's price from hail-website's private rater.
+
+    ``plan_minutes_per_minute``: plan minutes one call minute uses (its
+    legs' group weights, plus plan minutes for Other legs;
+    0 when a plan pays none of it).
+    ``plan_cents_per_minute``: the part of ``cents_per_minute`` those plan
+    minutes pay (the whole price when the plan pays every part); any rest
+    is paid from credits. Both 0 when the rater sends neither: the cap is the balance's
+    alone (hailhq.core.call_allowance)."""
+
+    cents_per_minute: Decimal
+    cents_per_call: Decimal
+    plan_minutes_per_minute: Decimal = Decimal(0)
+    plan_cents_per_minute: Decimal = Decimal(0)
+    # Plan minutes that pay ``cents_per_call`` (a per-call fee); 0 when the
+    # plan never pays it (hailhq.core.call_allowance.fees_from_plan). It is
+    # proportional to the fee, so it adds up across lines: a two-line
+    # quote's share less the one-line share is the second line's.
+    plan_minutes_per_call: Decimal = Decimal(0)
+
+
+def _plan_fee_share(payload: dict, per_call: Decimal) -> Decimal:
+    """The quote's optional ``plan_minutes_per_call``, or 0 when absent,
+    out of range, or sent with no per-call fee."""
+    try:
+        minutes = Decimal(str(payload.get("plan_minutes_per_call") or 0))
+    except Exception:
+        minutes = Decimal(-1)
+    if not minutes.is_finite() or minutes < 0 or (minutes > 0 and per_call <= 0):
+        logger.warning("[internal_webhook] call quote plan fee ignored: %s", payload)
+        return Decimal(0)
+    return minutes
+
+
+def _plan_share(payload: dict, per_minute: Decimal) -> tuple[Decimal, Decimal]:
+    """The quote's optional plan fields, or (0, 0) when absent or out of
+    range (a plan then pays nothing toward the cap)."""
+    try:
+        weight = Decimal(str(payload.get("plan_minutes_per_minute") or 0))
+        share = Decimal(str(payload.get("plan_cents_per_minute") or 0))
+    except Exception:
+        weight = share = Decimal(-1)
+    if (
+        not weight.is_finite()
+        or not share.is_finite()
+        or weight < 0
+        or share < 0
+        or share > per_minute
+        or (weight == 0) != (share == 0)
+    ):
+        if weight or share:
+            logger.warning(
+                "[internal_webhook] call quote plan share ignored: %s", payload
+            )
+        return Decimal(0), Decimal(0)
+    return weight, share
+
+
 async def quote_call_price(
-    organization_id: str, legs: list[dict[str, str]], recording: bool
-) -> tuple[Decimal, Decimal] | None:
-    """What a call with these legs costs, from hail-website's private rater:
-    ``(cents per minute, cents per call)``. Each leg is ``{direction,
-    carrier, number_e164, caller_e164}``. ``None`` on any failure (unset
-    config, timeout, non-200, bad body). Never raises."""
+    organization_id: str, legs: list[dict[str, str]]
+) -> CallQuote | None:
+    """What a call with these legs costs, from hail-website's private rater
+    (``CallQuote``). Each leg is ``{direction, carrier, number_e164,
+    caller_e164}``. ``None`` on any failure (unset config, timeout, non-200,
+    bad body). Never raises."""
+    # Recording is included in the call price, so the website ignores
+    # "recording". It is still sent because the quote route required it
+    # before that change: either repo can deploy first.
     parts = _signed_body(
-        {"organization_id": organization_id, "recording": recording, "legs": legs}
+        {"organization_id": organization_id, "recording": False, "legs": legs}
     )
     if parts is None:
         return None
@@ -207,7 +269,10 @@ async def quote_call_price(
     if not per_minute.is_finite() or per_minute <= 0 or per_call < 0:
         logger.warning("[internal_webhook] call quote out of range: %s", payload)
         return None
-    return per_minute, per_call
+    weight, share = _plan_share(payload, per_minute)
+    return CallQuote(
+        per_minute, per_call, weight, share, _plan_fee_share(payload, per_call)
+    )
 
 
 def _fire(path: str, payload: dict[str, Any]) -> None:
@@ -252,6 +317,24 @@ def notify_verification_decided(verification_id: str) -> None:
     that made the change. The website reads the row and skips one that is
     not approved or rejected."""
     _fire("/api/internal/verifications/decided", {"verification_id": verification_id})
+
+
+def notify_number_ready(number_id: str) -> None:
+    """Fire-and-forget kick to the website, which emails the org's owners
+    that a bought number is active. Call it after the commit that made it
+    active. The website reads the row and skips one that is not active."""
+    _fire("/api/internal/numbers/ready", {"number_id": number_id})
+
+
+def notify_number_top_up_reminder(quote_id: str, shortfall_cents: int) -> None:
+    """Fire-and-forget kick to the website, which emails the org's owners
+    that the number they tried to buy needs ``shortfall_cents`` more credits
+    (0: the balance covers it now). Call it after the commit that stamped
+    the quote's ``reminded_at``, so a reminder is sent at most once."""
+    _fire(
+        "/api/internal/numbers/top-up-reminder",
+        {"quote_id": quote_id, "shortfall_cents": shortfall_cents},
+    )
 
 
 async def tollfree_verification_supported() -> bool:

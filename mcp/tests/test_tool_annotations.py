@@ -9,6 +9,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
+import pytest
+from hailhq.core.agent_tools.registry import all_tools
+
 # Read-only tools: never change anything.
 _READ_ONLY = {
     "get_call",
@@ -30,6 +33,7 @@ _READ_ONLY = {
     "get_agent",
     "list_numbers",
     "list_number_regions",
+    "find_number_places",
     "get_number",
     "quote_numbers",
     "get_verification_requirements",
@@ -38,6 +42,9 @@ _READ_ONLY = {
     "get_sms_application",
     "preview_sms_application",
     "check_verification",
+    "list_knowledge_documents",
+    "get_knowledge_document",
+    "search_knowledge",
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
@@ -45,6 +52,8 @@ _READ_ONLY_OPEN_WORLD = {
     "get_sms_application",
     "preview_sms_application",
     "quote_numbers",
+    # Asks the carriers for stock, and Google for place names.
+    "find_number_places",
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
@@ -53,30 +62,45 @@ _READ_ONLY_OPEN_WORLD = {
 # Destructive tools. acquire_number spends money, so clients ask a human.
 # submit_verification cannot be undone; cancel_verification discards a draft.
 _DESTRUCTIVE = {
+    # Replace active settings or routing and can stop subsequent replies.
+    "route_number",
+    "route_email_domain",
+    "update_agent",
     "release_number",
+    "delete_knowledge_document",
+    # Replaces every value of a tag type; Hail stops tagging that type.
+    "set_knowledge_document_tags",
+    # Replaces a document's automatic tags.
+    "find_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
     "submit_verification",
+    "resubmit_verification",
     "amend_sms_application",
     "cancel_verification",
 }
 
 # Tools that reach people or carriers outside Hail.
 _OPEN_WORLD_WRITES = {
+    # Registers or unregisters inbound routing with the carrier and LiveKit.
+    "route_number",
     "place_call",
     "send_sms",
     "send_email",
     "release_number",
     "acquire_number",
     "submit_verification",
+    "resubmit_verification",
     "amend_sms_application",
     "cancel_verification",
     "confirm_verification",
     # Uses the workspace's daily document reads, which cost money.
     "check_verification_documents",
+    # Sends the whole file to the tagging model; uses the daily tag count.
+    "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 45
+_EXPECTED_COUNT = 54
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -186,8 +210,14 @@ async def test_destructive_set_is_exact(tools_by_name) -> None:
         n for n, t in tools_by_name.items() if t.annotations.destructive_hint is True
     }
     assert got == _DESTRUCTIVE
-    # Not idempotent: a repeat submits again or fails.
-    not_idempotent = {"submit_verification", "cancel_verification"}
+    # Not idempotent: a repeat submits again or fails, or reads the file
+    # again (and counts again).
+    not_idempotent = {
+        "submit_verification",
+        "resubmit_verification",
+        "cancel_verification",
+        "find_knowledge_document_tags",
+    }
     for name in _DESTRUCTIVE:
         a = tools_by_name[name].annotations
         assert a.idempotent_hint is (name not in not_idempotent), name
@@ -202,3 +232,13 @@ async def test_open_world_writes(tools_by_name) -> None:
         and t.annotations.read_only_hint is False
     }
     assert got == _OPEN_WORLD_WRITES
+
+
+@pytest.mark.parametrize("tool", ["place_call", "create_agent", "update_agent"])
+async def test_tools_param_names_every_call_tool(tools_by_name, tool) -> None:
+    """The `tools` text names each tool every call keeps (on_every_call), so
+    it cannot drift from the flag."""
+    text = tools_by_name[tool].input_schema["properties"]["tools"]["description"]
+    for spec in all_tools():
+        if spec.on_every_call:
+            assert spec.name in text, (tool, spec.name)

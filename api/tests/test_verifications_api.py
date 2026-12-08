@@ -13,13 +13,18 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import httpx
 import pytest
 from hailhq.api import sms_registration, verification_decisions, verification_files
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.main import app
 from hailhq.api.routes import verifications as verifications_routes
 from hailhq.api.routes.verifications import (
+    _SMS_REASON_MAX,
+    _billed_reason,
+    _cap_reason,
     get_verification_registry,
 )
 from hailhq.api.superadmin import require_superadmin
@@ -30,7 +35,9 @@ from hailhq.core.models import (
     AccountCredit,
     AuditLog,
     CarrierVerification,
+    OrgClosure,
     PhoneNumber,
+    SipConnection,
 )
 from hailhq.core.providers.verification import (
     DocumentOption,
@@ -44,17 +51,35 @@ from hailhq.core.providers.verification import (
     SubmitRefused,
     UnsupportedSubjectType,
     VerificationProvider,
+    VerificationProviderError,
 )
 from hailhq.core.providers.verification.base import (
     BRAND_REJECTED,
     NOT_ACCEPTED,
     VALUE_NOT_ACCEPTED,
+    DiscardRefused,
     RegistrationHoldsAnotherNumber,
 )
 from hailhq.core.providers.verification.forms import display_name
+from hailhq.core.providers.verification.telnyx_sms import (
+    TelnyxSmsRegistrationProvider,
+)
+from hailhq.core.providers.verification.twilio_sms import (
+    TwilioSmsRegistrationProvider,
+)
+from hailhq.core.providers.voice.base import CarrierRequestError
+from hailhq.core.retention import REGISTRATION_ANSWER_REFS
 from sqlalchemy import select, update
+from twilio.base.exceptions import TwilioRestException
 
 from .conftest import insert_org_and_key
+
+
+def _ids(refs: dict) -> dict:
+    """The carrier's own keys of ``provider_refs``: without the saved
+    answers (``application``), which ride along in the refs a plug-in gets
+    and which no plug-in reads."""
+    return {k: v for k, v in refs.items() if k != "application"}
 
 
 class FakeCarrier(VerificationProvider):
@@ -100,7 +125,7 @@ class FakeCarrier(VerificationProvider):
         return self.check_problems
 
     async def submit(self, refs):
-        self.submitted.append(refs)
+        self.submitted.append(_ids(refs))
 
     async def status(self, refs):
         return self.remote_status
@@ -109,7 +134,7 @@ class FakeCarrier(VerificationProvider):
         return {"verification_id": refs["bundle_sid"], "address_id": None}
 
     async def discard(self, refs):
-        self.discarded.append(refs)
+        self.discarded.append(_ids(refs))
 
     def subject_name(self, requirements, fields, address, documents):
         return display_name(fields.get("first_name"), fields.get("last_name"))
@@ -117,6 +142,8 @@ class FakeCarrier(VerificationProvider):
 
 class FakeSmsCarrier(SmsRegistrationProvider):
     name = "fake"
+    # Like Telnyx: a low-volume brand it cannot verify can be vetted later.
+    faster_lane = True
 
     def __init__(self) -> None:
         self.remote_status = ProviderStatus(state="pending")
@@ -149,6 +176,8 @@ class FakeSmsCarrier(SmsRegistrationProvider):
         self.detached: list[str] = []
         # True: detach_number says the number left its messaging service.
         self.detach_leaves_service = False
+        # Raised by discard: the carrier delete must be tried again.
+        self.discard_error: Exception | None = None
 
     async def requirements(self, country_code, number_type, subject_type):
         return Requirements(
@@ -220,6 +249,8 @@ class FakeSmsCarrier(SmsRegistrationProvider):
         return {}
 
     async def discard(self, refs):
+        if self.discard_error is not None:
+            raise self.discard_error
         self.discarded.append(refs)
 
     async def attach_number(self, refs, *, provider_resource_id, e164):
@@ -320,7 +351,31 @@ def pinned_catalog(tmp_path, monkeypatch):
                             "campaign_vetting_usd": "15.00",
                             "campaign_monthly_usd": "10.00",
                         },
-                    }
+                        # Unlike any other brand price here, so a test
+                        # sees which row was used.
+                        "business_low_volume": {
+                            "brand_usd": "3.00",
+                            "campaign_vetting_usd": "15.00",
+                            "campaign_monthly_usd": "1.50",
+                            "faster_lane_usd": "41.50",
+                        },
+                    },
+                    {
+                        # A carrier whose fees are all zero.
+                        "provider": "zero",
+                        "last_verified": "2026-10-13",
+                        "source_url": "",
+                        "person": {
+                            "brand_usd": "0",
+                            "campaign_vetting_usd": "0",
+                            "campaign_monthly_usd": "0",
+                        },
+                        "business": {
+                            "brand_usd": "0",
+                            "campaign_vetting_usd": "0",
+                            "campaign_monthly_usd": "0",
+                        },
+                    },
                 ],
             }
         )
@@ -449,7 +504,7 @@ async def test_requires_auth(client) -> None:
 # -- create ---------------------------------------------------------------
 
 
-async def test_create_stores_state_refs_and_the_name_only(
+async def test_create_stores_state_refs_the_name_and_the_kept_answers(
     client, org_and_key, carrier, async_session
 ) -> None:
     org_id, _, key = org_and_key
@@ -471,11 +526,24 @@ async def test_create_stores_state_refs_and_the_name_only(
     assert file.filename == "upload"  # the customer's file name is dropped
 
     row = (await async_session.execute(select(CarrierVerification))).scalar_one()
-    assert row.provider_refs == {"bundle_sid": "B1"}
-    # The name is the one personal value kept; nothing else from the form.
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1"}
+    # The answers are kept for a resubmit, in one private key; never the file.
+    assert row.provider_refs["application"] == {
+        "schema_version": 1,
+        "subject_type": "person",
+        "fields": {"first_name": "Ada", "last_name": "Lovelace"},
+        "address": None,
+        "documents": {"proof_of_identity": {"option": "passport", "fields": {}}},
+        "quote_id": _QUOTE_ID,
+    }
     assert row.subject_name == "Ada Lovelace"
-    stored = " ".join(str(v) for k, v in vars(row).items() if k != "subject_name")
+    stored = " ".join(
+        str(v)
+        for k, v in vars(row).items()
+        if k not in ("subject_name", "provider_refs")
+    )
     assert "Ada" not in stored and "Lovelace" not in stored and "jpeg" not in stored
+    assert "jpeg" not in str(row.provider_refs)
 
 
 async def test_create_returns_field_problems_and_stores_nothing(
@@ -978,7 +1046,7 @@ async def test_cancel_is_refused_while_under_review(
     assert resp.status_code == 409 and "under review" in resp.json()["detail"]
     assert carrier.discarded == []
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
-    assert row.state == "submitted" and row.provider_refs == {"bundle_sid": "B1"}
+    assert row.state == "submitted" and _ids(row.provider_refs) == {"bundle_sid": "B1"}
 
 
 async def test_rejected_verification_can_be_dismissed(
@@ -1943,13 +2011,34 @@ async def test_create_keeps_waiting_when_a_refused_draft_cannot_be_discarded(
         raise SubmitRefused([Problem(field="", message=NOT_ACCEPTED)])
 
     async def boom(refs):
-        raise RuntimeError("carrier down")
+        # What a plug-in's discard raises on an outage (DiscardFailures).
+        raise VerificationProviderError("carrier down")
 
     carrier.submit, carrier.discard = refuse, boom
     resp = await _create(client, key)
     assert resp.status_code == 201, resp.text
     # Not stuck in 'submitting': the sweeper tries again.
     assert resp.json()["state"] == "awaiting_review"
+
+
+async def test_create_rejects_a_refused_draft_when_discard_escapes_with_a_bug(
+    client, org_and_key, carrier
+) -> None:
+    """An error that escapes discard outside its steps (a bug) counts as a
+    refusal, as on a customer cancel: rejected with discard_refused, not
+    left for the pass to submit and discard again on every tick."""
+    _, _, key = org_and_key
+
+    async def refuse(refs):
+        raise SubmitRefused([Problem(field="", message=NOT_ACCEPTED)])
+
+    async def bug(refs):
+        raise KeyError("address_id")
+
+    carrier.submit, carrier.discard = refuse, bug
+    resp = await _create(client, key)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "rejected"
 
 
 async def test_superadmin_approve_reports_a_refused_submit(
@@ -1990,7 +2079,15 @@ async def test_sweeper_submits_waiting_drafts_and_pulls_decisions(
         async_session,
         lambda name, purpose="number": carrier if name == "fake" else None,
     )
-    assert counts == {"submitted": 0, "refreshed": 0, "forgotten": 0}
+    assert counts == {
+        "submitted": 0,
+        "refreshed": 0,
+        "forgotten": 0,
+        "closed": 0,
+        "kept_answers_deleted": 0,
+        "kept_files_deleted": 0,
+        "integration_connections_deleted": 0,
+    }
     assert carrier.submitted == []
     await _set_state(async_session, waiting, "awaiting_review", age_s=3 * 60)
     carrier.remote_status = ProviderStatus(state="approved")
@@ -2077,22 +2174,69 @@ async def test_sweeper_keeps_a_refused_draft_when_the_discard_fails(
     carrier.check_problems = [Problem(field="", message="document unreadable")]
 
     async def boom(refs):
-        raise RuntimeError("carrier down")
+        raise VerificationProviderError("carrier down")
 
     carrier.discard = boom
     counts = await sweep_verifications(
         async_session,
         lambda name, purpose="number": carrier if name == "fake" else None,
     )
-    assert counts == {"submitted": 0, "refreshed": 0, "forgotten": 0}
+    assert counts == {
+        "submitted": 0,
+        "refreshed": 0,
+        "forgotten": 0,
+        "closed": 0,
+        "kept_answers_deleted": 0,
+        "kept_files_deleted": 0,
+        "integration_connections_deleted": 0,
+    }
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
-    assert row.state == "awaiting_review" and row.provider_refs == {"bundle_sid": "B1"}
+    assert row.state == "awaiting_review" and _ids(row.provider_refs) == {
+        "bundle_sid": "B1"
+    }
     assert (
         await async_session.execute(
             select(AuditLog).where(AuditLog.action == "verification.reject")
         )
     ).scalar_one_or_none() is None
+
+
+async def test_sweeper_rejects_a_refused_draft_the_carrier_will_not_delete(
+    client, org_and_key, carrier, async_session
+) -> None:
+    """A delete the carrier refuses does not keep the draft looping: the
+    row is rejected in Hail, the ids kept under ``discard_refused``."""
+    from hailhq.api.routes.verifications import sweep_verifications
+
+    _, _, key = org_and_key
+    vid = await _unsent(client, key, carrier, async_session)
+    await _set_state(async_session, vid, "awaiting_review", age_s=3 * 60)
+    carrier.check_problems = [Problem(field="", message="document unreadable")]
+
+    async def refuse(refs):
+        raise _refused(CarrierRequestError(409))
+
+    carrier.discard = refuse
+    await sweep_verifications(
+        async_session,
+        lambda name, purpose="number": carrier if name == "fake" else None,
+    )
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+    assert row.state == "rejected"
+    mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+    assert mark["status"] == 409 and mark["held"] == {"bundle_sid": "B1"}
+    assert "bundle_sid" not in row.provider_refs
+
+    # The customer dismisses it: the mark stays on the cancelled row.
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    await async_session.refresh(row)
+    assert row.state == "cancelled"
+    assert row.provider_refs[verifications_routes.DISCARD_REFUSED]["held"] == {
+        "bundle_sid": "B1"
+    }
 
 
 async def test_a_check_that_fails_partway_keeps_only_the_ids_it_added(
@@ -2116,7 +2260,7 @@ async def test_a_check_that_fails_partway_keeps_only_the_ids_it_added(
     )
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
-    assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
 
 
 async def test_a_discard_that_fails_partway_keeps_the_ids_it_added(
@@ -2132,7 +2276,7 @@ async def test_a_discard_that_fails_partway_keeps_the_ids_it_added(
     async def discard(refs):
         refs["deleting_id"] = "D1"
         refs["bundle_sid"] = "changed"
-        raise RuntimeError("carrier down")
+        raise VerificationProviderError("carrier down")
 
     carrier.discard = discard
     await sweep_verifications(
@@ -2142,11 +2286,11 @@ async def test_a_discard_that_fails_partway_keeps_the_ids_it_added(
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
     assert row.state == "awaiting_review"
-    assert row.provider_refs == {"bundle_sid": "B1", "deleting_id": "D1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "deleting_id": "D1"}
 
 
 @pytest.mark.parametrize(
-    "fail", [RuntimeError("carrier down"), asyncio.CancelledError()]
+    "fail", [VerificationProviderError("carrier down"), asyncio.CancelledError()]
 )
 async def test_ids_check_wrote_survive_a_failed_or_cut_discard(
     client, org_and_key, carrier, async_session, fail
@@ -2176,10 +2320,10 @@ async def test_ids_check_wrote_survive_a_failed_or_cut_discard(
     if not isinstance(fail, asyncio.CancelledError):
         await sweep_verifications(async_session, registry)
         # The row in memory matches the saved one, not discard()'s half.
-        assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+        assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
     await async_session.refresh(row)
     assert row.state == "awaiting_review"
-    assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
 
 
 async def test_a_refused_submit_discards_the_refs_as_they_are_now(
@@ -2209,7 +2353,7 @@ async def test_a_refused_submit_discards_the_refs_as_they_are_now(
 
 
 @pytest.mark.parametrize(
-    "fail", [RuntimeError("carrier down"), asyncio.CancelledError()]
+    "fail", [VerificationProviderError("carrier down"), asyncio.CancelledError()]
 )
 async def test_ids_submit_wrote_survive_a_failed_or_cut_discard(
     client, org_and_key, carrier, async_session, fail
@@ -2240,7 +2384,7 @@ async def test_ids_submit_wrote_survive_a_failed_or_cut_discard(
         await sweep_verifications(async_session, registry)
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
-    assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
     # A failed discard waits for the next try; a cut one is left
     # 'submitting', for _refresh to settle.
     cut_off = isinstance(fail, asyncio.CancelledError)
@@ -2264,7 +2408,12 @@ def _sms_submission(**overrides) -> dict:
         "number_type": "local",
         "subject_type": "business",
         "fields": json.dumps(
-            {"legal_name": "Acme", "campaign_description": "Order updates"}
+            {
+                "legal_name": "Acme",
+                "campaign_description": "Order updates",
+                # A vetted company: blank would file low volume.
+                "daily_texts": "OVER_2000",
+            }
         ),
         "address": json.dumps(
             {
@@ -2914,6 +3063,436 @@ async def test_cancel_a_person_registration_frees_the_number_service(
     assert any("enable-sms" in r.getMessage() for r in caplog.records)
 
 
+async def test_cancel_answers_503_and_keeps_the_row_when_the_carrier_delete_fails(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    number = await _us_number(async_session, org_id)
+    vid = await _approved_sms_row(client, key, async_session, sms_carrier)
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+    refs_before = dict(row.provider_refs)
+    sms_carrier.discard_error = VerificationProviderError("Telnyx discard failed")
+
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == "carrier unavailable; try again later"
+    await async_session.refresh(row)
+    assert row.state == "approved" and row.cancelled_at is None
+    assert row.provider_refs == refs_before
+    await async_session.refresh(number)
+    assert number.sms_registration_id == row.id
+
+    # The carrier answers again: the same cancel goes through.
+    sms_carrier.discard_error = None
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "cancelled"
+
+
+def _refused(cause: Exception) -> DiscardRefused:
+    """A ``DiscardRefused`` raised from ``cause``, as the plug-ins raise it."""
+    try:
+        try:
+            raise cause
+        except Exception as exc:
+            raise DiscardRefused("refused") from exc
+    except DiscardRefused as refused:
+        return refused
+
+
+@pytest.mark.parametrize(
+    ("cause", "status", "wrapped"),
+    [
+        (CarrierRequestError(409), 409, True),
+        (CarrierRequestError(422), 422, True),
+        (KeyError("x"), None, True),
+        # Raised by discard outside its steps: counted the same way.
+        (CarrierRequestError(403), 403, False),
+        (KeyError("y"), None, False),
+    ],
+)
+async def test_cancel_goes_through_with_a_mark_when_the_carrier_refuses(
+    client, org_and_key, sms_carrier, async_session, cause, status, wrapped
+) -> None:
+    """A carrier that refuses the delete (or a bug in the delete) does not
+    block the cancel: the row is cancelled in Hail, and the carrier ids are
+    kept under ``discard_refused`` for ops, without the customer's answers."""
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    number = await _us_number(async_session, org_id)
+    vid = await _approved_sms_row(client, key, async_session, sms_carrier)
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+    row.provider_refs = {**row.provider_refs, "campaign_id": "C1", "brand_id": "B1"}
+    await async_session.commit()
+    sms_carrier.discard_error = _refused(cause) if wrapped else cause
+
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "cancelled"
+    assert resp.json()["cancellable"] is False
+    await async_session.refresh(row)
+    assert row.state == "cancelled" and row.cancelled_at is not None
+    mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+    assert mark["status"] == status and mark["at"]
+    assert mark["held"]["campaign_id"] == "C1" and mark["held"]["brand_id"] == "B1"
+    assert not set(mark["held"]) & set(REGISTRATION_ANSWER_REFS)
+    # Like any cancel: nothing but the mark and the kept answers at the top.
+    assert "campaign_id" not in row.provider_refs
+    await async_session.refresh(number)
+    assert number.sms_registration_id is None
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "verification.cancel")
+        )
+    ).scalar_one()
+    assert audit.payload["state_before"] == "approved"
+
+
+def _telnyx_row(org_id) -> CarrierVerification:
+    return CarrierVerification(
+        organization_id=org_id,
+        provider="telnyx",
+        country_code="US",
+        number_type="local",
+        subject_type="business",
+        subject_name="Acme",
+        purpose="sms",
+        state="approved",
+        approved_at=datetime.now(timezone.utc),
+        provider_refs={"brand_id": "B1", "campaign_id": "C1"},
+        requirements_version="1",
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused", "status"),
+    [
+        (403, True, 403),
+        (409, True, 409),
+        (400, True, 400),
+        ("bug", True, None),
+        (500, False, None),
+        (401, False, None),
+        (408, False, None),
+        (425, False, None),
+        (429, False, None),
+        ("timeout", False, None),
+    ],
+)
+async def test_cancel_with_the_real_telnyx_plugin(
+    client, org_and_key, async_session, answer, refused, status
+) -> None:
+    """The Telnyx 10DLC plug-in end to end. A refusal of the brand delete
+    (Telnyx keeps a brand for 3 months after its campaign) cancels in Hail
+    with the mark; an outage, a 401 or a rate limit answers 503 and changes
+    nothing."""
+    org_id, _, key = org_and_key
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/10dlc/brand/" not in request.url.path:
+            return httpx.Response(200, json={})
+        if answer == "bug":
+            raise KeyError("x")
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(answer, json={"errors": []})
+
+    telnyx = TelnyxSmsRegistrationProvider(
+        api_key="k",
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            base_url="https://api.telnyx.com/v2",
+        ),
+    )
+    app.dependency_overrides[get_verification_registry] = lambda: (
+        lambda name, purpose="number": telnyx if name == "telnyx" else None
+    )
+    try:
+        row = _telnyx_row(org_id)
+        async_session.add(row)
+        await async_session.commit()
+
+        resp = await client.delete(f"/verifications/{row.id}", headers=_auth(key))
+    finally:
+        app.dependency_overrides.pop(get_verification_registry, None)
+
+    await async_session.refresh(row)
+    if refused:
+        assert resp.status_code == 200, resp.text
+        assert row.state == "cancelled"
+        mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+        assert mark["status"] == status
+        assert mark["held"]["brand_id"] == "B1"
+    else:
+        assert resp.status_code == 503, resp.text
+        assert row.state == "approved" and row.cancelled_at is None
+        assert row.provider_refs["brand_id"] == "B1"
+        assert row.provider_refs["campaign_id"] == "C1"
+        assert verifications_routes.DISCARD_REFUSED not in row.provider_refs
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused", "status"),
+    [
+        (400, True, 400),
+        (403, True, 403),
+        (409, True, 409),
+        (500, False, None),
+        (429, False, None),
+        ("timeout", False, None),
+    ],
+)
+async def test_cancel_when_telnyx_refuses_a_number_unlink(
+    client, org_and_key, async_session, answer, refused, status
+) -> None:
+    """The real Telnyx plug-in, with the number unlink failing and the
+    campaign and brand deletes working. A refusal (a 400 every time) does
+    not block the cancel: it goes through with the number named in
+    ``discard_refused``. An outage answers 503 and changes nothing."""
+    org_id, _, key = org_and_key
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if "/10dlc/phone_number_campaigns/" not in request.url.path:
+            return httpx.Response(200, json={})
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(answer, json={"errors": []})
+
+    telnyx = TelnyxSmsRegistrationProvider(
+        api_key="k",
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            base_url="https://api.telnyx.com/v2",
+        ),
+    )
+    app.dependency_overrides[get_verification_registry] = lambda: (
+        lambda name, purpose="number": telnyx if name == "telnyx" else None
+    )
+    try:
+        row = _telnyx_row(org_id)
+        async_session.add(row)
+        await async_session.commit()
+        number = await _us_number(
+            async_session, org_id, provider="telnyx", resource="TN1"
+        )
+        number.sms_registration_id = row.id
+        await async_session.commit()
+
+        resp = await client.delete(f"/verifications/{row.id}", headers=_auth(key))
+    finally:
+        app.dependency_overrides.pop(get_verification_registry, None)
+
+    await async_session.refresh(row)
+    await async_session.refresh(number)
+    if refused:
+        assert resp.status_code == 200, resp.text
+        assert row.state == "cancelled" and row.cancelled_at is not None
+        # The campaign and brand are deleted all the same.
+        assert any("/10dlc/campaign/C1" in c for c in calls)
+        mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+        assert mark["status"] == status
+        assert mark["held"]["brand_id"] == "B1"
+        assert mark["unlinks"] == [
+            {
+                "number_id": str(number.id),
+                "provider_resource_id": "TN1",
+                "status": status,
+            }
+        ]
+        assert number.sms_registration_id is None
+    else:
+        assert resp.status_code == 503, resp.text
+        assert row.state == "approved" and row.cancelled_at is None
+        assert row.provider_refs["brand_id"] == "B1"
+        assert row.provider_refs["campaign_id"] == "C1"
+        assert verifications_routes.DISCARD_REFUSED not in row.provider_refs
+        assert number.sms_registration_id == row.id
+
+
+async def test_cancel_locked_raises_a_refused_unlink_without_mark_refused(
+    org_and_key, sms_carrier, async_session
+) -> None:
+    """Account close (``mark_refused`` False): a refused unlink raises
+    ``DiscardRefused`` with the carrier's status, after the discard ran, so
+    the close applies its retry window."""
+    from hailhq.core.carrier_routing import carrier_http_status
+
+    org_id, _, _ = org_and_key
+    row = _telnyx_row(org_id)
+    row.provider = "fake"
+    async_session.add(row)
+    await async_session.commit()
+    number = await _us_number(async_session, org_id)
+    number.sms_registration_id = row.id
+    await async_session.commit()
+
+    async def refuse(refs, *, provider_resource_id, e164):
+        raise CarrierRequestError(403)
+
+    sms_carrier.detach_number = refuse
+    with pytest.raises(DiscardRefused) as raised:
+        await verifications_routes.cancel_locked(
+            async_session, row, sms_carrier, keep_brand=False
+        )
+    assert carrier_http_status(raised.value) == 403
+    assert sms_carrier.discarded  # the discard ran first
+    await async_session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (TwilioRestException(400, "u", msg="x"), True),
+        (TwilioRestException(409, "u", msg="x"), True),
+        (TwilioRestException(503, "u", msg="x"), False),
+        (TwilioRestException(429, "u", msg="x"), False),
+    ],
+)
+async def test_cancel_a_toll_free_registration_twilio_refuses(
+    client, org_and_key, async_session, error, refused
+) -> None:
+    """A toll-free verification Twilio refuses to delete is cancelled in
+    Hail with the mark, not answered 503 'try again'."""
+    org_id, _, key = org_and_key
+    twilio = Mock()
+    twilio.messaging.v1.tollfree_verifications.return_value.delete.side_effect = error
+    plugin = TwilioSmsRegistrationProvider(
+        account_sid="AC1",
+        auth_token="t",
+        client=twilio,
+        primary_profile_sid="BU0",
+        sms_provider=Mock(),
+    )
+    app.dependency_overrides[get_verification_registry] = lambda: (
+        lambda name, purpose="number": plugin if name == "twilio" else None
+    )
+    try:
+        number = await _us_number(
+            async_session, org_id, e164="+18005550100", provider="twilio"
+        )
+        row = CarrierVerification(
+            organization_id=org_id,
+            provider="twilio",
+            country_code="US",
+            number_type="toll_free",
+            number_id=number.id,
+            subject_type="business",
+            subject_name="Acme",
+            purpose="sms",
+            state="approved",
+            approved_at=datetime.now(timezone.utc),
+            provider_refs={
+                "registration_kind": "toll_free",
+                "tollfree_verification_sid": "HH1",
+            },
+            requirements_version="1",
+        )
+        async_session.add(row)
+        await async_session.commit()
+
+        resp = await client.delete(f"/verifications/{row.id}", headers=_auth(key))
+    finally:
+        app.dependency_overrides.pop(get_verification_registry, None)
+
+    await async_session.refresh(row)
+    if refused:
+        assert resp.status_code == 200, resp.text
+        mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+        assert mark["status"] == error.status
+        assert mark["held"]["tollfree_verification_sid"] == "HH1"
+        assert row.state == "cancelled"
+    else:
+        assert resp.status_code == 503, resp.text
+        assert row.state == "approved"
+        assert row.provider_refs["tollfree_verification_sid"] == "HH1"
+
+
+async def test_a_closed_org_number_is_not_set_up_for_sms_again(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    """Account close cancels the registration while its numbers are being
+    released: a number that left a person's service stays off SMS."""
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    number = await _us_number(async_session, org_id)
+    vid = await _approved_sms_row(
+        client, key, async_session, sms_carrier, subject_type="person"
+    )
+    sms_carrier.detach_leaves_service = True
+    async_session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+            source="hail_website",
+        )
+    )
+    await async_session.commit()
+    set_up: list = []
+
+    async def ensure_sms(db, phone_number):
+        set_up.append(phone_number.id)
+
+    monkeypatch.setattr(verifications_routes.sms_setup, "ensure_sms", ensure_sms)
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+
+    await verifications_routes.cancel_locked(
+        async_session, row, sms_carrier, keep_brand=False
+    )
+    await async_session.commit()
+
+    assert sms_carrier.detached == [number.provider_resource_id]
+    assert set_up == []
+    await async_session.refresh(number)
+    assert number.sms_registration_id is None and number.messaging_service_sid is None
+
+
+async def test_cancel_locked_reads_the_close_on_the_callers_clock(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    """The account close pass passes its ``now``: an org closed by that time
+    counts as closed, even when the wall clock has not reached it."""
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    await _us_number(async_session, org_id)
+    vid = await _approved_sms_row(
+        client, key, async_session, sms_carrier, subject_type="person"
+    )
+    sms_carrier.detach_leaves_service = True
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    async_session.add(
+        OrgClosure(organization_id=org_id, closed_at=later, source="hail_website")
+    )
+    await async_session.commit()
+    set_up: list = []
+
+    async def ensure_sms(db, phone_number):
+        set_up.append(phone_number.id)
+
+    monkeypatch.setattr(verifications_routes.sms_setup, "ensure_sms", ensure_sms)
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+
+    await verifications_routes.cancel_locked(
+        async_session,
+        row,
+        sms_carrier,
+        keep_brand=False,
+        now=later + timedelta(minutes=1),
+    )
+    await async_session.commit()
+
+    assert set_up == []
+    assert row.cancelled_at == later + timedelta(minutes=1)
+
+
 async def test_an_approved_number_verification_cannot_be_cancelled(
     client, org_and_key, async_session
 ) -> None:
@@ -3230,9 +3809,11 @@ async def test_campaign_id_written_during_a_poll_is_saved(
     assert decided == []
 
 
+@pytest.mark.parametrize("unlink_error", [None, CarrierRequestError(400)])
 async def test_telnyx_release_unlinks_the_number_from_the_campaign(
-    client, org_and_key, async_session, monkeypatch
+    client, org_and_key, async_session, monkeypatch, unlink_error
 ) -> None:
+    """A failed unlink is logged and the release goes on."""
     from unittest.mock import AsyncMock, MagicMock
 
     from hailhq.api.routes import numbers as numbers_routes
@@ -3264,7 +3845,7 @@ async def test_telnyx_release_unlinks_the_number_from_the_campaign(
         "hailhq.core.providers.telnyx.TelnyxClient.release_number", release
     )
     plugin = MagicMock(spec=SmsRegistrationProvider)
-    plugin.detach_number = AsyncMock(return_value=False)
+    plugin.detach_number = AsyncMock(return_value=False, side_effect=unlink_error)
     monkeypatch.setattr(
         numbers_routes,
         "get_verification_provider",
@@ -3697,7 +4278,7 @@ async def test_credit_needed_counts_the_rows_covered_after_a_waiting_one(
     monkeypatch.setattr(
         sms_registration_fees,
         "campaign_fee_cents",
-        lambda provider, subject_type: fees[subject_type],
+        lambda provider, subject_type, low_volume=False: fees[subject_type],
     )
     sms_carrier.campaign_key = "campaign_id"
     await _set_balance(async_session, org_id, 8)
@@ -5054,7 +5635,7 @@ async def test_a_refused_submit_keeps_a_filed_campaign_when_the_discard_fails(
         raise SubmitRefused([Problem(field="", message=NOT_ACCEPTED)])
 
     async def boom(refs):
-        raise RuntimeError("carrier down")
+        raise VerificationProviderError("carrier down")
 
     sms_carrier.submit, sms_carrier.discard = refuse, boom
     await verifications_routes.sweep_verifications(
@@ -5120,7 +5701,7 @@ async def test_admin_approve_shows_the_refusal_when_the_discard_fails(
         raise SubmitRefused([Problem(field="", message=NOT_ACCEPTED, raw="nope")])
 
     async def boom(refs):
-        raise RuntimeError("carrier down")
+        raise VerificationProviderError("carrier down")
 
     sms_carrier.submit, sms_carrier.discard = refuse, boom
     app.dependency_overrides[require_superadmin] = lambda: SimpleNamespace(
@@ -5190,7 +5771,7 @@ async def test_a_sweeper_check_that_fails_keeps_the_ids_it_wrote(
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
     assert row.state == "awaiting_review"
-    assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
 
 
 @pytest.mark.usefixtures("us_number")
@@ -5377,6 +5958,7 @@ _TELNYX_BUSINESS = {
     "rep_email": "ada@acme.example",
     "rep_phone": "+15125550100",
     "rep_title": "CEO",
+    "daily_texts": "OVER_2000",
     "campaign_description": "Order updates and delivery notices for customers who ordered on our site.",
     "sample_1": "Acme: your order 123 shipped. Reply STOP to opt out.",
     "sample_2": "Acme: your order 123 was delivered. Reply STOP to opt out.",
@@ -6587,7 +7169,7 @@ async def test_a_superadmin_reject_whose_discard_fails_answers_502(
 
     async def boom(refs):
         refs["filed_id"] = "F1"  # half done
-        raise RuntimeError("carrier down")
+        raise VerificationProviderError("carrier down")
 
     carrier.discard = boom
     app.dependency_overrides[require_superadmin] = lambda: SimpleNamespace(
@@ -6605,12 +7187,41 @@ async def test_a_superadmin_reject_whose_discard_fails_answers_502(
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
     assert row.state == "awaiting_review"
-    assert row.provider_refs == {"bundle_sid": "B1", "filed_id": "F1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "filed_id": "F1"}
     assert (
         await async_session.execute(
             select(AuditLog).where(AuditLog.action == "verification.reject")
         )
     ).scalar_one_or_none() is None
+
+
+async def test_a_superadmin_reject_the_carrier_will_not_delete_goes_through(
+    client, org_and_key, carrier, async_session
+) -> None:
+    _, _, key = org_and_key
+    vid = await _unsent(client, key, carrier, async_session)
+
+    async def refuse(refs):
+        raise _refused(KeyError("x"))
+
+    carrier.discard = refuse
+    app.dependency_overrides[require_superadmin] = lambda: SimpleNamespace(
+        user_id=uuid.uuid4(), api_key_id=None, superadmin=True
+    )
+    try:
+        resp = await client.post(
+            f"/admin/verifications/{vid}/reject",
+            json={"reason": "no"},
+            headers=_auth(key),
+        )
+    finally:
+        app.dependency_overrides.pop(require_superadmin, None)
+    assert resp.status_code == 200, resp.text
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(row)
+    assert row.state == "rejected"
+    mark = row.provider_refs[verifications_routes.DISCARD_REFUSED]
+    assert mark["status"] is None and mark["held"] == {"bundle_sid": "B1"}
 
 
 async def test_a_status_poll_that_fails_partway_keeps_only_the_ids_it_added(
@@ -6635,7 +7246,7 @@ async def test_a_status_poll_that_fails_partway_keeps_only_the_ids_it_added(
     row = await async_session.get(CarrierVerification, uuid.UUID(vid))
     await async_session.refresh(row)
     assert row.state == "submitted"
-    assert row.provider_refs == {"bundle_sid": "B1", "campaign_id": "C1"}
+    assert _ids(row.provider_refs) == {"bundle_sid": "B1", "campaign_id": "C1"}
 
 
 @pytest.mark.usefixtures("us_number")
@@ -6817,6 +7428,40 @@ async def test_old_ended_applications_lose_their_saved_answers(
         assert kept is (name in ("new_cancelled", "old_submitted")), name
         # Only the answers go: the billing mark stays.
         assert row.provider_refs["brand_reused"] is True
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_background_pass_deletes_answers_of_closed_orgs(
+    client, org_and_key, sms_carrier, async_session
+):
+    """The pass clears a closed org's answers even when the closure endpoint
+    did not (it failed, or a refresh wrote them back)."""
+    from datetime import datetime, timezone
+
+    from hailhq.api.routes.verifications import sweep_verifications
+    from hailhq.core.models import OrgClosure
+    from hailhq.core.retention import REGISTRATION_ANSWER_REFS
+
+    org_id, _, key = org_and_key
+    vid = (await _post_sms(client, key)).json()["id"]
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    assert "application" in row.provider_refs
+    async_session.add(
+        OrgClosure(
+            organization_id=org_id,
+            closed_at=datetime.now(timezone.utc),
+            source="hail_website",
+        )
+    )
+    await async_session.commit()
+
+    counts = await sweep_verifications(async_session, lambda *_: None)
+
+    assert counts["closed"] == 1
+    await async_session.refresh(row)
+    assert not set(REGISTRATION_ANSWER_REFS) & row.provider_refs.keys()
+    assert row.subject_name is None and row.state == "submitted"
+    assert (await sweep_verifications(async_session, lambda *_: None))["closed"] == 0
 
 
 @pytest.mark.usefixtures("us_number")
@@ -7299,6 +7944,24 @@ async def test_incomplete_legacy_provider_address_returns_support_guidance(
     assert response.status_code == 404 and "support" in response.json()["detail"]
 
 
+def test_a_billed_refusal_reason_is_cut_by_purpose() -> None:
+    reason = "z" * 3000
+    assert len(_billed_reason(reason, "sms")) == _SMS_REASON_MAX
+    assert _billed_reason(reason, "number") == "z" * 500
+
+
+def test_a_long_sms_reason_from_a_poll_is_capped() -> None:
+    row = CarrierVerification(
+        state="submitted",
+        purpose="sms",
+        updated_at=datetime.now(timezone.utc),
+        provider_refs={},
+    )
+    status = ProviderStatus(state="rejected", reason="y" * 5000, raw_reason="x")
+    assert verifications_routes._apply_status(row, status) is True
+    assert len(row.rejection_reason) <= _SMS_REASON_MAX
+
+
 def test_a_hold_found_while_submitting_keeps_its_repair_guidance() -> None:
     from datetime import datetime, timezone
 
@@ -7346,6 +8009,54 @@ async def test_a_legacy_evidence_hold_is_not_audited_as_a_refusal(monkeypatch) -
     assert written == ["verification.campaign_refused"]
 
 
+@pytest.mark.parametrize(
+    "refs, pollable",
+    [
+        # Held because the faster lane failed: Hail keeps reading the brand.
+        ({"needs_information": True, "faster_lane_failed": True}, True),
+        # Every other hold waits for the customer.
+        ({"needs_information": True}, False),
+        ({"needs_information": True, "campaign_needs_repair": True}, False),
+        ({}, True),
+    ],
+)
+def test_only_a_failed_faster_lane_hold_is_still_polled(refs, pollable) -> None:
+    row = CarrierVerification(
+        state="submitted",
+        purpose="sms",
+        updated_at=datetime.now(timezone.utc),
+        provider_refs=refs,
+    )
+    assert verifications_routes._pollable(row) is pollable
+
+
+async def test_a_failed_lane_hold_that_ends_drops_its_guidance() -> None:
+    """The brand was verified later: the plug-in dropped the hold, so the
+    row reads as a normal pending one again."""
+    held = {"low_volume": True, "needs_information": True, "faster_lane_failed": True}
+    row = CarrierVerification(
+        id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        state="submitted",
+        purpose="sms",
+        updated_at=datetime.now(timezone.utc),
+        rejection_reason="Cancel this registration and register again.",
+        provider_refs={"low_volume": True, "brand_verified": True},
+    )
+    assert await verifications_routes._poll_and_apply(
+        None, row, ProviderStatus(state="pending"), lambda *a: None, held
+    )
+    assert row.state == "submitted" and row.rejection_reason is None
+    # Still held: the same guidance stays, and nothing changes.
+    row.rejection_reason = "Cancel this registration and register again."
+    row.provider_refs = dict(held)
+    still = ProviderStatus(state="pending", reason=row.rejection_reason)
+    assert not await verifications_routes._poll_and_apply(
+        None, row, still, lambda *a: None, dict(held)
+    )
+    assert row.rejection_reason == "Cancel this registration and register again."
+
+
 async def test_refusal_audit_is_dropped_on_rollback(async_session):
     """A rolled-back refusal leaves no audit row; a committed one writes it."""
     db = async_session
@@ -7356,3 +8067,771 @@ async def test_refusal_audit_is_dropped_on_rollback(async_session):
     await db.rollback()
     await sms_registration.drain_audits()
     assert db.sync_session.info.get("sms_attach_refused_audits") is None
+
+
+# -- Low-volume company registrations --------------------------------------
+
+_LOW_VOLUME = json.dumps(
+    {
+        "legal_name": "Acme",
+        "campaign_description": "Order updates",
+        "daily_texts": "UP_TO_2000",
+    }
+)
+_FASTER_LANE = json.dumps({**json.loads(_LOW_VOLUME), "faster_lane_ok": "YES"})
+
+
+def _low_volume_filing_fee(**kwargs) -> int:
+    return sms_registration_fees.filing_fee_cents(
+        "fake", "business", low_volume=True, **kwargs
+    )
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_low_volume_company_files_on_the_low_volume_floor(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    low = _low_volume_filing_fee()
+    # 3.00 brand with no vetting + 15.00 campaign review.
+    assert low == 1800
+    await _set_balance(async_session, org_id, low - 1)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 402
+    # A vetted company still needs the vetted brand's cost.
+    await _set_balance(async_session, org_id, low)
+    assert (await _post_sms(client, key)).status_code == 402
+    assert sms_carrier.drafts == []
+    resp = await _post_sms(client, key, fields=_LOW_VOLUME)
+    assert resp.status_code == 201, resp.text
+    # One decision: it priced the filing, went to the plug-in, and marks the row.
+    assert sms_carrier.drafts[-1]["low_volume"] is True
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert refs["low_volume"] is True and "faster_lane_ok" not in refs
+
+
+@pytest.mark.usefixtures("us_number")
+@pytest.mark.parametrize("answer", [None, "NOT_SURE"])
+async def test_a_company_that_does_not_say_files_low_volume(
+    client, org_and_key, sms_carrier, async_session, answer
+) -> None:
+    """Old clients that omit the answer, and "not sure yet", file low volume."""
+    org_id, _, key = org_and_key
+    fields = {"legal_name": "Acme", "campaign_description": "Order updates"}
+    if answer:
+        fields["daily_texts"] = answer
+    await _set_balance(async_session, org_id, _low_volume_filing_fee())
+    resp = await _post_sms(client, key, fields=json.dumps(fields))
+    assert resp.status_code == 201, resp.text
+    assert (await _stored_refs(async_session, resp.json()["id"]))["low_volume"] is True
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_vetted_company_gets_no_markers(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    fields = {**json.loads(_sms_submission()["fields"]), "faster_lane_ok": "YES"}
+    resp = await _post_sms(client, key, fields=json.dumps(fields))
+    assert resp.status_code == 201, resp.text
+    assert "low_volume" not in sms_carrier.drafts[-1]
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert "low_volume" not in refs and "faster_lane_ok" not in refs
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_ticked_faster_lane_files_on_the_worst_case_floor(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    worst = _low_volume_filing_fee(faster_lane=True)
+    assert worst == _low_volume_filing_fee() + 4150
+    await _set_balance(async_session, org_id, worst - 1)
+    assert (await _post_sms(client, key, fields=_FASTER_LANE)).status_code == 402
+    await _set_balance(async_session, org_id, worst)
+    resp = await _post_sms(client, key, fields=_FASTER_LANE)
+    assert resp.status_code == 201, resp.text
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert refs["low_volume"] is True and refs["faster_lane_ok"] is True
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_billed_refusal_carries_the_low_volume_marker(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    sms_carrier.problems = [Problem(field="ein", message="Check the number.")]
+    sms_carrier.billed_refs = {"brand_id": "B7"}
+    resp = await _post_sms(client, key, fields=_LOW_VOLUME)
+    assert resp.status_code == 422, resp.text
+    row = (
+        await async_session.execute(
+            select(CarrierVerification).where(
+                CarrierVerification.organization_id == org_id
+            )
+        )
+    ).scalar_one()
+    assert row.state == "rejected" and row.provider_refs["low_volume"] is True
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_person_never_files_on_the_low_volume_floor(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    person = sms_registration_fees.filing_fee_cents("fake", "person")
+    assert _low_volume_filing_fee() < person
+    await _set_balance(async_session, org_id, _low_volume_filing_fee())
+    resp = await _post_sms(client, key, subject_type="person", fields=_FASTER_LANE)
+    assert resp.status_code == 402, resp.text
+    await _set_balance(async_session, org_id, person)
+    resp = await _post_sms(client, key, subject_type="person", fields=_FASTER_LANE)
+    assert resp.status_code == 201, resp.text
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert "low_volume" not in refs and "faster_lane_ok" not in refs
+
+
+async def _uncharged_company_filing(async_session, org_id, refs: dict) -> None:
+    """A company filing of the last day the rater has not charged yet."""
+    async_session.add(
+        CarrierVerification(
+            organization_id=org_id,
+            provider="fake",
+            purpose="sms",
+            country_code="US",
+            number_type="local",
+            subject_type="business",
+            state="rejected",
+            provider_refs=refs,
+            requirements_version="v1",
+        )
+    )
+    await async_session.commit()
+
+
+@pytest.mark.usefixtures("us_number")
+@pytest.mark.parametrize("earlier_low", [True, False])
+async def test_an_uncharged_filing_counts_at_its_own_price(
+    client, org_and_key, sms_carrier, async_session, earlier_low
+) -> None:
+    org_id, _, key = org_and_key
+    await _uncharged_company_filing(
+        async_session, org_id, {"low_volume": True} if earlier_low else {}
+    )
+    low = _low_volume_filing_fee()
+    earlier = sms_registration_fees.filing_fee_cents(
+        "fake", "business", low_volume=earlier_low
+    )
+    await _set_balance(async_session, org_id, low + earlier - 1)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 402
+    await _set_balance(async_session, org_id, low + earlier)
+    resp = await _post_sms(client, key, fields=_LOW_VOLUME)
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_uncharged_faster_lane_counts_against_a_new_filing(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    # A brand charged already, whose faster lane the rater has not charged.
+    await _uncharged_company_filing(
+        async_session,
+        org_id,
+        {
+            "low_volume": True,
+            "brand_reused": True,
+            "faster_lane_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    low = _low_volume_filing_fee()
+    lane = sms_registration_fees.faster_lane_fee_cents("fake")
+    await _set_balance(async_session, org_id, low + lane - 1)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 402
+    await _set_balance(async_session, org_id, low + lane)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 201
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_uncharged_low_volume_brand_leaves_credit_for_its_campaign(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    resp = await _post_sms(client, key, fields=_LOW_VOLUME)
+    assert resp.status_code == 201, resp.text
+    vid = resp.json()["id"]
+    sms_carrier.campaign_key = "campaign_id"
+    brand = sms_registration_fees.brand_fee_cents("fake", "business", low_volume=True)
+    campaign = sms_registration_fees.campaign_fee_cents(
+        "fake", "business", low_volume=True
+    )
+    # The balance holds the uncharged low-volume brand and the campaign
+    # review; at the vetted brand's price it would wait for credit.
+    await _set_balance(async_session, org_id, brand + campaign)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["waiting_for_credit"] is False
+    assert sms_carrier.campaigns_created == 1
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_uncharged_faster_lane_counts_against_the_campaign(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    vid = await _before_campaign(client, key, async_session, org_id, sms_carrier)
+    refs = await _stored_refs(async_session, vid)
+    refs.update(low_volume=True, faster_lane_at=datetime.now(timezone.utc).isoformat())
+    await _set_refs(async_session, vid, await _stored_state(async_session, vid), refs)
+    lane = sms_registration_fees.faster_lane_fee_cents("fake")
+    campaign = sms_registration_fees.campaign_fee_cents(
+        "fake", "business", low_volume=True
+    )
+    await _set_balance(async_session, org_id, campaign + lane - 1)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.json()["waiting_for_credit"] is True
+    assert resp.json()["credit_needed_cents"] == 1
+    await _set_balance(async_session, org_id, campaign + lane)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.json()["waiting_for_credit"] is False
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_cancelled_low_volume_row_keeps_its_markers(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid = (await _post_sms(client, key, fields=_LOW_VOLUME)).json()["id"]
+    await _set_refs(
+        async_session,
+        vid,
+        "awaiting_review",
+        {
+            "brand_sid": "BN1",
+            "subject_type": "business",
+            "low_volume": True,
+            "faster_lane_at": "2026-11-18T10:00:00+00:00",
+        },
+    )
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "cancelled"
+    refs = await _stored_refs(async_session, vid)
+    assert refs["low_volume"] is True and "brand_sid" not in refs
+    assert refs["faster_lane_at"] == "2026-11-18T10:00:00+00:00"
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_emptied_refs_keep_the_rater_markers_only_when_set(rejected) -> None:
+    lane = "2026-11-18T10:00:00+00:00"
+    row = CarrierVerification(
+        purpose="sms",
+        state="submitted",
+        provider_refs={"brand_sid": "BN1", "low_volume": True, "faster_lane_at": lane},
+    )
+    assert verifications_routes._wiped_refs(row, rejected=rejected) == {
+        "low_volume": True,
+        "faster_lane_at": lane,
+    }
+    row.provider_refs = {"brand_sid": "BN1", "faster_lane_ok": True}
+    assert verifications_routes._wiped_refs(row, rejected=rejected) == {}
+
+
+async def _held_application(
+    client, key, sms_carrier, async_session, monkeypatch, refs_extra: dict
+):
+    vid, answers = await _needs_information_application(
+        client, key, sms_carrier, async_session, monkeypatch
+    )
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    row.provider_refs = {**row.provider_refs, **refs_extra}
+    await async_session.commit()
+    return vid, answers
+
+
+def _answers_with(answers: dict, **changes) -> dict:
+    fields = {**answers["fields"], **changes}
+    return {**answers, "fields": {k: v for k, v in fields.items() if v is not None}}
+
+
+@pytest.mark.usefixtures("us_number")
+@pytest.mark.parametrize("filed_low", [True, False])
+async def test_an_amendment_cannot_change_the_volume_choice(
+    client, org_and_key, sms_carrier, async_session, monkeypatch, filed_low
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid, answers = await _held_application(
+        client,
+        key,
+        sms_carrier,
+        async_session,
+        monkeypatch,
+        {"low_volume": True} if filed_low else {},
+    )
+    path = f"/verifications/{vid}/application"
+    flipped = _answers_with(
+        answers, daily_texts="OVER_2000" if filed_low else "UP_TO_2000"
+    )
+    resp = await client.patch(path, headers=_auth(key), json=flipped)
+    assert resp.status_code == 422, resp.text
+    assert [e["loc"][-1] for e in resp.json()["detail"]] == ["daily_texts"]
+    # No answer keeps the filed one.
+    resp = await client.patch(
+        path, headers=_auth(key), json=_answers_with(answers, daily_texts=None)
+    )
+    assert resp.status_code == 200, resp.text
+    stored = await _stored_refs(async_session, vid)
+    assert stored["campaign"]["use_case"] == ("LOW_VOLUME" if filed_low else "MIXED")
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_bad_volume_answer_says_only_pick_from_the_list(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid, answers = await _held_application(
+        client, key, sms_carrier, async_session, monkeypatch, {"low_volume": True}
+    )
+    resp = await client.patch(
+        f"/verifications/{vid}/application",
+        headers=_auth(key),
+        json=_answers_with(answers, daily_texts="MAYBE"),
+    )
+    assert resp.status_code == 422, resp.text
+    problems = [e for e in resp.json()["detail"] if e["loc"][-1] == "daily_texts"]
+    assert [p["msg"] for p in problems] == ["Pick from the list."]
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_amendment_can_turn_on_the_faster_lane(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid, answers = await _held_application(
+        client, key, sms_carrier, async_session, monkeypatch, {"low_volume": True}
+    )
+    ticked = _answers_with(answers, daily_texts=None, faster_lane_ok="YES")
+    path = f"/verifications/{vid}/application"
+    lane = sms_registration_fees.faster_lane_fee_cents("fake")
+    # The vetting it may start must be covered, as at filing.
+    await _set_balance(async_session, org_id, 0)
+    await _charge_submission(async_session, org_id, vid)
+    await _set_balance(async_session, org_id, lane - 1)
+    resp = await client.patch(path, headers=_auth(key), json=ticked)
+    assert resp.status_code == 402, resp.text
+    await _set_balance(async_session, org_id, lane)
+    resp = await client.patch(path, headers=_auth(key), json=ticked)
+    assert resp.status_code == 200, resp.text
+    stored = await _stored_refs(async_session, vid)
+    assert stored["faster_lane_ok"] is True and "needs_information" not in stored
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_carrier_without_a_faster_lane_ignores_the_box(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    org_id, _, key = org_and_key
+    monkeypatch.setattr(sms_carrier, "faster_lane", False)
+    await _set_balance(async_session, org_id, _low_volume_filing_fee())
+    resp = await _post_sms(client, key, fields=_FASTER_LANE)
+    assert resp.status_code == 201, resp.text
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert refs["low_volume"] is True and "faster_lane_ok" not in refs
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_earlier_filings_owed_faster_lane_counts_at_filing(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _uncharged_company_filing(
+        async_session, org_id, {"low_volume": True, "faster_lane_ok": True}
+    )
+    low = _low_volume_filing_fee()
+    earlier = _low_volume_filing_fee(faster_lane=True)
+    await _set_balance(async_session, org_id, low + earlier - 1)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 402
+    await _set_balance(async_session, org_id, low + earlier)
+    assert (await _post_sms(client, key, fields=_LOW_VOLUME)).status_code == 201
+
+
+async def test_an_uncharged_review_of_a_charged_filing_counts_at_filing(
+    org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, _ = org_and_key
+    # The brand was never charged a submission (reused), but its campaign
+    # filed just now is not charged yet.
+    await _uncharged_company_filing(
+        async_session,
+        org_id,
+        {
+            "brand_reused": True,
+            "campaign_filed_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    review = sms_registration_fees.campaign_fee_cents("fake", "business")
+    uncharged = verifications_routes._uncharged_cents
+    assert await uncharged(async_session, org_id, filing_default=999) == review
+
+
+async def test_a_zero_carrier_fee_stays_zero_at_filing(
+    org_and_key, async_session
+) -> None:
+    org_id, _, _ = org_and_key
+    async_session.add(
+        CarrierVerification(
+            organization_id=org_id,
+            provider="zero",
+            purpose="sms",
+            country_code="US",
+            number_type="local",
+            subject_type="business",
+            state="rejected",
+            provider_refs={},
+            requirements_version="v1",
+        )
+    )
+    await async_session.commit()
+    uncharged = verifications_routes._uncharged_cents
+    assert await uncharged(async_session, org_id, filing_default=999) == 0
+    # A carrier with no fees at all counts the default.
+    async_session.add(
+        CarrierVerification(
+            organization_id=org_id,
+            provider="nofees",
+            purpose="sms",
+            country_code="US",
+            number_type="local",
+            subject_type="business",
+            state="rejected",
+            provider_refs={},
+            requirements_version="v1",
+        )
+    )
+    await async_session.commit()
+    assert await uncharged(async_session, org_id, filing_default=999) == 999
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_the_faster_lane_waits_for_credit_like_the_campaign(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    vid = await _before_campaign(client, key, async_session, org_id, sms_carrier)
+    refs = await _stored_refs(async_session, vid)
+    refs.update(low_volume=True, faster_lane_ok=True)
+    await _set_refs(async_session, vid, await _stored_state(async_session, vid), refs)
+    lane = sms_registration_fees.faster_lane_fee_cents("fake")
+    campaign = sms_registration_fees.campaign_fee_cents(
+        "fake", "business", low_volume=True
+    )
+    # The campaign alone is covered, the faster lane it may buy first is not.
+    await _set_balance(async_session, org_id, campaign)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.json()["waiting_for_credit"] is True
+    assert resp.json()["credit_needed_cents"] == lane
+    assert sms_carrier.campaigns_skipped == 1 and sms_carrier.campaigns_created == 0
+    await _set_balance(async_session, org_id, campaign + lane)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.json()["waiting_for_credit"] is False
+    assert sms_carrier.campaigns_created == 1
+
+
+# The holds each carrier puts a low-volume brand in when the networks could
+# not verify the company (Twilio: a new registration; Telnyx: the faster lane).
+_HELD = {
+    "twilio": {
+        "brand_sid": "BN1",
+        "messaging_service_sid": "MG1",
+        "subject_type": "business",
+        "low_volume": True,
+        "needs_information": True,
+    },
+    "telnyx": {
+        "brand_id": "B1",
+        "subject_type": "business",
+        "low_volume": True,
+        "identity_wait_since": "2026-11-17T10:00:00+00:00",
+        "needs_information": True,
+    },
+    # The faster lane ran and failed: still polled, still cancellable.
+    "telnyx_failed_lane": {
+        "brand_id": "B1",
+        "subject_type": "business",
+        "low_volume": True,
+        "faster_lane_ok": True,
+        "faster_lane_at": "2026-11-17T10:00:00+00:00",
+        "vetting_requested": True,
+        "needs_information": True,
+        "faster_lane_failed": True,
+    },
+}
+
+
+@pytest.mark.usefixtures("us_number")
+@pytest.mark.parametrize("carrier", sorted(_HELD))
+async def test_a_held_low_volume_row_can_be_cancelled(
+    client, org_and_key, sms_carrier, async_session, carrier
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid = (await _post_sms(client, key, fields=_LOW_VOLUME)).json()["id"]
+    await _set_refs(async_session, vid, "submitted", dict(_HELD[carrier]))
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "cancelled"
+    # The carrier's cleanup ran on the held filing.
+    assert sms_carrier.discarded[-1] == _HELD[carrier]
+    assert (await _stored_refs(async_session, vid))["low_volume"] is True
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_held_row_with_a_filed_campaign_still_waits_for_review(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid = (await _post_sms(client, key, fields=_LOW_VOLUME)).json()["id"]
+    refs = {
+        **_HELD["telnyx"],
+        "campaign_id": "C1",
+        "campaign_filed_at": "2026-11-17T10:00:00+00:00",
+    }
+    await _set_refs(async_session, vid, "submitted", refs)
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 409, resp.text
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_verified_brand_owes_no_faster_lane(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    """Box ticked, but the networks verified the brand: the lane is never
+    bought, so the campaign waits only for its own fee."""
+    org_id, _, key = org_and_key
+    vid = await _before_campaign(client, key, async_session, org_id, sms_carrier)
+    refs = await _stored_refs(async_session, vid)
+    refs.update(low_volume=True, faster_lane_ok=True, brand_verified=True)
+    await _set_refs(async_session, vid, await _stored_state(async_session, vid), refs)
+    campaign = sms_registration_fees.campaign_fee_cents(
+        "fake", "business", low_volume=True
+    )
+    await _set_balance(async_session, org_id, campaign)
+    verifications_routes._last_polled.clear()
+    resp = await client.get(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.json()["waiting_for_credit"] is False
+    assert sms_carrier.campaigns_created == 1
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_amendment_on_a_verified_brand_needs_no_faster_lane_credit(
+    client, org_and_key, sms_carrier, async_session, monkeypatch
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid, answers = await _held_application(
+        client,
+        key,
+        sms_carrier,
+        async_session,
+        monkeypatch,
+        {"low_volume": True, "brand_verified": True},
+    )
+    await _set_balance(async_session, org_id, 0)
+    await _charge_submission(async_session, org_id, vid)
+    resp = await client.patch(
+        f"/verifications/{vid}/application",
+        headers=_auth(key),
+        json=_answers_with(answers, daily_texts=None, faster_lane_ok="YES"),
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_row_held_after_a_failed_faster_lane_can_be_cancelled(
+    client, org_and_key, sms_carrier, async_session
+) -> None:
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid = (await _post_sms(client, key, fields=_FASTER_LANE)).json()["id"]
+    held = {
+        **_HELD["telnyx"],
+        "faster_lane_ok": True,
+        "faster_lane_at": "2026-11-17T11:00:00+00:00",
+        "vetting_requested": True,
+    }
+    await _set_refs(async_session, vid, "submitted", dict(held))
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "cancelled"
+    assert sms_carrier.discarded[-1] == held
+    # The rater still charges the bought lane after the wipe.
+    kept = await _stored_refs(async_session, vid)
+    assert kept["faster_lane_at"] == "2026-11-17T11:00:00+00:00"
+
+
+async def test_a_held_toll_free_row_can_be_cancelled(
+    client, org_and_key, async_session
+) -> None:
+    """A toll-free row held after a rejection the customer may edit never
+    sets ``campaign_filed_at``, so the held-row rule lets it be cancelled."""
+    org_id, _, key = org_and_key
+    twilio = Mock()
+    plugin = TwilioSmsRegistrationProvider(
+        account_sid="AC1",
+        auth_token="t",
+        client=twilio,
+        primary_profile_sid="BU0",
+        sms_provider=Mock(),
+    )
+    app.dependency_overrides[get_verification_registry] = lambda: (
+        lambda name, purpose="number": plugin if name == "twilio" else None
+    )
+    try:
+        number = await _us_number(
+            async_session, org_id, e164="+18005550100", provider="twilio"
+        )
+        row = CarrierVerification(
+            organization_id=org_id,
+            provider="twilio",
+            country_code="US",
+            number_type="toll_free",
+            number_id=number.id,
+            subject_type="business",
+            subject_name="Acme",
+            purpose="sms",
+            state="submitted",
+            provider_refs={
+                "registration_kind": "toll_free",
+                "tollfree_verification_sid": "HH1",
+                "needs_information": True,
+                "campaign_needs_repair": True,
+            },
+            requirements_version="1",
+        )
+        async_session.add(row)
+        await async_session.commit()
+        resp = await client.delete(f"/verifications/{row.id}", headers=_auth(key))
+    finally:
+        app.dependency_overrides.pop(get_verification_registry, None)
+    assert resp.status_code == 200, resp.text
+    await async_session.refresh(row)
+    assert row.state == "cancelled"
+    twilio.messaging.v1.tollfree_verifications.assert_called_with("HH1")
+    twilio.messaging.v1.tollfree_verifications.return_value.delete.assert_called()
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_a_carrier_with_no_low_volume_filing_files_the_vetted_brand(
+    client, org_and_key, sms_carrier, async_session, tmp_path
+) -> None:
+    """No ``business_low_volume`` row: a company that left the answer blank
+    files the vetted brand at the business prices, not a 404."""
+    org_id, _, key = org_and_key
+    path = tmp_path / "sms-registration.json"
+    data = json.loads(path.read_text())
+    for row in data["providers"]:
+        row.pop("business_low_volume", None)
+    path.write_text(json.dumps(data))
+    sms_registration_fees._load.cache_clear()
+    vetted = sms_registration_fees.filing_fee_cents("fake", "business")
+    assert vetted == sms_registration_fees.filing_fee_cents(
+        "fake", "business", low_volume=True, faster_lane=True
+    )
+    fields = json.dumps({"legal_name": "Acme", "campaign_description": "Order updates"})
+    await _set_balance(async_session, org_id, vetted - 1)
+    assert (await _post_sms(client, key, fields=fields)).status_code == 402
+    await _set_balance(async_session, org_id, vetted)
+    resp = await _post_sms(client, key, fields=fields)
+    assert resp.status_code == 201, resp.text
+    draft = sms_carrier.drafts[-1]
+    assert "low_volume" not in draft
+    assert draft["fields"]["daily_texts"] == "OVER_2000"
+    refs = await _stored_refs(async_session, resp.json()["id"])
+    assert "low_volume" not in refs and "faster_lane_ok" not in refs
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_an_amendment_at_a_carrier_with_no_low_volume_filing_stays_vetted(
+    client, org_and_key, sms_carrier, async_session, monkeypatch, tmp_path
+) -> None:
+    """A vetted brand filed because the carrier has no low-volume filing:
+    a low-volume answer on the amendment keeps it vetted, not a 422."""
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 10_000)
+    vid, answers = await _held_application(
+        client, key, sms_carrier, async_session, monkeypatch, {}
+    )
+    path = tmp_path / "sms-registration.json"
+    data = json.loads(path.read_text())
+    for row in data["providers"]:
+        row.pop("business_low_volume", None)
+    path.write_text(json.dumps(data))
+    sms_registration_fees._load.cache_clear()
+    resp = await client.patch(
+        f"/verifications/{vid}/application",
+        headers=_auth(key),
+        json=_answers_with(answers, daily_texts="UP_TO_2000"),
+    )
+    assert resp.status_code == 200, resp.text
+    stored = await _stored_refs(async_session, vid)
+    assert stored["campaign"]["use_case"] != "LOW_VOLUME"
+    assert "low_volume" not in stored
+
+
+def test_the_sms_reason_cap_marks_the_cut() -> None:
+    reason = "x" * 3000 + ". Fix these and start again."
+    capped = _cap_reason(reason, "sms")
+    assert len(capped) <= _SMS_REASON_MAX
+    assert capped.endswith("x…")
+    assert _cap_reason("short.", "sms") == "short."
+    # Number verifications keep their reason whole.
+    assert _cap_reason(reason, "number") == reason
+
+
+@pytest.mark.parametrize(
+    ("state", "refused"), [("active", True), ("unverified", False)]
+)
+async def test_mobile_held_only_by_an_unproven_claim_is_allowed(
+    async_session, state, refused
+):
+    """A connected number before its ownership check proves nothing, so it
+    does not make someone's own mobile "a Hail number"."""
+    org = uuid.uuid4()
+    conn = SipConnection(
+        organization_id=org,
+        label="Main office",
+        inbound_username="hail-" + uuid.uuid4().hex[:12],
+        encrypted_inbound_password="token",
+        default_region="US",
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org,
+            e164="+14155550123",
+            country_code="US",
+            number_type="mobile",
+            capabilities=["voice"],
+            provider="pbx",
+            sip_connection_id=conn.id,
+            provisioning_state=state,
+        )
+    )
+    await async_session.commit()
+    problems = await verifications_routes._sms_mobile_problems(
+        async_session, "person", {"mobile_phone_number": "+14155550123"}
+    )
+    assert bool(problems) is refused

@@ -23,19 +23,23 @@ from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     NO_SPEECH_THRESHOLD_SECONDS,
     amd_end_reason,
+    ivr_navigation_instructions,
     run_amd,
 )
 from hailhq.voicebot.classify import classify_speech
 from livekit import rtc
+from livekit.agents import StopResponse
 from livekit.agents.llm import (
     ChatChunk,
     ChatContext,
+    ChatMessage,
     ChoiceDelta,
     FunctionToolCall,
     LLMStream,
 )
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents.voice.amd import AMDCategory, AMDPredictionEvent
+from livekit.agents.voice.amd.classifier import _AMDClassifier
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Self
@@ -103,7 +107,8 @@ async def test_run_amd_passes_session_layers_and_identity(
     assert kwargs["detection_options"] == {
         "timeout": amd_mod.POST_ANSWER_TIMEOUT_SECONDS,
         "no_speech_threshold": NO_SPEECH_THRESHOLD_SECONDS,
-        "human_speech_threshold": 0.0,
+        "human_speech_threshold": amd_mod.SHORT_PICKUP_SPEECH_SECONDS,
+        "human_silence_threshold": amd_mod.SHORT_PICKUP_SILENCE_SECONDS,
         "prompt": amd_mod.GREETING_CLASSIFICATION_PROMPT,
     }
     assert kwargs["wait_until_finished"] is False
@@ -148,7 +153,6 @@ async def test_audio_ready_is_published_after_amd_is_armed(monkeypatch):
 
 async def test_post_answer_deadline_releases_continuous_speech(monkeypatch):
     """The real classifier must release speech even without end-of-turn."""
-    from livekit.agents.voice.amd.classifier import _AMDClassifier
 
     monkeypatch.setattr(amd_mod, "AMD", _RecordingAMD)
     monkeypatch.setattr(amd_mod, "POST_ANSWER_TIMEOUT_SECONDS", 0.03)
@@ -211,15 +215,19 @@ class _GreetingStream(LLMStream):
 
 async def _timed_classifier(monkeypatch, llm):
     """Use production detection options with time scaled 10x for SDK tests."""
-    from livekit.agents.voice.amd.classifier import _AMDClassifier
 
     monkeypatch.setattr(amd_mod, "AMD", _RecordingAMD)
     _RecordingAMD.result = _prediction("human")
     await run_amd(_session_with_layers(), UUID(int=1))
     kwargs = _RecordingAMD.last_kwargs
     options = dict(kwargs["detection_options"])
-    options["timeout"] *= 0.1
-    options["no_speech_threshold"] *= 0.1
+    for timed in (
+        "timeout",
+        "no_speech_threshold",
+        "human_speech_threshold",
+        "human_silence_threshold",
+    ):
+        options[timed] *= 0.1
     classifier = _AMDClassifier(
         llm=llm,
         wait_until_finished=kwargs["wait_until_finished"],
@@ -582,6 +590,7 @@ class _FakeAmdSession:
         self.say_calls: list[str] = []
         self.replies: list[str] = []
         self.started = False
+        self.agent_state = "listening"
         self.handlers: dict[str, list] = {}
         self.llm = _GreetingLLM("human")
         self.turn_tasks: set[asyncio.Task] = set()
@@ -594,16 +603,24 @@ class _FakeAmdSession:
         return _register
 
     def emit_user_turn(self, text: str = "Hello.") -> None:
-        item = SimpleNamespace(role="user", text_content=text)
-        for fn in self.handlers.get("conversation_item_added", []):
-            fn(SimpleNamespace(item=item))
+        item = ChatMessage(role="user", content=[text])
         agent = self.start_options.get("agent")
-        if agent is not None and agent.phone_menu is not None:
-            task = asyncio.create_task(
-                agent.on_user_turn_completed(ChatContext(), item)
-            )
-            self.turn_tasks.add(task)
-            task.add_done_callback(self.turn_tasks.discard)
+        if agent is None or agent.phone_menu is None:
+            self._conversation_item_added(item)
+            return
+
+        async def turn() -> None:
+            # As LiveKit: a turn the hook stops is dropped (the hook keeps
+            # it when it should stay); otherwise the reply adds it.
+            try:
+                await agent.on_user_turn_completed(ChatContext(), item)
+            except StopResponse:
+                return
+            self._conversation_item_added(item)
+
+        task = asyncio.create_task(turn())
+        self.turn_tasks.add(task)
+        task.add_done_callback(self.turn_tasks.discard)
 
     async def drain_turns(self):
         await asyncio.gather(*list(self.turn_tasks))
@@ -626,6 +643,14 @@ class _FakeAmdSession:
     async def start(self, **_kwargs: object) -> None:
         self.started = True
         self.start_options = _kwargs
+        agent = _kwargs.get("agent")
+        if agent is not None:
+            # What the agent's running activity gives its hooks.
+            agent._activity = SimpleNamespace(session=self)
+
+    def _conversation_item_added(self, item: Any) -> None:
+        for fn in self.handlers.get("conversation_item_added", []):
+            fn(SimpleNamespace(item=item))
 
     def clear_user_turn(self) -> None:
         pass
@@ -684,7 +709,16 @@ class _FakeAmdCtx:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
         self.shutdown_callbacks: list[Any] = []
-        self.api = SimpleNamespace()
+        # Hang-ups delete the room through RoomService (agent._drop_room).
+        self.api = SimpleNamespace(
+            room=SimpleNamespace(
+                delete_room=self._delete_room_request,
+                remove_participant=AsyncMock(),
+            )
+        )
+
+    async def _delete_room_request(self, _request: Any) -> None:
+        await self.delete_room()
 
     async def connect(self) -> None:
         return None
@@ -711,6 +745,7 @@ async def _drive_entrypoint(
     real_amd_models: bool = False,
     shutdown: bool = True,
     org_cfgs: dict | None = None,
+    tools: list[str] | None = None,
 ) -> tuple[UUID, _FakeAmdCtx, _FakeAmdSession]:
     """Run ``entrypoint`` with AMD stubbed, then fire the shutdown callback.
 
@@ -734,6 +769,10 @@ async def _drive_entrypoint(
     async def _fake_run_amd(_session: object, _call_id: UUID, **kwargs):
         return amd_result
 
+    async def _no_fit(*_args: object, **_kwargs: object) -> None:
+        return None  # no model request from a test: the line is said as written
+
+    monkeypatch.setattr(agent_mod, "fit_first_message", _no_fit)
     monkeypatch.setattr(agent_mod, "resolve_org_configs", _no_org_cfgs)
     monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
     if not real_amd_models:
@@ -748,7 +787,7 @@ async def _drive_entrypoint(
             {
                 "call_id": str(call_id),
                 "organization_id": str(org_id),
-                "tools": [],
+                "tools": tools or [],
                 "first_message": "Is this a good time?",
             }
         ),
@@ -967,7 +1006,10 @@ async def test_ivr_reply_carries_the_menu_and_orders_keypresses(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _call_id, _ctx, session = await _drive_entrypoint(
-        async_session, monkeypatch, amd_result=_prediction("machine-ivr")
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("machine-ivr"),
+        tools=["send_dtmf"],
     )
 
     instructions = session.replies[0]
@@ -1170,3 +1212,62 @@ async def test_amd_result_event_written_when_detection_failed(
         "reason": "detection_failed",
         "delay": None,
     }
+
+
+def test_menu_prompt_without_keys_waits_then_ends_on_repeats():
+    """A call that cannot press keys waits through hold messages, and ends
+    only when the same menu repeats."""
+    without = ivr_navigation_instructions("Press 1 for sales.", ["end_call"])
+    assert "cannot press keys" in without
+    assert "three times" in without
+
+
+async def test_a_one_word_pickup_is_a_person_without_the_classifier(monkeypatch):
+    """Production options, time scaled 10x: speech within the limit, then
+    silence and no transcript, settles as a person."""
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        # Set the length directly: a sleep can overshoot on a busy runner.
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.06
+        classifier.on_user_speech_ended(silence_duration=0)
+        await asyncio.wait_for(classifier._verdict_ready.wait(), timeout=0.5)
+        assert classifier._verdict_result.category == AMDCategory.HUMAN
+        assert classifier._verdict_result.reason == "short_greeting"
+        assert llm.transcripts == []
+    finally:
+        await classifier.close()
+
+
+async def test_a_short_pickup_with_a_transcript_goes_to_the_classifier(monkeypatch):
+    """A recording can open with a short word. Once its text is there, the
+    classifier decides, not the length."""
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        # Set the length directly: a sleep can overshoot on a busy runner.
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.06
+        classifier.on_user_speech_ended(silence_duration=0)
+        classifier.push_text("Hi, leave a message after the tone.")
+        classifier.on_end_of_turn()
+        await asyncio.wait_for(classifier._verdict_ready.wait(), timeout=0.5)
+        assert classifier._verdict_result.category == AMDCategory.MACHINE_VM
+        assert classifier._verdict_result.reason == "llm"
+    finally:
+        await classifier.close()
+
+
+async def test_speech_over_the_limit_is_never_a_person_by_length(monkeypatch):
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.15
+        classifier.on_user_speech_ended(silence_duration=0)
+        await asyncio.sleep(amd_mod.SHORT_PICKUP_SILENCE_SECONDS * 0.1 * 1.5)
+        verdict = classifier._verdict_result
+        assert verdict is None or verdict.reason != "short_greeting"
+    finally:
+        await classifier.close()

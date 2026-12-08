@@ -21,6 +21,10 @@ and works across processes — no in-process cache to go cold.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import html
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -28,9 +32,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.http_post import describe_send_error
 from hailhq.core.models import WebhookDelivery, WebhookSubscription
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     set_identity,
@@ -65,6 +71,61 @@ def _next_delivery_state(
         datetime.now(timezone.utc) + timedelta(seconds=delay),
         attempt,
     )
+
+
+# Shorter fragments match ordinary response text, so redacting them would
+# corrupt the stored body without hiding a real secret.
+_MIN_REDACTED_FRAGMENT = 8
+
+# Characters JSON encoders write as \u escapes by default. Base64 credentials
+# often hold "=" and "+", so the Gson and .NET forms matter.
+_UNICODE_ESCAPES = (
+    ("<>&", "\\u{:04x}"),  # Go encoding/json
+    ("<>&='", "\\u{:04x}"),  # Gson
+    ("<>&'+`\"", "\\u{:04X}"),  # .NET System.Text.Json
+)
+
+
+def _reflected_credentials(authorization: str) -> list[str]:
+    """The full header plus its credential forms a receiver may echo back."""
+    found = [authorization]
+    parts = authorization.split(None, 1)
+    if len(parts) == 2:
+        found.append(parts[1])
+        if parts[0].lower() == "basic":
+            try:
+                decoded = base64.b64decode(parts[1], validate=True).decode()
+            except (binascii.Error, UnicodeDecodeError):
+                decoded = ""
+            found += [decoded, decoded.partition(":")[2]]
+    # A receiver that echoes headers as JSON escapes quotes and backslashes,
+    # and some encoders (PHP's json_encode) also write "/" as \/.
+    for credential in list(found):
+        escaped = json.dumps(credential)[1:-1]
+        found += [escaped, escaped.replace("/", "\\/"), html.escape(credential)]
+        # Other encoders write some characters as \u escapes (see table).
+        for chars, form in _UNICODE_ESCAPES:
+            found.append(
+                "".join(
+                    form.format(ord(c)) if c in chars else json.dumps(c)[1:-1]
+                    for c in credential
+                )
+            )
+    # Longest first, so a shorter fragment never splits a longer match.
+    return sorted(
+        {c for c in found if len(c) >= _MIN_REDACTED_FRAGMENT} | {authorization},
+        key=len,
+        reverse=True,
+    )
+
+
+def redact_credentials(text: str | None, authorization: str) -> str | None:
+    """Replace every form of ``authorization`` a receiver may echo back."""
+    if not authorization or not text:
+        return text
+    for credential in _reflected_credentials(authorization):
+        text = text.replace(credential, "[redacted]")
+    return text
 
 
 class WebhookWorker:
@@ -102,8 +163,10 @@ class WebhookWorker:
 
     async def tick(self) -> int:
         """Claim and dispatch one batch. Returns the number claimed."""
-        async with self._session_factory() as session:
-            claimed = await self._claim_batch(session)
+        # Skip traces for the queue check, which runs every second when idle.
+        with db_queue_poll():
+            async with self._session_factory() as session:
+                claimed = await self._claim_batch(session)
         if not claimed:
             return 0
         tasks: list[asyncio.Task] = []
@@ -119,11 +182,16 @@ class WebhookWorker:
     async def _claim_batch(self, db: AsyncSession) -> list[UUID]:
         stmt = (
             select(WebhookDelivery)
+            .join(
+                WebhookSubscription,
+                WebhookSubscription.id == WebhookDelivery.subscription_id,
+            )
+            .where(WebhookSubscription.status == "active")
             .where(WebhookDelivery.status == "pending")
             .where(WebhookDelivery.next_attempt_at <= datetime.now(timezone.utc))
             .order_by(WebhookDelivery.next_attempt_at.asc())
             .limit(POLL_BATCH)
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, of=WebhookDelivery)
         )
         rows = list((await db.execute(stmt)).scalars().all())
         if not rows:
@@ -172,12 +240,19 @@ class WebhookWorker:
                             )
                 resolved = await self._resolve_target_url(session, row)
                 if resolved is None:
-                    await self._record_failure(session, row, None, "no target url")
+                    # A subscription can be paused after we claim its delivery.
+                    # No HTTP attempt happened: preserve the last response and
+                    # retry budget so the pending event can resume later.
                     return
-                target_url, secret_encrypted = resolved
+                target_url, secret_encrypted, authorization_encrypted = resolved
 
                 try:
                     secret = self._decrypt(secret_encrypted)
+                    authorization = (
+                        self._decrypt(authorization_encrypted)
+                        if authorization_encrypted
+                        else ""
+                    )
                 except Exception:
                     await self._record_failure(
                         session, row, None, "secret decrypt failed"
@@ -207,13 +282,25 @@ class WebhookWorker:
                 }
                 if row.email_domain_id:
                     headers["X-Hail-Email-Domain"] = str(row.email_domain_id)
+                if authorization:
+                    headers["Authorization"] = authorization
 
             # The session above has ended, so a slow customer server holds no
             # pooled connection. The claim's deferral keeps the row ours.
             try:
                 status, resp_body = await self._http_post(target_url, body, headers)
-            except Exception as exc:  # pragma: no cover
-                status, resp_body = None, str(exc)[:RESPONSE_BODY_CAP]
+            except Exception as exc:
+                # The type only: the message can hold the receiver key.
+                logger.warning(
+                    "webhook send failed: %s",
+                    type(exc).__name__,
+                    extra={"delivery_id": str(delivery_id)},
+                )
+                status, resp_body = None, describe_send_error(exc)
+
+            # A receiver or HTTP exception can reflect its request credentials.
+            # Keep those out of the delivery inspector and audit history.
+            resp_body = redact_credentials(resp_body, authorization)
 
             async with self._session_factory() as session:
                 if status is not None and 200 <= status < 300:
@@ -227,8 +314,8 @@ class WebhookWorker:
 
     async def _resolve_target_url(
         self, db: AsyncSession, row: WebhookDelivery
-    ) -> tuple[str, str] | None:
-        """Return (target_url, secret_encrypted) or None if undeliverable.
+    ) -> tuple[str, str, str | None] | None:
+        """Return target URL and encrypted signing/auth secrets, or None.
 
         Every delivery is owned by a subscription (DB CHECK
         ``webhook_deliveries_target_check``); a missing or inactive
@@ -243,7 +330,7 @@ class WebhookWorker:
         ).scalar_one_or_none()
         if sub is None or sub.status != "active":
             return None
-        return sub.target_url, sub.secret_encrypted
+        return sub.target_url, sub.secret_encrypted, sub.authorization_encrypted
 
     async def _record_success(
         self,

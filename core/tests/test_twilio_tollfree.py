@@ -7,12 +7,27 @@ from twilio.http.response import Response
 from .test_twilio_sms_registration import ADDRESS, FIELDS
 from .test_twilio_sms_sdk import sdk_provider
 
+# Toll-free has no brand to vet: no low-volume answer.
 TF_FIELDS = {
-    **FIELDS,
+    **{k: v for k, v in FIELDS.items() if k not in ("daily_texts", "faster_lane_ok")},
     "registration_kind": "toll_free",
     "message_volume": "1000",
     "business_registration_authority": "EIN",
 }
+
+
+@pytest.mark.parametrize("subject", ["business", "person"])
+async def test_tollfree_form_never_asks_the_low_volume_question(subject):
+    from hailhq.core.providers.verification import twilio_tollfree
+
+    p, _ = sdk_provider()
+    requirements = await p.requirements("US", "toll_free", subject)
+    local_only = {"daily_texts", "faster_lane_ok"}
+    assert not local_only & {f.name for f in requirements.fields}
+    problems = twilio_tollfree.problems(
+        p, {**TF_FIELDS, "daily_texts": "MAYBE"}, ADDRESS, "business"
+    )
+    assert not local_only & {pr.field for pr in problems}
 
 
 async def test_tollfree_requirements_are_distinct_and_have_no_otp():
@@ -166,7 +181,12 @@ async def test_editable_tollfree_rejection_is_repaired_on_same_request():
         "provider_resource_id": "PN1",
         "e164": "+18005550100",
     }
-    assert (await p.status(refs)).state == "pending"
+    result = await p.status(refs)
+    assert result.state == "pending"
+    # Guidance from the text and code, then Twilio's text without the code.
+    assert result.reason.startswith("Review recipient consent")
+    assert result.reason.endswith("The carrier said: opt-in evidence.")
+    assert "30513" not in result.reason and "30513" in result.raw_reason
     assert refs["needs_information"]
     assert p.step(refs) == "needs_information"
     await p.amend_filed_application(refs, TF_FIELDS, ADDRESS, "business")

@@ -19,7 +19,6 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-import logfire
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
@@ -32,7 +31,9 @@ from hailhq.core.email_agent import (
     claim_pending_reply,
     email_thread,
     finish_reply,
+    plain_body,
     prior_reply,
+    reply_clock,
     retry_reply,
     run_refusal,
     sender_trust,
@@ -42,16 +43,20 @@ from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import EmailAttachment
 from hailhq.core.telemetry import observe_email_reply, operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_context,
 )
 from hailhq.voicebot.attachment_reader import inspect_tool_file
 from hailhq.voicebot.chat_loop import (
+    HTTP_TOOL_BUDGET_SECONDS,
     LLM_TIMEOUT_SECONDS,
+    HttpToolTime,
     run_chat,
     tool_args,
 )
+from hailhq.voicebot.knowledge import reply_knowledge, with_knowledge
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -121,9 +126,13 @@ async def generate_reply(
     llm = build_llm(None, org_cfgs.get("llm"))
     tctx = _tool_context(claimed, api)
     by_name = {s.name: s for s in specs}
+    tool_time = HttpToolTime()
 
     async def run_tool(call: FunctionToolCall) -> tuple[str, bool]:
-        return await _run_tool(call, by_name, tctx, model=llm)
+        return await tool_time.run(
+            by_name.get(call.name),
+            lambda: _run_tool(call, by_name, tctx, model=llm),
+        )
 
     text = await run_chat(
         llm,
@@ -160,11 +169,20 @@ async def _prepare(
         # A send from an earlier attempt: no tools, so a reworded message cannot
         # go out twice. The model still writes the reply.
         sent = await tool_sends_for_reply(db, email)
-        specs = [] if sent else await email_run_tools(claimed.agent, db, trust=trust)
+        specs = (
+            []
+            if sent
+            else await email_run_tools(
+                claimed.agent, db, trust=trust, email_id=email.id
+            )
+        )
         can_read = any(spec.name == "read_email" for spec in specs)
         # Keep context compact when history can be fetched on demand. Tool-free
         # retries and agents without retrieval still need their scoped thread.
         thread = [email] if can_read else await email_thread(db, email)
+        clock = await reply_clock(
+            db, claimed.agent, email.provider_received_at or email.requested_at
+        )
         files = []
         if can_read:
             rows = (
@@ -190,7 +208,21 @@ async def _prepare(
                 for row in rows
             ]
     messages = build_chat_messages(
-        claimed.agent, thread, trust=trust, sends_tried=sent > 0
+        claimed.agent,
+        thread,
+        trust=trust,
+        sends_tried=sent > 0,
+        clock=clock,
+        tool_names=[spec.name for spec in specs],
+    )
+    messages = with_knowledge(
+        messages,
+        await reply_knowledge(
+            claimed.agent.organization_id,
+            claimed.agent.id,
+            f"{email.subject or ''}\n{plain_body(email)}",
+            agent_knowledge=claimed.agent.knowledge,
+        ),
     )
     messages.append(
         {
@@ -235,7 +267,7 @@ async def reply_once(api: AgentApiClient) -> bool:
     model writes. A transient error puts the email back for a later retry; the
     reply route is idempotent per ``email_id``.
     """
-    with logfire.suppress_instrumentation():
+    with db_queue_poll():
         async with session_scope() as db:
             claimed = await claim_pending_reply(db)
     if claimed is None:
@@ -293,7 +325,8 @@ async def _reply_claimed(
                 messages, specs = prepared
                 text = await asyncio.wait_for(
                     generate_reply(claimed, messages, specs, api),
-                    timeout=LLM_TIMEOUT_SECONDS * EMAIL_TOOL_ROUNDS,
+                    timeout=LLM_TIMEOUT_SECONDS * EMAIL_TOOL_ROUNDS
+                    + HTTP_TOOL_BUDGET_SECONDS,
                 )
                 if not text:
                     logger.info("email_id=%s wrote nothing; skipped", email.id)

@@ -1,0 +1,35 @@
+"""Pytest fixtures for core."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+from hailhq.core import voice_catalog
+from hailhq.core.knowledge import tagger
+from hailhq.core.providers.voice import twilio
+
+
+@pytest.fixture(autouse=True)
+def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
+    """Tests never load a provider's real voice list; each starts empty."""
+    voice_catalog.reset_preset_voice_cache()
+    monkeypatch.setattr(
+        voice_catalog, "_fetch_preset_voices", AsyncMock(return_value=[])
+    )
+    yield
+    voice_catalog.reset_preset_voice_cache()
+
+
+@pytest.fixture(autouse=True)
+def no_kept_twilio_prices(monkeypatch: pytest.MonkeyPatch):
+    """Each test starts with no Twilio price kept from another test."""
+    monkeypatch.setattr(twilio, "_priced", {})
+    monkeypatch.setattr(twilio, "_priced_locks", {})
+
+
+@pytest.fixture(autouse=True)
+def no_live_tag_model(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call a real model for automatic tags: no answer, unless a
+    test sets one."""
+    monkeypatch.setattr(tagger, "read_text", AsyncMock(return_value=None))

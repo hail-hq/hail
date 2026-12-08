@@ -2,8 +2,19 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from hailhq.core.providers.verification.base import Address
+import requests
+from hailhq.core.config import settings
+from hailhq.core.providers.verification.base import (
+    BRAND_REJECTED,
+    CAMPAIGN_REJECTED,
+    Address,
+    DiscardRefused,
+    VerificationProviderError,
+)
+from hailhq.core.providers.verification.rejections import with_carrier_text
+from hailhq.core.providers.verification.sms_review import detail_fixes
 from hailhq.core.providers.verification.twilio_sms import TwilioSmsRegistrationProvider
+from twilio.base.exceptions import TwilioRestException
 
 
 class _Node:
@@ -102,6 +113,7 @@ FIELDS = {
     "rep_email": "ada@acme.example",
     "rep_phone": "+15125550100",
     "rep_title": "CEO",
+    "daily_texts": "OVER_2000",
     "campaign_description": "Order updates and delivery notices for customers who ordered on our site.",
     "sample_1": "Acme: your order 123 shipped. Reply STOP to opt out.",
     "sample_2": "Acme: your order 123 was delivered. Reply STOP to opt out.",
@@ -180,6 +192,152 @@ async def test_business_draft_creates_profile_trust_and_brand() -> None:
     # (the fixed campaign text may name the sender; the other refs are IDs)
     ids = repr({k: v for k, v in draft.refs.items() if k != "campaign"})
     assert "Acme" not in ids and "12-3456789" not in repr(draft.refs)
+
+
+async def _business_draft(p, fields, **kwargs):
+    req = await p.requirements("US", "local", "business")
+    return await p.create_draft(
+        organization_id="org1",
+        contact_email="ops@hail.so",
+        requirements=req,
+        fields=fields,
+        address=ADDRESS,
+        documents={},
+        messaging_service_sid="MG9",
+        **kwargs,
+    )
+
+
+def _brand_call(p) -> dict:
+    return next(
+        kw for n, kw in p._client.calls if n.endswith("brand_registrations.create")
+    )
+
+
+async def test_low_volume_company_brand_skips_secondary_vetting() -> None:
+    p = _provider()
+    fields = {**FIELDS, "daily_texts": "UP_TO_2000"}
+    draft = await _business_draft(p, fields, low_volume=True)
+    assert draft.problems == []
+    brand = _brand_call(p)
+    assert brand["skip_automatic_sec_vet"] is True
+    # A Low-Volume Standard brand is still a standard brand.
+    assert "brand_type" not in brand
+    assert draft.refs["campaign"]["use_case"] == "LOW_VOLUME"
+    # The API writes the fee marker, from the decision it priced.
+    assert "low_volume" not in draft.refs
+
+
+async def test_vetted_company_brand_is_unchanged() -> None:
+    p = _provider()
+    await _business_draft(p, FIELDS)
+    assert "skip_automatic_sec_vet" not in _brand_call(p)
+
+
+async def test_a_person_never_gets_the_low_volume_brand() -> None:
+    p = _provider()
+    fields = {
+        **FIELDS,
+        "has_tax_id": "NO",
+        "first_name": "Ada",
+        "last_name": "Lovelace",
+        "email": "ada@example.com",
+        "mobile_phone_number": "+15125550199",
+        "daily_texts": "UP_TO_2000",
+    }
+    req = await p.requirements("US", "local", "person")
+    draft = await p.create_draft(
+        organization_id="org1",
+        contact_email="ops@hail.so",
+        requirements=req,
+        fields=fields,
+        address=ADDRESS,
+        documents={},
+        messaging_service_sid=None,
+        low_volume=True,
+    )
+    brand = _brand_call(p)
+    assert brand["brand_type"] == "SOLE_PROPRIETOR"
+    assert "skip_automatic_sec_vet" not in brand
+    assert draft.refs["campaign"]["use_case"] == "SOLE_PROPRIETOR"
+
+
+async def test_low_volume_campaign_files_the_low_volume_use_case() -> None:
+    r = _ok_responses()
+    r["brand_registrations.fetch"] = SimpleNamespace(
+        status="APPROVED", identity_status="VERIFIED", brand_feedback=None
+    )
+    r["us_app_to_person.create"] = SimpleNamespace(
+        sid="QE1", campaign_status="PENDING", errors=[]
+    )
+    p = _provider(r)
+    refs = {
+        "brand_sid": "BN1",
+        "messaging_service_sid": "MG1",
+        "subject_type": "business",
+        "low_volume": True,
+        "campaign": _campaign("LOW_VOLUME"),
+    }
+    await p.status(refs)
+    create = next(
+        kw for n, kw in p._client.calls if n.endswith("us_app_to_person.create")
+    )
+    # Twilio's campaign takes no sub-use-cases: the use case alone.
+    assert create["us_app_to_person_usecase"] == "LOW_VOLUME"
+    assert not any(
+        "usecases" in k.lower() for k in create if k != "us_app_to_person_usecase"
+    )
+
+
+@pytest.mark.parametrize("faster_lane_ok", [False, True])
+async def test_an_unverified_low_volume_brand_waits_for_a_new_filing(
+    faster_lane_ok,
+) -> None:
+    """Twilio's API cannot add vetting to a Low-Volume Standard brand: the
+    row waits for the customer, ticked box or not, and nothing is filed."""
+    from hailhq.core.providers.verification.sms_review import (
+        LOW_VOLUME_NEEDS_NEW_FILING,
+    )
+
+    r = _ok_responses()
+    r["brand_registrations.fetch"] = SimpleNamespace(
+        status="APPROVED", identity_status="UNVERIFIED", brand_feedback=None
+    )
+    p = _provider(r)
+    refs = {
+        "brand_sid": "BN1",
+        "messaging_service_sid": "MG1",
+        "subject_type": "business",
+        "low_volume": True,
+        "campaign": _campaign("LOW_VOLUME"),
+    }
+    if faster_lane_ok:
+        refs["faster_lane_ok"] = True
+    st = await p.status(refs)
+    assert st.state == "pending" and st.reason == LOW_VOLUME_NEEDS_NEW_FILING
+    assert refs["needs_information"] is True
+    assert "faster_lane_at" not in refs and "campaign_sid" not in refs
+    assert not _calls(p, "us_app_to_person.create")
+    assert not _calls(p, "vettings.create")
+
+
+async def test_an_unverified_vetted_brand_is_not_held_as_low_volume() -> None:
+    r = _ok_responses()
+    r["brand_registrations.fetch"] = SimpleNamespace(
+        status="APPROVED", identity_status="UNVERIFIED", brand_feedback=None
+    )
+    r["us_app_to_person.create"] = SimpleNamespace(
+        sid="QE1", campaign_status="PENDING", errors=[]
+    )
+    p = _provider(r)
+    refs = {
+        "brand_sid": "BN1",
+        "messaging_service_sid": "MG1",
+        "subject_type": "business",
+        "campaign": _campaign(),
+    }
+    await p.status(refs)
+    assert "needs_information" not in refs and refs["campaign_sid"] == "QE1"
 
 
 async def test_person_draft_uses_sole_proprietor_and_sends_otp() -> None:
@@ -537,20 +695,23 @@ async def test_person_draft_policies_and_sole_proprietor_attributes() -> None:
 
 
 async def test_discard_order_and_404_does_not_stop_next() -> None:
+    from hailhq.core.providers.verification.base import VerificationProviderError
+
     r = _ok_responses()
     r["us_app_to_person.delete"] = _raise(_tw(404))
     r["trust_products.delete"] = _raise(_tw(500))
     r["customer_profiles.delete"] = True
     p = _provider(r)
-    await p.discard(
-        {
-            "profile_sid": "BU1",
-            "trust_sid": "BU2",
-            "brand_sid": "BN1",
-            "messaging_service_sid": "MG1",
-            "campaign_sid": "QE1",
-        }
-    )
+    with pytest.raises(VerificationProviderError):
+        await p.discard(
+            {
+                "profile_sid": "BU1",
+                "trust_sid": "BU2",
+                "brand_sid": "BN1",
+                "messaging_service_sid": "MG1",
+                "campaign_sid": "QE1",
+            }
+        )
     names = [n for n, _ in p._client.calls]
     assert names == [
         "messaging.v1.services.(MG1).us_app_to_person.(QE1).delete",
@@ -559,13 +720,64 @@ async def test_discard_order_and_404_does_not_stop_next() -> None:
     ]
 
 
-async def test_discard_never_raises_on_other_errors() -> None:
+async def test_discard_counts_a_bug_as_a_refusal_after_every_step() -> None:
+    """An error with no carrier answer and no network error (a bug) is not
+    retried for good: it raises ``DiscardRefused``."""
     r = _ok_responses()
-    r["trust_products.delete"] = _raise(RuntimeError("x"))
+    r["trust_products.delete"] = _raise(KeyError("x"))
     r["customer_profiles.delete"] = True
     p = _provider(r)
-    await p.discard({"profile_sid": "BU1", "trust_sid": "BU2", "brand_sid": "BN1"})
+    with pytest.raises(DiscardRefused):
+        await p.discard({"profile_sid": "BU1", "trust_sid": "BU2", "brand_sid": "BN1"})
     assert len(p._client.calls) == 2
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("x"), TimeoutError()])
+async def test_discard_counts_a_lost_connection_as_an_outage(error) -> None:
+    r = _ok_responses()
+    r["trust_products.delete"] = _raise(error)
+    with pytest.raises(VerificationProviderError) as raised:
+        await _provider(r).discard({"trust_sid": "BU2"})
+    assert not isinstance(raised.value, DiscardRefused)
+
+
+async def test_discard_raises_refused_on_a_final_refusal() -> None:
+    r = _ok_responses()
+    r["us_app_to_person.delete"] = _raise(_tw(400))
+    p = _provider(r)
+    with pytest.raises(DiscardRefused):
+        await p.discard({"messaging_service_sid": "MG1", "campaign_sid": "QE1"})
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (_tw(400), True),
+        (_tw(409), True),
+        (KeyError("x"), True),
+        (_tw(503), False),
+        (_tw(429), False),
+        (requests.ConnectionError("x"), False),
+    ],
+)
+async def test_toll_free_discard_refusal_or_outage(error, refused) -> None:
+    """A refused toll-free delete raises ``DiscardRefused`` (the caller
+    cancels in Hail and keeps the ids); an outage a plain error."""
+    r = _ok_responses()
+    r["tollfree_verifications.delete"] = _raise(error)
+    with pytest.raises(VerificationProviderError) as raised:
+        await _provider(r).discard(
+            {"registration_kind": "toll_free", "tollfree_verification_sid": "HH1"}
+        )
+    assert isinstance(raised.value, DiscardRefused) is refused
+
+
+async def test_toll_free_discard_counts_gone_as_done() -> None:
+    r = _ok_responses()
+    r["tollfree_verifications.delete"] = _raise(_tw(404))
+    await _provider(r).discard(
+        {"registration_kind": "toll_free", "tollfree_verification_sid": "HH1"}
+    )
 
 
 async def test_draft_cleans_up_on_non_twilio_error() -> None:
@@ -592,15 +804,59 @@ async def test_bad_link_is_a_problem_and_sends_nothing() -> None:
     assert draft.refs == {} and p._client.calls == []
 
 
-async def test_draft_4xx_becomes_neutral_problem() -> None:
+async def test_draft_4xx_gives_hail_sentence_then_carrier_text() -> None:
     r = _ok_responses()
     r["brand_registrations.create"] = _raise(_tw(400, "EIN 12-3456789 not found"))
     r["trust_products.delete"] = True
     r["customer_profiles.delete"] = True
     draft = await _draft(_provider(r))
     assert draft.refs == {}
-    assert [pr.message for pr in draft.problems] == ["Check the business tax number."]
-    assert "12-3456789" not in repr(draft.problems)
+    assert [pr.message for pr in draft.problems] == [
+        "Check the business tax number. The carrier said: EIN 12-3456789 not found."
+    ]
+
+
+def test_sdk_wrapper_is_not_quoted() -> None:
+
+    # twilio-python wraps Twilio's message as "Unable to create record: ...".
+    assert with_carrier_text("Hi.", "Unable to create record: Bad EIN") == (
+        "Hi. The carrier said: Bad EIN."
+    )
+    assert with_carrier_text("Hi.", "Unable to create record") == "Hi."
+    # A code on its own says nothing to the customer.
+    assert with_carrier_text("Hi.", "30701") == "Hi."
+    # Without the colon it is the carrier's sentence, kept whole.
+    assert with_carrier_text("Hi.", "Unable to create record because X") == (
+        "Hi. The carrier said: Unable to create record because X."
+    )
+    assert with_carrier_text("Hi.", "Unable to fetch page: Bad EIN") == (
+        "Hi. The carrier said: Bad EIN."
+    )
+    assert with_carrier_text("Hi.", "Unable to create recordings now") == (
+        "Hi. The carrier said: Unable to create recordings now."
+    )
+    # Line breaks collapse; a key that cleans to nothing falls to the next.
+    assert with_carrier_text("Hi.", "Opt-in missing.\nSee guide") == (
+        "Hi. The carrier said: Opt-in missing. See guide."
+    )
+    assert with_carrier_text("Hi.", {"description": "[email] - ", "detail": "Bad"}) == (
+        "Hi. The carrier said: Bad."
+    )
+    # A tag the sentence goes on from stays.
+    assert with_carrier_text("Hi.", "[website] is unreachable") == (
+        "Hi. The carrier said: [website] is unreachable."
+    )
+    # Only the SDK's own verbs, and only identifier-like tags, are dropped.
+    assert with_carrier_text("Hi.", "Unable to verify record: EIN mismatch") == (
+        "Hi. The carrier said: Unable to verify record: EIN mismatch."
+    )
+    assert with_carrier_text("Hi.", "[Sample 2] has no opt-out") == (
+        "Hi. The carrier said: [Sample 2] has no opt-out."
+    )
+    # A field tag goes with or without its separator.
+    assert with_carrier_text("Hi.", "[address_sids]: Invalid Postal Code.") == (
+        "Hi. The carrier said: Invalid Postal Code."
+    )
 
 
 async def test_draft_4xx_unknown_message_is_generic() -> None:
@@ -628,7 +884,9 @@ async def test_draft_noncompliant_evaluation_is_problem() -> None:
         results=[{"fields": [{"passed": False, "failure_reason": "bad website"}]}],
     )
     draft = await _draft(_provider(r))
-    assert [pr.message for pr in draft.problems] == ["Check the website address."]
+    assert [pr.message for pr in draft.problems] == [
+        "Check the website address. The carrier said: bad website."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -649,6 +907,172 @@ async def test_draft_noncompliant_evaluation_is_problem_whatever_its_wording(
     draft = await _draft(_provider(r))
     assert [pr.field for pr in draft.problems] == [""]
     assert draft.refs == {}
+
+
+async def test_noncompliant_outage_only_when_every_field_names_the_account() -> None:
+    """A form reason reaches the customer whatever other fields say and in
+    any order; only account problems on every field are an outage."""
+    for reasons in (
+        ["bad website", "messaging service misconfigured"],
+        ["messaging service misconfigured", "bad website"],
+        ["bad website", "Opt-in permission language missing"],
+    ):
+        r = _ok_responses()
+        r["customer_profiles_evaluations.create"] = SimpleNamespace(
+            status="noncompliant",
+            results=[
+                {"fields": [{"passed": False, "failure_reason": t} for t in reasons]}
+            ],
+        )
+        draft = await _draft(_provider(r))
+        assert draft.problems[0].message.startswith("Check the website address.")
+        # Every reason is quoted; none is hidden or logged.
+    # A single form reason that says "permission" reaches the customer.
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "Opt-in permission missing"},
+                    {"passed": False, "failure_reason": {"code": 1}},
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert draft.problems[0].message.endswith("Opt-in permission missing.")
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "messaging service missing"},
+                    {"passed": False, "failure_reason": "account configuration error"},
+                ]
+            }
+        ],
+    )
+    with pytest.raises(VerificationProviderError):
+        await _draft(_provider(r))
+
+
+async def test_one_text_naming_two_details_gets_both_sentences() -> None:
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "EIN and address do not match"}
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert draft.problems[0].message.startswith(
+        "Check the business tax number. Check the address."
+    )
+
+
+async def test_email_syntax_error_does_not_point_at_the_postal_address() -> None:
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {
+                        "passed": False,
+                        "failure_reason": "Email domain has an invalid address syntax.",
+                    }
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert draft.problems[0].message.startswith("Check the email address. The")
+
+
+def test_one_text_naming_email_and_postal_address_gets_both() -> None:
+    assert detail_fixes(["Email bounced and business address not verified"]) == [
+        "Check the email address.",
+        "Check the address.",
+    ]
+    # A bare "address" in an email text is the email's.
+    for text in (
+        "[email] - Email is a suspected disposable address",
+        "Email domain has an invalid address syntax.",
+        "Email address is invalid",
+    ):
+        assert detail_fixes([text]) == ["Check the email address."]
+    assert detail_fixes(["Invalid web address"]) == ["Check the website address."]
+    assert detail_fixes(["Invalid IP address"]) == []
+    assert detail_fixes(["Invalid city"]) == ["Check the address."]
+    assert detail_fixes(["Website address is unreachable"]) == [
+        "Check the website address."
+    ]
+    assert detail_fixes(["E-mail address is not valid"]) == ["Check the email address."]
+
+
+async def test_email_and_street_errors_get_both_sentences() -> None:
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "Email is invalid"},
+                    {"passed": False, "failure_reason": "Invalid street address"},
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert draft.problems[0].message.startswith(
+        "Check the email address. Check the address."
+    )
+
+
+async def test_email_error_gets_the_email_sentence() -> None:
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "Email address is invalid"}
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert draft.problems[0].message == (
+        "Check the email address. The carrier said: Email address is invalid."
+    )
+
+
+async def test_each_failed_field_gets_its_own_hail_sentence() -> None:
+    r = _ok_responses()
+    r["customer_profiles_evaluations.create"] = SimpleNamespace(
+        status="noncompliant",
+        results=[
+            {
+                "fields": [
+                    {"passed": False, "failure_reason": "bad website"},
+                    {"passed": False, "failure_reason": "EIN invalid"},
+                ]
+            }
+        ],
+    )
+    draft = await _draft(_provider(r))
+    assert [pr.message for pr in draft.problems] == [
+        (
+            "Check the website address. Check the business tax number. "
+            "The carrier said: bad website. EIN invalid."
+        )
+    ]
 
 
 async def test_draft_noncompliant_account_configuration_stays_retryable() -> None:
@@ -711,6 +1135,146 @@ async def test_status_brand_failed_or_suspended_is_rejected(brand_status) -> Non
     assert st.state == "rejected" and st.reason
 
 
+def _failed_brand(*errors: tuple[int, str]) -> SimpleNamespace:
+    return SimpleNamespace(
+        status="FAILED",
+        identity_status=None,
+        brand_feedback=None,
+        failure_reason="General Error",
+        errors=[
+            {"error_code": code, "description": text, "fields": []}
+            for code, text in errors
+        ],
+    )
+
+
+async def _brand_status(brand: SimpleNamespace):
+    r = _ok_responses()
+    r["brand_registrations.fetch"] = brand
+    return await _provider(r).status(
+        {"brand_sid": "BN1", "messaging_service_sid": "MG1", "campaign": {}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("description", "fix"),
+    [
+        # The Sole Proprietor guide's email reasons, all under general codes.
+        ("[email] - Email is a suspected disposable address", "temporary"),
+        ("[email] - Unknown email domain.", "domain does not exist"),
+        ("[email] - Email domain has an invalid address syntax.", "typos"),
+        ("[email] - Email is invalid.", "could not confirm the email"),
+        ("The provided address is not a valid US or Canada address", "Canadian"),
+        ("[address_sids] - Invalid Postal Code.", "known postal address"),
+    ],
+)
+async def test_failed_brand_shows_hail_fix_and_twilio_text(description, fix) -> None:
+    st = await _brand_status(_failed_brand((30794, description)))
+    assert st.state == "rejected"
+    assert fix in st.reason
+    _, _, quote = st.reason.partition(" The carrier said: ")
+    # The next step comes last, after Twilio's words.
+    assert quote.endswith(" Fix that and start again.")
+    quote = quote.removesuffix(" Fix that and start again.")
+    # The field tag goes; Twilio's sentence stays.
+    assert quote and not quote.startswith("[")
+    assert quote.rstrip(".") in description
+
+
+async def test_failed_brand_with_documented_code_uses_its_fix() -> None:
+    st = await _brand_status(_failed_brand((30795, "Tax ID does not match")))
+    assert st.reason == (
+        "The tax number does not match the legal company name. Type both "
+        "exactly as they appear on your tax documents. "
+        "The carrier said: Tax ID does not match. Fix that and start again."
+    )
+    # Twilio may send the code as a float.
+    brand = _failed_brand((30795, "Tax ID does not match"))
+    brand.errors[0]["error_code"] = 30795.0
+    assert (await _brand_status(brand)).reason == st.reason
+    # Twilio may send the code as a string.
+    brand = _failed_brand((30795, "Tax ID does not match"))
+    brand.errors[0]["error_code"] = "30795"
+    assert (await _brand_status(brand)).reason == st.reason
+
+
+async def test_failed_brand_names_the_detail_when_nothing_is_documented() -> None:
+    st = await _brand_status(_failed_brand((30794, "Website unreachable")))
+    assert st.reason.startswith("Check the website address. The carrier said:")
+    st = await _brand_status(_failed_brand((30794, "EIN and website do not match")))
+    assert st.reason.startswith(
+        "Check the business tax number. Check the website address."
+    )
+
+
+async def test_failed_brand_with_unknown_reason_quotes_twilio() -> None:
+
+    st = await _brand_status(_failed_brand((30794, "Something new went wrong")))
+    assert st.reason == (
+        "The 10DLC registry rejected the registration. The carrier said: "
+        "Something new went wrong. Fix that and start again."
+    )
+    # The audit row keeps every part Twilio sent.
+    assert st.raw_reason == "30794: Something new went wrong; General Error"
+    brand = _failed_brand((30794, "x"))
+    brand.errors = [{"description": "Invalid street"}, {"error_code": 30701}]
+    assert (await _brand_status(brand)).raw_reason == (
+        "Invalid street; 30701; General Error"
+    )
+    # Several carrier reasons and no Hail fix: "Fix these".
+    st = await _brand_status(_failed_brand((1, "Website down"), (2, "Vertical bad")))
+    assert st.reason.endswith("Vertical bad. Fix these and start again.")
+    # One Hail fix plus another carrier reason: still "Fix these".
+    st = await _brand_status(
+        _failed_brand((30795, "Tax ID does not match"), (30794, "Website down"))
+    )
+    assert st.reason.endswith("Website down. Fix these and start again.")
+    # The same reason twice is one reason: "Fix that".
+    st = await _brand_status(_failed_brand((1, "Site down"), (2, "Site down")))
+    assert st.reason.endswith("Site down. Fix that and start again.")
+
+
+async def test_failed_brand_without_errors_keeps_the_generic_line() -> None:
+
+    st = await _brand_status(_failed_brand())
+    assert st.reason == BRAND_REJECTED
+
+
+async def test_failed_brand_general_error_placeholder_is_not_quoted() -> None:
+
+    brand = _failed_brand()
+    brand.failure_reason = "General Error."
+    assert (await _brand_status(brand)).reason == BRAND_REJECTED
+    # A real reason that starts with those words is still quoted.
+    brand.failure_reason = "General Error: EIN does not match"
+    assert "EIN does not match" in (await _brand_status(brand)).reason
+
+
+async def test_failed_brand_without_errors_quotes_failure_reason() -> None:
+    brand = _failed_brand()
+    brand.failure_reason = "Website unreachable"
+    st = await _brand_status(brand)
+    assert st.reason == (
+        "The 10DLC registry rejected the registration. The carrier said: "
+        "Website unreachable. Fix that and start again."
+    )
+    # A placeholder in errors is never quoted either.
+    brand = _failed_brand((30794, "General Error"))
+    assert "General Error" not in (await _brand_status(brand)).reason
+
+
+async def test_suspended_brand_asks_to_contact_hail_not_refile() -> None:
+    brand = _failed_brand((30794, "Brand suspended by review"))
+    brand.status = "SUSPENDED"
+    st = await _brand_status(brand)
+    assert st.state == "rejected"
+    assert st.reason == (
+        "The carrier suspended your US texting registration. The carrier said: "
+        f"Brand suspended by review. Email {settings.hail_support_email} and we "
+        "will look into it. Do not file a new registration."
+    )
+
+
 async def test_status_campaign_failed_without_errors_has_generic_reason() -> None:
     r = _ok_responses()
     r["brand_registrations.fetch"] = SimpleNamespace(
@@ -729,6 +1293,61 @@ async def test_status_campaign_failed_without_errors_has_generic_reason() -> Non
         }
     )
     assert st.state == "rejected" and st.reason
+
+
+async def test_failed_campaign_does_not_quote_the_general_error_placeholder() -> None:
+    r = _ok_responses()
+    r["brand_registrations.fetch"] = SimpleNamespace(
+        status="APPROVED", identity_status="VERIFIED", brand_feedback=None
+    )
+    r["us_app_to_person.fetch"] = SimpleNamespace(
+        sid="QE1",
+        campaign_status="FAILED",
+        errors=[{"error_code": 30794, "description": "General Error"}, None],
+    )
+    st = await _provider(r).status(
+        {
+            "brand_sid": "BN1",
+            "messaging_service_sid": "MG1",
+            "campaign_sid": "QE1",
+            "subject_type": "business",
+            "campaign": {},
+        }
+    )
+    assert st.reason == CAMPAIGN_REJECTED
+    # The placeholder's code still picks the topic, sent as a float too.
+    r["us_app_to_person.fetch"] = SimpleNamespace(
+        sid="QE1",
+        campaign_status="FAILED",
+        errors=[{"error_code": 30908.0, "description": "General Error"}],
+    )
+    st = await _provider(r).status(
+        {
+            "brand_sid": "BN1",
+            "messaging_service_sid": "MG1",
+            "campaign_sid": "QE1",
+            "subject_type": "business",
+            "campaign": {},
+        }
+    )
+    assert st.reason.startswith("Review your privacy policy")
+    # The placeholder's code still picks the topic.
+    r["us_app_to_person.fetch"] = SimpleNamespace(
+        sid="QE1",
+        campaign_status="FAILED",
+        errors=[{"error_code": 30908, "description": "General Error"}],
+    )
+    st = await _provider(r).status(
+        {
+            "brand_sid": "BN1",
+            "messaging_service_sid": "MG1",
+            "campaign_sid": "QE1",
+            "subject_type": "business",
+            "campaign": {},
+        }
+    )
+    assert st.reason.startswith("Review your privacy policy")
+    assert "General Error" not in st.reason
 
 
 async def test_business_draft_uses_the_org_service() -> None:
@@ -804,6 +1423,19 @@ async def test_detach_person_number_leaves_the_person_service() -> None:
     assert [n for n, _ in p._client.calls] == [
         "messaging.v1.services.(MG2).phone_numbers.(PN1).delete"
     ]
+
+
+async def test_detach_person_number_raises_when_the_carrier_refuses() -> None:
+    """The cancel counts the error; only a 404 is done."""
+    r = _ok_responses()
+    r["phone_numbers.delete"] = _raise(_tw(400))
+    p = _provider(r)
+    with pytest.raises(TwilioRestException):
+        await p.detach_number(
+            {"messaging_service_sid": "MG2", "subject_type": "person"},
+            provider_resource_id="PN1",
+            e164="+15125550100",
+        )
 
 
 async def test_detach_business_number_stays_in_the_org_service() -> None:
@@ -1021,7 +1653,7 @@ async def test_mobile_ownership_lookup_outage_does_not_submit():
     assert not _calls(provider, "customer_profiles.create")
 
 
-async def test_campaign_refusal_is_actionable_without_exposing_provider_text():
+async def test_campaign_refusal_gives_guidance_and_the_carriers_words():
     from twilio.base.exceptions import TwilioRestException
 
     def refused():
@@ -1036,7 +1668,9 @@ async def test_campaign_refusal_is_actionable_without_exposing_provider_text():
     refs = {"brand_sid": "BN1", "messaging_service_sid": "MG1", "campaign": _campaign()}
     result = await provider.status(refs)
     assert result.state == "pending" and "privacy policy" in result.reason
-    assert "Ada Secret" not in result.reason and "12-3456789" not in result.reason
+    assert result.reason.endswith(
+        "The carrier said: Privacy policy absent for Ada Secret, EIN 12-3456789."
+    )
     assert "Ada Secret" in result.raw_reason
     # Held for the customer's answers on the same paid brand.
     assert refs["needs_information"] is True and refs["brand_sid"] == "BN1"
@@ -1093,7 +1727,11 @@ async def test_campaign_operational_errors_are_retryable(status, message):
 
 
 @pytest.mark.parametrize("subject", ["person", "business"])
-async def test_legacy_sender_waits_for_information_without_new_paid_resources(subject):
+# No text at all: deleted when the account closed.
+@pytest.mark.parametrize("saved", [{"campaign": {}}, {}])
+async def test_legacy_sender_waits_for_information_without_new_paid_resources(
+    subject, saved
+):
     responses = _ok_responses()
     responses["brand_registrations.fetch"] = SimpleNamespace(
         status="APPROVED", identity_status="VERIFIED"
@@ -1103,7 +1741,7 @@ async def test_legacy_sender_waits_for_information_without_new_paid_resources(su
         "brand_sid": "BN1",
         "messaging_service_sid": "MG1",
         "subject_type": subject,
-        "campaign": {},
+        **saved,
     }
     assert (await provider.status(refs)).state == "pending"
     assert provider.step(refs) == "needs_information" and refs["brand_sid"] == "BN1"

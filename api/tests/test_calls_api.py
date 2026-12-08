@@ -15,17 +15,20 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.core.config import settings
 from hailhq.core.models import (
     ApiKey,
     AuditLog,
     Call,
     CallEvent,
     OrgProviderConfig,
+    PhoneNumber,
+    SipConnection,
     WebhookDelivery,
     WebhookSubscription,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -299,6 +302,8 @@ async def test_post_calls_happy_path_201(
     assert sip_kwargs["to_e164"] == "+14155559999"
     assert sip_kwargs["from_e164"] == pn.e164
     assert sip_kwargs["participant_identity"] == f"caller-{body['id']}"
+    # 300 s limit + 80 s ringing + 30 s grace + 600 s extend_call can add.
+    assert sip_kwargs["max_call_duration_seconds"] == 1010
 
     # Audit log row written.
     audit = (
@@ -397,7 +402,7 @@ async def test_post_calls_carrier_route_error_creates_no_room(
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
 
-    def broken_route(_provider):
+    async def broken_route(_db, _number):
         raise ValueError("carrier not configured")
 
     monkeypatch.setattr("hailhq.api.routes.calls.voice_route", broken_route)
@@ -571,6 +576,29 @@ async def test_post_calls_livekit_failure_emits_call_failed_webhook(
 # --------------------------------------------------------------------------- #
 # Pool fallback
 # --------------------------------------------------------------------------- #
+
+
+async def test_post_calls_never_claims_a_pool_number_that_cannot_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    """An SMS-only pool number (for example a trial texting number put back
+    in the pool) is never handed out for a call."""
+    _, _, plain = org_and_key
+    number = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    number.capabilities = ["sms"]
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 503
+    assert "pool exhausted" in resp.json()["detail"]
 
 
 async def test_post_calls_falls_back_to_pool_when_org_has_no_number(
@@ -835,6 +863,64 @@ async def test_get_call_by_id_returns_200_for_owner(
     )
     assert resp.status_code == 200
     assert resp.json()["id"] == call_id
+    assert resp.json()["transcript"] == []
+    # Create responses carry no transcript.
+    assert create.json()["transcript"] is None
+
+
+async def test_get_call_returns_the_transcript(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+    create = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers=headers,
+    )
+    call_id = uuid.UUID(create.json()["id"])
+    t0 = datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc)
+    async_session.add_all(
+        [
+            CallEvent(
+                call_id=call_id,
+                kind="agent_turn",
+                payload={"role": "assistant", "text": "Hi, this is Acme."},
+                occurred_at=t0,
+            ),
+            CallEvent(
+                call_id=call_id,
+                kind="voice_metrics",
+                payload={"role": "assistant"},
+                occurred_at=t0,
+            ),
+            CallEvent(
+                call_id=call_id,
+                kind="user_turn",
+                payload={"role": "user", "text": "Hello!"},
+                occurred_at=t0.replace(second=3),
+            ),
+        ]
+    )
+    await async_session.commit()
+
+    resp = await client.get(f"/calls/{call_id}", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["transcript"] == [
+        {
+            "role": "assistant",
+            "text": "Hi, this is Acme.",
+            "at": "2026-11-17T12:00:00Z",
+        },
+        {"role": "user", "text": "Hello!", "at": "2026-11-17T12:00:03Z"},
+    ]
+    # Lists leave it out.
+    listed = await client.get("/calls", headers=headers)
+    assert listed.json()["items"][0]["transcript"] is None
 
 
 async def test_get_call_by_id_returns_404_for_other_org(
@@ -1084,6 +1170,7 @@ async def test_per_call_voice_id_rides_in_voice_config(
     assert resp.status_code == 201, resp.text
     metadata = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
     assert metadata["voice_config"]["voice_id"] == "v-custom-1"
+    assert metadata["voice_id_explicit"] is True
 
 
 async def test_post_calls_rejects_unsafe_llm_base_url(
@@ -1187,7 +1274,7 @@ async def test_post_calls_tools_empty_and_omitted_passthrough(
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    """`tools: []` dispatches as [] (no tools); omitted dispatches as None
+    """`tools: []` dispatches as [] (only every-call tools); omitted dispatches as None
     (all tools). Pins the []-vs-None distinction so a refactor to a
     truthiness check (`if body.tools:`) can't silently collapse [] into
     the None path."""
@@ -1300,12 +1387,17 @@ async def test_post_calls_dispatch_metadata_org_name_none_on_lookup_failure(
     assert dispatch_kwargs["metadata"]["org_name"] is None
 
 
+@pytest.mark.parametrize(
+    "handover_seconds,expected_native", [(None, 2835), (900, 1935)]
+)
 async def test_post_calls_dispatch_metadata_carries_handover_targets(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
     org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
+    handover_seconds,
+    expected_native,
 ) -> None:
     import json
 
@@ -1325,6 +1417,7 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
             "name": "Helper",
             "system_prompt": "Help.",
             "handover_contacts": [{"contact_id": cid, "note": "Billing"}],
+            "handover_max_duration_seconds": handover_seconds,
         },
         headers=headers,
     )
@@ -1344,6 +1437,70 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
         {"contact_id": cid, "label": "Sam", "note": "Billing"}
     ]
     assert "+14155550111" not in json.dumps(meta)
+    assert (
+        livekit_mock.create_sip_participant.await_args.kwargs[
+            "max_call_duration_seconds"
+        ]
+        == expected_native
+    )
+
+
+@pytest.mark.parametrize(
+    "tools,targets,agent_limit,expected",
+    [
+        (None, [], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        # extend_call is on every call: a `tools` list cannot drop it.
+        ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
+        (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam"}], 0, None),
+    ],
+)
+async def test_outbound_native_limit_reserves_only_available_handover(
+    client,
+    async_session,
+    org_and_key,
+    livekit_mock,
+    add_phone_number,
+    monkeypatch,
+    tools,
+    targets,
+    agent_limit,
+    expected,
+):
+    from hailhq.api.routes import calls as calls_mod
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    monkeypatch.setattr(
+        calls_mod.settings, "hail_voice_max_duration_seconds", agent_limit
+    )
+    resolve_targets = AsyncMock(return_value=targets)
+    monkeypatch.setattr(calls_mod, "handover_targets", resolve_targets)
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "Help.",
+            "recipient_consent": True,
+            "tools": tools,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert (
+        livekit_mock.create_sip_participant.await_args.kwargs[
+            "max_call_duration_seconds"
+        ]
+        == expected
+    )
+    assert (
+        livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["handover_targets"]
+        == targets
+    )
+    resolve_targets.assert_awaited_once()
 
 
 async def test_voice_config_stt_rejected_422(
@@ -1992,3 +2149,211 @@ async def test_post_calls_rejects_reserved_recording_metadata(
     assert response.status_code == 422, response.text
     assert "reserved" in response.text
     livekit_mock.create_room.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "key", ["pbx_check_number_id", "pbx_check_code_sha256", "caller_hidden_reason"]
+)
+async def test_post_calls_rejects_reserved_pbx_check_metadata(
+    client, async_session, org_and_key, livekit_mock, add_phone_number, key
+):
+    """Ownership check state and the hidden caller reason are Hail-owned: a
+    caller must not make its own call look like Hail's check call for a
+    number it does not own, or plant why a caller was hidden."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    response = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "metadata": {key: "00000000-0000-0000-0000-000000000000"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert response.status_code == 422, response.text
+    assert "reserved" in response.text
+    livekit_mock.create_room.assert_not_awaited()
+
+
+async def test_outbound_call_from_pbx_number_dials_connection_trunk(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    monkeypatch,
+) -> None:
+    org_id, _, plain = org_and_key
+    conn = SipConnection(
+        organization_id=org_id,
+        label="Main office",
+        inbound_username="hail-aabbccddeeff",
+        encrypted_inbound_password="token",
+        default_region="US",
+        livekit_outbound_trunk_id="ST_out_pbx",
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org_id,
+            e164="+14155550100",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            provisioning_state="active",
+            sip_connection_id=conn.id,
+        )
+    )
+    await async_session.commit()
+    legs_seen: list = []
+
+    async def fake_quote(_org, legs):
+        legs_seen.append(legs)
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr("hailhq.api.routes.calls.quote_call_price", fake_quote)
+    monkeypatch.setattr("hailhq.api.routes.calls.quotes_enabled", lambda: True)
+
+    r = await client.post(
+        "/calls",
+        json={
+            "from": "+14155550100",
+            "to": "+14155550199",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert r.status_code == 201, r.text
+    kwargs = livekit_mock.create_sip_participant.await_args.kwargs
+    assert kwargs["sip_trunk_id"] == "ST_out_pbx"
+    assert not kwargs.get("headers")
+    assert legs_seen[0][0]["carrier"] == "pbx"
+
+
+async def test_outbound_call_from_answer_only_pbx_number_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    monkeypatch,
+) -> None:
+    """A phone system with no address for calls out cannot place a call: the
+    API says so before it writes a Call or holds credit."""
+    org_id, _, plain = org_and_key
+    conn = SipConnection(
+        organization_id=org_id,
+        label="Main office",
+        inbound_username="hail-aabbccddee01",
+        encrypted_inbound_password="token",
+        default_region="US",
+        livekit_outbound_trunk_id=None,
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org_id,
+            e164="+14155550100",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            provisioning_state="active",
+            sip_connection_id=conn.id,
+        )
+    )
+    await async_session.commit()
+    quote = AsyncMock()
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr("hailhq.api.routes.calls.quote_call_price", quote)
+    monkeypatch.setattr("hailhq.api.routes.calls.quotes_enabled", lambda: True)
+
+    r = await client.post(
+        "/calls",
+        json={
+            "from": "+14155550100",
+            "to": "+14155550199",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert r.status_code == 422, r.text
+    assert "only answers calls" in r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "from"]
+    quote.assert_not_awaited()
+    livekit_mock.create_room.assert_not_awaited()
+    assert await async_session.scalar(select(func.count()).select_from(Call)) == 0
+
+
+@pytest.mark.parametrize(
+    ("saved_provider", "sent_provider", "status", "kept"),
+    [
+        # An older agent saved no provider: a provider the call names is dropped.
+        (None, "elevenlabs", 201, None),
+        # The agent's own provider is kept as saved.
+        ("cartesia", "cartesia", 201, "cartesia"),
+        # Another provider for the agent's voice is a new choice: it is checked.
+        ("cartesia", "elevenlabs", 422, None),
+    ],
+)
+async def test_a_call_resending_its_agents_voice(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_provider,
+    sent_provider,
+    status,
+    kept,
+) -> None:
+    from hailhq.core import voice_catalog
+    from hailhq.core.models import Agent
+
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": False}),
+    )
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    voice = {"voice_id": "cloned-voice"}
+    if saved_provider:
+        voice["voice_provider"] = saved_provider
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions.",
+        voice_config=voice,
+        tools=["end_call"],
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {
+                "voice_id": "cloned-voice",
+                "voice_provider": sent_provider,
+            },
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert resp.status_code == status, resp.text
+    if status == 201:
+        md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+        assert md["voice_config"].get("voice_provider") == kept

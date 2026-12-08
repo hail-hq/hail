@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from hailhq.core.agent_tools import (
     end_call,
+    extend_call,
+    hail_help,
     list_contacts,
     read_email,
     send_dtmf,
@@ -11,6 +13,7 @@ from hailhq.core.agent_tools import (
     send_sms,
     thread_history,
     transfer_call,
+    zendesk,
 )
 from hailhq.core.agent_tools.spec import ToolSpec
 
@@ -19,6 +22,7 @@ def all_tools() -> tuple[ToolSpec, ...]:
     return (
         end_call.SPEC,
         send_dtmf.SPEC,
+        extend_call.SPEC,
         transfer_call.SPEC,
         list_contacts.SPEC,
         send_sms.SPEC,
@@ -28,4 +32,33 @@ def all_tools() -> tuple[ToolSpec, ...]:
     )
 
 
-__all__ = ["all_tools"]
+def integration_tools() -> tuple[ToolSpec, ...]:
+    """Tools of the workspace's connected tools (Zendesk). An agent turns
+    them on in ``agents.integration_tools``, never in ``tools``. Each
+    conversation binds them (``zendesk.integration_tool_specs``)."""
+    return zendesk.SPECS
+
+
+def known_tool_names() -> frozenset[str]:
+    """The names a ``tools`` list may hold: built-in tools only."""
+    return frozenset(t.name for t in all_tools())
+
+
+def integration_tool_names() -> frozenset[str]:
+    """The names ``agents.integration_tools`` may hold."""
+    return frozenset(t.name for t in integration_tools())
+
+
+def call_tools() -> tuple[ToolSpec, ...]:
+    """Every built-in tool a call can have: the tools a `tools` list may
+    name, plus the settings guide, which no list names."""
+    return (*all_tools(), hail_help.SPEC)
+
+
+__all__ = [
+    "all_tools",
+    "call_tools",
+    "integration_tool_names",
+    "integration_tools",
+    "known_tool_names",
+]

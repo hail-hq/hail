@@ -9,6 +9,7 @@ stored or logged."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -18,9 +19,9 @@ import httpx
 from hailhq.core.providers.sms.telnyx import TelnyxSmsProvider
 from hailhq.core.providers.telnyx import TelnyxClient, path_id
 from hailhq.core.providers.verification.base import (
-    BRAND_REJECTED,
     SMS_REFUSED,
     SMS_VALUE_REFUSED,
+    DiscardFailures,
     DraftResult,
     Problem,
     ProviderStatus,
@@ -30,6 +31,11 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
 )
 from hailhq.core.providers.verification.forms import display_name, text_length
+from hailhq.core.providers.verification.rejections import (
+    TEXT_KEYS,
+    carrier_texts,
+    with_carrier_text,
+)
 from hailhq.core.providers.verification.sms_form import (
     NINE_DIGIT_COUNTRIES,
     campaign_text,
@@ -39,8 +45,13 @@ from hailhq.core.providers.verification.sms_form import (
 )
 from hailhq.core.providers.verification.sms_review import (
     LEGACY_APPLICATION,
+    LOW_VOLUME_FASTER_LANE,
+    LOW_VOLUME_FASTER_LANE_FAILED,
+    account_problem,
     application_validation_error,
+    brand_rejected_reason,
     campaign_repair_reason,
+    detail_fixes,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +108,14 @@ _AUTO_REPLIES = (
 # Auto-replies apply by the subscriber's country; 10DLC is US texting.
 _AUTO_REPLY_COUNTRY = "US"
 _VERIFIED = {"VERIFIED", "VETTED_VERIFIED"}
+# How long a low-volume company brand may stay not verified (and not
+# UNVERIFIED) before Hail treats it as final: the faster lane or a hold.
+# Also how long after a faster lane's vetting turns ACTIVE the brand may
+# still read not verified before the row is held.
+_IDENTITY_WAIT = timedelta(hours=24)
+# Use cases filed with the picked purposes as sub-use-cases. MIXED takes 2
+# to 5; LOW_VOLUME (low volume mixed) takes 1 to 5; the form allows 1 to 5.
+_SUB_USE_CASES = frozenset({"MIXED", "SOLE_PROPRIETOR", "LOW_VOLUME"})
 # Texts Telnyx sends a person: the PIN (@OTP_PIN@ is replaced by Telnyx),
 # then a notice once the PIN is confirmed.
 _PIN_SMS = "Hail: your confirmation code is @OTP_PIN@. It expires in 24 hours."
@@ -286,6 +305,8 @@ def _policy_links(text: dict) -> dict:
 class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
     name = "telnyx"
     campaign_ref = "campaign_id"
+    # A low-volume brand Telnyx cannot verify can be vetted afterwards.
+    faster_lane = True
     # subscriberOptin describes consent before sending, not keyword support.
     # Every self-service program requires consent and an actual confirmation.
     opt_in_message_required = True
@@ -351,8 +372,14 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
         messaging_service_sid=None,
         kept_brand_id=None,
         new_brand_funded=False,
+        low_volume=False,
     ) -> DraftResult:
+        """``low_volume``: the API's choice for a company (no vetting). The
+        API writes ``provider_refs.low_volume`` itself; the background pass
+        reads it from there."""
         subject_type = requirements.subject_type
+        # A company brand that gets vetting at filing.
+        vetted = subject_type != "person" and not low_volume
         problems = self.validate_application(fields, address, subject_type)
         if problems:
             return DraftResult(refs={}, problems=problems)
@@ -390,7 +417,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             # Telnyx bills a new brand once made, so stop before _build.
             if kept_brand_id and not new_brand_funded:
                 return DraftResult(refs={}, needs_new_brand_credit=True)
-            problems = await self._build(refs, fields, address, subject_type)
+            problems = await self._build(refs, fields, address, subject_type, vetted)
         except Exception as exc:
             refused = _refused(exc)
             if refs.get("brand_id") and not refused:
@@ -402,12 +429,12 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
                     "10DLC step after the brand failed; brand kept: %s",
                     _failure(exc),
                 )
-                if subject_type != "person":
+                if vetted:
                     # False, not unset: rows filed before this flag existed
                     # already asked for vetting and must not ask again.
                     refs.setdefault("vetting_requested", False)
                 return DraftResult(refs=refs)
-            await self.discard(refs)
+            await self.discard_draft(refs)
             if refused:
                 logger.warning(
                     "10DLC draft failed: status=%s errors=%s",
@@ -423,7 +450,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             raise VerificationProviderError("Telnyx request failed") from exc
         if problems:
             billed = _billed(refs)
-            await self.discard(refs)
+            await self.discard_draft(refs)
             return DraftResult(refs={}, problems=problems, billed_refs=billed)
         return DraftResult(refs=refs)
 
@@ -485,7 +512,9 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
         refs["brand_reused"] = True
         return True
 
-    async def _build(self, refs, fields, address, subject_type) -> list[Problem]:
+    async def _build(
+        self, refs, fields, address, subject_type, vetted=True
+    ) -> list[Problem]:
         """File the brand, wait for Telnyx to register it, then send the
         person's PIN or ask for the company's vetting. Returns the problems
         of a refused brand. A brand still registering after the wait is
@@ -528,18 +557,18 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
         brand = await self._settled_brand(refs["brand_id"])
         if brand is None:
             logger.warning("10DLC brand still registering after the wait")
-            if subject_type != "person":
+            if vetted:
                 # See create_draft: False means "ask on the next pass".
                 refs["vetting_requested"] = False
             return []
         if brand.get("failureReasons") or brand.get("status") != "OK":
-            return _reason_problems(brand.get("failureReasons"), subject_type)
+            return _reason_problems(_reasons(brand.get("failureReasons")), subject_type)
         # A failure here keeps the brand unless Telnyx refused a value
         # (create_draft). ``otp_sent_at`` stays unset for a person.
         if subject_type == "person":
             # No vetting for a sole proprietor; the PIN confirms the person.
             await self._send_pin(refs)
-        else:
+        elif vetted:
             await self._request_vetting(refs)
         return []
 
@@ -582,10 +611,15 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
 
     async def _request_vetting_once(self, refs) -> None:
         """Ask for vetting unless Telnyx already has a request: each one is
-        billed. A request that timed out or got a 5xx may have reached it."""
+        billed. A request that timed out or got a 5xx may have reached it.
+        Telnyx lists only ``ACTIVE`` records unless ``vettingStatus`` names
+        others, so the read names every request still running or passed (as
+        error 10012 does): a ``PENDING`` one is not asked for twice."""
         try:
             found = await self._api.request(
-                "GET", f"/10dlc/brand/{path_id(refs['brand_id'])}/externalVetting"
+                "GET",
+                f"/10dlc/brand/{path_id(refs['brand_id'])}/externalVetting",
+                params={"vettingStatus": ["PENDING", "UNSCORE", "ACTIVE"]},
             )
         except httpx.HTTPStatusError as exc:
             # 404: none listed. Any other failure: ask on the next pass.
@@ -605,6 +639,53 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             if not any(str(e.get("code")) == "10012" for e in _errors(exc.response)):
                 raise
             refs["vetting_requested"] = True
+
+    async def _faster_lane_failed(self, refs) -> bool:
+        """True once the vetting a bought faster lane asked for ended and
+        the brand is still not verified (the caller read it): ``FAILED`` or
+        ``EXPIRED`` at once; ``ACTIVE`` once ``_IDENTITY_WAIT`` has passed
+        since it was vetted (or the lane was bought, with no ``vettedDate``),
+        so a brand read that lags behind the vetting is not held. A missing
+        or other status (``PENDING``, ``UNSCORE``) is still running. Never
+        once a campaign is filed or the brand was verified. Telnyx lists
+        only ``ACTIVE`` records unless ``vettingStatus`` names others."""
+        if (
+            not refs.get("faster_lane_at")
+            or not refs.get("vetting_requested")
+            or refs.get("campaign_id")
+            # Verified once: a later read that lags behind holds nothing.
+            or refs.get("brand_verified")
+        ):
+            return False
+        try:
+            found = await self._api.request(
+                "GET",
+                f"/10dlc/brand/{path_id(refs['brand_id'])}/externalVetting",
+                params={"vettingStatus": ["ACTIVE", "FAILED", "EXPIRED"]},
+            )
+        except httpx.HTTPStatusError as exc:
+            # 404: none listed. Any other failure: ask on the next pass.
+            if exc.response.status_code != 404:
+                raise
+            return False
+        if isinstance(found, dict):
+            found = found.get("data")
+        if not isinstance(found, list):
+            return False
+        now = datetime.now(timezone.utc)
+        for record in found:
+            if not isinstance(record, dict):
+                continue
+            status = record.get("vettingStatus")
+            if status in ("FAILED", "EXPIRED"):
+                return True
+            if status == "ACTIVE":
+                since = _iso_time(record.get("vettedDate")) or _iso_time(
+                    refs["faster_lane_at"]
+                )
+                if since is not None and now - since >= _IDENTITY_WAIT:
+                    return True
+        return False
 
     async def _send_pin(self, refs) -> None:
         """Ask Telnyx to text the person a PIN. The caller saves refs."""
@@ -678,7 +759,13 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
                 refs.pop("identity_verified", None)
                 return ProviderStatus(
                     state="rejected",
-                    reason=BRAND_REJECTED,
+                    reason=brand_rejected_reason(
+                        _brand_fixes(
+                            _reasons(brand.get("failureReasons")),
+                            refs.get("subject_type") or "business",
+                        ),
+                        _reasons(brand.get("failureReasons")),
+                    ),
                     raw_reason=str(brand.get("failureReasons") or brand["status"]),
                 )
             if brand.get("status") == "REGISTRATION_PENDING":
@@ -688,14 +775,59 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             verified = brand.get("identityStatus") in _VERIFIED
             if person and verified:
                 refs["identity_verified"] = True
+            if verified and refs.get("low_volume"):
+                # The networks verified the company: the faster lane is no
+                # longer owed, so the credit checks stop counting its fee.
+                refs["brand_verified"] = True
+            if verified and refs.pop("faster_lane_failed", None):
+                # Verified after the failed faster lane held the row: the
+                # hold ends with no customer step. Nothing is filed on this
+                # pass, which got no credit check (a held row needs none):
+                # the next pass files the campaign once the credit covers it.
+                refs.pop("needs_information", None)
+                return ProviderStatus(state="pending")
             # After a confirmed PIN the brand read may still lag behind it.
             if not verified and not refs.get("identity_verified"):
+                if refs.get("faster_lane_failed"):
+                    # Still held: each pass only reads the brand. No new
+                    # request and no fee.
+                    return ProviderStatus(
+                        state="pending", reason=LOW_VOLUME_FASTER_LANE_FAILED
+                    )
                 if person:
                     await self._resend_pin_if_old(refs)
-                elif refs.get("vetting_requested") is False:
+                elif _faster_lane_owed(refs, brand):
+                    if not refs.get("faster_lane_ok"):
+                        # Held: the customer turns on the faster lane with
+                        # an amendment, and the next pass asks for vetting.
+                        refs["needs_information"] = True
+                        return ProviderStatus(
+                            state="pending", reason=LOW_VOLUME_FASTER_LANE
+                        )
+                    if not may_file_campaign:
+                        # The credit does not cover the vetting yet: a later
+                        # pass buys it (the API checks it like a campaign).
+                        return ProviderStatus(state="pending")
+                    # The fee rater charges the vetting from this mark, so it
+                    # is written only once Telnyx has the request. A failed
+                    # request leaves the lane owed: the next pass asks again,
+                    # and finds a request that reached Telnyx (a timeout).
+                    await self._request_vetting_once(refs)
+                    refs["faster_lane_at"] = datetime.now(timezone.utc).isoformat()
+                elif refs.get("vetting_requested") is False and _vetted(refs):
                     # The brand was still registering when it was filed, or
                     # the vetting call failed (Telnyx may have got it).
                     await self._request_vetting_once(refs)
+                elif await self._faster_lane_failed(refs):
+                    # Held: no other step can verify this brand. The
+                    # customer can cancel and register again. Hail keeps
+                    # reading the brand (``faster_lane_failed`` keeps the row
+                    # polled): if Telnyx verifies it later, the hold ends.
+                    refs["needs_information"] = True
+                    refs["faster_lane_failed"] = True
+                    return ProviderStatus(
+                        state="pending", reason=LOW_VOLUME_FASTER_LANE_FAILED
+                    )
                 return ProviderStatus(state="pending")
             if "campaign_id" not in refs:
                 # A campaign filed by an earlier call whose answer was lost
@@ -703,7 +835,8 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
                 if await self.recover_campaign(refs, brand):
                     await self._set_replies(refs)
                     return ProviderStatus(state="pending")
-                text = refs["campaign"]
+                # No text once the account closed (its answers are deleted): held.
+                text = refs.get("campaign") or {}
                 if text.get("schema_version", 1) < 2 or not text.get("opt_in_message"):
                     refs["needs_information"] = True
                     return ProviderStatus(state="pending", reason=LEGACY_APPLICATION)
@@ -719,7 +852,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
                         "usecase": text["use_case"],
                         **(
                             {"subUsecases": list(text["text_types"])}
-                            if text["use_case"] in {"MIXED", "SOLE_PROPRIETOR"}
+                            if text["use_case"] in _SUB_USE_CASES
                             else {}
                         ),
                         "description": text["description"],
@@ -766,12 +899,12 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
                     # the background pass files the campaign again.
                     refs["campaign_needs_repair"] = True
                     refs["needs_information"] = True
-                    raw = str(_errors(exc.response))
+                    errors = _errors(exc.response)
                     logger.warning("10DLC campaign refused; held for answers")
                     return ProviderStatus(
                         state="pending",
-                        reason=campaign_repair_reason(raw),
-                        raw_reason=raw,
+                        reason=campaign_repair_reason(errors),
+                        raw_reason=str(errors),
                     )
                 logger.warning(
                     "10DLC status failed: status=%s errors=%s",
@@ -787,7 +920,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             refs["runtime_ready"] = False
             return ProviderStatus(
                 state="rejected",
-                reason=campaign_repair_reason(campaign.get("failureReasons")),
+                reason=campaign_repair_reason(_reasons(campaign.get("failureReasons"))),
                 raw_reason=(
                     str(campaign["failureReasons"])
                     if campaign.get("failureReasons")
@@ -925,6 +1058,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             refs["campaign_id"] = existing[0]["campaignId"]
             _store_replies(refs, existing[0], brand or {})
             refs.pop("needs_information", None)
+            refs.pop("faster_lane_failed", None)
             return True
         return False
 
@@ -1014,16 +1148,25 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
         )
 
     async def detach_number(self, refs, *, provider_resource_id, e164) -> bool:
-        """Unlink a number from its 10DLC campaign. Never raises. The
-        number stays on the organization's messaging profile."""
+        """Unlink a number from its 10DLC campaign. Not linked (404) is
+        done; any other failure raises. The number stays on the
+        organization's messaging profile."""
         try:
             await self._api.request(
                 "DELETE", f"/10dlc/phone_number_campaigns/{path_id(e164)}"
             )
         except httpx.HTTPStatusError as exc:
-            logger.warning("10DLC unlink failed: status=%s", exc.response.status_code)
+            if exc.response.status_code != 404:
+                logger.warning(
+                    "10DLC unlink failed: status=%s", exc.response.status_code
+                )
+                raise
+        except json.JSONDecodeError:
+            # A 2xx with a body that does not parse: the link is gone.
+            pass
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("10DLC unlink failed: %s", type(exc).__name__)
+            raise
         return False
 
     async def attach_number(self, refs, *, provider_resource_id, e164) -> None:
@@ -1147,20 +1290,15 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             ("campaign", refs.get("campaign_id")),
             ("brand", refs.get("brand_id")),
         )
+        failures = DiscardFailures("telnyx 10DLC")
         for key, resource_id in steps:
             if not resource_id:
                 continue
             try:
                 await self._api.request("DELETE", f"/10dlc/{key}/{resource_id}")
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 404:
-                    logger.warning(
-                        "10DLC discard failed: step=%s status=%s",
-                        key,
-                        exc.response.status_code,
-                    )
-            except Exception:
-                logger.warning("10DLC discard failed: step=%s", key)
+            except Exception as exc:
+                failures.add(exc, key)
+        failures.raise_any("Telnyx discard failed")
 
 
 def _same_person(brand: dict, fields: dict) -> bool:
@@ -1198,9 +1336,21 @@ def _refused(exc: Exception) -> bool:
         (_pointer(error) or "").removeprefix("/body") in _APPLICATION_POINTERS
         for error in errors
     )
-    prose = " ".join(
-        f"{error.get('title', '')} {error.get('detail', '')}" for error in errors
-    )
+    # Every text key: the outage check reads the same words that get quoted.
+    prose = " ".join(_all_text(error) for error in errors)
+    if known_field:
+        # The same rule as Twilio's Trust Hub check: the customer gets the
+        # refusal when any form-field error is theirs (its own text names
+        # no Hail account problem; "permission" is a form word here). Only
+        # when every form-field error names Hail's account is it an outage.
+        on_form = [
+            e
+            for e in errors
+            if (_pointer(e) or "").removeprefix("/body") in _APPLICATION_POINTERS
+        ]
+        return exc.response.status_code in (400, 422) and any(
+            not account_problem(_all_text(e)) for e in on_form
+        )
     return application_validation_error(
         exc.response.status_code, prose, known_field=known_field
     )
@@ -1211,6 +1361,50 @@ def _failure(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"status={exc.response.status_code}"
     return type(exc).__name__
+
+
+def _vetted(refs: dict) -> bool:
+    """A company brand that gets vetting: never a person's, and a
+    low-volume company's only once its faster lane asked for it."""
+    return refs.get("subject_type") != "person" and (
+        not refs.get("low_volume") or bool(refs.get("faster_lane_at"))
+    )
+
+
+def _iso_time(value) -> datetime | None:
+    """An ISO 8601 time as an aware datetime (UTC when it names no zone);
+    None for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _faster_lane_owed(refs: dict, brand: dict) -> bool:
+    """A low-volume company brand Telnyx did not verify, with no faster lane
+    asked yet. ``UNVERIFIED`` is a verdict. Telnyx does not document which
+    other values are final, so any other value that is not verified
+    (``SELF_DECLARED``, a missing or new one) counts once it has lasted
+    ``_IDENTITY_WAIT`` from the first pass that saw it
+    (``identity_wait_since``): never pending forever. Never once a campaign
+    is filed: a hold then could not be amended or polled again. The caller
+    only asks for a registered brand that is not verified."""
+    if (
+        refs.get("subject_type") == "person"
+        or not refs.get("low_volume")
+        or refs.get("faster_lane_at")
+        or refs.get("brand_verified")
+        or refs.get("campaign_id")
+    ):
+        return False
+    if brand.get("identityStatus") == "UNVERIFIED":
+        return True
+    now = datetime.now(timezone.utc)
+    since = refs.setdefault("identity_wait_since", now.isoformat())
+    return now - datetime.fromisoformat(since) >= _IDENTITY_WAIT
 
 
 def _billed(refs: dict) -> dict:
@@ -1238,7 +1432,10 @@ def _pointer(error: dict) -> str | None:
 
 
 def _detail(error: dict) -> str | None:
-    return error.get("detail") or error.get("title")
+    for key in ("detail", "title"):
+        if isinstance(error.get(key), str) and error[key].strip():
+            return error[key]
+    return None
 
 
 def _error_log(response: httpx.Response) -> list:
@@ -1253,49 +1450,283 @@ def _error_log(response: httpx.Response) -> list:
 
 def _response_problems(response: httpx.Response, subject_type) -> list[Problem]:
     """One problem per form field Telnyx points at (``source.pointer``),
-    else one neutral problem."""
+    each with Telnyx's own words (a second error on the same field adds its
+    words to that problem). Errors on no form field go in one general
+    problem, so no reason is lost."""
     names = _FORM_FIELDS[subject_type]
     problems: list[Problem] = []
+    unmatched: list[dict] = []
     for e in _errors(response):
         field = names.get((_pointer(e) or "").rsplit("/", 1)[-1])
-        if field and all(p.field != field for p in problems):
+        if not field:
+            unmatched.append(e)
+            continue
+        problem = next((p for p in problems if p.field == field), None)
+        text = _original_text(e)
+        # A reused email or phone gets its own sentence, as at brand refusal.
+        lead = _DUPLICATE.get(field) if "duplicate" in _all_text(e).lower() else None
+        if problem is None:
             problems.append(
-                Problem(field=field, message=SMS_VALUE_REFUSED, raw=_detail(e))
+                Problem(
+                    field=field,
+                    message=with_carrier_text(
+                        lead or SMS_VALUE_REFUSED, _one_line(text)
+                    ),
+                    raw=_one_line(text),
+                )
             )
-    return problems or [Problem(field="", message=_safe_message(response))]
+        else:
+            _add_carrier_text(problem, text, lead)
+    if not problems:
+        originals = [
+            t for t in map(_one_line, map(_original_text, _errors(response))) if t
+        ]
+        return [
+            Problem(
+                field="",
+                message=_safe_message(response, subject_type),
+                raw="; ".join(originals) or None,
+            )
+        ]
+    if with_carrier_text("", unmatched):
+        problems.append(_general_problem(unmatched, subject_type))
+    return problems
+
+
+def _add_carrier_text(
+    problem: Problem, text: str | None, lead: str | None = None
+) -> None:
+    """Another carrier reason on the same field: its words join that
+    problem, next to the field they name. The quote is built again from all
+    of them, so the cap and tag cleanup cover the whole of it. ``lead``
+    replaces Hail's sentence (a reused email or phone found later)."""
+    # One reason per line: a reason's own "; " must not split it.
+    texts = problem.raw.split("\n") if problem.raw else []
+    text = _one_line(text)
+    if text and text not in texts:
+        texts.append(text)
+    head = lead or problem.message.split(" The carrier said: ", 1)[0]
+    problem.message = with_carrier_text(head, texts)
+    problem.raw = "\n".join(texts) or None
+
+
+def _field_names(reason: dict) -> list[str]:
+    """The form fields a Telnyx reason names: a list, or one name as a string."""
+    fields = reason.get("fields")
+    if isinstance(fields, str):
+        return [fields]
+    if not isinstance(fields, (list, tuple)):
+        return []
+    return [f for f in fields if isinstance(f, str)]
+
+
+def _one_line(text: str | None) -> str | None:
+    """``text`` on one line: a problem's ``raw`` holds one reason per line,
+    so a reason's own line breaks would split it on the way back."""
+    return " ".join(text.split()) or None if isinstance(text, str) else None
+
+
+def _reasons(value: object) -> object:
+    """Telnyx ``failureReasons``: a list of dicts, a plain string, or that
+    list sent as JSON text. JSON text is parsed, so its descriptions are
+    quoted, not the raw payload."""
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _original_text(item: object) -> str | None:
+    """The carrier's own text in one reason or error, field tag and all."""
+    if isinstance(item, str):
+        return item.strip() or None
+    if isinstance(item, dict):
+        # The same key the quote uses: the first whose text survives cleanup.
+        return next(
+            (
+                item[k]
+                for k in TEXT_KEYS
+                if isinstance(item.get(k), str) and carrier_texts(item[k])
+            ),
+            None,
+        )
+    return None
+
+
+def _all_text(item: object) -> str:
+    """Every text key of one reason or error joined, for the detail match:
+    Telnyx can name the detail in ``title`` and explain it in ``detail``."""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        return " ".join(item[k] for k in TEXT_KEYS if isinstance(item.get(k), str))
+    return ""
+
+
+def _text_fixes(texts: list[str], subject_type: str) -> list[str]:
+    """Hail's sentences for carrier texts on no form field: the reuse
+    sentence for a reused email or phone, the detail sentence for the rest."""
+    fixes = [f for t in texts if (f := _duplicate_by_text(t, subject_type))]
+    # The detail sentence for every text, a reused one too ("Email duplicate
+    # ...; EIN does not match"). In a reused text, the detail its reuse
+    # sentence already covers (the email or the phone, not both) is left out.
+    details: list[str] = []
+    for text in texts:
+        found = detail_fixes([text])
+        if reuse := _duplicate_by_text(text, subject_type):
+            covered = (
+                "Check the email address."
+                if "email" in reuse
+                else "Check the phone number."
+            )
+            found = [f for f in found if f != covered]
+        details += found
+    return list(dict.fromkeys(fixes + details))
+
+
+def _general_problem(unmatched: list, subject_type: str) -> Problem:
+    """One problem for carrier reasons on no form field: Hail's sentence for
+    each detail they name (else the generic one), then their words. ``raw``
+    keeps the carrier's own text, so the audit row has what was shown."""
+    originals = [t for t in map(_one_line, map(_original_text, unmatched)) if t]
+    fixes = _text_fixes([_all_text(item) for item in unmatched], subject_type)
+    return Problem(
+        field="",
+        message=with_carrier_text(" ".join(fixes) or SMS_REFUSED, unmatched),
+        raw="; ".join(originals) or None,
+    )
+
+
+def _brand_fixes(reasons, subject_type) -> list[str]:
+    """Hail's fixes for a brand refused after filing, as at filing: the
+    reuse sentence for a reused email or phone, and the detail sentence
+    (tax number, website, address...) for any other reason."""
+    items = reasons if isinstance(reasons, list) else [reasons]
+    # The text plus the fields it names, so a bare "Invalid value" on the
+    # EIN field still gets the tax number sentence.
+    # A duplicate the reuse sentence covers is left out; any other reason,
+    # an unmapped duplicate too ("Duplicate EIN"), gets its detail fix.
+    others = [
+        f"{_all_text(r)} {_named_fields(r, subject_type)}"
+        for r in items
+        if not _duplicate_fixes([r], subject_type)
+    ]
+    fixes = _duplicate_fixes(reasons, subject_type)
+    return fixes + [f for f in detail_fixes(others) if f not in fixes]
+
+
+def _named_fields(reason: object, subject_type: str) -> str:
+    """The form fields a reason lists, as words: Telnyx's name mapped to
+    Hail's form field ("postalCode" is "address postal code"), else split
+    at camelCase, dots and underscores."""
+    if not isinstance(reason, dict):
+        return ""
+    names = _FORM_FIELDS.get(subject_type, {})
+    return " ".join(
+        re.sub(r"(?<=[a-z])(?=[A-Z])|[._]", " ", names.get(n, n)).lower()
+        for n in _field_names(reason)
+    )
+
+
+def _duplicate_by_text(text: str, subject_type: str) -> str | None:
+    """The reuse sentence for a duplicate reason that names no form field,
+    read from its words, for the form this filing used (a person's mobile
+    number, a company's representative phone)."""
+    low = text.lower()
+    if "duplicate" not in low:
+        return None
+    names = _FORM_FIELDS.get(subject_type, {})
+    # The detail nearest a "duplicate": "Duplicate phone number; email
+    # domain invalid" reuses the phone, not the email. A tie is the email.
+    dupes = [m.start() for m in re.finditer("duplicate", low)]
+    best: tuple[int, str] | None = None
+    for pattern, name in ((r"\bemail\b", "email"), (r"\b(?:mobile|phone)\b", "phone")):
+        for m in re.finditer(pattern, low):
+            gap = min(abs(m.start() - d) for d in dupes)
+            if best is None or gap < best[0]:
+                best = (gap, name)
+    return _DUPLICATE.get(names.get(best[1], "")) if best else None
+
+
+def _duplicate_fixes(reasons, subject_type) -> list[str]:
+    """Hail's sentence for each reused phone or email in ``failureReasons``
+    (the same sentences ``_reason_problems`` gives at filing)."""
+    names = _FORM_FIELDS.get(subject_type, {})
+    fixes: list[str] = []
+    items = reasons if isinstance(reasons, list) else [reasons]
+    for reason in items:
+        if not isinstance(reason, dict):
+            # A plain text reason names no field: read it by its words.
+            fix = _duplicate_by_text(_all_text(reason), subject_type)
+            if fix and fix not in fixes:
+                fixes.append(fix)
+            continue
+        if "duplicate" not in _all_text(reason).lower():
+            continue
+        found = [_DUPLICATE.get(names.get(n) or "") for n in _field_names(reason)]
+        found = [f for f in found if f] or [
+            _duplicate_by_text(_all_text(reason), subject_type)
+        ]
+        for fix in found:
+            if fix and fix not in fixes:
+                fixes.append(fix)
+    return fixes
 
 
 def _reason_problems(reasons, subject_type) -> list[Problem]:
     """A refused brand's ``failureReasons`` as problems on the form fields
-    they name. A reused phone or email gets its own sentence."""
+    they name, each with Telnyx's own words. A reused phone or email gets
+    its own sentence."""
     names = _FORM_FIELDS[subject_type]
     problems: list[Problem] = []
-    for reason in reasons or []:
+    unmatched: list[object] = []
+    items = reasons if isinstance(reasons, list) else [reasons]
+    for reason in items:
         if not isinstance(reason, dict):
+            unmatched.append(reason)
             continue
-        text = str(reason.get("description") or "")
-        for name in reason.get("fields") or []:
+        # raw keeps the carrier's own text, field tag and all; the message
+        # quotes it cleaned (with_carrier_text).
+        original = _original_text(reason)
+        shown = False
+        for name in _field_names(reason):
             field = names.get(name)
-            if not field or any(p.field == field for p in problems):
+            if not field:
+                continue
+            shown = True
+            problem = next((p for p in problems if p.field == field), None)
+            if problem is not None:
+                duplicate = (
+                    "duplicate" in _all_text(reason).lower() and field in _DUPLICATE
+                )
+                _add_carrier_text(
+                    problem, original, _DUPLICATE[field] if duplicate else None
+                )
                 continue
             message = SMS_VALUE_REFUSED
-            if "duplicate" in text.lower():
+            if "duplicate" in _all_text(reason).lower():
                 message = _DUPLICATE.get(field, message)
-            problems.append(Problem(field=field, message=message, raw=text or None))
-    return problems or [Problem(field="", message=SMS_REFUSED)]
+            problems.append(
+                Problem(
+                    field=field,
+                    message=with_carrier_text(message, _one_line(original)),
+                    raw=_one_line(original),
+                )
+            )
+        if not shown:
+            # On no form field: its text goes in the general problem, so no
+            # reason is lost.
+            unmatched.append(reason)
+    if not problems or with_carrier_text("", unmatched):
+        problems.append(_general_problem(unmatched, subject_type))
+    return problems
 
 
-def _safe_message(response: httpx.Response) -> str:
-    """A short neutral sentence; never the carrier's own text."""
-    low = " ".join(
-        f"{e.get('title', '')} {e.get('detail', '')}" for e in _errors(response)
-    ).lower()
-    for words, text in (
-        (("ein", "tax id", "registration number"), "Check the business tax number."),
-        (("website", "url"), "Check the website address."),
-        (("address", "street", "postal", "zip"), "Check the address."),
-        (("phone", "mobile"), "Check the phone number."),
-    ):
-        if any(re.search(rf"\b{w}\b", low) for w in words):
-            return text
-    return SMS_REFUSED
+def _safe_message(response: httpx.Response, subject_type: str) -> str:
+    """Hail's sentence for each detail Telnyx names (``_text_fixes``: a
+    reused email or phone gets the reuse sentence), then Telnyx's words."""
+    errors = _errors(response)
+    fixes = _text_fixes([_all_text(e) for e in errors], subject_type)
+    return with_carrier_text(" ".join(fixes) or SMS_REFUSED, errors)

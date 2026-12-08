@@ -83,6 +83,7 @@ Flags: `--provider {didww,telnyx,twilio,all}`, `--env-file` (reads the keys from
 6. Every synced row gets `last_verified` = today, `verification_method: "carrier-sync"`, `verified_by: "<carrier>-api-sync"` (a row confirmed on the Telnyx page: `verified_by: "telnyx-pricing-page"`, rule 4b). `last_changed_at` moves only when a watched field changed (`usd_per_month`, `voice`, `sms`, `mms`, `verification_required`, `setup_usd`, `available`, `receive_only`, `by_request`).
 7. DIDWW only: `by_request: true` when every area of the type that can place calls has `available_dids_enabled: false` (DIDWW picks the number at order time). `receive_only: true` when no area of the type can place calls (`voice_out` missing). Both are written only when true, and both are watched fields. The row price comes from the areas Hail can sell. The API and the console never offer a marked row; see [didww.md](../public/self-host/didww.md#numbers-hail-cannot-sell).
 8. `voice`, `sms` and `mms`: a feature one of the sampled numbers has is a yes. For a feature none of them has, the carrier is asked directly: Twilio with a filtered search (`VoiceEnabled` / `SmsEnabled` / `MmsEnabled`), Telnyx through the `features` its `country_coverage` list declares for the number type. A `false` is never read off the sample, which changes from run to run. DIDWW flags come from its number-group attributes.
+9. Stock: every row the carrier answered about this run gets `in_stock` and `stock_checked_at` (today). `in_stock: true`: the carrier had at least one number of the type for sale. `in_stock: false`: it lists the type but had none (Twilio and Telnyx: a type skipped for having no number; DIDWW: a row read from empty areas). A row still on sale that the fetch did not answer about (Twilio's account listing leaves some countries and types out) gets one number search: an answer with or without numbers sets `in_stock`; an error (often a 404: the account cannot see that country or type) leaves the last values and is listed under **Stock not checked**. After 3 outages in a row (timeouts, 5xx, 429 after retries) the rest are not asked. A row off sale (`available: false`) has no stock fields. Stock never changes `available`, the price or `last_changed_at`: hail.so keeps showing the row, and the console offers what the carrier has when someone searches. The summary lists the rows on sale with no stock under **Listed with no numbers in stock**.
 
 ## Requirements block
 
@@ -104,6 +105,20 @@ Each row has an optional `requirements` block: who may buy the number and which 
 - If a carrier has rows that need verification but no verification plug-in starts (credentials missing), the sync skips that carrier. Its catalog file stays as it was, and the PR summary lists one bullet under `## Carriers not synced` at the top: `- <carrier>: failed, verification is not configured (check the carrier credentials) (catalog left unchanged)`. A request error or a shrunk catalog is listed there too. The other carriers run normally and the run still succeeds. It never writes empty blocks.
 - Rows the carrier still sells but the sync did not see this run (listed under "Not observed" with a skip reason) with `verification_required: true` get a fresh block too, since papers do not depend on stock. Rows the carrier dropped and countries the sync could not look at are not fetched. Nothing else on a kept row changes, and a changed block is listed under **changed**.
 - Hand-verified rows (`manual-confirmed`) keep every other field. Their block is refreshed when the fetch succeeds and returns a block; otherwise the old block stays. A block change is listed under **changed** as `CC:type (hand-verified row, only requirements refreshed): person <papers> | business <papers> -> person <papers> | business <papers>`. If the carrier no longer lists verification for the row, the **kept** line ends with `(hand-verified requirements block kept)`.
+
+## Rules the sync cannot hold
+
+Some carrier rows are listed but not sold, or sold to companies only. The sync rewrites `costs/*.json` from the carriers' APIs, so these rules are in code: `_NOT_SOLD` and `_BUSINESS_ONLY` in [`core/hailhq/core/telephony_catalog.py`](../../core/hailhq/core/telephony_catalog.py). The cost files keep the carrier's real rows and prices. The API drops `_NOT_SOLD` rows when it reads the file, so no quote, option or purchase sees them.
+
+| Carrier, country, type | Rule | Why |
+| --- | --- | --- |
+| Telnyx GB `local`, `mobile`, `toll_free` | Not sold: no quote, option, purchase or new verification. Twilio sells them. | Every Telnyx GB order asks for "Company Website URL (Business Use Only)", a live site that names the business, and Telnyx declines the "N/A" Hail sends for a private individual. Twilio asks an individual for no website or use-case text. |
+| Telnyx GB `national` (03) | Companies only: offers list `subject_types: ["business"]`, a person verification is a 422 (`UnsupportedSubjectType`). | Same Telnyx rule. Twilio has no GB national numbers. |
+
+- Numbers already bought keep their carrier, calls, routing, renewal and release. Renewal prices still come from the owning carrier's file.
+- A quote stored before a rule cannot buy (`POST /numbers` 409) or start a verification (409). Both say to quote again.
+- DIDWW by-request GB offers are not changed.
+- hail-website and the `/costs` pages read the cost files directly, so they still list the Telnyx GB rows.
 
 ## Reviewing the sync PR
 

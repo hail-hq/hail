@@ -12,7 +12,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -32,25 +32,31 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import resolve_org_number
+from hailhq.api.numbers import AnswerOnlyNumber, resolve_org_number
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
     merge_rate_limited_responses,
 )
 from hailhq.api.route_prefixes import request_mount_prefix
-from hailhq.core.agent_tools.registry import all_tools
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.agent_tools.registry import known_tool_names
+from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fees_from_plan,
     hold,
+    hold_parts,
     hold_until,
-    minutes_affordable,
     paid_minutes,
+    plan_minutes_left,
+    plan_split,
+    shorter_limit,
 )
+from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
-from hailhq.core.carrier_routing import voice_route
+from hailhq.core.call_limits import outbound_call_backstop
+from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import check_call_allowed
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
@@ -69,12 +75,17 @@ from hailhq.core.models import (
     OrganizationCallSettings,
     PhoneNumber,
 )
+from hailhq.core.plans import call_limit_reached
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
     release_pool_reservation,
 )
-from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
+from hailhq.core.provider_config import (
+    load_org_provider_configs,
+    own_tts_key_provider,
+    provider_cipher,
+)
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     TERMINAL_CALL_STATUSES,
@@ -82,11 +93,13 @@ from hailhq.core.schemas import (
     CallListResponse,
     CallResponse,
     CallStatus,
+    CallTranscriptTurn,
     VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
+from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -184,76 +197,137 @@ _NO_FUNDS_FOR_DESTINATION = (
 )
 
 
-def _shorter_limit(a: int, b: int) -> int:
-    """The shorter of two call limits, where 0 means no limit."""
-    return min(a, b) if a > 0 and b > 0 else max(a, b)
+async def _refuse_unfunded(
+    db: AsyncSession,
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    legs: list[dict[str, str]],
+) -> NoReturn:
+    """402: the balance does not pay for one minute of the call."""
+    await db.rollback()
+    # Not cached under the idempotency key: a retry after a top-up must
+    # place the call.
+    if idem is not None:
+        await idem.release()
+    # Logged like the compliance gate's denials, so support can tell why
+    # the call was refused. Written in its own session.
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="call.blocked",
+        resource_type="call",
+        resource_id=None,
+        payload={"to": legs[0]["number_e164"], "reason": "insufficient_funds"},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise HTTPException(
+        status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
+        detail=_NO_FUNDS_FOR_DESTINATION,
+    )
+
+
+# Plans page: a bigger plan takes more calls at once.
+_PLANS_URL = f"{BILLING_URL}#plan"
+
+# OpenAPI doc for the calls-at-once 429, merged with the rate limits' 429s.
+TOO_MANY_CALLS_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {
+        "description": (
+            "Also returned, without a Retry-After header, when the workspace "
+            "already has the most calls at once its plan allows; try again "
+            "when a call ends."
+        )
+    },
+}
+
+
+async def _refuse_too_many_calls(
+    db: AsyncSession,
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    to: str,
+    limit: int,
+) -> NoReturn:
+    """429: the workspace already has ``limit`` live phone calls."""
+    await db.rollback()
+    # Not cached under the idempotency key: a retry once a call ends must
+    # place the call.
+    if idem is not None:
+        await idem.release()
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="call.blocked",
+        resource_type="call",
+        resource_id=None,
+        payload={"to": to, "reason": CallEndReason.TOO_MANY_CALLS.value},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise HTTPException(
+        status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=(
+            "too many calls at once: your workspace has the most calls in "
+            f"progress its plan allows ({limit}); try again when one ends, "
+            f"or upgrade your plan at {_PLANS_URL}"
+        ),
+    )
 
 
 async def _cap_to_balance(
     db: AsyncSession,
     principal: Principal,
     idem: IdempotencyContext | None,
-    call_metadata: dict,
     max_duration_seconds: int,
     *,
     legs: list[dict[str, str]],
-) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal] | None]:
-    """Shorten the call's time limit to what the balance pays for, and the
-    hold to set aside for it (cents, until, the price per minute and per
-    call; see hailhq.core.call_allowance).
+) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal] | None]:
+    """Shorten the call's time limit to what the plan and the balance pay
+    for, and the hold to set aside for it (cents, until, the price per
+    minute and per call, plan minutes; see hailhq.core.call_allowance).
     Takes the org lock, held until the call row is committed. 402 when the
     balance does not pay for one minute. When the price is unknown (the
-    quote failed), the limit is at most the default and nothing is held."""
+    quote failed), the limit is at most the default and nothing is held, or
+    402 when the balance is 0 or below: plan minutes cannot be set aside
+    without a price."""
     org = principal.organization_id
-    quote = await quote_call_price(
-        str(org), legs, bool(call_metadata.get("recording_enabled"))
-    )
+    quote = await quote_call_price(str(org), legs)
     if quote is None:
+        if await get_balance_cents(db, org) <= 0:
+            await _refuse_unfunded(db, principal, idem, legs)
         logger.warning("call price unknown for org %s; default limit", org)
         # A limit of 0 means none (HAIL_VOICE_MAX_DURATION_SECONDS=0).
         return (
-            _shorter_limit(
+            shorter_limit(
                 max_duration_seconds, settings.hail_voice_max_duration_seconds
             ),
             None,
         )
-    per_minute, per_call = quote
+    per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
     await org_lock(db, org)
     now = datetime.now(timezone.utc)
-    minutes = minutes_affordable(
-        await available_cents(db, org, now=now), per_minute, per_call
+    on_plan_left = (
+        await plan_minutes_left(db, org, now=now)
+        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
+        else Decimal(0)
+    )
+    # The per-call fee first: from the plan when its minutes cover it.
+    fee_paid, on_plan_left, fee_plan = fees_from_plan(
+        on_plan_left, [(per_call, quote.plan_minutes_per_call)]
+    )
+    fee = per_call - fee_paid
+    minutes, on_plan = plan_split(
+        await available_cents(db, org, now=now), on_plan_left, quote, fee
     )
     if minutes < 1:
-        await db.rollback()
-        # Not cached under the idempotency key: a retry after a top-up must
-        # place the call.
-        if idem is not None:
-            await idem.release()
-        # Logged like the compliance gate's denials, so support can tell
-        # why the call was refused. Written in its own session.
-        actor_user_id, actor_kind = actor_of(principal)
-        await write_audit_log(
-            organization_id=org,
-            api_key_id=principal.api_key_id,
-            action="call.blocked",
-            resource_type="call",
-            resource_id=None,
-            payload={"to": legs[0]["number_e164"], "reason": "insufficient_funds"},
-            actor_user_id=actor_user_id,
-            actor_kind=actor_kind,
-        )
-        raise HTTPException(
-            status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-            detail=_NO_FUNDS_FOR_DESTINATION,
-        )
-    seconds = _shorter_limit(max_duration_seconds, cap_seconds(minutes))
-    billed = paid_minutes(seconds)
-    return seconds, (
-        per_minute * billed + per_call,
-        hold_until(now, seconds),
-        per_minute,
-        per_call,
-    )
+        await _refuse_unfunded(db, principal, idem, legs)
+    seconds = shorter_limit(max_duration_seconds, cap_seconds(minutes))
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    until = hold_until(now, seconds)
+    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
 
 
 async def _cleanup_partial_livekit(
@@ -297,7 +371,9 @@ async def _cleanup_partial_livekit(
     status_code=http_status.HTTP_201_CREATED,
     responses={
         **merge_rate_limited_responses(
-            RATE_LIMITED_RESPONSES, GENERAL_RATE_LIMITED_RESPONSES
+            RATE_LIMITED_RESPONSES,
+            GENERAL_RATE_LIMITED_RESPONSES,
+            TOO_MANY_CALLS_RESPONSES,
         ),
         402: {
             **FUNDS_RESPONSES[402],
@@ -321,10 +397,12 @@ async def create_call(
     """Place an outbound AI voice call.
 
     The call is placed asynchronously — this returns as soon as the call is
-    queued, not when it completes. Poll GET /v1/calls/{call_id} or configure a
-    webhook to get the final status and transcript. Requires
-    recipient_consent=true on the request body; Hail does not verify lawful
-    basis to contact the recipient, the caller warrants it.
+    queued, not when it completes. Poll GET /v1/calls/{call_id} for the final
+    status and the transcript, or subscribe to webhooks: call.completed (and
+    the other call.* events) for the status, call.summarized for the transcript
+    and a short summary. Requires recipient_consent=true on the request body;
+    Hail does not verify lawful basis to contact the recipient, the caller
+    warrants it.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:
@@ -347,6 +425,9 @@ async def create_call(
     # Saved agent: fills every field the request left out (explicit fields
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
+    voice_id_explicit = bool(body.voice_config.voice_id)
+    # Read before the agent fills it in: that marks voice_config as sent.
+    voice_config_sent = "voice_config" in body.model_fields_set
     if body.agent_id is not None:
         agent = (
             await db.execute(
@@ -418,10 +499,10 @@ async def create_call(
         raise await cache_failure(idem, exc) from None
 
     # Tool allowlist gate, reject unknown tool names before any Call row is
-    # created. `None` (omitted) means "all tools"; `[]` means "no tools" and
-    # is passed through as-is below.
+    # created. `None` (omitted) means "all tools"; `[]` means "only the
+    # tools every call keeps" and is passed through as-is below.
     if body.tools is not None:
-        known = {t.name for t in all_tools()}
+        known = known_tool_names()
         unknown = sorted(set(body.tools) - known)
         if unknown:
             raise await cache_failure(
@@ -509,27 +590,82 @@ async def create_call(
             ),
         )
 
-    await require_funds(db, principal, idem)
-    await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
+    # The voice's provider is saved with the call, so the call never looks it
+    # up. Found before the pool number is locked: a voice list can be slow.
+    # The agent's own voice is not new, so its saved provider is kept. A call
+    # that sends that same voice again is not choosing a new one either,
+    # unless it names another provider for it: that one is checked.
+    agent_voice = (agent.voice_config or {}) if agent else {}
+    sent_voice = body.voice_config
+    same_voice = voice_config_sent and sent_voice.voice_id == agent_voice.get(
+        "voice_id"
+    )
+    if same_voice and agent_voice.get("voice_provider") is None:
+        # An older agent saved no provider. The call keeps the voice as the
+        # agent saved it: a provider named here is not trusted unchecked.
+        sent_voice = sent_voice.model_copy(update={"voice_provider": None})
+    saved_voice = (
+        agent_voice
+        if not voice_config_sent
+        or (
+            same_voice
+            and sent_voice.voice_provider in (None, agent_voice.get("voice_provider"))
+        )
+        else None
+    )
+    try:
+        voice_config = (
+            await with_voice_provider(
+                sent_voice,
+                saved_voice,
+                own_key_provider=await own_tts_key_provider(
+                    db, principal.organization_id
+                ),
+            )
+        ).model_dump()
+    except VoiceNeedsOwnKey as exc:
+        raise await cache_failure(
+            idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+        ) from exc
 
+    await require_funds(db, principal, idem, "call")
+    await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
     #    pool. Pool numbers are never explicitly addressable; naming one would
     #    let a caller grab a number that isn't theirs.
     pool_number: PhoneNumber | None = None
-    from_number = await resolve_org_number(
-        db, principal.organization_id, body.from_, capability="voice"
-    )
+    try:
+        from_number = await resolve_org_number(
+            db, principal.organization_id, body.from_, capability="voice"
+        )
+    except AnswerOnlyNumber:
+        raise await cache_failure(
+            idem,
+            unprocessable(
+                f"phone number {body.from_} is on a phone system that only "
+                "answers calls; add the phone system's address to place calls "
+                "from it",
+                loc=["body", "from"],
+            ),
+        ) from None
+    if from_number is None and body.from_ is not None:
+        raise await cache_failure(
+            idem,
+            unprocessable(
+                f"phone number {body.from_} is not registered to this "
+                "organization, is not active, or lacks the voice capability",
+                loc=["body", "from"],
+            ),
+        )
+    # Calls at once, a quick check before the pool line and the price quote;
+    # the locked check runs again just before the call row.
+    if principal.auth_kind != "shared":
+        over = await call_limit_reached(db, principal.organization_id, lock=False)
+        if over is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
     if from_number is None:
-        if body.from_ is not None:
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"phone number {body.from_} is not registered to this "
-                    "organization, is not active, or lacks the voice capability",
-                    loc=["body", "from"],
-                ),
-            )
-        pool_number = await claim_pool_number(db)
+        # Only a number that can call: an SMS-only pool number cannot.
+        pool_number = await claim_pool_number(db, capability="voice")
         if pool_number is None:
             # Transient (no dispatch happened): release the in-flight
             # idempotency sentinel so a same-key retry can succeed once the
@@ -543,8 +679,6 @@ async def create_call(
                 detail="shared call line pool exhausted; try again shortly",
             )
         from_number = pool_number
-
-    voice_config = body.voice_config.model_dump()
 
     # 2. Insert the Call row. Pool path needs flush-then-bind: see
     #    claim_pool_number docstring for the FK dance.
@@ -581,7 +715,6 @@ async def create_call(
             db,
             principal,
             idem,
-            call_metadata,
             max_duration_seconds,
             legs=[
                 {
@@ -592,6 +725,12 @@ async def create_call(
                 }
             ],
         )
+    # Calls at once: under the org lock until the call row is committed, so
+    # two calls at the same moment cannot both take the last place.
+    if call_metadata[CALL_META_BILLED]:
+        over = await call_limit_reached(db, principal.organization_id)
+        if over is not None:
+            await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
     call = Call(
         organization_id=principal.organization_id,
         agent_id=agent.id if agent else None,
@@ -613,7 +752,7 @@ async def create_call(
     if pool_number is not None:
         pool_number.reserved_call_id = call.id
     if balance_hold is not None:
-        cents, until, per_minute, per_call = balance_hold
+        cents, until, per_minute, per_call, plan = balance_hold
         await hold(
             db,
             call.id,
@@ -621,6 +760,7 @@ async def create_call(
             until,
             cents_per_minute=per_minute,
             cents_per_call=per_call,
+            plan_minutes=plan,
         )
 
     await db.commit()
@@ -681,7 +821,7 @@ async def create_call(
     try:
         # Resolve the carrier route first: a carrier with no trunk configured
         # must fail before any LiveKit room exists.
-        trunk_id, sip_headers = voice_route(call.provider)
+        trunk_id, sip_headers = await voice_route(db, from_number)
         setup_stage = "room_create"
         room_name = await lk.create_room(call.id)
         setup_stage = "agent_dispatch"
@@ -702,6 +842,16 @@ async def create_call(
                     call.id,
                 )
 
+        targets = await handover_targets(
+            db,
+            agent.id if agent else None,
+            call.to_e164,
+            via_pbx=from_number.provider == PBX,
+        )
+        handover_seconds = handover_limit(agent)
+        transfer_enabled = body.tools is None or "transfer_call" in body.tools
+        can_handover = transfer_enabled and any(not t.get("on_call") for t in targets)
+
         dispatch_id = await lk.dispatch_agent(
             room_name=room_name,
             agent_name="hail-voicebot",
@@ -710,21 +860,22 @@ async def create_call(
                 "direction": "outbound",
                 "from_e164": call.from_e164,
                 "to_e164": call.to_e164,
+                # A shared pool number says nothing about where the business is.
+                CALL_META_FROM_POOL: pool_number is not None,
                 "await_agent_ready": True,
                 "agent_id": str(agent.id) if agent else None,
                 "max_duration_seconds": call.max_duration_seconds,
                 "organization_id": str(call.organization_id),
                 "voice_config": voice_config,
+                "voice_id_explicit": voice_id_explicit,
                 "system_prompt": body.system_prompt,
                 "llm": llm_meta,
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
                 "ai_disclosure_line": ai_disclosure_line,
                 "tools": body.tools,
-                "handover_targets": await handover_targets(
-                    db, agent.id if agent else None, call.to_e164
-                ),
-                "handover_max_duration_seconds": handover_limit(agent),
+                "handover_targets": targets,
+                "handover_max_duration_seconds": handover_seconds,
                 "org_name": await org_name_task,
             },
         )
@@ -744,6 +895,10 @@ async def create_call(
             from_e164=call.from_e164,
             sip_trunk_id=trunk_id,
             participant_identity=f"caller-{call.id}",
+            max_call_duration_seconds=outbound_call_backstop(
+                call.max_duration_seconds,
+                handover_seconds if can_handover else 0,
+            ),
             **({"headers": sip_headers} if sip_headers else {}),
         )
     except WorkerGaveUp:
@@ -873,11 +1028,13 @@ async def get_call(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> CallResponse:
-    """Fetch one call by id, including its current status and end reason.
+    """Fetch one call by id, including its current status, end reason and
+    transcript.
 
     Org-scoped: returns 404 for a call belonging to a different organization
     (not 403, to avoid confirming the id exists). Use this to poll for the
-    final outcome of a call placed with POST /v1/calls.
+    final outcome of a call placed with POST /v1/calls. The transcript grows
+    while the call runs.
     """
     stmt = select(Call).where(
         Call.transport == "phone",
@@ -890,7 +1047,12 @@ async def get_call(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="call not found",
         )
-    return CallResponse.model_validate(call)
+    response = CallResponse.model_validate(call)
+    response.transcript = [
+        CallTranscriptTurn.model_validate(turn)
+        for turn in await call_transcript(db, call.id)
+    ]
+    return response
 
 
 # --------------------------------------------------------------------------- #

@@ -1,6 +1,6 @@
 [project]
 name = "hailhq-mcp"
-version = "0.1.2"
+version = "0.9.0"
 description = "Hail MCP service with Streamable HTTP and a stdio entry point, deployed, not published."
 license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.11"
@@ -35,6 +35,9 @@ build-backend = "hatchling.build"
 # Ship the hailhq namespace dir; the subpackage stays at hailhq/mcp/...
 packages = ["hailhq"]
 dev-mode-dirs = ["."]
+
+[tool.hatch.build.targets.wheel.force-include]
+"server.json" = "hailhq/mcp/server.json"
 
 [tool.uv.sources]
 hailhq-core = { workspace = true }

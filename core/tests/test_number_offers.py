@@ -1,7 +1,10 @@
+import asyncio
+import json
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from hailhq.core import number_offers
+import pytest
+from hailhq.core import number_offers, telephony_catalog
 
 VOICE = "hailhq.core.providers.voice"
 
@@ -42,7 +45,7 @@ async def test_discover_passes_each_carrier_its_own_approvals(monkeypatch):
     monkeypatch.setattr(f"{VOICE}.didww.didww_offers", calls["didww"])
     person = Approval(row_id=uuid4(), subject_type="person", verification_id="BU1")
     await number_offers.discover_offers(
-        uuid4(), "GB", "mobile", ["voice"], approvals={"twilio": [person]}
+        uuid4(), "DE", "mobile", ["voice"], approvals={"twilio": [person]}
     )
     assert calls["twilio"].await_args.kwargs["approvals"] == [person]
     assert calls["telnyx"].await_args.kwargs["approvals"] == []
@@ -151,3 +154,86 @@ async def test_calls_only_toll_free_offer_never_shows_sms_hail_cannot_verify(
     )
     caps = {o.provider: o.capabilities for o in offers}
     assert caps == {"twilio": ["voice", "sms"], "telnyx": ["voice"]}
+
+
+def test_by_request_never_offers_a_not_sold_row(tmp_path, monkeypatch):
+    # Telnyx declines private individuals for UK numbers. Should the sync
+    # ever mark a Telnyx GB local row by request, it is still not offered.
+    row = {
+        "country_code": "GB",
+        "number_type": "local",
+        "usd_per_month": "1.00",
+        "voice": True,
+        "sms": False,
+        "mms": False,
+        "verification_required": True,
+        "by_request": True,
+    }
+    (tmp_path / "twilio.json").write_text(json.dumps({"numbers": []}))
+    (tmp_path / "telnyx.json").write_text(json.dumps({"numbers": [row]}))
+    (tmp_path / "didww.json").write_text(json.dumps({"numbers": [row]}))
+    monkeypatch.setenv("HAIL_TELEPHONY_CATALOG_DIR", str(tmp_path))
+    telephony_catalog._load.cache_clear()
+    try:
+        (local,) = number_offers.by_request_offers("GB", "local", ["voice"])
+        assert local.provider == "didww"
+    finally:
+        telephony_catalog._load.cache_clear()
+
+
+def _stub_stock(monkeypatch, **answers):
+    calls = {
+        name: AsyncMock(return_value=answers.get(name, []))
+        for name in ("twilio", "telnyx", "didww")
+    }
+    for name, mock in calls.items():
+        monkeypatch.setattr(f"{VOICE}.{name}.{name}_stock", mock)
+    return calls
+
+
+async def test_discover_stock_gives_regions_from_every_carrier(monkeypatch):
+    calls = _stub_stock(monkeypatch, twilio=["NY"], telnyx=["NJ", None])
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], city="New York", region="NY", count=5
+    )
+    assert sorted(regions, key=str) == ["NJ", "NY", None]
+    assert unavailable == []
+    for mock in calls.values():
+        mock.assert_awaited_once()
+        assert mock.await_args.args[:3] == ("US", "local", ["voice"])
+        assert mock.await_args.kwargs == {
+            "city": "New York",
+            "region": "NY",
+            "count": 5,
+        }
+
+
+async def test_discover_stock_asks_only_the_carriers_given(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    await number_offers.discover_stock("GB", "local", ["voice"], providers=["didww"])
+    calls["didww"].assert_awaited_once()
+    calls["twilio"].assert_not_awaited()
+    calls["telnyx"].assert_not_awaited()
+
+
+async def test_discover_stock_reports_a_failed_carrier(monkeypatch):
+    calls = _stub_stock(monkeypatch, twilio=["TX"])
+    calls["telnyx"].side_effect = RuntimeError("down")
+    regions, unavailable = await number_offers.discover_stock("US", "local", ["voice"])
+    assert regions == ["TX"]
+    assert unavailable == ["telnyx"]
+
+
+async def test_discover_stock_raises_a_cancelled_carrier_call(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    calls["twilio"].side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await number_offers.discover_stock("US", "local", ["voice"])
+
+
+async def test_discover_stock_uses_the_toll_free_sms_rule(monkeypatch):
+    calls = _stub_stock(monkeypatch)
+    await number_offers.discover_stock("US", "toll_free", ["voice", "sms"])
+    calls["twilio"].assert_awaited_once()
+    calls["telnyx"].assert_not_awaited()
+    calls["didww"].assert_not_awaited()

@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
@@ -32,11 +33,14 @@ from hailhq.core.email_mime import (
     reply_subject,
 )
 from hailhq.core.forward_targets import normalize_address
-from hailhq.core.models import Agent, Email, EmailDomain, Sms
+from hailhq.core.jsonb import merge_object
+from hailhq.core.models import Agent, Email, EmailDomain, PhoneNumber, Sms
 from hailhq.core.prompts import (
     TEAM_EMAIL_LABEL,
     SenderTrust,
     build_email_instructions,
+    number_with_one_zone,
+    safe_clock_section,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.text_agent import (
@@ -54,12 +58,12 @@ from sqlalchemy import (
     cast,
     false,
     func,
-    literal_column,
     or_,
     select,
     true,
     update,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -77,12 +81,15 @@ __all__ = [
     "claim_pending_reply",
     "email_history_filter",
     "email_thread",
+    "emails_sent_on_call",
     "finish_reply",
     "is_authenticated",
+    "plain_body",
     "prior_reply",
     "proves_sender",
     "queue_decision",
     "replies_in_thread",
+    "reply_clock",
     "reply_references",
     "reply_subject",
     "retry_reply",
@@ -190,13 +197,8 @@ def is_authenticated(email: Email) -> bool:
 
 
 def with_skip_reason(reason: str) -> ColumnElement[Any]:
-    """``metadata`` with this skip reason merged in. ``||`` on a JSON ``null``
-    makes an array and the key is lost, so that row starts from ``{}``."""
-    current = func.coalesce(
-        func.nullif(Email.metadata_, literal_column("'null'::jsonb")),
-        literal_column("'{}'::jsonb"),
-    )
-    return current.op("||")(func.jsonb_build_object("agent_skip_reason", reason))
+    """``metadata`` with this skip reason merged in."""
+    return merge_object(Email.metadata_, {"agent_skip_reason": reason})
 
 
 def _sender_blocked(sender: str, base_domain: str) -> bool:
@@ -340,7 +342,7 @@ async def run_refusal(
         )
         if count >= MAX_REPLIES_PER_THREAD:
             return "thread_cap"
-    if not await has_funds(db, email.organization_id):
+    if not await has_funds(db, email.organization_id, "email"):
         return "insufficient_funds"
     return None
 
@@ -786,11 +788,49 @@ def _html_text(body_html: str) -> str:
     return " ".join(" ".join(parser.parts).split())
 
 
-def _plain_body(email: Email) -> str:
+def plain_body(email: Email) -> str:
     body = email.body_text
     if not (body or "").strip() and email.body_html:
         body = _html_text(email.body_html)
     return (body or "").strip()[:MAX_EMAIL_CHARS]
+
+
+async def reply_clock(
+    db: AsyncSession, agent: Agent, received_at: datetime | None = None
+) -> str | None:
+    """The date and time section for an email reply. An email has no phone
+    number, so the business's time zone comes from the active numbers the
+    agent answers calls or texts on, oldest first, skipping one with several
+    zones; without one the model gets UTC. A failure leaves the section out
+    instead of failing the reply, and a failed lookup is rolled back to a
+    savepoint so the rest of the caller's session still works."""
+    now = datetime.now(timezone.utc)
+    try:
+        async with db.begin_nested():
+            numbers = list(
+                (
+                    await db.execute(
+                        select(PhoneNumber.e164)
+                        .where(
+                            PhoneNumber.answered_by(agent.id),
+                            PhoneNumber.organization_id == agent.organization_id,
+                            PhoneNumber.provisioning_state == "active",
+                        )
+                        .order_by(PhoneNumber.created_at)
+                    )
+                ).scalars()
+            )
+    except DBAPIError as exc:
+        if exc.connection_invalidated:
+            raise  # the session is gone: let the reply fail here, clearly
+        logger.exception("could not look up the agent's numbers for the clock")
+        numbers = []
+    return safe_clock_section(
+        started_at=now,
+        channel="email",
+        business_number=number_with_one_zone(numbers, now),
+        received_at=received_at,
+    )
 
 
 def build_chat_messages(
@@ -799,16 +839,23 @@ def build_chat_messages(
     *,
     trust: SenderTrust,
     sends_tried: bool = False,
+    clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAI-style messages: the system message, then the thread. Mail from
     people is ``user``, labeled so the model reads it as mail, and only an
     agent's own replies are ``assistant``. ``sends_tried`` means an earlier
-    attempt at this reply used the send tools, and the chat does not show them."""
+    attempt at this reply used the send tools, and the chat does not show them.
+    ``tool_names`` are the run's tools, so the prompt names no other."""
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": build_email_instructions(
-                agent.system_prompt, trust=trust, sends_tried=sends_tried
+                agent.system_prompt,
+                trust=trust,
+                sends_tried=sends_tried,
+                clock=clock,
+                tool_names=tool_names,
             ),
         }
     ]
@@ -816,13 +863,13 @@ def build_chat_messages(
         if row.direction == "inbound":
             text = (
                 f"Email from {row.from_address}\n"
-                f"Subject: {(row.subject or '')[:MAX_SUBJECT_CHARS]}\n\n{_plain_body(row)}"
+                f"Subject: {(row.subject or '')[:MAX_SUBJECT_CHARS]}\n\n{plain_body(row)}"
             )
             messages.append({"role": "user", "content": text})
         elif _agent_wrote(row):
-            messages.append({"role": "assistant", "content": _plain_body(row)})
+            messages.append({"role": "assistant", "content": plain_body(row)})
         else:
-            text = f"{TEAM_EMAIL_LABEL}\nSubject: {(row.subject or '')[:MAX_SUBJECT_CHARS]}\n\n{_plain_body(row)}"
+            text = f"{TEAM_EMAIL_LABEL}\nSubject: {(row.subject or '')[:MAX_SUBJECT_CHARS]}\n\n{plain_body(row)}"
             messages.append({"role": "user", "content": text})
     return messages
 
@@ -842,6 +889,22 @@ async def tool_sends_for_reply(db: AsyncSession, inbound: Email) -> int:
             stmt = stmt.where(_may_have_reached_someone())
         total += int((await db.execute(stmt)).scalar_one() or 0)
     return total
+
+
+async def emails_sent_on_call(
+    db: AsyncSession, organization_id: uuid.UUID, call_id: uuid.UUID
+) -> int:
+    """Emails a voice agent sent with ``send_email`` on this call. Handover
+    notices carry the call id too, but are not ``send_email`` sends. An email
+    that SES proved it never took stays out: it reached nobody."""
+    stmt = select(func.count(Email.id)).where(
+        Email.organization_id == organization_id,
+        Email.direction == "outbound",
+        Email.metadata_["call_id"].astext == str(call_id),
+        Email.metadata_["handover_contact_id"].astext.is_(None),
+        _may_have_reached_someone(),
+    )
+    return int((await db.execute(stmt)).scalar_one() or 0)
 
 
 @dataclass(frozen=True)

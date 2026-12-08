@@ -1,6 +1,6 @@
 # Agent prompts and customer configuration help
 
-Run `uv run --directory core pytest tests/test_prompts.py` after a prompt change.
+Run `uv run --directory core --extra dev pytest tests/test_prompts.py` after a prompt change.
 Run `uv run --directory api pytest tests/test_agents_api.py` against a local test database after an API change.
 
 [`core/prompts.py`](../../core/hailhq/core/prompts.py) owns the shared voice and SMS framing.
@@ -45,6 +45,33 @@ Use synthetic conversations; do not commit customer transcripts or recordings.
 String tests check prompt composition and required guidance, not model compliance.
 Live behavior needs a separately authorized test call or a synthetic model evaluation.
 
+## Opening line
+
+Hail says the AI notice and the greeting (`first_message`, "Greeting" in the
+console) as one spoken turn. When both greet, the person would hear two
+hellos, so Hail's own model fits the greeting to the notice before the agent
+speaks: it returns the line without the greeting the notice already gave,
+and every other word as written. The prompt is `greeting_fit_instructions`
+in `core/hailhq/core/prompts.py`; the call is `fit_first_message` in
+`voicebot/hailhq/voicebot/agent.py`.
+
+- The model call starts when the call is set up, so on a call Hail places it
+  runs while the phone rings.
+- The agent never waits for it. A fit that is not ready when the agent
+  speaks is cancelled, and the line is said as written. The same holds when
+  the model fails, returns nothing, returns more than the line, or leaves
+  out more than one short greeting clause (a few words, cut between words).
+- The notice and the line go to the model as JSON strings in their own
+  message, and the model has no tools.
+- With a custom AI line the model first judges whether that line greets. If
+  it does not, the greeting keeps its hello.
+- No fit: inbound calls with the default AI line (it goes after the
+  greeting's first sentence), calls without an AI notice, and calls on a
+  customer's own model (a per-call `llm`, or any workspace model setting),
+  so their line never goes to a model they did not choose.
+- An inbound call is answered at once, so its fit is often not ready and the
+  line is said as written.
+
 ## Closing calls
 
 Outbound conversational calls (tests, feedback, and welcome calls) finish the
@@ -61,17 +88,73 @@ reply before closing. The `end_call` description and voice framing share
 these rules; this is model guidance, not a new runtime permission check.
 Existing duration limits and interruption handling still apply.
 
+A tool spec with `on_every_call=True` stays on every call, whatever the
+`tools` list says, and skips the availability check. Today that is
+`end_call`, `extend_call`, `send_dtmf` and the settings guide. A tool that
+cannot run without part of the call's context names it in `needs`
+(`extend_call` needs `api` and `time_limit`): a call without it does not get
+the tool, and the fallback after a failed build keeps only every-call tools
+whose needs it has (no API there).
+
+A prompt sentence that names a tool, or relies on one, is a `ToolLine`:
+`TOOL_LINES` in `core/hailhq/core/prompts.py` for the call prompt, and
+`IVR_TOOL_LINES` in `voicebot/hailhq/voicebot/amd.py` for the phone-menu
+prompt. On a call without the tool, `fit_to_tools` swaps the sentence for
+its `without` text. A new tool sentence needs one new entry, never new
+code. A prompt that names a missing tool makes the model write the name as
+text, and the voice reads it aloud. `voicebot/tests/test_agent.py` checks
+every prompt against every tool, and checks that each entry still matches
+its prompt.
+
 The opt-in synthetic model checks use the configured Bedrock conversation
 model. With AWS credentials, `ANTHROPIC_MODEL`, and
 `ANTHROPIC_BEDROCK_REGION` set in the environment, run from the repo root:
 
 ```sh
-uv run --directory core pytest --run-voice-evals tests/test_call_closing_behavior.py tests/test_disclosure_behavior.py -v
+uv run --directory core pytest --run-voice-evals tests/test_call_closing_behavior.py tests/test_disclosure_behavior.py tests/test_clock_and_name_behavior.py -v
 ```
 
 These checks incur model usage, place no phone calls, and never execute tools.
 They check hangup decisions and invitations to continue, not exact wording;
 model responses can vary. Ordinary CI skips them unless explicitly enabled.
+
+## Date and time
+
+Every phone call's instructions carry a `# Date and time` section
+(browser demo sessions do not) after the
+customer's instructions and the contact line, before the language line and
+the privacy reminder (`clock_section` in `core/hailhq/core/prompts.py`, added by
+`_call_clock` in `voicebot/hailhq/voicebot/agent.py`). It gives the time the call started in
+UTC, where the business's number is, and where the other party's number is,
+plus the other party's number when it is valid. The time zone comes from the
+number (`phonenumbers`). A number whose zones have different UTC offsets right
+now (US toll-free, Australian mobiles) gets "unknown": for the business the
+model is told to go by UTC, for the other party to ask where they are. An
+outbound call from a shared pool number also gets "unknown" for the
+business, since the pool number's country says nothing about the business.
+
+Text and email replies get the same section, with the time the reply is
+written ("It is now"), after the business instructions and before the privacy
+reminder (`reply_clock` in `core/hailhq/core/text_agent.py` and
+`core/hailhq/core/email_agent.py`):
+
+- A text reply: the texted number is the business, the sender's number is the
+  other party, with a note that a sender's number can be faked.
+- An email reply: no other party. The business's zone comes from the active
+  numbers the agent answers calls or texts on, oldest first, skipping a number
+  with several zones; without one, UTC only.
+- Both say when the message being answered arrived (UTC and business time),
+  since a retried reply is written later.
+
+`safe_clock_section` builds the section for calls, texts and emails; any
+failure leaves it out.
+
+## Names in speech
+
+The voice pauses at a comma, so "Thanks, Sam." sounds like a delay before
+the name. The voice framing tells the model to write "Thanks Sam". There
+is no code rewrite of the text: guessing names from capital letters also
+removed real commas (lists, weekdays, other languages).
 
 ## AI disclosure help
 
@@ -92,6 +175,24 @@ These are product controls, not a determination of which laws apply. The
 [European Commission's transparency guidance](https://digital-strategy.ec.europa.eu/en/faqs/transparency-obligations-under-article-50-ai-act)
 is one example of jurisdiction-specific requirements; do not present it as a
 complete global checklist.
+
+## Onboarding navigation
+
+The welcome flow has three primary stages: Your agent, Try it, and Go live.
+Saving the task opens the browser trial. Voice selection, recording settings,
+and attribution remain optional. On Try it, open **Voice and instructions** to
+show the language picker, voice choices, and samples inside the menu. Press
+**Save language and voice** without leaving the trial; it affects the next
+conversation. Old `choose-voice` links open the trial with the menu open once an
+agent exists. On Go live, open
+**Call settings and other ways to connect**, then **Call recording**. Opening
+that page never changes the recording setting; its save action does.
+Authentication keeps the marketing style. Authenticated welcome uses the console
+frame. While required reads are pending, Workspace reveal shows a bird crossing
+a dashed path toward a workspace icon, an indeterminate track, and a form
+skeleton inside a soft frame. The frame settles into the console outline when
+the data is ready. Fast reads can skip the loading panel; there is no simulated
+percentage or minimum wait. A failed read offers a server refetch.
 
 ## Browser onboarding conversations
 
@@ -135,6 +236,40 @@ be forwarded. This feature adds no upload control.
 The normal `read_email` tool uses the same checks. Ordinary phone calls cannot
 read email history. Neither caller ID nor an editable profile phone proves
 email ownership. Browser sessions use the signed-in account's verified email.
+
+`send_email` on a phone call (owner decision, 2026-11-19): caller ID may pick
+the caller's own address on file, with limits. Caller ID can be faked.
+
+- Only the reserved `recipient_name` `me` (also `caller`) uses it. On a
+  call, `you` and `sender` are names. The contact line in the call's
+  instructions tells the model to use `me`.
+- It reaches the one email saved for the caller's number, members first. No
+  single email means no send; it never falls back to a name lookup.
+- A name is looked up by name only, members first. Caller ID never breaks a
+  name tie, and never puts the caller's address in place of a name. The
+  caller's saved name is refused like an unknown name unless it resolves to
+  the caller's own address, so an older prompt cannot send the caller's
+  request to a member or contact of the same name.
+- Each email to the caller's address on file (by `me` or by a name that
+  resolves to it) gets a fixed subject start, first line
+  and footer (`caller_email_subject`, `caller_email_body`): sent because of a
+  phone call with the organization. They are in the call's language
+  (`hailhq.core.caller_email_lines`, every language in `SUPPORTED_LANGUAGES`): the call's
+  `voice_config.language`, else the org's saved TTS language, as the
+  voicebot picks it. Unknown language: English. A long org name is cut so
+  the fixed subject words always fit.
+- One phone call sends at most 3 emails (`MAX_CALL_EMAILS`), counted under
+  the call row lock. The limit is per call; across calls only the org-wide
+  agent caps apply. Refusals for the cap and for no email on file write an
+  `agent.email.blocked` audit row.
+- An unknown name and a name shared by several people get one answer, so a
+  caller cannot probe the saved contacts.
+
+In an email run, `me` is the sender that DMARC proved. Like a name saved
+with their address, it sends its own email, and the run's reply still
+follows. With original files, it is the run's threaded reply instead. Email
+runs may still email saved contacts by name (owner decision, 2026-11-19).
+
 Stored transcripts contain spoken user/assistant text only. Send receipts
 mean provider acceptance, never delivery. Disabled providers expose no send
 tool. Inbox access requires the verified person associated with the call.
@@ -154,7 +289,6 @@ and pool-reservation sweepers running. This does not disable sending.
 Email readiness resolves the SES adapter's AWS credential chain in a bounded
 background thread. It sends no test message. SMS readiness includes the
 carrier credentials and webhook verification key.
-
 
 ## Attachments in incoming-email runs
 

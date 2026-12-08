@@ -535,6 +535,8 @@ async def test_submit_returns_only_the_api_response(client: HailClient) -> None:
         "campaign_accepted",
         "runtime_ready",
         "cancellable",
+        "kept_until",
+        "resubmittable",
         "waiting_for_credit",
         "credit_needed_cents",
     }
@@ -1257,10 +1259,15 @@ async def test_get_sms_application_uses_authenticated_same_row(
     route = respx.get(f"{_BASE_URL}/verifications/{vid}/application").mock(
         return_value=httpx.Response(200, json=application)
     )
-    assert (
-        await tools.get_sms_application(client=client, verification_id=vid)
-        == application
-    )
+    # The number-registration keys come back empty for an SMS row.
+    assert await tools.get_sms_application(client=client, verification_id=vid) == {
+        **application,
+        "documents": None,
+        "files": [],
+        "kept_until": None,
+        "quote_id": None,
+        "hold_cents": None,
+    }
     assert route.calls[0].request.headers["authorization"] == f"Bearer {_API_KEY}"
     assert len(respx.calls) == 1
 
@@ -2054,6 +2061,64 @@ async def test_create_file_upload_checks_the_purpose_locally(
 
 
 @respx.mock
+async def test_create_file_upload_for_sms_evidence_says_where_the_url_goes(
+    client: HailClient,
+) -> None:
+    link = {**_LINK, "purpose": "sms_evidence", "content_type": "image/png"}
+    route = respx.post(f"{_BASE_URL}/uploads").mock(
+        return_value=httpx.Response(201, json=link)
+    )
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="sms_evidence",
+        filename="signup-form.png",
+        content_type="image/png",
+    )
+    assert json.loads(route.calls.last.request.content)["purpose"] == "sms_evidence"
+    assert result["curl"].startswith("curl --silent --show-error --globoff")
+    assert "*_evidence_url" in result["next"]
+
+
+async def test_create_file_upload_names_every_purpose_when_it_refuses(
+    client: HailClient,
+) -> None:
+    result = await tools.create_file_upload(
+        client=client, purpose="other", filename="a", content_type="a/b"
+    )
+    for purpose in ("email_attachment", "verification_document", "sms_evidence"):
+        assert f"'{purpose}'" in result["error"]
+
+
+async def test_create_file_upload_refuses_other_types_for_sms_evidence(
+    client: HailClient,
+) -> None:
+    result = await tools.create_file_upload(
+        client=client,
+        purpose="sms_evidence",
+        filename="a.svg",
+        content_type="image/svg+xml",
+    )
+    # Refused locally, before any request.
+    assert "sms_evidence must be image/jpeg" in result["error"]
+
+
+async def test_the_upload_tool_offers_sms_evidence(tools_by_name) -> None:
+    tool = tools_by_name["create_file_upload"]
+    purpose = tool.input_schema["properties"]["purpose"]
+    assert "sms_evidence" in purpose["enum"]
+    assert "*_evidence_url" in purpose["description"]
+    assert "sms_evidence" not in (tools_by_name["send_email"].description or "")
+    assert "public ``url``" in (tool.description or "")
+    # The texting tools point to it.
+    for name in (
+        "get_verification_requirements",
+        "preview_sms_application",
+        "amend_sms_application",
+    ):
+        assert "create_file_upload" in (tools_by_name[name].description or ""), name
+
+
+@respx.mock
 async def test_create_file_upload_refuses_a_url_that_would_break_the_shell(
     client: HailClient,
 ) -> None:
@@ -2166,6 +2231,8 @@ _DOCUMENT_CHECK_OK = {
                 "business_name": "",
             },
             "skipped": None,
+            "none_of_types": False,
+            "file_slot": "identity",
         }
     },
     "warnings": [
@@ -2209,3 +2276,64 @@ async def test_document_check_needs_a_quote(client: HailClient) -> None:
         kwargs.pop(key, None)
     result = await tools.check_verification_documents(**kwargs)
     assert "quote_id" in result["error"]
+
+
+# -- resubmit_verification ---------------------------------------------------
+
+
+async def test_resubmit_needs_the_attestation(client: HailClient) -> None:
+    result = await tools.resubmit_verification(
+        client=client, verification_id=str(uuid4()), attest_authorized=False
+    )
+    assert "attest_authorized must be true" in result["error"]
+
+
+@respx.mock
+async def test_resubmit_sends_only_what_changes(client: HailClient) -> None:
+    vid = str(uuid4())
+    route = respx.post(f"{_BASE_URL}/verifications/{vid}/resubmit").mock(
+        return_value=httpx.Response(201, json=_verification())
+    )
+    upload_id = str(uuid4())
+    result = await tools.resubmit_verification(
+        client=client,
+        verification_id=vid,
+        attest_authorized=True,
+        fields={"first_name": "Ada", "last_name": "King"},
+        files=[{"slot": "proof_of_identity", "upload_id": upload_id}],
+    )
+    assert "error" not in result and result["state"]
+    body = route.calls[0].request.content
+    assert b'name="fields"' in body and b"King" in body
+    assert b'name="upload.proof_of_identity"' in body and upload_id.encode() in body
+    for kept in (b'name="documents"', b'name="address"', b'name="quote_id"'):
+        assert kept not in body
+
+
+@respx.mock
+async def test_resubmit_with_nothing_to_change_still_sends_a_form(
+    client: HailClient,
+) -> None:
+    vid = str(uuid4())
+    route = respx.post(f"{_BASE_URL}/verifications/{vid}/resubmit").mock(
+        return_value=httpx.Response(201, json=_verification())
+    )
+    await tools.resubmit_verification(
+        client=client, verification_id=vid, attest_authorized=True
+    )
+    assert (
+        route.calls[0].request.headers["content-type"].startswith("multipart/form-data")
+    )
+
+
+async def test_resubmit_refuses_a_file_for_a_slot_not_in_documents(
+    client: HailClient,
+) -> None:
+    result = await tools.resubmit_verification(
+        client=client,
+        verification_id=str(uuid4()),
+        attest_authorized=True,
+        documents={"proof_of_address": {"option": "bill"}},
+        files=[{"slot": "proof_of_identity", "upload_id": str(uuid4())}],
+    )
+    assert "Nothing was sent" in result["error"]

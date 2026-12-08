@@ -89,6 +89,7 @@ _BODY_ID_METHODS = {
     "submit_verification",
     "check_verification",
     "check_verification_documents",
+    "add_knowledge_document",
 }
 
 
@@ -109,6 +110,10 @@ def _id_methods() -> list[tuple[str, list[str]]]:
 
 def test_the_id_method_list_is_the_expected_one() -> None:
     assert {n for n, _ in _id_methods()} == {
+        "get_knowledge_document",
+        "delete_knowledge_document",
+        "set_knowledge_document_tags",
+        "find_knowledge_document_tags",
         "get_call",
         "route_number",
         "route_email_domain",
@@ -121,6 +126,7 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "get_verification",
         "get_sms_application",
         "amend_sms_application",
+        "resubmit_verification",
         "cancel_verification",
         "confirm_verification",
         "get_email",
@@ -128,6 +134,10 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "get_email_attachment",
         "get_email_events",
     }
+
+
+# Other arguments a method needs besides its ids.
+_REQUIRED_KWARGS = {"set_knowledge_document_tags": {"type": "brand", "values": []}}
 
 
 @respx.mock
@@ -139,6 +149,7 @@ async def test_hostile_id_raises_before_sending(
     catch_all = respx.route().mock(return_value=__import__("httpx").Response(500))
     for target in params:
         kwargs = {p: (hostile if p == target else _UUID) for p in params}
+        kwargs.update(_REQUIRED_KWARGS.get(method, {}))
         with pytest.raises(ValueError):
             await getattr(client, method)(**kwargs)
     assert catch_all.call_count == 0
@@ -150,6 +161,7 @@ async def test_hostile_id_raises_before_sending(
 
 _TOOL_CASES = [
     ("cancel_verification", "verification_id", {}),
+    ("resubmit_verification", "verification_id", {"attest_authorized": True}),
     ("confirm_verification", "verification_id", {"code": "123456"}),
     ("get_verification", "verification_id", {}),
     ("get_sms_application", "verification_id", {}),

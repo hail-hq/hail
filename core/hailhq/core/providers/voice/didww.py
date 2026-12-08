@@ -17,14 +17,20 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 import requests
 from didww.client import DidwwClient
 from didww.configuration import Environment
 from didww.exceptions import DidwwApiError
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents, number_prefix
+from hailhq.core.carrier_offer import (
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+    number_prefix,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.rejections import sentence
 from hailhq.core.providers.voice.base import (
@@ -185,25 +191,38 @@ def _subject_types(requirement: dict | None) -> list[str]:
     return ["business", "person"]
 
 
-def _offers_sync(
-    org: UUID,
+class _Did(NamedTuple):
+    """A number DIDWW has for sale, with its group and metered price."""
+
+    number: str
+    group: dict
+    sku: dict
+    monthly_cents: int
+
+
+def _available_sync(
+    client: DidwwClient,
     country: str,
     kind: NumberType,
-    e164: str | None,
+    e164: str | None = None,
     area_code: str | None = None,
     city: str | None = None,
     region: str | None = None,
-    approvals: list[Approval] | None = None,
-) -> list[CarrierOffer]:
-    approvals = approvals or []
-    client = didww_client()
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> tuple[list[_Did], dict[tuple[str, str], dict]]:
+    """DIDWW's numbers for this search that it can sell (an outbound-voice
+    group with a positive metered price), up to ``count`` (one for a plain
+    look), and the included records by (type, id). Only inventory requests:
+    no registration lookups."""
     country_id, types = lookup_ids(country)
     type_id = types.get(kind)
     if not country_id or not type_id:
-        return []
+        return [], {}
     city_id = _city_id(client, country_id, country, city, region) if city else None
     if city and not city_id:
-        return []  # DIDWW does not know this city: no stock there.
+        return [], {}  # DIDWW does not know this city: no stock there.
     params = {
         "filter[country.id]": country_id,
         "filter[did_group_type.id]": type_id,
@@ -212,29 +231,31 @@ def _offers_sync(
             "did_group,did_group.stock_keeping_units,did_group.address_requirement,"
             "did_group.city,did_group.region"
         ),
-        "page[size]": 3,
+        "page[size]": count or 3,
     }
-    # DIDWW filters by "contains" (its prefix filter is per NPA-NXX, one id
-    # per call), and "contains" also matches mid-number. Results come back
-    # in random order, so ask for a bigger page and keep only numbers that
-    # start with the prefix in the loop below.
+    # DIDWW filters by "contains" only (its prefix filter is per NPA-NXX, one
+    # id per call), and "contains" also matches mid-number and across the
+    # country code. Results come back in random order, so ask for a bigger
+    # page and keep only numbers that really match in the loop below. A digit
+    # search wins the one filter; the area code is then checked in the loop.
     prefix = number_prefix(country, area_code) if area_code else None
     if e164:
         params["filter[number_contains]"] = e164.lstrip("+")
-    elif prefix:
-        params["filter[number_contains]"] = prefix.lstrip("+")
+    elif contains or ends_with or prefix:
+        params["filter[number_contains]"] = contains or ends_with or prefix.lstrip("+")
         params["page[size]"] = 50
     if city_id:
         params["filter[city.id]"] = city_id
     body = client.get("available_dids", params=params)
     index = _by_id(body.get("included", []))
-    approved_ids: set[str] | None = None
-    results: list[CarrierOffer] = []
+    found: list[_Did] = []
     for did in body["data"]:
         number = "+" + did["attributes"]["number"]
         if e164 and number != e164:
             continue
         if prefix and not number.startswith(prefix):
+            continue
+        if not has_digits(number, contains, ends_with):
             continue
         group = index.get(
             ("did_groups", did["relationships"]["did_group"]["data"]["id"])
@@ -247,6 +268,56 @@ def _offers_sync(
         monthly = cents(sku["attributes"]["monthly_price"])
         if monthly <= 0:
             continue
+        found.append(_Did(number, group, sku, monthly))
+        # A plain look (no count) keeps one offer, as before.
+        if len(found) >= (count or 1):
+            break
+    return found, index
+
+
+def _region_name(group: dict, index: dict, country: str) -> str | None:
+    region_ref = group["relationships"].get("region", {}).get("data")
+    region_row = index.get(("regions", region_ref["id"])) if region_ref else None
+    region_attrs = region_row["attributes"] if region_row else {}
+    # DIDWW names US states in full ("Arizona", iso "US-AZ"). Offers carry
+    # the code there, like the other carriers; elsewhere the name.
+    return (
+        region_attrs.get("iso", "").partition("-")[2] or None
+        if country in REGIONS
+        else region_attrs.get("name")
+    )
+
+
+def _offers_sync(
+    org: UUID,
+    country: str,
+    kind: NumberType,
+    e164: str | None,
+    area_code: str | None = None,
+    city: str | None = None,
+    region: str | None = None,
+    approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> list[CarrierOffer]:
+    approvals = approvals or []
+    client = didww_client()
+    found, index = _available_sync(
+        client,
+        country,
+        kind,
+        e164=e164,
+        area_code=area_code,
+        city=city,
+        region=region,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
+    )
+    approved_ids: set[str] | None = None
+    results: list[CarrierOffer] = []
+    for number, group, sku, monthly in found:
         needs_registration = bool(group.get("meta", {}).get("needs_registration"))
         req_ref = group["relationships"].get("address_requirement", {}).get("data")
         requirement = (
@@ -275,17 +346,7 @@ def _offers_sync(
         ]
         ready = not needs_registration or bool(valid)
         city_ref = group["relationships"].get("city", {}).get("data")
-        region_ref = group["relationships"].get("region", {}).get("data")
         city_row = index.get(("cities", city_ref["id"])) if city_ref else None
-        region_row = index.get(("regions", region_ref["id"])) if region_ref else None
-        region_attrs = region_row["attributes"] if region_row else {}
-        # DIDWW names US states in full ("Arizona", iso "US-AZ"). Offers carry
-        # the code there, like the other carriers; elsewhere the name.
-        region_name = (
-            region_attrs.get("iso", "").partition("-")[2] or None
-            if country in REGIONS
-            else region_attrs.get("name")
-        )
         results.append(
             CarrierOffer(
                 provider=PROVIDER,
@@ -303,11 +364,48 @@ def _offers_sync(
                 subject_types=subject_types,
                 approvals=valid,
                 locality=city_row["attributes"].get("name") if city_row else None,
-                region=region_name,
+                region=_region_name(group, index, country),
             )
         )
-        break  # One offer per carrier, like Telnyx.
     return results
+
+
+def _sells(capabilities: list[str]) -> bool:
+    """Voice only: an ``sms`` request never gets a DIDWW number. Nothing
+    without the outbound trunk either: a number that cannot dial is never
+    sold."""
+    return bool(
+        settings.didww_api_key
+        and settings.livekit_didww_sip_outbound_trunk_id
+        and "sms" not in capabilities
+    )
+
+
+async def didww_stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    """The region of each number DIDWW can sell for this search (None for
+    a number with no region), from the inventory requests alone."""
+    if not _sells(capabilities):
+        return []
+
+    def search() -> list[str | None]:
+        found, index = _available_sync(
+            didww_client(),
+            country,
+            kind,
+            city=city,
+            region=region,
+            count=count,
+        )
+        return [_region_name(d.group, index, country) for d in found]
+
+    return await asyncio.to_thread(search)
 
 
 async def didww_offers(
@@ -320,18 +418,27 @@ async def didww_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
-    """Live DIDWW inventory for one country and number type. Voice only:
-    an ``sms`` request never gets a DIDWW offer. No offer without the
-    outbound trunk either: a number that cannot dial is never sold."""
-    if (
-        not settings.didww_api_key
-        or not settings.livekit_didww_sip_outbound_trunk_id
-        or "sms" in capabilities
-    ):
+    """Live DIDWW inventory for one country and number type (see
+    ``_sells``)."""
+    if not _sells(capabilities):
         return []
     return await asyncio.to_thread(
-        _offers_sync, org, country, kind, e164, area_code, city, region, approvals
+        _offers_sync,
+        org,
+        country,
+        kind,
+        e164,
+        area_code,
+        city,
+        region,
+        approvals,
+        contains,
+        ends_with,
+        count,
     )
 
 
@@ -623,6 +730,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await didww_offers(
         org,
@@ -634,6 +744,22 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
+    )
+
+
+async def stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    return await didww_stock(
+        country, kind, capabilities, city=city, region=region, count=count
     )
 
 
@@ -663,6 +789,11 @@ async def revoke(offer: CarrierOffer, org: UUID) -> str | None:
 # (docs/public/self-host/didww.md). ``DIDWW_VOICE_IN_TRUNK_ID`` is created once
 # by the operator; Hail assigns a DID to it when the number routes calls to an
 # agent and clears it when the agent is removed.
+#
+# A DID needs call capacity too: Hail buys the 0-channel (metered) plan, and
+# DIDWW rejects every call to a DID with no capacity. Attaching also puts the
+# DID in the account's capacity group with pay-per-minute channels (made once
+# by the operator in the DIDWW panel, no monthly fee).
 
 
 class _NoSuchDid(Exception):
@@ -683,18 +814,67 @@ def _did_id_sync(resource_id: str | None, e164: str) -> str:
     raise _NoSuchDid(f"{e164} is not a DID on this DIDWW account")
 
 
-def _set_voice_in_trunk_sync(did_id: str, trunk_id: str | None) -> None:
+def _set_voice_in_trunk_sync(
+    did_id: str, trunk_id: str | None, capacity_group_id: str | None = None
+) -> None:
     data = {"type": "voice_in_trunks", "id": trunk_id} if trunk_id else None
+    relationships: dict = {"voice_in_trunk": {"data": data}}
+    if capacity_group_id:
+        relationships["shared_capacity_group"] = {
+            "data": {"type": "shared_capacity_groups", "id": capacity_group_id}
+        }
     didww_client().patch(
         f"dids/{did_id}",
-        {
-            "data": {
-                "id": did_id,
-                "type": "dids",
-                "relationships": {"voice_in_trunk": {"data": data}},
-            }
-        },
+        {"data": {"id": did_id, "type": "dids", "relationships": relationships}},
     )
+
+
+def _channels(group: dict | None) -> int:
+    """Calls a capacity group can carry at once: pay-per-minute plus shared."""
+    attrs = (group or {}).get("attributes") or {}
+    return (attrs.get("metered_channels_count") or 0) + (
+        attrs.get("shared_channels_count") or 0
+    )
+
+
+def _capacity_group_sync(did_id: str) -> str | None:
+    """The capacity group to put the DID in, or None to leave it as it is.
+
+    A DID already in a group with channels keeps it: an operator may have
+    given it paid shared channels. Otherwise the account's group with the
+    most pay-per-minute channels (sorted by id on a tie, so the pick is
+    stable). Without one, no DIDWW number Hail sells can take a call."""
+    client = didww_client()
+    # DIDWW returns a relationship's data only when it is included.
+    did = client.get(f"dids/{did_id}", params={"include": "shared_capacity_group"})
+    current = (
+        (did["data"].get("relationships") or {}).get("shared_capacity_group") or {}
+    ).get("data")
+    if current:
+        group = next(
+            (
+                i
+                for i in did.get("included", [])
+                if i.get("type") == current.get("type")
+                and i.get("id") == current.get("id")
+            ),
+            None,
+        )
+        if _channels(group) > 0:
+            return None
+    groups = client.get("shared_capacity_groups", params={"page[size]": 100}).get(
+        "data", []
+    )
+    metered = [
+        (-((g.get("attributes") or {}).get("metered_channels_count") or 0), g["id"])
+        for g in groups
+    ]
+    metered = [m for m in metered if m[0] < 0]
+    if not metered:
+        raise CarrierNotConfigured(
+            "DIDWW has no capacity group with pay-per-minute channels"
+        )
+    return min(metered)[1]
 
 
 async def attach_inbound_number(resource_id: str | None, e164: str) -> None:
@@ -703,7 +883,9 @@ async def attach_inbound_number(resource_id: str | None, e164: str) -> None:
 
     def attach() -> None:
         did_id = _did_id_sync(resource_id, e164)
-        _set_voice_in_trunk_sync(did_id, settings.didww_voice_in_trunk_id)
+        _set_voice_in_trunk_sync(
+            did_id, settings.didww_voice_in_trunk_id, _capacity_group_sync(did_id)
+        )
 
     try:
         await asyncio.to_thread(attach)
@@ -729,6 +911,119 @@ async def detach_inbound_number(resource_id: str | None, e164: str) -> None:
         await asyncio.to_thread(detach)
     except DidwwApiError as exc:
         raise CarrierRequestError(carrier_status(exc)) from exc
+
+
+# Written by the server, rejected on a write (400 Param not allowed).
+_READ_ONLY_SIP_ATTRS = frozenset({"incoming_auth_username", "incoming_auth_password"})
+
+
+def _voice_in_sip_attrs_sync(trunk_id: str) -> dict:
+    """The trunk's writable SIP configuration; raises when it is not a SIP
+    trunk. Read only."""
+    trunk = didww_client().get(f"voice_in_trunks/{trunk_id}")["data"]
+    config = (trunk.get("attributes") or {}).get("configuration") or {}
+    if config.get("type") != "sip_configurations":
+        raise CarrierNotConfigured(
+            f"DIDWW voice IN trunk {trunk_id} is not a SIP trunk"
+        )
+    return {
+        k: v
+        for k, v in (config.get("attributes") or {}).items()
+        if k not in _READ_ONLY_SIP_ATTRS
+    }
+
+
+def _set_voice_in_trunk_auth_sync(
+    trunk_id: str, current: dict, username: str, password: str
+) -> None:
+    """Digest credentials DIDWW answers LiveKit's challenge with. The PATCH
+    sends the trunk's whole SIP configuration (``current``, from
+    ``_voice_in_sip_attrs_sync``) back with the three auth fields changed:
+    DIDWW's docs do not say a partial configuration keeps the rest (host,
+    port, transport). Read back afterwards; a mismatch raises."""
+    client = didww_client()
+    attrs = dict(current)
+    attrs.update(auth_enabled=True, auth_user=username, auth_password=password)
+    client.patch(
+        f"voice_in_trunks/{trunk_id}",
+        {
+            "data": {
+                "id": trunk_id,
+                "type": "voice_in_trunks",
+                "attributes": {
+                    "configuration": {
+                        "type": "sip_configurations",
+                        "attributes": attrs,
+                    }
+                },
+            }
+        },
+    )
+    after = client.get(f"voice_in_trunks/{trunk_id}")["data"]
+    got = ((after.get("attributes") or {}).get("configuration") or {}).get(
+        "attributes"
+    ) or {}
+    if not got.get("auth_enabled") or got.get("auth_user") != username:
+        raise CarrierNotConfigured(
+            f"DIDWW voice IN trunk {trunk_id} did not keep the credentials"
+        )
+    kept = ("host", "port", "transport_protocol_id")
+    # Only keys that were set before the write: DIDWW may fill a default.
+    if any(
+        attrs.get(key) is not None and str(got.get(key)) != str(attrs.get(key))
+        for key in kept
+    ):
+        raise CarrierNotConfigured(
+            f"DIDWW voice IN trunk {trunk_id} changed its host, port or transport"
+        )
+
+
+def _require_voice_in_auth(username: str, password: str) -> None:
+    if not settings.didww_voice_in_trunk_id:
+        raise CarrierNotConfigured("DIDWW_VOICE_IN_TRUNK_ID is not set")
+    if not username or not password:
+        raise CarrierNotConfigured("DIDWW inbound username or password is empty")
+
+
+async def check_voice_in_trunk(username: str, password: str) -> dict:
+    """Every check of ``set_voice_in_trunk_auth`` that can fail before it
+    writes: the settings, and a read of ``DIDWW_VOICE_IN_TRUNK_ID`` that must
+    be a SIP trunk. Changes nothing. Returns the trunk's writable SIP
+    configuration for ``set_voice_in_trunk_auth``."""
+    _require_voice_in_auth(username, password)
+    try:
+        return await asyncio.to_thread(
+            _voice_in_sip_attrs_sync, settings.didww_voice_in_trunk_id
+        )
+    except DidwwApiError as exc:
+        raise CarrierRequestError(carrier_status(exc)) from exc
+    except requests.RequestException as exc:
+        raise CarrierRequestError(502) from exc
+
+
+async def set_voice_in_trunk_auth(
+    username: str, password: str, current: dict | None = None
+) -> None:
+    """Set digest credentials on ``DIDWW_VOICE_IN_TRUNK_ID`` so DIDWW can
+    answer the DIDWW LiveKit inbound trunk's challenge. Operator step, run
+    by scripts/ops/sip_trunks.py, never per call or per number. ``current``
+    is what ``check_voice_in_trunk`` returned; without it the trunk is read
+    first."""
+    _require_voice_in_auth(username, password)
+    if current is None:
+        current = await check_voice_in_trunk(username, password)
+    try:
+        await asyncio.to_thread(
+            _set_voice_in_trunk_auth_sync,
+            settings.didww_voice_in_trunk_id,
+            current,
+            username,
+            password,
+        )
+    except DidwwApiError as exc:
+        raise CarrierRequestError(carrier_status(exc)) from exc
+    except requests.RequestException as exc:
+        raise CarrierRequestError(502) from exc
 
 
 # --- call costs: DIDWW has no per-call lookup, so one outbound CDR export

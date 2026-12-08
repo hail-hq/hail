@@ -20,6 +20,7 @@ from hailhq.core.email_agent import MAX_ATTEMPTS, MAX_REPLIES_PER_THREAD
 from hailhq.core.models import (
     AccountCredit,
     Agent,
+    AgentHttpTool,
     Email,
     EmailAttachment,
     EmailDomain,
@@ -27,6 +28,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.prompts import EMAIL_SENDS_TRIED_LINE
+from hailhq.core.secret_cipher import SecretCipher, generate_key
 from hailhq.voicebot import emailbot
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.pipeline import ProviderKeyError
@@ -80,8 +82,8 @@ async def _seed(
         organization_id=org,
         kind="hail_mail",
         domain=ADDRESS,
-        local_prefix_user="amber-heron-42",
-        local_prefix_org="acme",
+        local_prefix_workspace="amber-heron-42",
+        local_prefix_name="acme",
         verification_status="verified",
         provider="ses",
         verified_at=NOW,
@@ -557,6 +559,12 @@ async def test_the_same_message_keeps_its_id_across_a_retried_run() -> None:
         await spec.execute(ctx, {**args, "body_text": "other", "body": "other"})
         ids = [c.args[1]["tool_invocation_id"] for c in api.post.await_args_list]
         assert ids[0] == ids[1] != ids[2]
+    # Every word for the sender gives one id, so a retry cannot send twice.
+    api.post.reset_mock()
+    for name in ("me", "sender", " You"):
+        await send_email.EMAIL_RUN_SPEC.execute(ctx, {**args, "recipient_name": name})
+    ids = {c.args[1]["tool_invocation_id"] for c in api.post.await_args_list}
+    assert len(ids) == 1
 
 
 async def test_history_is_available_on_demand_without_automatic_context_dump(
@@ -696,6 +704,38 @@ async def test_tools_follow_the_agent_list(async_session) -> None:
     ]
     agent.tools = []
     assert await email_run_tools(agent, async_session) == []
+
+
+async def test_email_run_adds_the_agents_http_tools(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = generate_key()
+    monkeypatch.setattr(settings, "hail_provider_secret_key", key)
+    agent = Agent(
+        organization_id=uuid.uuid4(),
+        name="A",
+        system_prompt="x",
+        tools=[],
+        http_tool_secret_encrypted=SecretCipher(key).encrypt("hts_x"),
+    )
+    async_session.add(agent)
+    await async_session.flush()
+    async_session.add(
+        AgentHttpTool(
+            agent_id=agent.id,
+            position=0,
+            name="lookup_order",
+            description="Find an order.",
+            url="https://api.example.com/orders",
+            parameters={"type": "object", "properties": {}},
+            timeout_seconds=5,
+        )
+    )
+    await async_session.commit()
+    # Without the email being answered there is nothing to bind them to.
+    assert await email_run_tools(agent, async_session) == []
+    specs = await email_run_tools(agent, async_session, email_id=uuid.uuid4())
+    assert [s.name for s in specs] == ["lookup_order"]
 
 
 async def test_outside_sender_gets_no_contact_list(async_session) -> None:

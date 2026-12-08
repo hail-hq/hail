@@ -4,11 +4,429 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
+
+### Fixed
+
+- SMS: a STOP with punctuation (`Stop.`, `STOP!`), `REVOKE` and `OPT OUT` now opt the sender out.
+
+## [0.52.0] (2026-12-07)
+
+Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
+Your agent can add time to a call that needs it, and the call hangs up cleanly at its time limit.
+
+Component versions cut alongside this release:
+**`sdk-v0.32.0`** (PyPI), **`cli-v0.45.0`** (Homebrew + GitHub Releases), MCP registry **0.9.0**.
+No database migration.
+
 ### Added
 
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, a Google Cloud key that can call Places API (New).
+- `GET /v1/numbers/places` turns what you typed into up to 5 places with local numbers in stock, each with the `city` and `region` to send to `POST /v1/numbers/quotes`.
+- MCP: `find_number_places`.
+- CLI: `hail numbers places <query> --country US`.
+- SDK: `client.numbers.places(country_code, query)`.
+- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
+
+### Changed
+
+- `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
+
+## [0.51.0] (2026-12-07)
+
+Hail tags each knowledge base file with its brands and serial IDs, and you can set them yourself from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**`sdk-v0.31.0`** (PyPI), **`cli-v0.44.0`** (Homebrew + GitHub Releases), MCP registry **0.8.0**.
+No database migration.
+
+### Added
+
+- Knowledge base: Hail finds the brands and serial IDs (model or product codes) in each file it reads and tags the file with them.
+- `POST /v1/knowledge/documents/{id}/tags/find` reads the whole file, not only its start, and replaces its automatic tags. For large files such as spreadsheets.
+- MCP: `set_knowledge_document_tags` and `find_knowledge_document_tags`. `list_knowledge_documents` filters by `tag_type` and `tag_value`.
+- CLI: `hail knowledge tag`, `hail knowledge find-tags`, and `hail knowledge list --brand` or `--serial-id`. `hail knowledge get` shows a document's tags.
+- SDK: `client.knowledge.set_document_tags`, `find_document_tags`, and `list_documents(tag_type=..., tag_value=...)`.
+
+### Changed
+
+- Tags you set on a document stay as you set them: Hail never changes that tag type on that document again.
+
+## [0.50.0] (2026-12-07)
+
+Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per
+knowledge base document, and call flows and phone checks in the API.
+
+Component versions cut alongside this release:
+**`cli-v0.43.2`** (Homebrew + GitHub Releases), MCP registry **0.7.2**. The SDK is unchanged.
+Two database migrations: knowledge base tags hold several values, and new call flow and phone check tables.
+
+### Added
+
+- Call flows: `GET`, `PUT` and `DELETE /v1/numbers/{id}/call-flow` set what happens to a number's incoming calls.
+- Phone checks: `POST /v1/phone-checks` confirms a phone with a 6-digit code, by text or by call.
+- Knowledge base: a document holds several values of each tag type, including the new `serial_id` type (a model or product code). `GET /v1/knowledge/documents` takes `tag_type` and `tag_value`.
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+
+### Changed
+
+- `PATCH /v1/numbers/{id}` with `voice_agent_id` answers 409 when the number has a call flow with more steps than one agent.
+- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
+- One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Charon is Hail's default voice in every language it speaks. Saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
+- The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
+- On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
+
+### Fixed
+
+- Calls through a phone menu: no extra turn right after the greeting.
+- Call recordings are saved and shown again.
+
+## [0.49.0] (2026-12-03)
+
+Excel files and long tables in the knowledge base are searchable, down to one row.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.1`** (PyPI), **`cli-v0.43.1`** (Homebrew + GitHub Releases), MCP registry **0.7.1**.
+One data migration: stored Excel files are read again.
+
+### Changed
+
+- Documents: the embedding key is read from `GEMINI_API_KEY` (empty: `GOOGLE_API_KEY`).
+- Documents: Excel files are read and searchable, sheet by sheet, and long tables are searchable down to one row.
+- Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
+
+## [0.48.0] (2026-12-03)
+
+Search for a phone number by its digits, or quote one exact number again, in the API,
+MCP server, SDK and CLI. Calls answer sooner, call recording is part of the call price, and
+plan minutes can pay a call's per-call fee.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.0`** (PyPI), **`cli-v0.43.0`** (Homebrew + GitHub Releases), MCP registry **0.7.0**.
+No database migration.
+
+### Added
+
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
+- Number search by digits (`contains`, `ends_with`) and by exact number (`e164`) on `POST /numbers/quotes`, MCP `quote_numbers`, the SDK (`numbers.quotes()`, `numbers.acquire()`) and the CLI (`--contains`, `--ends-with`, `--e164` on `hail numbers quotes` and `hail numbers acquire`).
+
+### Changed
+
+- Calls: the agent answers sooner after the other party stops talking.
+- Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
+### Fixed
+
+- Voice: OpenAI reasoning models get tool requests that OpenAI accepts. The house chat model and pickup transcription read `OPENAI_API_BASE_URL` (blank: OpenAI's default).
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
+
+## [0.47.0] (2026-12-02)
+
+Calls open with one greeting after the AI line. The CLI and MCP server
+describe the greeting the same way.
+
+Component versions cut alongside this release:
+**`cli-v0.42.1`** (Homebrew + GitHub Releases), MCP registry **0.6.1**.
+No database migration.
+
+### Changed
+
+- Calls open with one greeting: the agent leaves out a second hello after the AI line.
+
+### Fixed
+
+- Handover: the person who answers the handover phone no longer hears the end of a sentence meant for the caller.
+
+## [0.46.0] (2026-12-01)
+
+Documents: upload Excel workbooks and view them in the console, and get an
+email when a number you bought is active. The CLI, SDK and MCP server take
+Excel files.
+
+Component versions cut alongside this release:
+**`cli-v0.42.0`** (Homebrew + GitHub Releases), **`sdk-v0.29.0`** (PyPI),
+MCP registry **0.6.0**. Two database migrations (plan end reason, number top-up reminder).
+
+### Added
+
+- Documents: upload Excel (.xlsx) workbooks to your knowledge base and view them in the console. In the API, SDK, CLI and MCP.
+- Numbers: the workspace owners get an email when a number they bought is active, and a reminder an hour after a purchase that needed more credits.
+
+### Fixed
+
+- Zendesk: team members on the Contacts list (any role) link their phone and email like saved contacts.
+
+### Changed
+
+- Zendesk: a contact saved with both a phone number and an email gets their tickets from both found and updated, on calls, texts and email.
+
+## [0.45.0] (2026-12-01)
+
+Documents: open the original file of any knowledge document, and sort
+documents with tags. The CLI, SDK and MCP server catch up with the 0.44.0
+plan wording and Zendesk tools.
+
+Component versions cut alongside this release:
+**`cli-v0.41.0`** (Homebrew + GitHub Releases), **`sdk-v0.28.0`** (PyPI),
+MCP registry **0.5.0**. One database migration (document tags).
+
+### Added
+
+- Documents: open a knowledge document's original file, and tag documents (for example by brand) to sort them. In the API, SDK and CLI.
+- MCP: `create_agent` and `update_agent` take `integration_tools`, to turn on a connected integration's tools (such as Zendesk) for an agent.
+
+### Changed
+
+- Knowledge base: files are deleted when a plan ends, or 30 days later when it ended for failed payments.
+- Zendesk sign-in now returns through your own API domain.
+- CLI, SDK and MCP: knowledge base help says it comes with the Pro, Business and Enterprise plans.
+
+## [0.44.0] (2026-12-01)
+
+Zendesk: your agents find, open and add notes to the caller's tickets, on
+calls, texts and email. Each workspace has a limit on calls at the same time.
+
+Component versions cut alongside this release: none. Two database
+migrations (call limits, integration connections).
+
+### Added
+
+- Zendesk: connect your help desk once, then your agents find the person's tickets, open new ones and add internal notes, on calls, texts and email. Comes with the Pro, Business and Enterprise plans. Self-host: set `NANGO_SECRET_KEY`.
+- Calls: each workspace has a limit on calls at the same time, set by its plan. A call over it is refused: `POST /calls` returns 429, and a call in fails with `end_reason` `too_many_calls` (or `too_many_calls_from_caller` when that caller already has calls in progress).
+
+### Changed
+
+- Knowledge base: help, errors and docs say it comes with the Pro, Business and Enterprise plans, instead of early access turned on by support.
+- Calls: a short sound said while the agent talks no longer stops it. Speaking over it for about a second does, in every language.
+- Calls: the agent gives a long answer in short parts and checks in between, even when its instructions ask for detail.
+- Calls: when the agent hears speech that does not fit the conversation (a TV, a radio, other people), it says so and asks instead of answering it.
+- Calls: on a call the agent places, it starts speaking sooner after a one-word pickup such as "Hello?".
+- Knowledge base: an agent that answers from your documents says it is not sure when they do not cover a question, in calls, texts and email, instead of guessing.
+
+## [0.43.0] (2026-11-28)
+
+Subscription plans: the call minutes, texts, emails and numbers a plan
+includes are used first, then credits pay the rest. Knowledge files can go
+from a browser straight to storage.
+
+Component versions cut alongside this release:
+**`cli-v0.40.0`** (Homebrew + GitHub Releases). One database migration
+(subscription plans).
+
+### Added
+
+- Plans: the call minutes, texts, emails and numbers a workspace's plan includes are used first, then credits pay the rest.
+- Knowledge files can go from a browser straight to storage (`/v1/knowledge/uploads`, for Uppy). Self-host: run `terragrunt apply` for the bucket's CORS rules.
+
+### Changed
+
+- Connecting a new phone system comes with the Business and Enterprise plans (`POST /v1/sip-connections`). Self-hosted Hail has no plans, so every workspace can connect one.
+
+## [0.42.0] (2026-11-27)
+
+Agents answer calls, texts and email from your own documents with the
+knowledge base (early access). A call whose phone system sent one of your own
+numbers as the caller now says why its caller is hidden.
+
+Component versions cut alongside this release:
+**`cli-v0.39.0`** (Homebrew + GitHub Releases), **`sdk-v0.27.0`** (PyPI),
+MCP registry **0.4.0**. One database migration (the knowledge base).
+
+### Added
+
+- Knowledge base (early access): upload manuals, FAQs and part lists, and agents answer calls, texts and email from them, in any supported language (`/v1/knowledge`, `knowledge` on agents, CLI `hail knowledge`, SDK and MCP).
+- A call whose phone system sent one of your own numbers as the caller says why its caller is `anonymous`: `caller_hidden_reason` on the call and its `call.*` webhooks.
+
+### Changed
+
+- `POST /v1/calls` reserves the `caller_hidden_reason` metadata key.
+
+## [0.41.0] (2026-11-27)
+
+Connect your phone system needs no country: Hail reads each caller with the
+country of the number called. The SIP server shows its first characters,
+then dots, until Hail's team sends the full address.
+
+Component versions cut alongside this release:
+**`cli-v0.38.0`** (Homebrew + GitHub Releases). No SDK or MCP change. One
+database migration (the connection's country becomes optional).
+
+### Changed
+
+- Connect your phone system needs no country: Hail reads each caller with the country of the number called. `hail sip-connections create --region` is optional, and `update --region` / `--clear-region` set or clear it.
+- The masked SIP server shows its first characters, then dots.
+
+## [0.40.0] (2026-11-25)
+
+Connect your phone system is open to every workspace, in the console, the API
+and the CLI. A failed ownership check names the cause and the next step.
+
+Component versions cut alongside this release:
+**`cli-v0.37.0`** (Homebrew + GitHub Releases). No SDK or MCP change. No
+database migration.
+
+### Added
+
+- Connect your phone system is open to every workspace, in the console, the API and the CLI (`hail sip-connections`).
+
+### Fixed
+
+- A failed ownership check of a connected number names the cause and the next step.
+
+## [0.39.0] (2026-11-25)
+
+Connect your phone system: keep your number and your phone system (PBX), and
+send the calls you choose to a Hail agent. Hail's team sets it up with you.
+Contacts can be phone system extensions, for handover. A failed webhook
+delivery shows a short reason, such as a TLS or connection failure.
+
+Component versions cut alongside this release:
+**`cli-v0.36.0`** (Homebrew + GitHub Releases), **`sdk-v0.26.0`** (PyPI),
+MCP registry **0.3.0**. One database migration (connected phone systems).
+
+### Added
+
+- Connect your phone system: keep your number and phone system, and send its calls to a Hail agent. Hail's team sets it up with you.
+- Contacts can be phone system extensions, for handover.
+
+### Fixed
+
+- Webhooks: a delivery that cannot reach its endpoint shows a short reason, such as a TLS or connection failure.
+
+## [0.38.0] (2026-11-24)
+
+Calls can always hang up: every call keeps `end_call` and `send_dtmf`, whatever
+its tools list says, so a bring-your-own model must support tool calling.
+Webhooks can send a test event before you save an endpoint.
+
+Component versions cut alongside this release:
+**`cli-v0.35.0`** (Homebrew + GitHub Releases). No database migrations.
+
+### Added
+
+- Webhooks: send a test event to an endpoint before you save it with `POST /v1/webhooks/test`, and see the receiver's answer.
+- Self-host: set `HAIL_SIP_INBOUND_SECRET` to refuse Twilio calls that lack the shared SIP header. Empty means no check.
+
+### Changed
+
+- `end_call` and `send_dtmf` stay on every call, so a bring-your-own model must support tool calling.
+
+### Fixed
+
+- Calls can always hang up, and call prompts never name a tool the call does not have.
+
+## [0.37.0] (2026-11-23)
+
+A refused US texting registration now says why: Hail's fix first, then the
+carrier's own words. Trial texting help points to the console Overview.
+
+Component versions cut alongside this release:
+**`cli-v0.34.0`** (Homebrew + GitHub Releases). No database migrations.
+
+### Changed
+
+- US texting registration: a rejection now shows the carrier's own reason after Hail's fix, in the console, the API and the email.
+- Trial texting: the CLI help, the MCP tool and the API point to the console's Overview > Test a text.
+
+## [0.36.0] (2026-11-22)
+
+An AI agent using the MCP server can now upload a US texting consent
+screenshot and get its public evidence link. The consent disclosure check
+accepts policies named by their link words. Self-hosts drop the old hail-mail
+prefix columns: upgrade to 0.35.0 first.
+
+No component versions are cut alongside this release: the CLI and SDK did not
+change for users. Database migrations run on deploy.
+
+### Added
+
+- MCP: upload a US texting consent screenshot with `create_file_upload` and get its public evidence link.
+
+### Changed
+
+- US texting registration: the consent disclosure may name "Privacy Policy" and "SMS Terms" instead of their web addresses.
+- Self-host: the database drops the old `local_prefix_user` and `local_prefix_org` columns. Read `local_prefix_workspace` and `local_prefix_name`. The API still accepts the old field names. Upgrade to the 0.35.0 release first (the commit tagged `sdk-v0.25.0`).
+
+## [0.35.0] (2026-11-21)
+
+Hail-mail address fields have clearer names: `local_prefix_workspace` is the
+part before the `+`, and `local_prefix_name` is the part after it. The old
+names are deprecated. Used alone in CLI flags or SDK client methods, they still
+work with any server. With an older server, requests that use the new names
+fail with a 422 error.
+
+Component versions cut alongside this release:
+**`cli-v0.33.0`** (Homebrew + GitHub Releases) and **`sdk-v0.25.0`** (PyPI).
+Database migrations run on deploy.
+
+### Changed
+
+- Email: hail-mail prefix fields are now `local_prefix_workspace` (before the `+`) and `local_prefix_name` (after it). The old `local_prefix_user` and `local_prefix_org` still work and are deprecated.
+- CLI and SDK: the new prefix names (`--local-prefix-workspace` and `--local-prefix-name` in the CLI, `local_prefix_workspace` and `local_prefix_name` in the SDK) need a Hail server from this release or newer. The old names, used alone, still work with older servers.
+- CLI: `hail email domain` commands (register, get, verify, route) print `Workspace:` and `Name:` instead of `User prefix:` and `Org prefix:`.
+
+## [0.34.0] (2026-11-21)
+
+Webhooks can send your receiver's own `Authorization` header. Companies
+register for US texting at low volume by default, with lower fees. Agent emails
+to callers go only to their saved address and use the call's language.
+Self-hosts with per-carrier inbound trunks must update the shared trunk
+before upgrading (see Changed).
+
+Component versions cut alongside this release:
+**`sdk-v0.24.0`** (PyPI). Database migrations run on deploy.
+
+### Added
+
+- Webhooks can send an `Authorization` header to your receiver: set `authorization` on `POST`/`PATCH /v1/webhooks` (SDK too). Hail encrypts it and never returns it.
+- US texting registration: companies register at low volume (up to 2,000 texts a day, lower fees) unless they set `daily_texts` to `OVER_2000`.
+- US texting registration: when the faster lane still cannot verify your company, the registration waits for you (`step: needs_information`) and can be cancelled, so you can register again.
+
+### Changed
+
+- Self-host: inbound calls can use one LiveKit trunk per carrier, locked to that carrier ([LiveKit Cloud §4](docs/public/self-host/livekit-cloud.md#4-inbound-calls)).
+- Self-host: the voicebot image is about 0.9 GB smaller, and a release that changes only Hail code adds a few MB of new image layers instead of every package again.
+- Self-host: US trial texts come from pool numbers marked with `scripts/ops/sms_trial_numbers.py` ([Twilio setup](docs/public/self-host/twilio.md)). `HAIL_SMS_TRIAL_NUMBER` and `HAIL_SMS_TRIAL_SENDING` are gone.
+- **Breaking.** Self-host with a `LIVEKIT_<CARRIER>_SIP_INBOUND_TRUNK_ID` set: before upgrading, add `hail-placeholder-shared` to the shared inbound trunk's `numbers`, or empty `LIVEKIT_SIP_INBOUND_TRUNK_ID`. A shared trunk with no numbers now takes calls to every number.
+
+### Fixed
+
+- Agents: "email me" on a call reaches only the caller's own saved email.
+- Agents: one phone call sends at most 3 emails, and emails to the caller say they came from a phone call.
+- Agents: the fixed lines of an email to the caller are in the call's language.
+
+## [0.33.0] (2026-11-19)
+
+Agents can call your own API with HTTP tools, answer email, and know the
+date and time. Calls return their transcript and a summary. Number
+verification can read documents before filing and resubmit after a rejection.
+A workspace can send trial texts to its own verified US phone.
+
+Component versions cut alongside this release:
+**`cli-v0.32.0`** (Homebrew + GitHub Releases) and **`sdk-v0.23.0`** (PyPI).
+The MCP registry entry moves to 0.2.0. Database migrations run on deploy.
+
+### Added
+
+- Agents can email your saved contacts by name, and the caller when their number is a saved contact. They never email an address someone says or types.
+- Agents can call your own API during calls, texts and email: add `http_tools` on `POST`/`PATCH /v1/agents` (CLI, SDK, MCP too). Each request is signed like a webhook. A tool `url` that is private or does not resolve is refused on save with `URL host is private or could not be resolved`.
+- Call agents know the date, time and time zone at the start of each call.
+- Text and email reply agents know the date, time and time zone too.
+- Calls: `GET /v1/calls/{id}` returns the call's transcript, and the new `call.summarized` webhook sends the transcript and a short summary after each call.
+- US trial texting: a workspace can send trial texts to its own verified phone from a Hail number, with no US registration needed. Set it up in the console under Numbers.
+- Rejected number registrations can be fixed and sent again for 30 days with `POST /v1/verifications/{id}/resubmit` (MCP: `resubmit_verification`).
 - `sms.received` webhooks and `received` SMS events have a new `compliance_keyword` field: `STOP`, `START` or `HELP` when the text is one of those keywords, otherwise `null`.
 - [Hail for Vercel Chat SDK](https://github.com/hail-hq/chat-sdk-adapter/releases/tag/v0.1.0): the published [`@hail-hq/chat-sdk-adapter`](https://www.npmjs.com/package/@hail-hq/chat-sdk-adapter) connects SMS webhooks and replies to Chat SDK. Hail maintains the adapter; its Vercel vendor-official listing requires separate acceptance.
-
 - MCP: the server now sends usage instructions, a website link and a vector icon when a client connects. Every tool input has a description.
 - MCP: supports protocol 2026-07-28 (`server/discover`) and sends a title and description.
 - MCP: `resources/list`, `resources/templates/list` and `prompts/list` answer without signing in (the lists are empty).
@@ -17,15 +435,48 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - US texting registration: upload a consent screenshot with `POST /v1/verifications/sms/evidence`, use the public link it returns, and delete it with `DELETE` on that link. Verbal consent no longer needs a screenshot link.
 - MCP: `preview_sms_application` shows the campaign text a carrier reviews before a US texting registration is submitted. It files and charges nothing.
 - Hail records what the carrier charged for each call, from Twilio, Telnyx and DIDWW.
-- New `GET /v1/numbers/options`: number types per country, with prices and the papers a person or a company needs.
+- New `GET /v1/numbers/options`: number types per country, with prices and papers, filtered by `capabilities`.
 - Carrier call rates per minute, by country and line type, in `costs/voice.json` (Twilio, refreshed weekly; Telnyx, added by hand).
 - `POST /v1/numbers/quotes` takes an optional `subject_type` (`person` or `business`) and returns each offer's `paperwork` for it.
 - Number paperwork says when the address can be in any country: the new `address_any_country` item, from DIDWW.
-- Email agents: route an address to an agent, and it answers inbound mail in the thread.
+- Email agents: route an address to an agent, and it answers inbound mail in the thread (CLI `hail email domain route`, MCP `route_email_domain`). Turn it off per agent with `--no-email` or `email_enabled=False`.
+- CLI: `--http-tools-file` on `hail agents create|update`, `--no-http-tools` on `update`, and `hail agents rotate-tool-secret <id>`.
+- `hail-sdk`: `http_tools`, `agents.rotate_tool_secret()`, call `transcript`, and `email_agent_id` on `email_domains.patch()`.
+- Number verification: `POST /v1/verifications/document-check` (MCP `check_verification_documents`) reads uploaded documents with AI to fill the form and warn.
+- US texting: read and correct a saved registration with `GET`/`PATCH /v1/verifications/{id}/application` (CLI `hail numbers amend-sms`, MCP `amend_sms_application`).
+- US texting: free toll-free texting verification for an owned US or Canadian toll-free number (`purpose=sms` with its `number_id`).
+- US texting: companies outside the US and Canada can register with their own tax or company number.
+- Email: turn off sending from a custom domain with `sends_enabled: false`; inbound mail still arrives.
+- Hail Cloud: a new workspace can talk to its saved agent in the browser before it buys a number, with 5 free minutes.
+- MCP: with `NEXT_PUBLIC_POSTHOG_KEY` set, the HTTP server sends PostHog tool and argument names, timings, client and model names, and for signed-in callers their user id, email, name and organization id. Tools then take an optional `llm_model` input. Argument values and results are never sent.
+
+### Changed
+
+- Webhooks to CGNAT addresses (`100.64.0.0/10`, used by Tailscale), multicast, IPv6 site-local, or hosts that do not resolve are now refused, and existing ones fail on delivery. Self-hosters can allow them with `HAIL_WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`.
+- A webhook `target_url` or BYO LLM `base_url` whose host is private or does not resolve is refused with one error text, which ends in `URL host is private or could not be resolved`.
+- Calls: on Hail's cloud, a call's time limit is cut to the minutes your credit pays for, and `POST /v1/calls` returns 402 when it pays for less than one minute to that destination.
+- **Breaking.** A hail-mail user prefix now belongs to one organization (`409` if taken), and mail to `<user>@` or `<user>+<any alias>@` reaches that organization.
+- **Breaking.** An organization holds one hail-mail address, role names such as `admin` cannot be new user prefixes, and an address given up stays out of reach of other organizations.
+- A send with no `from` now uses a verified custom domain over the hail-mail address.
+- Inbound email is free at zero balance: the message is still stored and shown, with no charge.
+- The built-in AI line on calls is spoken in the call's language. Custom lines are spoken as written.
+- **Breaking.** `GET /v1/agents/prompt-templates` is retired and returns 410. Hail's shared prompts are no longer shown to customers.
+- Number verification (`purpose=number`) holds the setup fee and first month at start, or returns 402; the hold returns on rejection or cancel.
+- US texting: credit is checked again before the campaign is filed (`waiting_for_credit: true` until then).
+- US texting samples: only one needs STOP, the sender name check ignores spaces and case, and `sample_N_type` is optional.
+- US texting: the opt-in reply filed with a campaign now states message frequency and rates.
+- US texting: numbers in US territories need US texting registration too, and text-capable quotes include the monthly SMS fee.
+- UK numbers: local, mobile and toll-free come from one carrier; national (03) numbers are for companies only.
+- Text agents: `metadata.skipped_reason` now covers more reasons, such as `sms_registration` and `send_blocked`.
+- US and Canada toll-free quotes that ask for `sms` list only numbers Hail can verify for texting.
+- Verification: a rejected number verification's `rejection_reason` now says what to fix.
+- Hail Cloud: closing an account releases its numbers, cancels carrier registrations and deletes texting answers.
+- MCP: tool input rules live in the schema, so a bad argument is refused before the API call.
 
 ### Fixed
 
-- SMS: a STOP with punctuation (`Stop.`, `STOP!`), `REVOKE` and `OPT OUT` now opt the sender out.
+- Webhook deliveries waiting to be sent are kept, without using a retry, while their subscription is paused. They go out once it is active again.
+- Call agents no longer pause before saying a person's name.
 - MCP: `preview_sms_application` no longer fails with "the API and this MCP version differ" on a US texting form that lists its consent methods.
 - Email: informational mail no longer carries `List-Unsubscribe` headers, so an email agent no longer skips it as list mail. Marketing mail still does.
 - Billing: the same charge or credit can no longer be written to the ledger twice.
@@ -33,7 +484,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Verification: when several Twilio requirements accept only the same document, the form asks for it once.
 - Verification: Twilio checks where one document covers several items (a passport for name and ID number, one company register extract for several items) no longer fail.
 - Voice replies start sooner: the call's instructions are cached after the first turn.
-- `GET /v1/agents/prompt-templates` is retired and returns 410. Hail's shared prompts are no longer shown to customers.
 - Verification: when Twilio refuses to check the submitted details, the customer sees that the details were not accepted, instead of "carrier unavailable; try again later".
 - Numbers: a number whose carrier asks for a company registration certificate is offered to companies only.
 - Numbers: a number you can buy online now ranks above one only support can order, even when that one needs no papers.
@@ -42,6 +492,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - US texting: a number the carrier refuses for a registration now gets an audit row with the reason (a new one when the reason changes), and Hail retries it less often.
 - US texting: when the carrier refuses a person's number, Hail now tries their next number.
 - Text agents: a text to a workspace with no credits is skipped before the AI writes a reply (`metadata.skipped_reason: "insufficient_funds"`).
+- Numbers: a DIDWW number routed to an agent now takes calls.
+- Numbers: US and Canadian searches by area code no longer hide numbers or return another area code.
+- Email: a phone call can no longer read a member's email history through the phone number in their profile.
+- Webhook and BYO LLM URL checks now read international domain names the way the connection does (IDNA 2008).
+- Call agents answer follow-up questions before they say goodbye.
 
 ## [0.32.0] (2026-10-30)
 
@@ -68,19 +523,13 @@ Database migrations run on deploy.
 
 ### Changed
 
-- Calls: on Hail's cloud, a call's time limit is cut to the minutes your credit pays for, and `POST /v1/calls` returns 402 when it pays for less than one minute to that destination.
 - Agent texts and emails are no longer limited to 5 per call; each is billed as usual.
-- **Breaking.** A hail-mail user prefix now belongs to one organization (`409` if taken), and mail to `<user>@` or `<user>+<any alias>@` reaches that organization.
-- **Breaking.** An organization holds one hail-mail address, role names such as `admin` cannot be new user prefixes, and an address given up stays out of reach of other organizations.
-- A send with no `from` now uses a verified custom domain over the hail-mail address.
-- Inbound email is free at zero balance: the message is still stored and shown, with no charge.
 - **Breaking.** `GET /verifications/sms-fees` is removed. US texting registration fees are charged per step (submission, carrier review, monthly) and shown in the console.
 - **Breaking.** US texting registration (`purpose=sms`) needs `fields.text_types` when its requirements list it: the kinds of texts you send, as option keys joined by commas (a person picks 1 to 5, a company 2 to 5). Without it: 422. Fields of kind `choices` take several options; see `min_choices` and `max_choices`.
 - Verification forms now enforce `max_length` on every field, for every carrier: a longer value gets 422. Length counts UTF-16 code units (an emoji counts as 2).
 - US texting registration: on Telnyx, the website, company name, person name and email take at most 100 characters.
 - US texting registration: refusal and rejection messages no longer say "the carrier"; refusals name the 10DLC registry.
 - The time-limit goodbye and the goodbye when a call's own LLM keeps failing are spoken in the call's language.
-- The built-in AI line on calls is spoken in the call's language. Custom lines are spoken as written.
 - Email: a send to more than one recipient (to, cc and bcc together) no longer carries the one-click unsubscribe header. Unsubscribe links now work for one year.
 
 ### Fixed
