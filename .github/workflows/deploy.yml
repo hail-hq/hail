@@ -51,6 +51,7 @@ on:
       - ".agents/**"
       - ".cursor-plugin/**"
       - ".github/workflows/manufact-leaderboard.yml"
+      - ".env.example"
   workflow_dispatch:
 
 concurrency:
