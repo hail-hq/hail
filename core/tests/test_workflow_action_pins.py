@@ -1,9 +1,11 @@
-"""Every outside GitHub Action is pinned to a full commit SHA.
+"""Every third-party GitHub Action is pinned to a full commit SHA.
 
 A tag such as ``v4`` can be moved to other code by whoever controls the
 action's repository, and that code would run with this repository's
-secrets. A commit SHA cannot change. Dependabot keeps the pins current
-(``.github/dependabot.yml``).
+secrets (deploy key, cloud access, package publishing). A commit SHA cannot
+change. GitHub's own actions (``actions/``) and Docker's (``docker/``) keep
+their major version tag, for readable workflows. Dependabot keeps the pins
+current (``.github/dependabot.yml``).
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 GITHUB = ROOT / ".github"
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)", re.MULTILINE)
+# Owners whose actions may use a version tag.
+TAGGED_OWNERS = {"actions", "docker"}
 # An action at a commit, or a container image at its digest.
 PINNED = re.compile(
     r"^(?:[\w.-]+/[\w./-]+@[0-9a-f]{40}|docker://[^@\s]+@sha256:[0-9a-f]{64})$"
@@ -30,24 +34,28 @@ def _files() -> list[Path]:
     )
 
 
-def _outside_actions() -> list[tuple[str, str]]:
+def _third_party_actions() -> list[tuple[str, str]]:
     found = []
     for path in _files():
         for raw in USES.findall(path.read_text()):
             ref = raw.strip("'\"")
-            # A local action or reusable workflow is this repository's code.
-            if not ref.startswith("./"):
-                found.append((str(path.relative_to(ROOT)), ref))
+            # A local action or reusable workflow is this repository's code,
+            # and GitHub's and Docker's own actions may keep their tag.
+            if ref.startswith("./") or ref.split("/", 1)[0] in TAGGED_OWNERS:
+                continue
+            found.append((str(path.relative_to(ROOT)), ref))
     return found
 
 
-def test_workflows_use_outside_actions():
-    assert _outside_actions()
+def test_workflows_use_third_party_actions():
+    assert _third_party_actions()
 
 
-def test_every_outside_action_is_pinned_to_a_commit():
+def test_every_third_party_action_is_pinned_to_a_commit():
     loose = [
-        f"{name}: {ref}" for name, ref in _outside_actions() if not PINNED.match(ref)
+        f"{name}: {ref}"
+        for name, ref in _third_party_actions()
+        if not PINNED.match(ref)
     ]
     assert not loose, "pin these to a full commit SHA:\n" + "\n".join(loose)
 
@@ -55,7 +63,7 @@ def test_every_outside_action_is_pinned_to_a_commit():
 @pytest.mark.parametrize(
     "ref",
     [
-        "actions/checkout@" + "a" * 40,
+        "appleboy/ssh-action@" + "a" * 40,
         "docker://ghcr.io/example/tool@sha256:" + "b" * 64,
     ],
 )
@@ -64,7 +72,7 @@ def test_a_commit_or_an_image_digest_counts_as_pinned(ref):
 
 
 @pytest.mark.parametrize(
-    "ref", ["actions/checkout@v4", "actions/checkout@main", "docker://alpine:3"]
+    "ref", ["appleboy/ssh-action@v1", "appleboy/ssh-action@main", "docker://alpine:3"]
 )
 def test_a_tag_or_a_branch_does_not(ref):
     assert not PINNED.match(ref)
