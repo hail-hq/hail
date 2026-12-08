@@ -24,7 +24,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-import logfire
 from hailhq.core.agent_tools import zendesk
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
@@ -34,6 +33,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import dispose_engine, session_scope
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_context,
@@ -204,7 +204,7 @@ async def reply_once(api: AgentApiClient) -> bool:
     puts the text back for a later retry; the API's reply-sms route is
     idempotent per ``sms_id``, so a retried send cannot double-send.
     """
-    with logfire.suppress_instrumentation():
+    with db_queue_poll():
         async with session_scope() as db:
             claimed = await claim_pending_reply(db)
     if claimed is None:

@@ -1,13 +1,79 @@
 """Check the export boundary with the payload shapes emitted by LiveKit/MCP."""
 
 import logging
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.core import telemetry
+from hailhq.core.db import session_scope
+from hailhq.core.outbound_worker import OutboundForwardWorker
+from hailhq.core.telemetry_identity import IdentitySpanProcessor
+from hailhq.core.webhook_worker import WebhookWorker
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import Event, ReadableSpan
+from opentelemetry.sdk.trace import Event, ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlags
+from sqlalchemy import text
+
+
+@pytest.mark.parametrize("worker_type", ["webhook", "email-forward"])
+async def test_idle_queue_poll_does_not_export_sql_spans(
+    db, fresh_db_pools, worker_type
+):
+    memory = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(IdentitySpanProcessor())
+    provider.add_span_processor(
+        SimpleSpanProcessor(telemetry.PrivateSpanExporter(memory))
+    )
+    metrics = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[metrics])
+    instrumentor = SQLAlchemyInstrumentor()
+    instrumentor.instrument(
+        tracer_provider=provider, meter_provider=meter_provider, skip_dep_check=True
+    )
+    try:
+        if worker_type == "webhook":
+            worker = WebhookWorker(
+                session_factory=session_scope, http_post=AsyncMock(), decrypt=Mock()
+            )
+        else:
+            worker = OutboundForwardWorker(
+                session_factory=session_scope,
+                provider_factory=Mock(),
+                s3_factory=Mock(),
+            )
+        assert await worker.tick() == 0
+        poll_spans = [span.name for span in memory.get_finished_spans()]
+
+        metric_data = metrics.get_metrics_data()
+        assert metric_data is not None
+        connection_counts = {
+            point.attributes["state"]: point.value
+            for resource in metric_data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == "db.client.connections.usage"
+            for point in metric.data.data_points
+        }
+        assert connection_counts == {"idle": 1, "used": 0}
+
+        memory.clear()
+        async with session_scope() as session:
+            assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+        assert [span.name for span in memory.get_finished_spans()] == [
+            "CONNECT",
+            "SELECT",
+        ]
+        assert poll_spans == []
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+        meter_provider.shutdown()
 
 
 @pytest.mark.parametrize("resource_override", [False, True])
@@ -419,6 +485,7 @@ def test_escaping_sql_exception_keeps_parent_status_without_query_content():
 
     script = """
 from hailhq.core import db, telemetry
+from hailhq.core.telemetry_identity import DB_QUEUE_POLL, db_queue_poll
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -433,7 +500,7 @@ assert telemetry.configure_telemetry("hail-api")
 db._instrument_sqlalchemy()
 engine = sqlalchemy.create_engine("sqlite://")
 try:
-    with telemetry.operation("test.failed-parent"):
+    with telemetry.operation("test.failed-parent"), db_queue_poll():
         with engine.connect() as connection:
             connection.execute(text("SELECT 'PRIVATE-SQL-LITERAL', :value FROM missing"), {"value": "PRIVATE-SQL-PARAMETER"})
 except DBAPIError:
@@ -448,7 +515,11 @@ parent = next(s for s in spans if s.name == "test.failed-parent")
 assert parent.status.status_code == StatusCode.ERROR
 assert parent.status.description is None
 assert parent.events[0].attributes["exception.type"] == "sqlalchemy.exc.OperationalError"
+query = next(s for s in spans if s.name == "SELECT")
+assert query.status.status_code == StatusCode.ERROR
+assert all(s.name != "CONNECT" for s in spans)
 for span in spans:
+    assert DB_QUEUE_POLL not in span.attributes
     assert "PRIVATE-SQL" not in str((span.name, span.attributes, span.events, span.status.description))
 """
     result = subprocess.run(
