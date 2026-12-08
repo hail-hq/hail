@@ -60,6 +60,7 @@ from hailhq.core.call_allowance import (
     shorter_limit,
 )
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
@@ -696,7 +697,7 @@ async def _answer_or_refuse(
     max_duration = (
         agent.max_duration_seconds
         or (workspace.max_duration_seconds if workspace else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     disclosure_line = agent.ai_disclosure_line or (
         workspace.ai_disclosure_line if workspace else None

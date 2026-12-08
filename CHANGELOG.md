@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
 
+### Changed
+
+- Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
+
 ### Fixed
 
 - Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.

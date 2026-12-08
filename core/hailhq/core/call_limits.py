@@ -10,6 +10,8 @@ See docs/operations/call-duration-limits.md.
 
 from math import ceil
 
+from hailhq.core.config import settings
+
 # LiveKit's documented upper bound for outbound ringing, without changing
 # the trunk's current ring window. Native duration includes this time.
 SIP_RINGING_MAX_SECONDS = 80
@@ -27,6 +29,19 @@ HANDOVER_SETTLE_SECONDS = 10.0
 # reserves the total, since it cannot grow after the dial.
 EXTEND_STEP_MAX_MINUTES = 10
 EXTEND_MAX_TOTAL_SECONDS = 10 * 60
+
+# Every call has a time limit. This one applies when neither the call nor
+# HAIL_VOICE_MAX_DURATION_SECONDS gives a positive one.
+DEFAULT_CALL_LIMIT_SECONDS = 300
+
+
+def default_call_limit_seconds() -> int:
+    """The limit of a call that sets none: the deployment's setting when it
+    is positive, else ``DEFAULT_CALL_LIMIT_SECONDS``. Never 0: a call with
+    no limit could stay open, and on hold, until the carrier ends it."""
+    configured = settings.hail_voice_max_duration_seconds
+    return configured if configured > 0 else DEFAULT_CALL_LIMIT_SECONDS
+
 
 # The agent's private note that time is nearly up comes this long before
 # the limit, or a quarter of the limit on a shorter call.

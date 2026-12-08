@@ -30,6 +30,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import CallBalanceHold
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
@@ -145,8 +146,11 @@ def hold_parts(
 
 
 def shorter_limit(a: int, b: int) -> int:
-    """The shorter of two call limits, where 0 means no limit."""
-    return min(a, b) if a > 0 and b > 0 else max(a, b)
+    """The shorter of two call limits. A limit of 0 or less is not given:
+    the other one applies. Never 0: every call has a time limit, so with
+    neither given, the default one."""
+    given = [limit for limit in (a, b) if limit > 0]
+    return min(given) if given else default_call_limit_seconds()
 
 
 def cap_seconds(minutes: int, extra: int = 0) -> int:

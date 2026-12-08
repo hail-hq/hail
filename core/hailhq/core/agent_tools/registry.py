@@ -41,8 +41,20 @@ def integration_tools() -> tuple[ToolSpec, ...]:
 
 
 def known_tool_names() -> frozenset[str]:
-    """The names a ``tools`` list may hold: built-in tools only."""
-    return frozenset(t.name for t in all_tools())
+    """The names a ``tools`` list may hold: built-in tools only. Tools every
+    call keeps (the hold tool, the settings guide) are accepted too, and
+    change nothing: they stay on whatever the list says."""
+    return frozenset(t.name for t in all_tools()) | unlisted_tool_names()
+
+
+def unlisted_tool_names() -> frozenset[str]:
+    """Tools every call keeps that no ``tools`` list holds (the hold tool,
+    the settings guide). A list may name them; the routes drop them before
+    storing, since no list turns them off."""
+    listed = {t.name for t in all_tools()}
+    return frozenset(
+        t.name for t in call_tools() if t.on_every_call and t.name not in listed
+    )
 
 
 def integration_tool_names() -> frozenset[str]:
@@ -62,4 +74,5 @@ __all__ = [
     "integration_tool_names",
     "integration_tools",
     "known_tool_names",
+    "unlisted_tool_names",
 ]

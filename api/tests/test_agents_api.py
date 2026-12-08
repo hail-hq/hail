@@ -382,6 +382,32 @@ async def test_unknown_tools_are_rejected_on_create_and_update(client, org) -> N
     assert r.status_code == 200
 
 
+async def test_tools_every_call_keeps_are_accepted_in_a_tools_list(client, org) -> None:
+    """The docs name them as tools every call keeps: naming them is not an
+    error, and changes nothing: they are not stored."""
+    from hailhq.core.agent_tools.registry import call_tools, unlisted_tool_names
+
+    _org_id, headers = org
+    every_call = [t.name for t in call_tools() if t.on_every_call]
+    unlisted = unlisted_tool_names()
+    assert {"wait_for_other_party", "hail_settings_help"} <= unlisted
+    assert "wait_for_other_party" in every_call
+    r = await client.post(
+        "/agents",
+        json={"name": "x", "system_prompt": "y", "tools": every_call},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["tools"] == [n for n in every_call if n not in unlisted]
+    r = await client.patch(
+        f"/agents/{r.json()['id']}",
+        json={"tools": ["send_sms", "wait_for_other_party"]},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["tools"] == ["send_sms"]
+
+
 async def test_patch_null_voice_config_is_ignored(
     client: httpx.AsyncClient, org
 ) -> None:
