@@ -13,6 +13,9 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 - Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
 - Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
+- Calls: only workspace members on the line hear how to change the agent's setup; other callers get a short apology.
+- Calls: the agent stays in the call's language and says it cannot switch, instead of offering to.
+- A call with `agent_id` that sends only part of `voice_config` keeps the agent's other voice settings.
 
 ### Fixed
 
@@ -25,6 +28,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: the agent gives details when asked, not before.
 - Calls: the agent presses a menu key only after the menu offers it.
 - Calls: the agent confirms the result before it ends a business call.
+- Calls: a slow database no longer delays the start of a call.
 
 ## [0.52.0] (2026-12-07)
 

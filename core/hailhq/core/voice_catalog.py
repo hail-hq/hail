@@ -12,11 +12,13 @@ import asyncio
 import base64
 import hashlib
 import logging
+import re
 import time
 from collections import defaultdict
 from collections.abc import Mapping
 from functools import partial
 from typing import Any
+from urllib.parse import quote
 
 import google.auth
 import httpx
@@ -39,6 +41,7 @@ from hailhq.core.provider_config import (
     tts_preset_configured,
 )
 from hailhq.core.schemas import VoiceConfig
+from hailhq.core.urls import join_url
 
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
@@ -985,6 +988,29 @@ async def synthesize_preset(
     return response.content
 
 
+# A provider voice id is a plain token, the same rule as Hail's saved voice
+# ids (config, approved voices, the sample route). Anything else (a path, a
+# query) never reaches a provider URL built with a Hail key.
+_PLAIN_VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+CARTESIA_VOICES_URL = "https://api.cartesia.ai/voices"
+ELEVENLABS_VOICES_URL = "https://api.elevenlabs.io/v1/voices"
+ELEVENLABS_SPEECH_URL = "https://api.elevenlabs.io/v1/text-to-speech"
+
+
+def plain_voice_id(voice_id: object) -> str | None:
+    """``voice_id`` when it is a plain provider voice id, else None."""
+    if isinstance(voice_id, str) and _PLAIN_VOICE_ID.fullmatch(voice_id):
+        return voice_id
+    return None
+
+
+def voice_url_segment(voice_id: object) -> str | None:
+    """``voice_id`` ready for a provider URL path, or None when it is not a
+    plain voice id. Validate before provider lookups, then encode."""
+    plain = plain_voice_id(voice_id)
+    return None if plain is None else quote(plain, safe="")
+
+
 async def validate_voice_language(
     provider: str, voice_id: str, model: str, key: str, language: str
 ) -> None:
@@ -993,9 +1019,8 @@ async def validate_voice_language(
     Private BYO voices can be retained if their metadata confirms support.
     Advanced provider editing remains available without this picker check.
     """
-    import re
-
-    if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", voice_id):
+    segment = voice_url_segment(voice_id)
+    if not key or segment is None:
         raise ValueError(
             "Voice support could not be verified. Choose a suggested voice or update Advanced."
         )
@@ -1006,15 +1031,13 @@ async def validate_voice_language(
     )
     async with httpx.AsyncClient(timeout=15, headers=headers) as client:
         if provider == "cartesia":
-            response = await client.get(f"https://api.cartesia.ai/voices/{voice_id}")
+            response = await client.get(join_url(CARTESIA_VOICES_URL, segment))
             response.raise_for_status()
             choices = cartesia_choices(
                 [response.json()], language, model, allow_private=True
             )
         elif provider == "elevenlabs":
-            response = await client.get(
-                f"https://api.elevenlabs.io/v1/voices/{voice_id}"
-            )
+            response = await client.get(join_url(ELEVENLABS_VOICES_URL, segment))
             response.raise_for_status()
             models = await client.get("https://api.elevenlabs.io/v1/models")
             models.raise_for_status()
