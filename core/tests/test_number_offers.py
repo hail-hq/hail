@@ -196,7 +196,8 @@ async def test_discover_stock_gives_regions_from_every_carrier(monkeypatch):
     regions, unavailable = await number_offers.discover_stock(
         "US", "local", ["voice"], city="New York", region="NY", count=5
     )
-    assert sorted(regions, key=str) == ["NJ", "NY", None]
+    # A number with no state for a US city names no city: left out.
+    assert sorted(regions) == ["NJ", "NY"]
     assert unavailable == []
     for mock in calls.values():
         mock.assert_awaited_once()
@@ -237,3 +238,103 @@ async def test_discover_stock_uses_the_toll_free_sms_rule(monkeypatch):
     calls["twilio"].assert_awaited_once()
     calls["telnyx"].assert_not_awaited()
     calls["didww"].assert_not_awaited()
+
+
+# --------------------------------------------------------------------------- #
+# A city carriers file under another name
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_carrier_with_nothing_under_the_name_is_asked_its_own_names(
+    monkeypatch,
+):
+    """Telnyx files New York as "NEW YORK CITY" and Twilio as "New York
+    City Zone": a carrier that finds nothing by the city's name is asked by
+    those names. A carrier that found numbers is not asked again."""
+    names = AsyncMock(return_value=["NEW YORK CITY"])
+    monkeypatch.setattr(number_offers.carrier_places, "other_names", names)
+
+    async def twilio(country, kind, caps, city=None, region=None, count=None):
+        return ["NY"] if city == "New York City Zone" else []
+
+    async def telnyx(country, kind, caps, client, city=None, region=None, count=None):
+        return ["NY", "NY"] if city == "New York City" else []
+
+    calls = _stub_stock(monkeypatch, didww=["NY"])
+    calls["twilio"].side_effect = twilio
+    calls["telnyx"].side_effect = telnyx
+
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], city="New York", region="NY"
+    )
+
+    assert sorted(regions) == ["NY"] * 4
+    assert unavailable == []
+    names.assert_awaited_once_with("US", "NY", "New York")
+    assert [c.kwargs["city"] for c in calls["twilio"].await_args_list] == [
+        "New York",
+        "New York City",
+        "New York City Zone",
+    ]
+    assert [c.kwargs["city"] for c in calls["telnyx"].await_args_list] == [
+        "New York",
+        "New York City",
+    ]
+    assert [c.kwargs["city"] for c in calls["didww"].await_args_list] == ["New York"]
+
+
+async def test_no_other_names_asked_when_every_carrier_found_numbers(monkeypatch):
+    names = AsyncMock(return_value=["NEW YORK CITY"])
+    monkeypatch.setattr(number_offers.carrier_places, "other_names", names)
+    _stub_stock(monkeypatch, twilio=["NY"], telnyx=["NY"], didww=["NY"])
+
+    await number_offers.discover_stock(
+        "US", "local", ["voice"], city="New York", region="NY"
+    )
+
+    names.assert_not_awaited()
+
+
+async def test_a_failed_other_name_search_fails_the_carrier(monkeypatch):
+    monkeypatch.setattr(
+        number_offers.carrier_places,
+        "other_names",
+        AsyncMock(return_value=["NEW YORK CITY"]),
+    )
+    calls = _stub_stock(monkeypatch)
+
+    async def telnyx(country, kind, caps, client, city=None, region=None, count=None):
+        if city != "New York":
+            raise RuntimeError("down")
+        return []
+
+    calls["telnyx"].side_effect = telnyx
+
+    regions, unavailable = await number_offers.discover_stock(
+        "US", "local", ["voice"], providers=["telnyx"], city="New York", region="NY"
+    )
+
+    assert (regions, unavailable) == ([], ["telnyx"])
+
+
+@pytest.mark.parametrize(
+    ("country", "city", "kept"),
+    [
+        # A US city: a number with no state names no city.
+        ("US", "Austin", ["TX"]),
+        # No city asked: every number counts.
+        ("US", None, ["TX", None]),
+        # Outside the US and Canada numbers have no state.
+        ("GB", "London", ["TX", None]),
+    ],
+)
+async def test_a_number_with_no_state_counts_only_where_states_do_not_apply(
+    monkeypatch, country, city, kept
+):
+    _stub_stock(monkeypatch, twilio=["TX", None])
+
+    regions, _ = await number_offers.discover_stock(
+        country, "local", ["voice"], providers=["twilio"], city=city
+    )
+
+    assert regions == kept

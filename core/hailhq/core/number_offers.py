@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from itertools import zip_longest
+from typing import TypeVar
 from uuid import UUID
 
-from hailhq.core import telephony_catalog
+from hailhq.core import carrier_places, telephony_catalog
 from hailhq.core.carrier_offer import (
     Approval,
     CarrierOffer,
     cents,
 )
 from hailhq.core.carrier_routing import CARRIERS, carrier
+from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberType
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 __all__ = [
     "PROVIDERS",
@@ -40,6 +46,70 @@ def toll_free_sms_ok(
     return "sms" not in capabilities or not telephony_catalog.tollfree_sms_unverifiable(
         provider, country, kind
     )
+
+
+def _spellings(provider: str, name: str) -> list[str]:
+    """How to ask ``provider`` for a place a carrier lists as ``name``
+    ("NEW YORK CITY"). Twilio writes zoned rate centers with "Zone" after
+    the name ("New York City Zone"), and has no list of its place names."""
+    title = name.title()
+    return [title, f"{title} Zone"] if provider == "twilio" else [title]
+
+
+async def _city_search(
+    asked: list[str],
+    country: str,
+    city: str | None,
+    region: str | None,
+    search: Callable[[str, str | None], Awaitable[list[T]]],
+    by_name_only: bool,
+) -> list[list[T] | BaseException]:
+    """Each carrier's answer for a search, by ``city`` as given. For a US or
+    Canadian city a carrier finds nothing under that name, also the other
+    names carriers file it under (``carrier_places``: "NEW YORK CITY" for
+    New York), in turn, so one name does not fill the list. A failed other
+    name search counts only when no other found numbers.
+    ``by_name_only``: the search names digits, not only a place."""
+    results: list[list[T] | BaseException] = list(
+        await asyncio.gather(*(search(p, city) for p in asked), return_exceptions=True)
+    )
+    empty = [i for i, r in enumerate(results) if isinstance(r, list) and not r]
+    if not city or by_name_only or not empty:
+        return results
+    names = await carrier_places.other_names(country, region, city)
+    if not names:
+        return results
+
+    async def again(p: str) -> list[T]:
+        tries = [s for n in names for s in _spellings(p, n)]
+        answers = await asyncio.gather(
+            *(search(p, s) for s in tries), return_exceptions=True
+        )
+        lists = [a for a in answers if isinstance(a, list)]
+        for a in answers:
+            if isinstance(a, asyncio.CancelledError):
+                raise a
+        if not any(lists):
+            failure = next((a for a in answers if isinstance(a, BaseException)), None)
+            if failure is not None:
+                raise failure
+        largest = max((len(a) for a in lists), default=0)
+        mixed = [n for group in zip_longest(*lists) for n in group if n is not None]
+        return mixed[:largest]
+
+    retried = await asyncio.gather(
+        *(again(asked[i]) for i in empty), return_exceptions=True
+    )
+    for i, result in zip(empty, retried):
+        results[i] = result
+    return results
+
+
+def _has_state(country: str, city: str | None, region: str | None) -> bool:
+    """False for a number found for a US or Canadian city whose state the
+    carrier does not give: such a row names the state or the country as its
+    place ("NEW YORK" for anywhere in the state), not the city."""
+    return not city or country not in REGIONS or region is not None
 
 
 def rank_offers(
@@ -98,25 +168,30 @@ async def discover_offers(
         if p in providers and toll_free_sms_ok(p, country, kind, capabilities)
     ]
     approvals = approvals or {}
-    results = await asyncio.gather(
-        *(
-            carrier(p).offers(
-                org,
-                country,
-                kind,
-                capabilities,
-                e164,
-                area_code,
-                city,
-                region,
-                approvals.get(p, []),
-                contains,
-                ends_with,
-                count,
-            )
-            for p in asked
-        ),
-        return_exceptions=True,
+
+    def search(p: str, place: str | None) -> Awaitable[list[CarrierOffer]]:
+        return carrier(p).offers(
+            org,
+            country,
+            kind,
+            capabilities,
+            e164,
+            area_code,
+            place,
+            region,
+            approvals.get(p, []),
+            contains,
+            ends_with,
+            count,
+        )
+
+    results = await _city_search(
+        asked,
+        country,
+        city,
+        region,
+        search,
+        by_name_only=bool(e164 or area_code or contains or ends_with),
     )
     offers, unavailable = [], []
     for provider, result in zip(asked, results):
@@ -138,6 +213,7 @@ async def discover_offers(
             )
         else:
             offers.extend(result)
+    offers = [o for o in offers if _has_state(country, city, o.region)]
     return rank_offers(offers), unavailable
 
 
@@ -162,12 +238,15 @@ async def discover_stock(
         for p in PROVIDERS
         if p in providers and toll_free_sms_ok(p, country, kind, capabilities)
     ]
-    results = await asyncio.gather(
-        *(
-            carrier(p).stock(country, kind, capabilities, city, region, count)
-            for p in asked
+    results = await _city_search(
+        asked,
+        country,
+        city,
+        region,
+        lambda p, place: carrier(p).stock(
+            country, kind, capabilities, place, region, count
         ),
-        return_exceptions=True,
+        by_name_only=False,
     )
     regions: list[str | None] = []
     unavailable: list[str] = []
@@ -180,7 +259,7 @@ async def discover_stock(
             )
             unavailable.append(provider)
         else:
-            regions.extend(result)
+            regions.extend(r for r in result if _has_state(country, city, r))
     return regions, unavailable
 
 
