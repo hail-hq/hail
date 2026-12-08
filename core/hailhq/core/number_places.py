@@ -53,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import unicodedata
 from collections import OrderedDict
 from typing import Generic, NamedTuple, TypeVar
 from uuid import UUID
@@ -194,6 +195,31 @@ def _carrier_slots() -> asyncio.Semaphore:
 def _normal(text: str) -> str:
     """Lower case with single spaces: " New  York" and "new york" match."""
     return " ".join(text.lower().split())
+
+
+def _plain(text: str) -> str:
+    """``_normal`` with accents removed: "San José" reads "san jose"."""
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFKD", _normal(text))
+        if not unicodedata.combining(c)
+    )
+
+
+def _matches(place: NumberPlace, query: str) -> bool:
+    """Whether the place's name holds what was typed at the start of a word:
+    "new y" and "york" match New York; "nyc" does not match Kingdom, a guess
+    Google adds for a word it does not know."""
+    name, typed = _plain(place.city), _plain(query)
+    return bool(typed) and (name.startswith(typed) or f" {typed}" in f" {name}")
+
+
+def _closest(places: list[GooglePlace], query: str) -> list[GooglePlace]:
+    """Google's places that match what was typed, when any does. Google adds
+    loose guesses after its matches ("Fire Island" for "nyc"); they are kept
+    only when nothing matches, so a typo ("chicgo") still finds Chicago."""
+    matching = [g for g in places if _matches(g.place, query)]
+    return matching or places
 
 
 async def _guesses(query: str, country: str) -> tuple[list[GooglePlace], bool]:
@@ -361,6 +387,7 @@ async def find_number_places(
         return PlaceSearch([], False)
 
     guesses, google_failed = await _guesses(query, country)
+    guesses = _closest(guesses, query)
 
     async def check(places: list[NumberPlace], seconds: float) -> list[_Stock]:
         """Checks ``places`` at once, waiting at most ``seconds``. A cached

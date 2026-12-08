@@ -735,14 +735,65 @@ async def test_nickname_place_is_checked_as_its_real_city(monkeypatch):
 
     found = await number_places.find_number_places(uuid4(), "US", "nyc")
 
+    # Kingdom is a loose guess Google adds for "nyc": it is not shown.
     assert found == PlaceSearch(
-        [
-            NumberPlace(city="New York", region="NY", label="NYC, NY, USA"),
-            KINGDOM,
-        ],
-        False,
+        [NumberPlace(city="New York", region="NY", label="NYC, NY, USA")], False
     )
     city.assert_awaited_once_with("nyc-id")
+    assert "Kingdom" not in _cities(discover)
+
+
+async def test_loose_guesses_are_dropped_when_a_place_matches(monkeypatch):
+    """Google adds places that do not hold the typed text after its
+    matches. With a match, they are not checked or shown, even when the
+    match has no stock."""
+    fire_island = NumberPlace(
+        city="Fire Island", region="NY", label="Fire Island, NY, USA"
+    )
+    _google(monkeypatch, [NYC, fire_island], ids=["nyc-id", "fire-id"])
+    monkeypatch.setattr(
+        number_places,
+        "google_city",
+        AsyncMock(return_value=GoogleCity("New York", False)),
+    )
+    discover = _stock({("Fire Island", "NY"): True})
+    monkeypatch.setattr(number_places, "discover_stock", discover)
+
+    found = await number_places.find_number_places(uuid4(), "US", "nyc")
+
+    assert found == PlaceSearch([], False)
+    assert "Fire Island" not in _cities(discover)
+
+
+async def test_loose_guesses_stay_when_nothing_matches(monkeypatch):
+    """A typo matches no name: Google's guesses are all there is."""
+    chicago = NumberPlace(city="Chicago", region="IL", label="Chicago, IL, USA")
+    _google(monkeypatch, [chicago])
+    monkeypatch.setattr(
+        number_places, "discover_stock", _stock({("Chicago", "IL"): True})
+    )
+
+    found = await number_places.find_number_places(uuid4(), "US", "chicgo")
+
+    assert found == PlaceSearch([chicago], False)
+
+
+@pytest.mark.parametrize(
+    ("typed", "name", "matches"),
+    [
+        ("nyc", "NYC", True),
+        ("new y", "New York", True),
+        ("york", "New York", True),
+        ("san jose", "San José", True),
+        ("  NEW   york ", "New York", True),
+        ("nyc", "Kingdom", False),
+        ("ork", "New York", False),
+        ("", "New York", False),
+    ],
+)
+def test_a_place_matches_typed_text_at_the_start_of_a_word(typed, name, matches):
+    place = NumberPlace(city=name, region=None, label=name)
+    assert number_places._matches(place, typed) is matches
 
 
 async def test_real_city_is_asked_once_per_ten_minutes(monkeypatch):
