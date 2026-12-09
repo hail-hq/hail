@@ -51,7 +51,7 @@ from hailhq.api.suppressions import (
 )
 from hailhq.api.usage import write_usage_event
 from hailhq.core.carrier_routing import sms_route, sms_status_path
-from hailhq.core.compliance_gate import check_sms_allowed
+from hailhq.core.compliance_gate import SendContent, check_sms_allowed
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.models import (
@@ -267,7 +267,9 @@ async def create_sms(
     picks an alphanumeric sender ID where the destination corridor allows
     it, or requires a dedicated SMS-capable number otherwise. Requires
     recipient_consent=true on the request body; Hail does not verify
-    lawful basis to contact the recipient, the caller warrants it.
+    lawful basis to contact the recipient, the caller warrants it. A text
+    that reads as a sales or promotional message must set message_type to
+    marketing, or it is refused with 403.
 
     Trial texts (only to the workspace's verified trial phone):
     with no from, Hail uses one when the workspace's own number cannot text
@@ -299,7 +301,16 @@ async def create_sms(
     except HTTPException as exc:
         raise await cache_failure(idem, exc) from None
 
-    gate = await check_sms_allowed(db, principal.organization_id, body.to)
+    # Before the trial claim below locks the workspace: the send intent
+    # check waits for a model.
+    gate = await check_sms_allowed(
+        db,
+        principal.organization_id,
+        body.to,
+        content=SendContent(
+            channel="text", parts={"text": body.body}, message_type=body.message_type
+        ),
+    )
     if not gate.allowed:
         actor_user_id, actor_kind = actor_of(principal)
         await write_audit_log(

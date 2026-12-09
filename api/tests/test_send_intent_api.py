@@ -1,0 +1,239 @@
+"""The send intent check on POST /calls and POST /sms: what the customer
+wrote reaches the check, a refusal is a 403 with no row, and every send
+logs the check in its audit entry."""
+
+from __future__ import annotations
+
+import ast
+import json
+import uuid
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from hailhq.core import compliance_gate
+from hailhq.core.models import Agent, ApiKey, AuditLog, Call, Sms
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .test_sms_api import _seed_dedicated_number
+
+TO = "+14155550142"
+
+
+def _answer(**over) -> dict:
+    answer = {
+        "is_sales_or_promotion": False,
+        "recipient_requested_contact": "unknown",
+        "declared_type_matches": True,
+        "recipient_country_rules_note": "",
+        "reason": "An appointment reminder.",
+    }
+    answer.update(over)
+    return answer
+
+
+@pytest.fixture()
+def model(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: True)
+    mock = AsyncMock(return_value=_answer())
+    monkeypatch.setattr(compliance_gate, "read_text", mock)
+    return mock
+
+
+async def _audit(db: AsyncSession, action: str) -> AuditLog:
+    return (
+        await db.execute(select(AuditLog).where(AuditLog.action == action))
+    ).scalar_one()
+
+
+async def test_a_sales_call_marked_informational_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    add_phone_number,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    model.return_value = _answer(is_sales_or_promotion=True)
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": TO,
+            "system_prompt": "Offer the spring discount on our software.",
+            "first_message": "Hi, do you have a minute?",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 403
+    detail = resp.json()["detail"]
+    assert detail.startswith("This call reads as a sales or promotional message")
+    assert "contact support" in detail
+    assert (await async_session.execute(select(Call))).scalars().all() == []
+
+    sent = json.loads(model.await_args.kwargs["prompt"])
+    assert sent == {
+        "instructions": "Offer the spring discount on our software.",
+        "opening_line": "Hi, do you have a minute?",
+    }
+    audit = await _audit(async_session, "call.blocked")
+    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+
+
+async def test_an_agent_call_is_checked_on_the_agents_instructions(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Confirm the patient's cleaning at Northgate Dental.",
+        first_message="Hi, this is Northgate Dental.",
+        voice_config={},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={"to": TO, "recipient_consent": True, "agent_id": str(agent.id)},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert json.loads(model.await_args.kwargs["prompt"]) == {
+        "instructions": "Confirm the patient's cleaning at Northgate Dental.",
+        "opening_line": "Hi, this is Northgate Dental.",
+    }
+    intent = (await _audit(async_session, "call.create")).payload["compliance"][
+        "intent"
+    ]
+    assert intent["checked"] is True
+    assert intent["refused"] is None
+
+
+async def test_a_marketing_call_with_consent_goes_ahead(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    model.return_value = _answer(is_sales_or_promotion=True)
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": TO,
+            "system_prompt": "Tell members about this month's offer.",
+            "recipient_consent": True,
+            "message_type": "marketing",
+            "consent_source": "members list sign-up form",
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert "Declared message type: marketing" in model.await_args.kwargs["system"]
+
+
+async def test_a_failing_model_lets_the_call_go_and_logs_why(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    model.side_effect = RuntimeError("down")
+
+    resp = await client.post(
+        "/calls",
+        json={"to": TO, "system_prompt": "Remind them.", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    intent = (await _audit(async_session, "call.create")).payload["compliance"][
+        "intent"
+    ]
+    assert intent["checked"] is False
+    assert intent["error"] == "error"
+
+
+async def test_a_sales_text_marked_informational_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    sms_mock,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await _seed_dedicated_number(async_session, org_id)
+    model.return_value = _answer(is_sales_or_promotion=True)
+
+    resp = await client.post(
+        "/sms",
+        json={"to": TO, "body": "20% off this weekend!", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"].startswith("This text reads as a sales")
+    assert json.loads(model.await_args.kwargs["prompt"]) == {
+        "text": "20% off this weekend!"
+    }
+    assert (await async_session.execute(select(Sms))).scalars().all() == []
+    sms_mock.send_sms.assert_not_awaited()
+    audit = await _audit(async_session, "sms.blocked")
+    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+
+
+async def test_an_informational_text_is_sent(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    sms_mock,
+    model: AsyncMock,
+) -> None:
+    org_id, _, plain = org_and_key
+    await _seed_dedicated_number(async_session, org_id)
+
+    resp = await client.post(
+        "/sms",
+        json={"to": TO, "body": "Your order shipped.", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    intent = (await _audit(async_session, "sms.create")).payload["compliance"]["intent"]
+    assert intent["checked"] is True
+
+
+def test_only_customer_written_sends_pass_content() -> None:
+    """Calls and texts whose content Hail writes (phone checks, handover
+    notices) or an agent writes (replies, texts during a call) call the
+    gates without ``content``, so they never reach the model. Only
+    POST /calls and POST /sms pass it."""
+    root = Path(__file__).resolve().parents[1] / "hailhq"
+    passing: set[str] = set()
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in ("check_call_allowed", "check_sms_allowed")
+                and any(k.arg == "content" for k in node.keywords)
+            ):
+                passing.add(str(path.relative_to(root)))
+    assert passing == {"api/routes/calls.py", "api/routes/sms.py"}

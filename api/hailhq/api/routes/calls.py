@@ -57,7 +57,7 @@ from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.carrier_routing import PBX, voice_route
-from hailhq.core.compliance_gate import check_call_allowed
+from hailhq.core.compliance_gate import SendContent, check_call_allowed
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
@@ -413,7 +413,8 @@ async def create_call(
     the other call.* events) for the status, call.summarized for the transcript
     and a short summary. Requires recipient_consent=true on the request body;
     Hail does not verify lawful basis to contact the recipient, the caller
-    warrants it.
+    warrants it. A call whose instructions read as a sales or promotional
+    pitch must set message_type to marketing, or it is refused with 403.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:
@@ -583,10 +584,25 @@ async def create_call(
                 ),
             )
 
-    # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap.
-    # Also before any Call row is created, so a denial has no resource to
-    # clean up; the audit entry below carries resource_id=None.
-    gate = await check_call_allowed(db, principal.organization_id, body.to)
+    # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap,
+    # then the send intent check on what the caller wrote (the agent's
+    # instructions when the request left them out). Also before any Call
+    # row is created and before a pool number is locked, so a denial has
+    # no resource to clean up; the audit entry below carries
+    # resource_id=None.
+    gate = await check_call_allowed(
+        db,
+        principal.organization_id,
+        body.to,
+        content=SendContent(
+            channel="call",
+            parts={
+                "instructions": body.system_prompt or "",
+                "opening_line": body.first_message or "",
+            },
+            message_type=body.message_type,
+        ),
+    )
     if not gate.allowed:
         actor_user_id, actor_kind = actor_of(principal)
         await write_audit_log(

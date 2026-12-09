@@ -34,7 +34,8 @@ is read. Every model is Anthropic's: the documents never go to another
 provider.
 
 ``read_text`` sends text only (the knowledge base's automatic tags,
-``hailhq.core.knowledge.tagger``) to ``ANTHROPIC_BACKUP_MODEL`` alone, with
+``hailhq.core.knowledge.tagger``, and the send intent check in
+``hailhq.core.compliance_gate``) to ``ANTHROPIC_BACKUP_MODEL`` alone, with
 the same client, thinking off, effort "low" and a JSON schema. Probed on
 2026-12-04 on Bedrock eu-central-1 with ``eu.anthropic.claude-haiku-5-5``:
 an invented guide of 415 input tokens gave its brand and serial IDs in
@@ -340,9 +341,11 @@ async def read_text(
     timeout_s: float,
     max_tokens: int = _MAX_TOKENS,
     failures: list[str] | None = None,
+    system: str | None = None,
 ) -> dict[str, Any] | None:
     """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
-    JSON that matches ``schema``. One try. None when it is not configured,
+    JSON that matches ``schema``. One try. ``system`` (when given) holds
+    the instructions, so ``prompt`` can be untrusted data alone. None when it is not configured,
     or the call fails, times out, stops early or gives no JSON: the caller
     goes on without it. On a failure, ``failures`` (when given) gets why:
     ``error`` (the call failed or timed out: a try again may help),
@@ -369,6 +372,7 @@ async def read_text(
             messages=[{"role": "user", "content": [{"type": "text", "text": prompt}]}],
             timeout=timeout_s,
             **({"thinking": thinking} if thinking is not None else {}),
+            **({"system": system} if system is not None else {}),
         )
     except anthropic.APIStatusError as exc:
         logger.warning("text read failed (%s %d)", type(exc).__name__, exc.status_code)
