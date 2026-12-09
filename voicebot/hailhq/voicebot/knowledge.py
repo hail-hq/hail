@@ -118,8 +118,6 @@ CALL_MAX_SEARCHES = 60
 TURN_MAX_SEARCHES = 16
 # search_knowledge queries one text or email reply may run.
 REPLY_MAX_SEARCHES = 16
-# Longest a call's tool build waits for the knowledge access check.
-ACCESS_CHECK_WAIT = 3.0
 # Pieces of the closest code put first, when a code matched none.
 CODE_PIECES = 2
 # search_knowledge answers kept per call, by query.
@@ -275,6 +273,11 @@ def fold_old_searches(chat_ctx: Any) -> Any:
         ),
         default=-1,
     )
+    if latest < 0:
+        # No caller message yet (the agent leads, as on an outbound call):
+        # every result belongs to the current turn. ``items[:-1]`` would
+        # fold all but the last one.
+        return chat_ctx
     old = [
         i
         for i, item in enumerate(items[:latest])
@@ -377,7 +380,13 @@ class CallKnowledge:
         # Set once the access check ran (whatever it said, or failed).
         self._checked = asyncio.Event()
         self._codes: CodeBook | None = None
-        self._last: tuple[str, str | None] | None = None
+        # The last turn searched: its text, whether the rules named the
+        # search tool, and the block.
+        self._last: tuple[str, bool, str | None] | None = None
+        # The last searched turn offered the closest codes: the caller's
+        # next answer ("yes") confirms one, and is searched with the
+        # sentences before it.
+        self._offered_codes = False
         self._vectors: dict[str, asyncio.Task] = {}
         # search_knowledge: queries run in the call and in the current turn
         # (the caller text it answers), and each query's hits by its key.
@@ -483,13 +492,11 @@ class CallKnowledge:
     async def searcher(self) -> Callable[[list[str]], Awaitable[str]] | None:
         """The search_knowledge tool's search, once the access check says
         the agent and workspace use the knowledge base; None when they do
-        not, or the check takes longer than ``ACCESS_CHECK_WAIT``. The rules
-        name the tool only after ``search_on``."""
-        try:
-            await asyncio.wait_for(self._checked.wait(), ACCESS_CHECK_WAIT)
-        except asyncio.TimeoutError:
-            logger.warning("knowledge: access check too slow; no search tool")
-            return None
+        not. Waits for the check however long it takes (the load always
+        ends it): the call does not wait, as the tool joins it later
+        (``_add_search_tool``). The rules name the tool only after
+        ``search_on``."""
+        await self._checked.wait()
         return self.search if self._uses else None
 
     def search_on(self) -> None:
@@ -527,26 +534,33 @@ class CallKnowledge:
 
     async def _passages_for(self, text: str) -> str | None:
         # The latest sentence decides ("yes, thanks" after a question is
-        # filler); the sentences before it only help find what it means.
+        # filler); the sentences before it only help find what it means. A
+        # filler answer to "Do you mean ...?" (the closest codes) is
+        # searched: the sentences before it hold the code it confirms.
         latest = text.rsplit("\n", 1)[-1]
-        if not self.ready or not text or not worth_searching(latest, call=True):
+        if not self.ready or not text:
             return None
-        if self._last is not None and self._last[0] == text:
+        if not worth_searching(latest, call=True) and not self._offered_codes:
+            return None
+        can_search = self._can_search
+        if self._last is not None and self._last[:2] == (text, can_search):
             # The same turn again (a tool round, or the preemptive reply
-            # and the real one): no second search.
-            return self._last[1]
+            # and the real one): no second search. A block from before the
+            # tool came (``search_on``) is built again with its rule.
+            return self._last[2]
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
             codes, hits = await self._with_closest(text, hits, CALL_PIECES)
-            section = pieces_section(hits, codes, can_search=self._can_search)
+            section = pieces_section(hits, codes, can_search=can_search)
         except Exception as exc:
             logger.warning("knowledge search failed (%s)", type(exc).__name__)
             return None
+        self._offered_codes = bool(codes)
         if vector is not None or self._embedder is None:
             # A keyword-only answer is not kept: the same words again may
             # have their vector by then.
-            self._last = (text, section)
+            self._last = (text, can_search, section)
         return section
 
     async def _search(
@@ -613,10 +627,12 @@ class CallKnowledge:
         skipped = [fresh[k] for k in fresh if k in past]
         self._searches += len(run)
         self._turn_searches += len(run)
+        done = 0
         try:
             vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
             for key, vector in zip(run, vectors):
                 self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
+                done += 1
             lists = [
                 self._answers[_query_key(q)]
                 for q in queries
@@ -633,8 +649,8 @@ class CallKnowledge:
         except Exception as exc:
             # A failed search does not use up the budget: the retry may run.
             # Queries already answered stay counted (the retry reads them
-            # from memory).
-            unused = sum(1 for q in run if q not in self._answers)
+            # from memory, or they were dropped from it after they ran).
+            unused = len(run) - done
             self._searches -= unused
             self._turn_searches -= unused
             logger.warning("knowledge tool search failed (%s)", type(exc).__name__)

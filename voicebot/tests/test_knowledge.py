@@ -605,6 +605,41 @@ def test_old_search_results_leave_later_model_requests() -> None:
     assert original.output == "long"
 
 
+def test_search_results_stay_whole_before_the_caller_speaks() -> None:
+    # The agent leads (an outbound call) and searches twice in its turn.
+    ctx = chat(("assistant", "Hello, about your order."))
+    ctx.insert(
+        [
+            FunctionCall(call_id=n, name="search_knowledge", arguments="{}")
+            for n in ("a", "b")
+        ]
+    )
+    ctx.insert(
+        [
+            FunctionCallOutput(
+                call_id=n, name="search_knowledge", output="long", is_error=False
+            )
+            for n in ("a", "b")
+        ]
+    )
+    assert fold_old_searches(ctx) is ctx
+
+
+async def test_a_yes_to_the_closest_code_gets_its_sheet(async_session) -> None:
+    """The agent asked "Do you mean NG-K4000-LV?" and the caller says "Yes":
+    a filler answer, but the sentences before it hold the code, so the turn
+    still brings its data sheet."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    asked = "NGT\n400, l v, what is the highest voltage it takes?"
+    assert "- NG-K4000-LV" in (await knowledge.context_for(asked) or "")
+    section = await knowledge.context_for(asked + "\nYes")
+    assert section is not None and "550 V" in section
+    # A filler turn with no code offered before it is not searched.
+    fresh = await loaded(org, agent_id)
+    assert "550 V" not in (await fresh.context_for("hello\nYes") or "")
+
+
 async def test_replay_a_split_misheard_code_finds_its_sheet(async_session) -> None:
     """The caller says "NG K4000 LV" with a pause. Speech recognition writes
     "NGT", then "400, l v": neither sentence holds the code. The turn
