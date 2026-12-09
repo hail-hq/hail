@@ -39,12 +39,7 @@ export default function ComparePage() {
         </div>
       </header>
 
-      <CompareModels
-        llm={llm.models}
-        stt={stt.models}
-        tts={tts.models}
-        renderedAt={Date.now()}
-      />
+      <CompareModels llm={llm.models} stt={stt.models} tts={tts.models} />
 
       <section className="costs-popular">
         <div className="wrap">
