@@ -253,11 +253,12 @@ async def test_trusted_facts_sit_in_the_system_prompt(model: AsyncMock) -> None:
     assert TO not in system and "+442079460000" not in system
 
 
-async def test_long_content_is_cut(model: AsyncMock) -> None:
-    long = "a" * (compliance_gate._INTENT_MAX_CHARS + 50)
+async def test_long_content_keeps_its_start_and_end(model: AsyncMock) -> None:
+    long = "START" + "a" * compliance_gate._INTENT_MAX_CHARS + "END"
     result = await check_send_intent(_text(long), TO)
-    sent = json.loads(model.await_args.kwargs["prompt"])
-    assert len(sent["text"]) == compliance_gate._INTENT_MAX_CHARS
+    sent = json.loads(model.await_args.kwargs["prompt"])["text"]
+    assert len(sent) == compliance_gate._INTENT_MAX_CHARS
+    assert sent.startswith("START") and sent.endswith("END")
     assert result.checks["intent"]["truncated"] is True
 
 
@@ -291,8 +292,8 @@ async def test_no_model_configured_is_skipped(
 async def test_gates_without_content_never_ask_the_model(
     async_session, model: AsyncMock
 ) -> None:
-    """Phone checks, handover notices and agent replies call the gates
-    without content."""
+    """A gate called without content (a message Hail writes itself) runs
+    only the other checks."""
     org_id = uuid.uuid4()
     assert (await check_sms_allowed(async_session, org_id, TO)).allowed
     assert (await check_call_allowed(async_session, org_id, TO)).allowed

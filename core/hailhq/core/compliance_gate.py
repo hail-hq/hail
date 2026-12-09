@@ -29,11 +29,11 @@ the destination's rules. The code decides (``_intent_refusal``): a sales
 message is refused when it is not marked ``marketing``, or when the content
 shows the recipient did not ask for it. The model's note on the country is
 logged, never used to refuse. The content is untrusted: it goes to the
-model as JSON data, and the instructions sit in the system prompt. Sends
-whose content Hail writes itself (phone checks, handover notices) and
-agent replies pass no content and skip the check. If the model is not
-configured, slow or failing, the send goes ahead (fail open) and
-``checks["intent"]`` says why it was not checked.
+model as JSON data, and the instructions sit in the system prompt. The
+customer's own sends pass their content (``POST /calls``, ``POST /sms``);
+messages Hail writes itself pass none. If the model is not configured,
+slow or failing, the send goes ahead (fail open) and ``checks["intent"]``
+says why it was not checked.
 """
 
 from __future__ import annotations
@@ -284,9 +284,9 @@ async def _check_phone_destination(
 INTENT_TIMEOUT_S = 4.0
 # The answer is a few short fields.
 _INTENT_MAX_TOKENS = 400
-# Per piece of content. Longer instructions are cut: the purpose of a
-# call is near the start, and the cap bounds the time and price per check.
-_INTENT_MAX_CHARS = 8000
+# Per piece of content, to bound the time and price of one check (about
+# 10,000 tokens). A longer piece keeps its start and its end.
+_INTENT_MAX_CHARS = 40_000
 
 _INTENT_SCHEMA = {
     "type": "object",
@@ -386,6 +386,15 @@ def _intent_reason(refusal: str, channel: str) -> str:
     )
 
 
+def _shorten(text: str) -> str:
+    """``text`` cut to ``_INTENT_MAX_CHARS``: its first three quarters and
+    its last quarter."""
+    if len(text) <= _INTENT_MAX_CHARS:
+        return text
+    tail = _INTENT_MAX_CHARS // 4
+    return text[: _INTENT_MAX_CHARS - tail - 5] + "\n...\n" + text[-tail:]
+
+
 def _valid_intent_answer(answer: Any) -> bool:
     return (
         isinstance(answer, dict)
@@ -415,7 +424,7 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
         return GateResult(allowed=True, checks=checks)
     if any(len(v) > _INTENT_MAX_CHARS for v in parts.values()):
         detail["truncated"] = True
-        parts = {k: v[:_INTENT_MAX_CHARS] for k, v in parts.items()}
+        parts = {k: _shorten(v) for k, v in parts.items()}
     detail["model"] = settings.anthropic_backup_model
     system = _INTENT_SYSTEM.format(
         channel=content.channel,

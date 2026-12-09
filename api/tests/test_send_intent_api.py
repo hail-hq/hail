@@ -221,10 +221,9 @@ async def test_an_informational_text_is_sent(
 
 
 def test_only_customer_written_sends_pass_content() -> None:
-    """Calls and texts whose content Hail writes (phone checks, handover
-    notices) or an agent writes (replies, texts during a call) call the
-    gates without ``content``, so they never reach the model. Only
-    POST /calls and POST /sms pass it."""
+    """The content the customer wrote reaches the gates from POST /calls
+    and POST /sms. Messages Hail writes itself call the gates without
+    ``content``."""
     root = Path(__file__).resolve().parents[1] / "hailhq"
     passing: set[str] = set()
     for path in root.rglob("*.py"):
