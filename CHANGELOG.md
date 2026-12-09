@@ -4,6 +4,15 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.53.0] (2026-12-09)
+
+Your agent waits quietly when someone asks it to hold, and reads long numbers and codes slowly, one group at a time.
+Give an agent an email address and it answers that email inbox right away.
+
+Component versions cut alongside this release:
+**`cli-v0.46.0`** (Homebrew + GitHub Releases).
+No database migration.
+
 ### Added
 
 - Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
