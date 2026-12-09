@@ -21,6 +21,7 @@ from typing import Any
 
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.email_run import email_run_tools
+from hailhq.core.agent_tools.search_knowledge import with_search
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.email_agent import (
@@ -56,7 +57,7 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
-from hailhq.voicebot.knowledge import reply_knowledge, with_knowledge
+from hailhq.voicebot.knowledge import ReplySearch, reply_knowledge, with_knowledge
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -177,12 +178,12 @@ async def _prepare(
             )
         )
         can_read = any(spec.name == "read_email" for spec in specs)
-        # Keep context compact when history can be fetched on demand. Tool-free
-        # retries and agents without retrieval still need their scoped thread.
-        thread = [email] if can_read else await email_thread(db, email)
         clock = await reply_clock(
             db, claimed.agent, email.provider_received_at or email.requested_at
         )
+        # Keep context compact when history can be fetched on demand. Tool-free
+        # retries and agents without retrieval still need their scoped thread.
+        thread = [email] if can_read else await email_thread(db, email)
         files = []
         if can_read:
             rows = (
@@ -207,6 +208,20 @@ async def _prepare(
                 }
                 for row in rows
             ]
+    # A retry after a send has no tools, so no search either.
+    search = ReplySearch(claimed.agent.organization_id) if not sent else None
+    section = await reply_knowledge(
+        claimed.agent.organization_id,
+        claimed.agent.id,
+        f"{email.subject or ''}\n{plain_body(email)}",
+        agent_knowledge=claimed.agent.knowledge,
+        search=search,
+    )
+    if section is not None and search is not None:
+        tool = with_search(search)
+        # An HTTP tool saved before Hail took the name loses to it, as on
+        # calls: two tools with one name would fail the model request.
+        specs = [*(s for s in specs if s.name != tool.name), tool]
     messages = build_chat_messages(
         claimed.agent,
         thread,
@@ -215,15 +230,7 @@ async def _prepare(
         clock=clock,
         tool_names=[spec.name for spec in specs],
     )
-    messages = with_knowledge(
-        messages,
-        await reply_knowledge(
-            claimed.agent.organization_id,
-            claimed.agent.id,
-            f"{email.subject or ''}\n{plain_body(email)}",
-            agent_knowledge=claimed.agent.knowledge,
-        ),
-    )
+    messages = with_knowledge(messages, section)
     messages.append(
         {
             "role": "user",

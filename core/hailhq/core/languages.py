@@ -160,6 +160,13 @@ _XAI_CODES = {
     "ar": "ar-SA",
 }
 _ASSEMBLYAI = frozenset({"en", "es", "de", "it", "pt", "fr"})
+# Deepgram writes spoken numbers as digits ("three hundred" as "300") with
+# ``numerals`` on, in these languages only (checked 2026-12-09):
+# https://developers.deepgram.com/docs/numerals
+_DEEPGRAM_NUMERALS = frozenset(
+    {"bg", "da", "de", "en", "es", "fr", "he", "it", "ja", "ko", "ms", "nl"}
+    | {"no", "pl", "pt", "ro", "ru", "sv"}
+)
 
 
 def _preset_tts(code: str) -> frozenset[str]:
@@ -180,6 +187,8 @@ class LanguageCaps:
     stt: frozenset[str]
     tts: frozenset[str]
     semantic_turn: bool
+    # Deepgram can write spoken numbers as digits (``_DEEPGRAM_NUMERALS``).
+    deepgram_numerals: bool = False
 
 
 SUPPORTED_LANGUAGES: dict[str, LanguageCaps] = {
@@ -197,6 +206,7 @@ SUPPORTED_LANGUAGES: dict[str, LanguageCaps] = {
         )
         | _preset_tts(code),
         semantic_turn=code in _SEMANTIC_TURN,
+        deepgram_numerals=code in _DEEPGRAM_NUMERALS,
     )
     for code in _NAMES
 }

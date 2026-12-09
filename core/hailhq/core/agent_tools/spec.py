@@ -142,6 +142,10 @@ class ToolContext:
     hold: Callable[[], Awaitable[bool]] | None = None
     # The call's time limit; None outside a call or on a call without one.
     time_limit: TimeLimit | None = None
+    # Search the business's documents with the given queries; the answer is
+    # text for the model. None when the agent or workspace does not use the
+    # knowledge base (search_knowledge).
+    search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)

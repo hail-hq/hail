@@ -317,6 +317,7 @@ def every_call_tools(
     send_dtmf=None,
     spoke_since=None,
     hold=None,
+    search_knowledge=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -334,6 +335,7 @@ def every_call_tools(
         send_dtmf=send_dtmf,
         spoke_since=spoke_since,
         hold=hold,
+        search_knowledge=search_knowledge,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -365,8 +367,12 @@ async def build_agent_tools(
     prompt=None,
     hold=None,
     time_limit=None,
+    search_knowledge=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
+    ``search_knowledge`` is the call's knowledge search
+    (``CallKnowledge.searcher``), None when the agent does not use the
+    knowledge base.
 
     The caller must ``aclose()`` the client at shutdown. Returns only the
     every-call tools when the dispatch has no valid ``organization_id``
@@ -381,6 +387,7 @@ async def build_agent_tools(
             send_dtmf=send_dtmf,
             spoke_since=spoke_since,
             hold=hold,
+            search_knowledge=search_knowledge,
         )
         return tools, None
 
@@ -462,6 +469,7 @@ async def build_agent_tools(
         prompt=prompt,
         hold=hold,
         time_limit=time_limit,
+        search_knowledge=search_knowledge,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

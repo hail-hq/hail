@@ -406,7 +406,8 @@ class CallCreate(ConsentAttestationMixin):
             "automatically). Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
-            "line); a saved agent's "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base); a saved agent's "
             "HTTP tools stay on. "
             "Tool names are validated "
             "against the server's registry."
@@ -1603,6 +1604,7 @@ RESERVED_TOOL_NAMES = frozenset(
         "read_browser_inbox",
         "read_browser_texts",
         "read_email",
+        "search_knowledge",
         "send_dtmf",
         "send_email",
         "send_sms",
@@ -1967,7 +1969,8 @@ class AgentCreate(BaseModel):
             "channels support. Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
-            "line). HTTP tools stay "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base). HTTP tools stay "
             "on."
         ),
     )
@@ -2091,7 +2094,9 @@ class AgentUpdate(BaseModel):
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
             "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
-            "Hail's settings guide when a workspace member is on the line."
+            "Hail's settings guide when a workspace member is on the line, "
+            "and search_knowledge when the agent answers from the "
+            "knowledge base."
         ),
     )
     max_duration_seconds: int | None = Field(

@@ -8,27 +8,34 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.knowledge.search import vector_literal
+from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
     Agent,
     FileUpload,
     KnowledgeDocument,
+    KnowledgeDocumentTag,
+    KnowledgeTagValue,
     OrganizationKnowledge,
 )
-from hailhq.core.prompts import KNOWLEDGE_NO_MATCH
+from hailhq.core.prompts import KNOWLEDGE_CODES_HEADING, KNOWLEDGE_NO_MATCH
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.knowledge import (
     CallKnowledge,
+    ReplySearch,
+    fold_old_searches,
     last_user_text,
+    recent_user_text,
     reply_knowledge,
     with_knowledge,
     worth_searching,
 )
 from livekit.agents import Agent as LiveKitAgent
-from livekit.agents.llm import ChatContext
+from livekit.agents.llm import ChatContext, FunctionCall, FunctionCallOutput
 from sqlalchemy import text
 
 
@@ -272,6 +279,7 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "¿Qué?",
         "I'm busy",
         "Hold on a sec",
+        "1 second",
         "Hang on",
         "Just a moment",
     ):
@@ -295,6 +303,8 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "ساعات العمل؟",
         "E204",
         "how long is the warranty",
+        "4 7 2 9",
+        "It is 3 0 5.",
     ):
         assert worth_searching(question, call=True), question
     assert worth_searching("opening hours", call=True)
@@ -502,3 +512,203 @@ async def test_any_embedding_error_fails_open(async_session, monkeypatch) -> Non
     assert section and "E-204" in section
     section = await reply_knowledge(org, agent_id, "What does error E-204 mean?")
     assert section and "E-204" in section
+
+
+# An invented catalogue (no real company or product): one data sheet per
+# model, each with the same words, so only the code tells them apart.
+CATALOGUE = {
+    "NG-K4000-LV": "Data sheet NG-K4000-LV. Maximum input voltage: 550 V.",
+    "NG-K8000-LV": "Data sheet NG-K8000-LV. Maximum input voltage: 600 V.",
+    "NG-M2R4000-TS": "Data sheet NG-M2R4000-TS. Maximum input voltage: 450 V.",
+    "NG-M4T12000-LV": "Data sheet NG-M4T12000-LV. Maximum input voltage: 1000 V.",
+}
+
+
+async def seed_catalogue(session) -> tuple[uuid.UUID, uuid.UUID]:
+    """A workspace with one piece per ``CATALOGUE`` sheet, each file tagged
+    with its serial ID, as the automatic tagging step leaves it."""
+    org, agent_id = await seed(session, body="Opening hours: 9 to 17.")
+    doc_id = (
+        await session.execute(
+            text("SELECT id FROM knowledge_documents WHERE organization_id = :o"),
+            {"o": org},
+        )
+    ).scalar_one()
+    for ordinal, (code, body) in enumerate(CATALOGUE.items(), start=1):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, text, embedding, embedding_model, terms) VALUES (:d, "
+                ":o, :n, :t, CAST(:e AS halfvec), 'fake-embedding', "
+                "array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc_id,
+                "o": org,
+                "n": ordinal,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+        key = tag_key("serial_id", code)
+        session.add(
+            KnowledgeTagValue(
+                organization_id=org, type="serial_id", value_key=key, value=code
+            )
+        )
+        await session.flush()
+        session.add(
+            KnowledgeDocumentTag(
+                organization_id=org,
+                document_id=doc_id,
+                type="serial_id",
+                value_key=key,
+                is_manual=False,
+            )
+        )
+    await session.commit()
+    return org, agent_id
+
+
+def chat(*turns: tuple[str, str], at: float = 1_000.0) -> ChatContext:
+    """A chat with ``(role, text)`` turns, a second apart."""
+    ctx = ChatContext.empty()
+    for i, (role, said) in enumerate(turns):
+        ctx.add_message(role=role, content=said, created_at=at + i)
+    return ctx
+
+
+def test_old_search_results_leave_later_model_requests() -> None:
+    ctx = chat(("user", "NG K4000 LV voltage?"))
+    ctx.insert(
+        [
+            FunctionCall(call_id="a", name="search_knowledge", arguments="{}"),
+            FunctionCallOutput(
+                call_id="a", name="search_knowledge", output="long", is_error=False
+            ),
+        ]
+    )
+    ctx.add_message(role="assistant", content="550 V.")
+    # The current turn's results stay whole.
+    assert fold_old_searches(ctx) is ctx
+    ctx.add_message(role="user", content="And the K8000?")
+    folded = fold_old_searches(ctx)
+    outputs = [i for i in folded.items if i.type == "function_call_output"]
+    assert outputs[0].output != "long"
+    # The call's own history is not changed.
+    original = next(i for i in ctx.items if i.type == "function_call_output")
+    assert original.output == "long"
+
+
+async def test_replay_a_split_misheard_code_finds_its_sheet(async_session) -> None:
+    """The caller says "NG K4000 LV" with a pause. Speech recognition writes
+    "NGT", then "400, l v": neither sentence holds the code. The turn
+    searches both sentences together, offers the closest code, and leads
+    with its data sheet."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    history = chat(
+        ("assistant", "Which model do you need?"),
+        ("user", "NGT"),
+        ("user", "400, l v, what is the highest voltage it takes?"),
+    )
+    section = await knowledge.context_for(recent_user_text(history))
+    assert section is not None
+    assert KNOWLEDGE_CODES_HEADING in section
+    assert "- NG-K4000-LV" in section
+    # The sheet of the closest code comes first.
+    first = section.index("<reference")
+    assert "550 V" in section[first : section.index("</reference>", first)]
+    # The first sentence alone is not even searched.
+    assert not worth_searching("NGT", call=True)
+
+
+def test_recent_user_text_joins_the_last_sentences() -> None:
+    history = chat(
+        ("user", "one"),
+        ("user", "two"),
+        ("assistant", "reply"),
+        ("user", "three"),
+        ("user", "four"),
+    )
+    assert recent_user_text(history) == "two\nthree\nfour"
+    assert recent_user_text(history, turns=1) == "four"
+    # Sentences said long before the latest one are left out.
+    old = chat(("user", "old"), at=0.0)
+    for item in chat(("user", "new"), at=500.0).items:
+        old.insert(item)
+    assert recent_user_text(old) == "new"
+    # The window counts from the latest sentence, not from the oldest kept.
+    spread = chat(("user", "a"), at=0.0)
+    for item in chat(("user", "b"), at=50.0).items:
+        spread.insert(item)
+    for item in chat(("user", "c"), at=100.0).items:
+        spread.insert(item)
+    assert recent_user_text(spread) == "b\nc"
+    # A turn the agent leads (the latest caller message is empty): nothing.
+    assert recent_user_text(chat(("user", "hi"), ("user", ""))) == ""
+    assert recent_user_text(ChatContext.empty()) == ""
+
+
+async def test_search_tool_finds_with_variations(async_session) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    answer = await search(["NG K8000 LV voltage", "NGK8000LV"])
+    assert "600 V" in answer
+    assert not isinstance(answer, Refusal)
+    # Nothing found: a plain answer that names the queries.
+    nothing = await search(["garden furniture"])
+    assert "garden furniture" in nothing
+    # Once the tool exists, the turn's rules say when to use it.
+    section = await knowledge.context_for("what does error E 204 mean")
+    assert "search_knowledge" in (section or "")
+
+
+async def test_search_tool_limits(async_session, monkeypatch) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    monkeypatch.setattr(module, "TURN_MAX_SEARCHES", 2)
+    await knowledge.context_for("which voltage")
+    assert not isinstance(await search(["NG K4000 LV", "NG K8000 LV"]), Refusal)
+    # The same queries again are answered from memory, not counted.
+    assert not isinstance(await search(["ng k4000 lv"]), Refusal)
+    assert isinstance(await search(["NG M2R4000 TS"]), Refusal)
+    # A new caller turn has its own count, under the call's.
+    await knowledge.context_for("another question")
+    assert not isinstance(await search(["NG M2R4000 TS"]), Refusal)
+    monkeypatch.setattr(module, "CALL_MAX_SEARCHES", 3)
+    assert isinstance(await search(["NG M4T12000 LV"]), Refusal)
+
+
+async def test_search_tool_says_when_nothing_can_be_searched(async_session) -> None:
+    """A workspace with no pieces: the load ends without an index, and the
+    tool says so instead of asking the model to try again."""
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge.start()
+    await knowledge._task
+    answer = await knowledge.search(["anything"])
+    assert isinstance(answer, Refusal)
+    assert answer == module._UNAVAILABLE
+
+
+async def test_no_search_tool_without_the_knowledge_base(async_session) -> None:
+    org, agent_id = await seed(async_session, agent_knowledge=False)
+    knowledge = await loaded(org, agent_id)
+    assert await knowledge.searcher() is None
+
+
+async def test_reply_search_for_texts_and_email(async_session) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    search = ReplySearch(org)
+    section = await reply_knowledge(
+        org, agent_id, "Max voltage of the NGT 400 LV?", search=search
+    )
+    assert section is not None and "- NG-K4000-LV" in section
+    assert "search_knowledge" in section
+    answer = await search(["NG M2R4000 TS"])
+    assert "450 V" in answer

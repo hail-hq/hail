@@ -248,8 +248,9 @@ async def test_chat_from_the_db_has_only_texts_and_the_current_text_last(
     await async_session.commit()
     claimed = await text_agent.claim_pending_reply(async_session)
 
-    messages = await textbot._prepare(claimed)
+    messages, search = await textbot._prepare(claimed)
 
+    assert search is None  # the agent does not use the knowledge base
     assert [m["role"] for m in messages] == ["system", "user"]
     assert messages[-1]["content"] == "Can I book for Tuesday?"
     assert "I don't have that number." not in str(messages)
@@ -264,8 +265,8 @@ async def test_prepare_adds_the_default_steps_of_the_connected_tools(
     await _seed(async_session)
     claimed = await text_agent.claim_pending_reply(async_session)
 
-    with_tools = await textbot._prepare(claimed, list(zendesk.SPECS))
-    without = await textbot._prepare(claimed)
+    with_tools, _ = await textbot._prepare(claimed, list(zendesk.SPECS))
+    without, _ = await textbot._prepare(claimed)
 
     assert TOOL_GUIDES_HEADING in with_tools[0]["content"]
     assert "zendesk_create_ticket" in with_tools[0]["content"]
@@ -554,7 +555,7 @@ async def test_no_row_lock_is_held_while_the_model_runs(
     sms_id = await _seed(async_session)
     seen: dict = {}
 
-    async def fake_generate(claimed, messages, integration=None):
+    async def fake_generate(claimed, messages, integration=None, search=None):
         async with session_factory() as other:
             await other.execute(
                 select(Sms).where(Sms.id == sms_id).with_for_update(nowait=True)

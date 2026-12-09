@@ -94,6 +94,28 @@ async def test_empty_opt_out_keeps_only_every_call_tools():
             await api.aclose()
 
 
+async def test_search_knowledge_only_with_the_calls_search():
+    """The document search is on every call whose agent uses the knowledge
+    base (the voicebot passes its search), whatever the tools list says."""
+
+    async def search(queries: list[str]) -> str:
+        return "found: " + "; ".join(queries)
+
+    meta = {"organization_id": str(uuid.uuid4()), "tools": []}
+    tools, _ = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    assert "search_knowledge" not in [t.info.name for t in tools]
+    tools, _ = await build_agent_tools(
+        meta,
+        call_id=uuid.uuid4(),
+        hangup=None,
+        send_dtmf=None,
+        search_knowledge=search,
+    )
+    assert "search_knowledge" in [t.info.name for t in tools]
+
+
 async def test_a_tools_list_keeps_every_call_tools(db):
     tools, api = await build_agent_tools(
         {

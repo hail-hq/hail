@@ -131,7 +131,12 @@ from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import PhoneMenu
-from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
+from hailhq.voicebot.knowledge import (
+    SEARCH_TOOL,
+    CallKnowledge,
+    fold_old_searches,
+    recent_user_text,
+)
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
 from hailhq.voicebot.pipeline import (
@@ -403,7 +408,8 @@ class SpeechSanitizingAgent(Agent):
             )
         elif self.knowledge is not None:
             # This model call only (a copy): pieces never stay in the history.
-            section = await self.knowledge.context_for(last_user_text(chat_ctx))
+            chat_ctx = fold_old_searches(chat_ctx)
+            section = await self.knowledge.context_for(recent_user_text(chat_ctx))
             if section:
                 chat_ctx = chat_ctx.copy()
                 chat_ctx.add_message(role="system", content=section)
@@ -1135,6 +1141,7 @@ async def build_tools_safely(
     prompt: Callable[[str], Awaitable[None]] | None = None,
     hold: Callable[[], Awaitable[None]] | None = None,
     time_limit: CallLimit | None = None,
+    search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1156,6 +1163,7 @@ async def build_tools_safely(
             prompt=prompt,
             hold=hold,
             time_limit=time_limit,
+            search_knowledge=search_knowledge,
         )
     except Exception:
         logger.exception(
@@ -1171,6 +1179,7 @@ async def build_tools_safely(
                 send_dtmf=send_dtmf,
                 spoke_since=spoke_since,
                 hold=hold,
+                search_knowledge=search_knowledge,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -3607,7 +3616,13 @@ async def _run_call(
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
             hold=hold.start,
             time_limit=call_limit,
+            # Built with the tools; kept only when the load's access check
+            # (started above, beside this setup) says the agent uses the
+            # knowledge base. Setup waits only for what is left of the check.
+            search_knowledge=knowledge.search if knowledge is not None else None,
         )
+        if knowledge is None or await knowledge.searcher() is None:
+            agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
         known, member = await party_task
         # Setup help is for the workspace's own members, not its customers.
         agent_tools = for_other_party(agent_tools, member=member)
