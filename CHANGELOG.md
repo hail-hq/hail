@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Agents with help desk tools on get default steps for them: check the person's tickets first, add to an open ticket instead of opening another, and ask before opening a new one. The agent's own instructions come first when they differ.
 - Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
 
 ### Changed

@@ -255,6 +255,23 @@ async def test_chat_from_the_db_has_only_texts_and_the_current_text_last(
     assert "I don't have that number." not in str(messages)
 
 
+async def test_prepare_adds_the_default_steps_of_the_connected_tools(
+    async_session,
+) -> None:
+    from hailhq.core.agent_tools import zendesk
+    from hailhq.core.prompts import TOOL_GUIDES_HEADING
+
+    await _seed(async_session)
+    claimed = await text_agent.claim_pending_reply(async_session)
+
+    with_tools = await textbot._prepare(claimed, list(zendesk.SPECS))
+    without = await textbot._prepare(claimed)
+
+    assert TOOL_GUIDES_HEADING in with_tools[0]["content"]
+    assert "zendesk_create_ticket" in with_tools[0]["content"]
+    assert TOOL_GUIDES_HEADING not in without[0]["content"]
+
+
 async def test_tool_loop_reads_the_thread_then_answers(
     async_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -537,7 +554,7 @@ async def test_no_row_lock_is_held_while_the_model_runs(
     sms_id = await _seed(async_session)
     seen: dict = {}
 
-    async def fake_generate(claimed, messages):
+    async def fake_generate(claimed, messages, integration=None):
         async with session_factory() as other:
             await other.execute(
                 select(Sms).where(Sms.id == sms_id).with_for_update(nowait=True)

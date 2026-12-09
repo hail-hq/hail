@@ -125,16 +125,27 @@ async def _http_tools(claimed: ClaimedReply) -> list[ToolSpec]:
     )
 
 
-async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) -> str:
+async def _integration_specs(claimed: ClaimedReply) -> list[ToolSpec]:
+    """The agent's connected-tool tools (``integration_tools``) this reply can use."""
+    return await zendesk.load_integration_tool_specs(
+        zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
+        claimed.agent.integration_tools,
+    )
+
+
+async def generate_reply(
+    claimed: ClaimedReply,
+    messages: list[dict[str, Any]],
+    integration: list[ToolSpec] | None = None,
+) -> str:
     """The model's reply over the chat, trimmed to the SMS cap. The model may
     call ``thread_history``, the agent's HTTP tools and its integration
     tools (``integration_tools``); each call's result
     goes back into the chat and the model is asked again, for at most
-    ``MAX_TOOL_ROUNDS`` model calls."""
-    integration = await zendesk.load_integration_tool_specs(
-        zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
-        claimed.agent.integration_tools,
-    )
+    ``MAX_TOOL_ROUNDS`` model calls. ``integration``: those tools, already
+    loaded; None loads them."""
+    if integration is None:
+        integration = await _integration_specs(claimed)
     specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
     llm = build_llm(None, org_cfgs.get("llm"))
@@ -158,12 +169,19 @@ async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) 
     return text[:MAX_REPLY_CHARS]
 
 
-async def _prepare(claimed: ClaimedReply) -> list[dict[str, Any]]:
-    """Load the thread on a short session; nothing stays open afterwards."""
+async def _prepare(
+    claimed: ClaimedReply, integration: list[ToolSpec] | None = None
+) -> list[dict[str, Any]]:
+    """Load the thread on a short session; nothing stays open afterwards.
+    ``integration`` names the connected-tool tools, so the prompt carries
+    their default steps."""
     async with session_scope() as db:
         history = await thread_history_for_reply(db, claimed.sms, claimed.agent)
     messages = build_chat_messages(
-        claimed.agent, history, clock=reply_clock(claimed.sms)
+        claimed.agent,
+        history,
+        clock=reply_clock(claimed.sms),
+        tool_names=[s.name for s in integration or []],
     )
     section = await reply_knowledge(
         claimed.agent.organization_id,
@@ -242,9 +260,10 @@ async def reply_once(api: AgentApiClient) -> bool:
 async def _reply_claimed(api: AgentApiClient, claimed: ClaimedReply, span=None) -> bool:
     sms = claimed.sms
     try:
-        messages = await _prepare(claimed)
+        integration = await _integration_specs(claimed)
+        messages = await _prepare(claimed, integration)
         text = await asyncio.wait_for(
-            generate_reply(claimed, messages),
+            generate_reply(claimed, messages, integration),
             timeout=LLM_TIMEOUT_SECONDS * MAX_TOOL_ROUNDS + HTTP_TOOL_BUDGET_SECONDS,
         )
     except ProviderKeyError as exc:

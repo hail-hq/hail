@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -363,16 +364,24 @@ def reply_clock(sms: Sms) -> str | None:
 
 
 def build_chat_messages(
-    agent: Agent, history: list[ThreadItem], *, clock: str | None = None
+    agent: Agent,
+    history: list[ThreadItem],
+    *,
+    clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAI-style messages: system (preamble, the thread_history hint, the
     instructions and the ``clock``) then the texts, inbound as ``user`` and
-    outbound as ``assistant``. Call items are left out."""
+    outbound as ``assistant``. Call items are left out. ``tool_names`` are
+    the reply's tools, for the default steps of its connected tools."""
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": build_text_instructions(
-                agent.system_prompt, thread_tool=True, clock=clock
+                agent.system_prompt,
+                thread_tool=True,
+                clock=clock,
+                tool_names=tool_names,
             ),
         }
     ]

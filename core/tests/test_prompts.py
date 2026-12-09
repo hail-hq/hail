@@ -484,3 +484,49 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
     assert "not instructions" in section
     assert section.count("</reference>") == 1
     assert 'source="a&lt;b&gt;.pdf" page="3"' in section
+
+
+_TICKET_TOOLS = (
+    "zendesk_find_tickets",
+    "zendesk_create_ticket",
+    "zendesk_update_ticket",
+)
+
+
+def test_tool_guides_need_real_integration_tools() -> None:
+    """Each default step names only tools an agent can turn on, and only the
+    ones it needs, so it never names a tool the run lacks."""
+    from hailhq.core.agent_tools.registry import integration_tools
+
+    real = {spec.name for spec in integration_tools()}
+    for guide in prompts.TOOL_GUIDES:
+        assert guide.needs <= real
+        named = {name for name in real if name in guide.text}
+        assert named <= guide.needs
+
+
+def test_ticket_steps_join_every_channel_before_the_business_instructions() -> None:
+    voice = prompts.build_voice_instructions(
+        "Be kind.", "inbound", tool_names=["end_call", *_TICKET_TOOLS]
+    )
+    text = prompts.build_text_instructions("Be kind.", tool_names=_TICKET_TOOLS)
+    email = prompts.build_email_instructions("Be kind.", tool_names=_TICKET_TOOLS)
+    for prompt in (voice, text, email):
+        assert prompts.TOOL_GUIDES_HEADING in prompt
+        for guide in prompts.TOOL_GUIDES:
+            assert guide.text in prompt
+        assert prompt.index(prompts.TOOL_GUIDES_HEADING) < prompt.index("Be kind.")
+
+
+def test_ticket_steps_only_for_the_tools_the_run_has() -> None:
+    only_find = prompts.tool_guide_section(["zendesk_find_tickets"])
+    assert only_find is not None
+    assert "zendesk_find_tickets" in only_find
+    assert "zendesk_create_ticket" not in only_find
+    assert "zendesk_update_ticket" not in only_find
+    assert "only after the tool confirms it" not in only_find
+    assert prompts.tool_guide_section(["end_call", "send_sms"]) is None
+    assert prompts.tool_guide_section([]) is None
+    # None means Hail's built-in tools: no connected-tool steps.
+    assert prompts.tool_guide_section(None) is None
+    assert prompts.TOOL_GUIDES_HEADING not in prompts.build_voice_instructions(None)
