@@ -39,3 +39,8 @@ export function useAsOf(): Date {
   );
   return hydrated || renderedAt === null ? new Date() : new Date(renderedAt);
 }
+
+/** Today's date (YYYY-MM-DD) by the same clock as useAsOf. */
+export function AsOfDay() {
+  return <>{useAsOf().toISOString().slice(0, 10)}</>;
+}

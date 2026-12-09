@@ -1,6 +1,6 @@
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import { CopyableCode } from "./copyable-code";
-import { isStale, daysSince, STALE_AFTER_DAYS } from "@/lib/staleness";
+import { StalePill } from "./verified-cell";
 import {
   formatCloning,
   langs,
@@ -18,12 +18,6 @@ import {
 
 type Cell = React.ReactNode;
 type CompareRow = { label: string; cells: Cell[]; emphasis?: boolean };
-
-function StaleMaybe({ date, asOf }: { date: string; asOf?: Date }) {
-  return isStale(date, STALE_AFTER_DAYS, asOf) ? (
-    <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
-  ) : null;
-}
 
 function CompareGrid({
   category,
@@ -154,7 +148,7 @@ export function LLMCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },
@@ -216,7 +210,7 @@ export function STTCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },
@@ -293,7 +287,7 @@ export function TTSCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} asOf={asOf} />
         </span>
       )),
     },
