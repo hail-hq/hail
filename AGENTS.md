@@ -70,6 +70,7 @@ Group data by what it is, not by the feature that needs it. No approval step: fo
 - Voicebot: `cd voicebot && uv run python -m hailhq.voicebot.main start`
 - MCP: `cd mcp && uv run uvicorn hailhq.mcp.server:app --reload --port 8081`
 - CLI: `cd cli && go run . <cmd>`
+- Dev dependencies: `uv sync --all-packages --all-extras` from the repo root. A `uv sync` inside one package prunes the shared venv and breaks the others.
 - Full stack (bundled Postgres): `docker compose -f docker-compose.yml -f docker-compose.local.yml up`
 - Full stack (managed Postgres via `DATABASE_URL`): `docker compose up`
 
