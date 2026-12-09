@@ -7,17 +7,18 @@ groups of three, the last group two to four characters, one tag each, with a
 full stop between them for a clear pause: 2015550134 is read as 201. 555.
 0134, and SLEE42 as SLE. E42. A full stop was chosen because it ends a
 sentence in every language Hail speaks, so a voice pauses there rather than
-naming it; on a test call a comma was too short a pause for a Gemini voice. Spaces in a code split it the same way. An
-international number keeps its country code apart: +12015550134 is read as
-+1. 201. 555. 0134. A run of digits that is a valid phone number, in the
-call's region or as a North American number with its leading 1, is read in
-the groups of that number's own format (12015550134 as 1. 201. 555. 0134),
-each part whole up to five digits; so is a valid international number
-(+44 20 7946 0958). Other digits are read in threes. The part of an email
-address before the at sign is read whole: it is one name. So is a name in
-an email domain or a web address, before its dot. Codes with other characters (a dash, a dot,
-an at sign) are left as written, since those characters are part of what is
-said.
+naming it; on a test call a comma was too short a pause for a Gemini voice.
+Spaces in a code split it the same way. An international number keeps its
+country code apart: +12015550134 is read as +1. 201. 555. 0134. A run of
+digits that is a valid phone number, in the call's region or as a North
+American number with its leading 1, is read in the groups of that number's
+own format (12015550134 as 1. 201. 555. 0134), each part whole up to five
+digits; so is a valid international number (+44 20 7946 0958). Other
+digits are read in threes. The part of an email address before the at sign
+is read whole: it is one name. So is a name in an email domain or a web
+address, before its dot. Codes with other
+characters (a dash, a dot, an at sign) are left as written, since those
+characters are part of what is said.
 
 Only Cartesia reads the tags: every other voice gets the text without them
 (:class:`WithoutSpellTags`), each letter-and-digit code written one character
@@ -365,8 +366,8 @@ def _tag_start(buf: str) -> int:
 def _ready(buf: str) -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
     a closed tag waits until the text after it shows whether it is the
-    start of an email address or a name before a domain's dot, and a tail that may begin a tag waits for
-    the next chunk."""
+    start of an email address or a name before a domain's dot, and a tail
+    that may begin a tag waits for the next chunk."""
     opened = buf.rfind(OPEN)
     if opened != -1 and len(buf) - opened <= MAX_HELD:
         closed = buf.find(CLOSE, opened)
