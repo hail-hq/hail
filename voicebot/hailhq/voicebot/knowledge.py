@@ -224,17 +224,16 @@ def worth_searching(text: str, *, call: bool = False) -> bool:
     # "1 second". Dropped before query_terms joins it to its neighbour. A
     # digit next to another lone digit stays: a number read digit by digit
     # ("4 7 2 9") is an ID.
+    # It still counts as a word next to one that means something ("error
+    # 5", "page 4").
     split = text.split()
     lone = [_lone_digit(w.strip(_PUNCTUATION)) for w in split]
-    words = query_terms(
-        " ".join(
-            w
-            for i, w in enumerate(split)
-            if not lone[i]
-            or (i > 0 and lone[i - 1])
-            or (i + 1 < len(lone) and lone[i + 1])
-        )
-    )
+    kept = [
+        not lone[i] or (i > 0 and lone[i - 1]) or (i + 1 < len(lone) and lone[i + 1])
+        for i in range(len(split))
+    ]
+    dropped = kept.count(False)
+    words = query_terms(" ".join(w for w, k in zip(split, kept) if k))
     if any(any(c.isdigit() for c in w) for w in words):
         return True
     meaning = [w for w in words if w not in _FILLER]
@@ -243,9 +242,9 @@ def worth_searching(text: str, *, call: bool = False) -> bool:
     if _asks(text):
         return True
     if not call:
-        return len(words) >= 2
+        return len(words) + dropped >= 2
     spoken = [w for w in text.split() if any(c.isalnum() for c in w)]
-    return len(meaning) >= 2 or len(spoken) >= 3
+    return len(meaning) + dropped >= 2 or len(spoken) >= 3
 
 
 def fold_old_searches(chat_ctx: Any) -> Any:
@@ -488,7 +487,12 @@ class CallKnowledge:
         self._turn = text
         section = await self._passages_for(text)
         if section is None and self._uses:
-            return knowledge_no_match(can_search=self._can_search)
+            # No search on a filler turn ("okay, thanks"): it would only add
+            # a model round.
+            latest = text.rsplit("\n", 1)[-1]
+            return knowledge_no_match(
+                can_search=self._can_search and worth_searching(latest, call=True)
+            )
         return section
 
     @property
@@ -814,7 +818,7 @@ async def reply_knowledge(
     can_search = search is not None
     no_match = knowledge_no_match(can_search=can_search)
     if not worth_searching(query):
-        return no_match
+        return knowledge_no_match()
     try:
         embedder = get_embedder()
         vector = await _reply_vector(embedder, query)

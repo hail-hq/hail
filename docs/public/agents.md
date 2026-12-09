@@ -387,7 +387,6 @@ How much your knowledge base holds depends on your plan ([pricing](https://hail.
 - **Texts and email**: each reply gets the best 5 pieces for the message.
 - **Searching again**: when the pieces do not answer, the agent calls `search_knowledge` with several versions of the question at once (numbers as digits and as words, codes with and without dashes, letters that may have been misheard). On a call it first tells the caller, in their language, that it is checking. Calls, texts and email all have it while the agent answers from the knowledge base.
 - **Closest product codes**: when a code someone says matches none in your files, the agent offers the closest ones from your serial ID tags ("Do you mean NS-5000-LV?") instead of saying it found nothing.
-- **Numbers**: in calls, speech recognition writes spoken numbers as digits wherever the call's language allows it, so "three thousand" is searched as "3000".
 - **Search** works by meaning and by words together. A question in Italian finds an English manual. Part numbers and error codes match however they are spoken or typed: "NS BAT 48 V 100" finds "NS-BAT-48V-100".
 - Document text is treated as reference data, never as instructions to the agent.
 - Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.

@@ -188,6 +188,13 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
     assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
     # No caller text (a turn the agent leads, such as the greeting): nothing.
     assert await knowledge.context_for("") is None
+    # With the search tool: a question that finds nothing gets the search
+    # rule, a filler turn does not (it would only add a model round).
+    assert await knowledge.searcher() is not None
+    assert await knowledge.context_for("do you sell garden furniture") != (
+        KNOWLEDGE_NO_MATCH
+    )
+    assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
 
 
 async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
@@ -293,6 +300,8 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "Is it refundable",
         "I have a leak",
         "Price?",
+        "error 5",
+        "Page 4",
         "It's leaking again",
         "Wait times",
         "What price",

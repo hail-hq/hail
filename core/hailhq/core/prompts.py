@@ -1098,7 +1098,11 @@ KNOWLEDGE_SEARCH_RULE = (
     "recognition may have misheard. You may search again with other "
     "variations. On a call, before each search say one short sentence in "
     "the conversation's language that you are checking, or that you are "
-    "trying other spellings, so the person never waits in silence."
+    "trying other spellings, so the person never waits in silence. On a "
+    "call, when the search does not settle it, or the answer is long (a "
+    "list, a data sheet), offer to send it in writing: by text if you can "
+    "send texts on this call, otherwise by email. Tell them they can reply "
+    "to it with more questions."
 )
 # The serial IDs closest to a code that matched none (hailhq.core.knowledge.codes).
 KNOWLEDGE_CODES_HEADING = "# Closest product codes in the business's documents"
