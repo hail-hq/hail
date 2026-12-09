@@ -881,6 +881,7 @@ async def patch_email_domain(
 
     # ---- agent route (any kind) ----
     # Null clears the route, so "sent" is what counts here.
+    audit_email_on = False
     if "email_agent_id" in body.model_fields_set:
         if body.email_agent_id is not None:
             agent = (
@@ -899,11 +900,6 @@ async def patch_email_domain(
             if agent.status != "live":
                 raise unprocessable(
                     "this agent is paused", loc=["body", "email_agent_id"]
-                )
-            if not agent.email_enabled:
-                raise unprocessable(
-                    "this agent does not answer email",
-                    loc=["body", "email_agent_id"],
                 )
             # A hail-mail address always receives: the route is its own switch.
             if sd.kind == "custom" and sd.verification_status != "verified":
@@ -928,6 +924,13 @@ async def patch_email_domain(
                     loc=["body", "email_agent_id"],
                 )
         updates["email_agent_id"] = body.email_agent_id
+        # Giving an agent an address turns its Email on: an agent that has an
+        # address but does not answer email would leave that mail unanswered.
+        # Set after every check above, so a refused route changes nothing.
+        if body.email_agent_id is not None and not agent.email_enabled:
+            agent.email_enabled = True
+            agent.updated_at = datetime.now(timezone.utc)
+            audit_email_on = True
         # A new agent starts at members: an old "anyone" was chosen for the
         # agent before it, and a cleared or deleted route leaves it on the row.
         if body.email_agent_id not in (None, sd.email_agent_id):
@@ -1015,6 +1018,8 @@ async def patch_email_domain(
         )
     if "email_agent_scope" in updates:
         audit_payload["email_agent_scope"] = sd.email_agent_scope
+    if audit_email_on:
+        audit_payload["agent_email_enabled"] = True
     await write_audit_log(
         organization_id=principal.organization_id,
         api_key_id=principal.api_key_id,

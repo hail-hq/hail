@@ -1711,11 +1711,12 @@ async def test_a_new_address_defaults_to_members(
     assert body["email_agent_scope"] == "members"
 
 
-async def test_patch_refuses_an_agent_that_does_not_answer_email(
+async def test_patch_turns_email_on_for_the_agent_it_routes_to(
     client: httpx.AsyncClient,
     org_and_key: tuple,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An agent given an address answers it: its Email turns on."""
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
     domain_id, agent_id = await _hail_mail_and_agent(
@@ -1726,8 +1727,34 @@ async def test_patch_refuses_an_agent_that_does_not_answer_email(
         json={"email_agent_id": agent_id},
         headers=headers,
     )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["email_agent_id"] == agent_id
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is True
+
+
+async def test_patch_leaves_email_off_when_the_route_is_refused(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(
+        client, headers, monkeypatch, email_enabled=False
+    )
+    paused = await client.patch(
+        f"/agents/{agent_id}", json={"status": "paused"}, headers=headers
+    )
+    assert paused.status_code == 200, paused.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
     assert resp.status_code == 422
-    assert "this agent does not answer email" in resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
 
 
 async def test_patch_refuses_a_paused_agent(
