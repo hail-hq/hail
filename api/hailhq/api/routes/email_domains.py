@@ -825,7 +825,8 @@ async def patch_email_domain(
     * **Inbound action edit** (``inbound_enabled`` / ``forward_to`` /
       ``forward_rate_per_hour``): any row kind.
     * **Agent route** (``email_agent_id`` / ``email_agent_scope``): any row
-      kind. The agent must be in the organization, live, and answer email.
+      kind. The agent must be in the organization and live; its first
+      address turns on its Email.
     """
     stmt = select(EmailDomain).where(
         EmailDomain.id == domain_id,
@@ -899,11 +900,6 @@ async def patch_email_domain(
             if agent.status != "live":
                 raise unprocessable(
                     "this agent is paused", loc=["body", "email_agent_id"]
-                )
-            if not agent.email_enabled:
-                raise unprocessable(
-                    "this agent does not answer email",
-                    loc=["body", "email_agent_id"],
                 )
             # A hail-mail address always receives: the route is its own switch.
             if sd.kind == "custom" and sd.verification_status != "verified":
@@ -984,6 +980,29 @@ async def patch_email_domain(
                 kind=SYSTEM_KIND_FORWARD_CONFIRM,
             )
 
+    # Giving an agent an address turns its Email on: an agent that has an
+    # address but does not answer email would leave that mail unanswered.
+    # Set after every refusal above (route checks, forward caps), so a
+    # refused route changes nothing. Only the agent's first address turns it
+    # on. An agent that already answers another address (or this one) with
+    # Email off was switched off by its owner, and that switch stays.
+    email_turned_on: UUID | None = None
+    if (
+        updates.get("email_agent_id") is not None
+        and not agent.email_enabled
+        and (
+            await db.execute(
+                select(EmailDomain.id)
+                .where(EmailDomain.email_agent_id == agent.id)
+                .limit(1)
+            )
+        ).first()
+        is None
+    ):
+        agent.email_enabled = True
+        agent.updated_at = datetime.now(timezone.utc)
+        email_turned_on = agent.id
+
     try:
         await db.execute(
             update(EmailDomain).where(EmailDomain.id == sd.id).values(**updates)
@@ -1015,6 +1034,8 @@ async def patch_email_domain(
         )
     if "email_agent_scope" in updates:
         audit_payload["email_agent_scope"] = sd.email_agent_scope
+    if email_turned_on is not None:
+        audit_payload["agent_email_enabled"] = True
     await write_audit_log(
         organization_id=principal.organization_id,
         api_key_id=principal.api_key_id,
@@ -1025,6 +1046,19 @@ async def patch_email_domain(
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
+    if email_turned_on is not None:
+        # The agent's own trail shows the change too, the same row an
+        # agent edit writes.
+        await write_audit_log(
+            organization_id=principal.organization_id,
+            api_key_id=principal.api_key_id,
+            action="agent.update",
+            resource_type="agent",
+            resource_id=email_turned_on,
+            payload={"fields": ["email_enabled"]},
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
 
     return EmailDomainResponse.model_validate(sd)
 

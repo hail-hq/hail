@@ -2009,8 +2009,8 @@ paths:
         \ and a send that names it explicitly is refused with 422.\n* **Inbound action\
         \ edit** (``inbound_enabled`` / ``forward_to`` /\n  ``forward_rate_per_hour``):\
         \ any row kind.\n* **Agent route** (``email_agent_id`` / ``email_agent_scope``):\
-        \ any row\n  kind. The agent must be in the organization, live, and answer\
-        \ email."
+        \ any row\n  kind. The agent must be in the organization and live; its first\
+        \n  address turns on its Email."
       operationId: patch_email_domain_v1_email_domains__domain_id__patch
       parameters:
         - name: domain_id
@@ -10905,8 +10905,9 @@ components:
           title: Email Agent Id
           description:
             The agent that answers mail to this address. The agent must
-            be live and answer email. A custom domain must be verified with inbound
-            and sending on. Null stops agent replies. Omit to leave unchanged.
+            be live; its first address turns on its email_enabled. A custom domain
+            must be verified with inbound and sending on. Null stops agent replies.
+            Omit to leave unchanged.
         email_agent_scope:
           anyOf:
             - type: string
