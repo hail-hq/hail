@@ -2496,17 +2496,8 @@ async def send_check_code(ctx: JobContext, call_id: UUID, code: str) -> None:
         )
 
 
-async def write_call_event(
-    call_id: UUID,
-    kind: str,
-    payload: dict[str, Any],
-    *,
-    occurred_at: datetime | None = None,
-) -> None:
+async def write_call_event(call_id: UUID, kind: str, payload: dict[str, Any]) -> None:
     """Append one ``call_events`` row in a fresh transaction.
-
-    ``occurred_at`` dates a row written after the moment it records; the
-    default is the insert time.
 
     Each event lands in its own ``session_scope`` so a DB blip on event N
     doesn't disrupt event N+1. Errors are logged and swallowed so the agent
@@ -2514,10 +2505,7 @@ async def write_call_event(
     """
     try:
         async with session_scope() as session:
-            event = CallEvent(call_id=call_id, kind=kind, payload=payload)
-            if occurred_at is not None:
-                event.occurred_at = occurred_at
-            session.add(event)
+            session.add(CallEvent(call_id=call_id, kind=kind, payload=payload))
             await session.commit()
     except Exception:  # pragma: no cover
         logger.warning(
@@ -3957,8 +3945,8 @@ async def _run_call(
         pickup_words = _heard_so_far(session)
     if not inbound:
         # Not awaited: a slow database connection must not hold the greeting.
-        # The shutdown waits for event_tasks; the row keeps the verdict's time,
-        # so it sorts before the greeting's rows.
+        # The shutdown waits for event_tasks. The row keeps its insert time,
+        # like every event row: event readers page forward by that time.
         amd_event = asyncio.create_task(
             write_call_event(
                 call_id,
@@ -3972,7 +3960,6 @@ async def _run_call(
                     "reason": amd_result.reason if amd_result else "detection_failed",
                     "delay": amd_result.delay if amd_result else None,
                 },
-                occurred_at=datetime.now(timezone.utc),
             )
         )
         event_tasks.add(amd_event)

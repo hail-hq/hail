@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, Mock
@@ -1124,10 +1123,10 @@ async def test_the_greeting_does_not_wait_for_the_amd_result_row(
     written = agent_mod.write_call_event
     release = asyncio.Event()
 
-    async def slow_amd_row(call_id, kind, payload, **kwargs):
+    async def slow_amd_row(call_id, kind, payload):
         if kind == "amd_result":
             await release.wait()
-        await written(call_id, kind, payload, **kwargs)
+        await written(call_id, kind, payload)
 
     monkeypatch.setattr(agent_mod, "write_call_event", slow_amd_row)
     # Before the fix the entrypoint waited here for the row.
@@ -1142,12 +1141,9 @@ async def test_the_greeting_does_not_wait_for_the_amd_result_row(
     )
     assert len(session.say_calls) == 1
     assert await _amd_events(async_session, call_id, wait=False) == []
-    released_at = datetime.now(timezone.utc)
     release.set()
     events = await _amd_events(async_session, call_id)
     assert events[0].payload["category"] == "human"
-    # Dated at the verdict, not at the late insert.
-    assert events[0].occurred_at < released_at
 
 
 _OPENINGS: list = []
