@@ -42,13 +42,16 @@ from hailhq.core.languages import (
 )
 from hailhq.core.models import Agent
 from hailhq.core.provider_config import TTS_PRESET_MODELS, load_org_provider_configs
+from hailhq.core.urls import join_url
 from hailhq.core.voice_catalog import (
+    ELEVENLABS_SPEECH_URL,
     HEADERS_VERSION,
     SAMPLE_RATE,
     PlaybackUnavailable,
     playback_voices,
     synthesize_preset,
     voice_catalogue,
+    voice_url_segment,
 )
 from pydantic import (
     BaseModel,
@@ -344,8 +347,11 @@ async def _synthesize(body: PreviewIn, model: str, text: str) -> bytes:
             if not pcm:
                 raise ValueError("No sample audio was returned.")
         else:
+            segment = voice_url_segment(body.voice_id)
+            if segment is None:
+                raise ValueError("not a plain voice id")
             response = await client.post(
-                f"https://api.elevenlabs.io/v1/text-to-speech/{body.voice_id}",
+                join_url(ELEVENLABS_SPEECH_URL, segment),
                 headers={"xi-api-key": settings.eleven_api_key},
                 params={"output_format": "pcm_24000"},
                 json={

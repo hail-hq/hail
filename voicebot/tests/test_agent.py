@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,7 @@ from hailhq.core.agent_tools import (
 from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.directory import DirectoryEntry
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
 from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
@@ -39,6 +41,7 @@ from hailhq.core.prompts import (
     PRIVACY_REMINDER,
     TOOL_LINES,
     build_email_instructions,
+    call_language_section,
     fit_to_tools,
     other_party_section,
 )
@@ -94,7 +97,6 @@ CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
 @pytest.fixture(autouse=True)
 def _short_handover_settle(monkeypatch):
     """The bridge waits HANDOVER_SETTLE_SECONDS after the contact speaks."""
-    from hailhq.voicebot import agent as agent_mod
 
     monkeypatch.setattr(agent_mod, "HANDOVER_SETTLE_SECONDS", 0.05)
 
@@ -129,7 +131,22 @@ def test_build_instructions_uses_the_selected_spoken_language() -> None:
     assert "Speak in French for this call." in build_instructions(
         "Welcome the user", language="fr"
     )
-    assert "Speak in" not in build_instructions("Welcome the user", language="invalid")
+    # No (or an unknown) language: the call runs in English.
+    for language in (None, "invalid"):
+        out = build_instructions("Welcome the user", language=language)
+        assert call_language_section("English") in out
+
+
+def test_build_instructions_never_offers_another_language() -> None:
+    """The call speaks one language: asked for another, the agent says it
+    can't switch and stays in it, on every call (members and customers)."""
+    for tools in (["end_call"], ["end_call", "hail_settings_help"]):
+        out = build_instructions("Welcome the user", language="de", tool_names=tools)
+        section = call_language_section("German")
+        assert section in out
+        assert "can't switch languages on this call" in section
+        assert out.endswith(PRIVACY_REMINDER)
+    assert "Hail" not in call_language_section("German")
 
 
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:
@@ -155,7 +172,11 @@ def test_build_instructions_present_without_caller_prompt() -> None:
     This is the exact condition behind the bug: no caller framing → the model
     defaulted to a generic chat-assistant self-concept.
     """
-    expected = f"{VOICE_PREAMBLE}\n\n{PRIVACY_REMINDER}"
+    # A call with no language runs in English (call_language_section).
+    expected = (
+        f"{VOICE_PREAMBLE}\n\n{call_language_section('English')}"
+        f"\n\n{PRIVACY_REMINDER}"
+    )
     assert build_instructions(None) == expected
     assert build_instructions("") == expected
     assert VOICE_PREAMBLE.strip(), "preamble must be non-empty"
@@ -315,7 +336,6 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
     a HAIL_PROVIDER_SECRET_KEY rotation invalidating stored ciphertext) must
     fail fast as provider_key_error (finalizing the Call row via on_call_end)
     and must NOT propagate raw out of entrypoint() and leak the number."""
-    from hailhq.voicebot import agent as agent_mod
 
     org_id = UUID("11111111-2222-3333-4444-555555555555")
     call_id = await _make_call_row(async_session)
@@ -1903,7 +1923,6 @@ async def test_build_tools_safely_degrades_on_failure(
     any exception (e.g. a DB rollback on a dead connection) degrades to
     the tools every call keeps.
     """
-    from hailhq.voicebot import agent as agent_mod
 
     async def _boom(
         _metadata: dict,
@@ -1948,7 +1967,6 @@ async def test_build_tools_safely_passes_through_on_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The happy path is a pure passthrough of `build_agent_tools`' result."""
-    from hailhq.voicebot import agent as agent_mod
 
     sentinel_tools = [object()]
     sentinel_api = object()
@@ -2581,7 +2599,6 @@ async def test_slow_answer_post_does_not_delay_the_mute() -> None:
 
 
 async def test_shutdown_waits_briefly_for_answer_post(monkeypatch) -> None:
-    from hailhq.voicebot import agent as agent_mod
     from hailhq.voicebot.agent import finish_answer_post
 
     monkeypatch.setattr(agent_mod, "ANSWER_POST_SHUTDOWN_WAIT_SECONDS", 0.05)
@@ -2627,10 +2644,6 @@ def test_greeting_with_ai_line(message, spoken):
 
 
 async def test_other_party_finds_the_caller(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from hailhq.core.directory import DirectoryEntry
-    from hailhq.voicebot import agent as agent_mod
 
     class Result:
         def one_or_none(self):
@@ -2654,15 +2667,44 @@ async def test_other_party_finds_the_caller(monkeypatch):
 
     monkeypatch.setattr(agent_mod, "session_scope", scope)
     monkeypatch.setattr(agent_mod, "find_by_phone", find)
-    entry = await agent_mod.other_party(UUID(int=1))
+    entry, member = await agent_mod.line_party(UUID(int=1))
+    assert member is True
     assert seen["number"] == "+46700000000"
     assert entry.name == "Sam" and entry.source == "member"
 
 
-async def test_other_party_is_none_on_any_failure(monkeypatch):
-    from contextlib import asynccontextmanager
+async def test_line_party_member_check_ignores_the_name_and_fails_closed(
+    monkeypatch,
+):
+    """Any member with the number gets setup help, named or not; a failed
+    lookup counts as a customer."""
 
-    from hailhq.voicebot import agent as agent_mod
+    class Result:
+        def one_or_none(self):
+            return ("org", "outbound", "+12025550100", "+12025550123")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    seen = {}
+
+    async def has_member(_session, org, number):
+        seen["number"] = number
+        return True
+
+    async def unnamed(_session, _org, _number):
+        return None  # no name on the member: find_by_phone names nobody
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", unnamed)
+    monkeypatch.setattr(agent_mod, "has_member_phone", has_member)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert seen["number"] == "+12025550123"
 
     @asynccontextmanager
     async def refused():
@@ -2670,7 +2712,48 @@ async def test_other_party_is_none_on_any_failure(monkeypatch):
         yield
 
     monkeypatch.setattr(agent_mod, "session_scope", refused)
-    assert await agent_mod.other_party(UUID(int=1)) is None
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+
+
+async def test_a_failed_member_check_keeps_the_entry(monkeypatch):
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    contact = DirectoryEntry(
+        name="Sam", has_email=False, has_phone=True, source="contact"
+    )
+
+    async def find(_session, _org, _number):
+        return contact
+
+    async def broken(_session, _org, _number):
+        raise RuntimeError("member table gone")
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", broken)
+    assert await agent_mod.line_party(UUID(int=1)) == (contact, False)
+
+
+async def test_other_party_is_none_on_any_failure(monkeypatch):
+
+    @asynccontextmanager
+    async def refused():
+        raise ConnectionRefusedError
+        yield
+
+    monkeypatch.setattr(agent_mod, "session_scope", refused)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
 
     class Session:
         async def execute(self, _stmt):
@@ -2682,7 +2765,169 @@ async def test_other_party_is_none_on_any_failure(monkeypatch):
 
     monkeypatch.setattr(agent_mod, "session_scope", stuck)
     monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.01)
-    assert await agent_mod.other_party(UUID(int=1)) is None
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+
+
+async def test_one_time_budget_covers_the_session_close(monkeypatch):
+    """A session close that stalls (a reset against a stuck server) is
+    bounded too, and the entry already found is kept."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def stalls_on_close():
+        yield Session()
+        await asyncio.Event().wait()
+
+    contact = DirectoryEntry(
+        name="Sam", has_email=False, has_phone=True, source="contact"
+    )
+
+    async def find(_session, _org, _number):
+        return contact
+
+    async def member(_session, _org, _number):
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", stalls_on_close)
+    monkeypatch.setattr(agent_mod, "find_by_phone", find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    # The member check said yes, but the lookup never finished: a timeout
+    # gives no setup steps, and keeps the entry.
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        contact,
+        False,
+    )
+
+
+async def test_a_stalled_query_and_a_stalled_close_never_hold_up_the_call(
+    monkeypatch,
+):
+    """The query outlives the deadline and the session close stalls too (a
+    dead connection): the call still gets an answer within the budget."""
+
+    class Session:
+        async def execute(self, _stmt):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def dead():
+        try:
+            yield Session()
+        finally:
+            await asyncio.shield(asyncio.Event().wait())
+
+    monkeypatch.setattr(agent_mod, "session_scope", dead)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        None,
+        False,
+    )
+
+
+async def test_a_slow_directory_lookup_leaves_the_member_check_its_share(
+    monkeypatch,
+):
+    """The member check runs on a fresh session: the cut-off query may still
+    hold the first session's connection."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    sessions = []
+
+    class Session:
+        def __init__(self):
+            self.busy = False
+
+        async def execute(self, _stmt):
+            if self.busy:
+                raise RuntimeError("another operation is in progress")
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        session = Session()
+        sessions.append(session)
+        yield session
+
+    async def slow_find(session, _org, _number):
+        session.busy = True
+        await asyncio.Event().wait()
+
+    async def member(session, _org, _number):
+        await session.execute(None)
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", slow_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.1)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert len(sessions) == 2
+
+
+async def test_a_failed_directory_lookup_skips_the_member_check(monkeypatch):
+    """Only a lookup cut off by its deadline gets the member check; an error
+    means no setup steps."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    async def broken_find(_session, _org, _number):
+        raise RuntimeError("directory table gone")
+
+    member = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", broken_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+    member.assert_not_awaited()
+
+
+async def test_cancelling_the_line_lookup_cancels_its_task(monkeypatch):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Session:
+        async def execute(self, _stmt):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    lookup = asyncio.create_task(agent_mod.line_party(UUID(int=1)))
+    await started.wait()
+    lookup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await lookup
+    await asyncio.wait_for(cancelled.wait(), 1)
 
 
 async def test_known_name_reaches_the_stt_as_a_keyterm():

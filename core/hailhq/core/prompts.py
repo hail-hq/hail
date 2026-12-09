@@ -47,12 +47,14 @@ question or continues speaking during your goodbye, listen and answer \
 before ending the call."""
 
 __all__ = [
+    "CALL_LANGUAGE_HEADING",
     "CALL_SUMMARY_INSTRUCTIONS",
     "EMAIL_PREAMBLE",
     "EMAIL_SENDS_TRIED_LINE",
     "KNOWLEDGE_HEADING",
     "KNOWLEDGE_NO_MATCH",
     "PRIVACY_REMINDER",
+    "SETTINGS_HELP_OUTSIDER",
     "SETTINGS_HELP_STUB",
     "TEAM_EMAIL_LABEL",
     "TEXT_PREAMBLE",
@@ -66,6 +68,7 @@ __all__ = [
     "build_email_instructions",
     "build_text_instructions",
     "build_voice_instructions",
+    "call_language_section",
     "clock_section",
     "fit_to_tools",
     "knowledge_section",
@@ -96,12 +99,45 @@ SETTINGS_HELP_STUB = (
     "The automatic AI introduction is enabled by default but configurable; "
     "do not promise to announce it on every call. Disclosure requirements "
     "vary by location and call type. Always identify honestly as AI if asked. "
-    "Only discuss Hail settings when asked about the voice, greeting, behavior, "
-    "or configuration. Otherwise stay with the call's purpose. When asked, use "
+    "Only discuss Hail settings when asked about the voice, language, greeting, "
+    "behavior, or configuration. Otherwise stay with the call's purpose. When "
+    "asked to speak a language this call is not set up for, after the one "
+    "sentence that you can't switch, you may offer the steps to set the "
+    "language for future calls. When asked, use "
     "the hail_settings_help tool before you answer (never say its name aloud), "
     "and never guess a menu or a voice name. You cannot see or change settings during this call. If the "
     "tool is missing or fails, say you cannot look that up right now."
 )
+
+# The same section when the person on the line is not a workspace member (the
+# call has no hail_settings_help, see ToolSpec.members_only). They are the
+# business's customer: Hail and its setup stay out of the call.
+SETTINGS_HELP_OUTSIDER = (
+    "# Questions about how you are set up\n\n"
+    "The person on this call does not manage your setup. Always identify "
+    "honestly as AI if asked. If they comment on your voice, accent or how "
+    "you were set up, answer in one short sentence: apologize, then continue "
+    "with the call's purpose. Never mention Hail, a "
+    "console, menus or settings, never offer to change your setup, and never "
+    "guess how you were set up."
+)
+
+CALL_LANGUAGE_HEADING = "# Call language"
+
+
+def call_language_section(language: str) -> str:
+    """The call's one language (a language name, e.g. "German"; English when
+    the call sets none). Speech recognition and the voice work in it only, so
+    the model must not offer to switch."""
+    return (
+        f"{CALL_LANGUAGE_HEADING}\n\n"
+        f"Speak in {language} for this call. Speech recognition and your voice "
+        f"are set up for {language} only. If asked to speak another language, "
+        "say in one sentence that you can't switch languages on this call, "
+        f"then continue in {language}. Never answer in another language or "
+        "offer to switch during this call."
+    )
+
 
 # Returned by the hail_settings_help tool (core/hailhq/core/agent_tools/hail_help.py).
 VOICE_CONFIGURATION_HELP = """\
@@ -110,6 +146,12 @@ VOICE_CONFIGURATION_HELP = """\
 - If asked whose voice this is, say it is the voice configured for this Hail \
 call. Do not guess its exact name or provider. You cannot inspect the user's \
 console or change settings during this call.
+- A call speaks one language, set before it starts: speech recognition and \
+the voice work only in it, so you cannot switch during the call. To change \
+it for future calls, an owner or admin opens Calls, then Call settings, then \
+Language and voice for the workspace, or opens Agents, opens the agent, sets \
+Language, then Save. A connected assistant or the API can set \
+voice_config.language for a saved agent or a one-off call.
 - For the workspace voice, direct an owner or admin to the Hail console, \
 Calls, then Call settings, then Language and voice. They can choose a \
 language, listen to samples, select a voice, and press Save language and voice. \
@@ -128,8 +170,9 @@ Call recording is under Call settings and other ways to connect on Go live; \
 opening that page does not save a recording choice.
 - Saved agents are under Agents in the console. Open the agent to edit \
 Greeting, Instructions, Language, First line, optional tools, or call limits, \
-then Save. Every call keeps the ability to hang up, press keypad digits, \
-and explain where to change Hail settings. On calls the agent places, and \
+then Save. Every call keeps the ability to hang up and press keypad digits. \
+A call explains where to change Hail settings only when a workspace member \
+is on the line. On calls the agent places, and \
 on calls with a custom AI line, it says Greeting right after the AI line, \
 usually leaving out a hello the AI line already said, unless the call or \
 workspace uses its own model. \
@@ -686,20 +729,25 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         frozenset({"send_sms", "send_email"}),
         any_of=True,
     ),
+    # The settings sentences: only a workspace member on the line gets the
+    # settings help tool (ToolSpec.members_only). Text and email prompts are
+    # not fitted, so they keep PLATFORM_PRIVACY whole.
+    ToolLine(
+        "You may help users write their own instructions and explain supported "
+        "settings. If asked for private details, briefly decline that part and "
+        "offer help with the setting they want to change.",
+        frozenset({"hail_settings_help"}),
+        "If asked for private details, briefly decline that part.",
+    ),
     ToolLine(
         "\n- If the task needs more time than the call's time limit leaves, use "
         "extend_call to add minutes.",
         frozenset({"extend_call"}),
     ),
     ToolLine(
-        "When asked, use the hail_settings_help tool before you answer (never "
-        "say its name aloud), and never guess a menu or a voice name. You "
-        "cannot see or change settings during this call. If the tool is "
-        "missing or fails, say you cannot look that up right now.",
+        SETTINGS_HELP_STUB,
         frozenset({"hail_settings_help"}),
-        "When asked, say you cannot look that up during this call, and never "
-        "guess a menu or a voice name. You cannot see or change settings "
-        "during this call.",
+        SETTINGS_HELP_OUTSIDER,
     ),
     ToolLine(
         ' When they want an email sent to themselves ("me", "my email"), call '

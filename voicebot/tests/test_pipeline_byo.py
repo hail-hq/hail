@@ -1073,3 +1073,35 @@ def test_playback_starts_with_the_voice_a_call_starts_with(
         language,
     )
     assert planned[0] == _spoken(first)
+
+
+@pytest.mark.parametrize("bad", ["../voices", "a/b", "x?y=1", "%2e%2e"])
+def test_a_voice_id_that_is_not_plain_never_reaches_a_provider(
+    captured_plugins, bad
+) -> None:
+    """A call's voice id that is not a plain id is ignored: the configured
+    voice speaks instead. Some providers put the id in a URL path."""
+    build_tts(None, voice_id_override=bad)
+    for calls in captured_plugins.values():
+        for call in calls:
+            assert bad not in (
+                call.kwargs.get("voice"),
+                call.kwargs.get("voice_id"),
+            )
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": bad},
+        fallback_enabled=False,
+    )
+    build_tts(org, voice_id_override=None)
+    assert captured_plugins["cartesia"][-1].kwargs.get("voice") != bad
+    # A bad call voice falls back to the workspace's own voice.
+    own = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": "brand-voice"},
+        fallback_enabled=False,
+    )
+    build_tts(own, voice_id_override=bad)
+    assert captured_plugins["cartesia"][-1].kwargs["voice"] == "brand-voice"

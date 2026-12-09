@@ -122,15 +122,30 @@ _AGENT_FIELDS = (
 
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
-    (even to its default value) wins; everything else comes from the agent."""
+    (even to its default value) wins; everything else comes from the agent.
+    ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
+    its ``voice_provider``) stays only while the request names neither and
+    keeps the agent's language: a voice is chosen for its language, and the
+    two halves of a voice never come from different sources."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
-        if field in sent:
-            continue
         value = getattr(agent, field)
         if field == "voice_config":
-            value = VoiceConfig.model_validate(value or {})
+            saved = dict(value or {})
+            if "voice_config" in sent:
+                request = body.voice_config
+                keys = request.model_fields_set
+                new_language = "language" in keys and (request.language or "en") != (
+                    saved.get("language") or "en"
+                )
+                if keys & {"voice_id", "voice_provider"} or new_language:
+                    saved.pop("voice_id", None)
+                    saved.pop("voice_provider", None)
+                saved.update(request.model_dump(include=keys))
+            value = VoiceConfig.model_validate(saved)
+        elif field in sent:
+            continue
         update[field] = value
     return body.model_copy(update=update)
 

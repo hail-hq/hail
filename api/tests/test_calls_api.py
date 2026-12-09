@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.config import settings
 from hailhq.core.models import (
     ApiKey,
@@ -28,6 +30,7 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.schemas import CallCreate
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -2035,6 +2038,29 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert md["ai_disclosure"] is True
     assert md["system_prompt"] == "Screen the candidate."
 
+    # voice_config merges key by key: a request that keeps the agent's
+    # language keeps its voice; a new language or a voice_id on the request
+    # does not.
+    for voice_config, voice_id, language in (
+        ({"language": "en"}, "v9", "en"),
+        ({"language": "de"}, None, "de"),
+        ({"language": "de", "voice_id": "v-request"}, "v-request", "de"),
+    ):
+        resp = await client.post(
+            "/calls",
+            json={
+                "to": "+14155559999",
+                "recipient_consent": True,
+                "agent_id": agent_id,
+                "voice_config": voice_config,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 201, resp.text
+        md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+        assert md["voice_config"]["voice_id"] == voice_id
+        assert md["voice_config"]["language"] == language
+
     # Another org's agent (or a random id) is not found.
     resp = await client.post(
         "/calls",
@@ -2046,7 +2072,56 @@ async def test_post_calls_with_agent_id_fills_defaults(
         headers=headers,
     )
     assert resp.status_code == 404
-    assert livekit_mock.create_room.await_count == 2
+    assert livekit_mock.create_room.await_count == 5
+
+
+def test_agent_voice_config_merges_key_by_key() -> None:
+    """A request voice_config sets only the keys it sends. The agent's voice
+    stays only while the request names no voice and keeps the language."""
+
+    def agent(voice_config):
+        return SimpleNamespace(
+            system_prompt="Hi.",
+            first_message=None,
+            ai_disclosure=True,
+            recording_enabled=None,
+            voice_config=voice_config,
+            tools=None,
+        )
+
+    def call(**extra):
+        return CallCreate(
+            to="+14155559999", recipient_consent=True, agent_id=uuid.uuid4(), **extra
+        )
+
+    def merged(voice_config, saved):
+        out = apply_agent_defaults(call(voice_config=voice_config), agent(saved))
+        vc = out.voice_config
+        return vc.voice_id, vc.voice_provider, vc.language
+
+    saved = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
+    # Same language: the agent's voice stays, with its provider.
+    assert merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
+    assert merged({}, saved) == ("v9", "cartesia", "fr")
+    # A new language: the voice was chosen for the old one, so it goes.
+    assert merged({"language": "de"}, saved) == (None, None, "de")
+    # A new voice without a provider drops the agent's provider.
+    assert merged({"voice_id": "other"}, saved) == ("other", None, "fr")
+    assert merged({"voice_id": "other", "voice_provider": "elevenlabs"}, saved) == (
+        "other",
+        "elevenlabs",
+        "fr",
+    )
+    # A provider alone never pairs with the agent's voice.
+    assert merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
+    assert merged({"voice_id": None}, saved) == (None, None, "fr")
+    # No saved language means English.
+    english = {"voice_id": "v9", "voice_provider": "cartesia"}
+    assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    # No request voice_config: the agent's whole voice_config.
+    out = apply_agent_defaults(call(), agent(saved))
+    assert out.voice_config.voice_id == "v9"
+    assert merged({"language": "de"}, None) == (None, None, "de")
 
 
 async def test_post_calls_rejects_a_paused_agent(

@@ -1216,3 +1216,48 @@ def test_elevenlabs_offers_no_default_voice_it_retires():
     ]
 
     assert catalog.elevenlabs_choices(rows, models, "fr", "model-a") == []
+
+
+UNSAFE_VOICE_IDS = ["../voices", "a/b", "x?y=1", "%2e%2e", "", "a" * 129]
+
+
+@pytest.fixture
+def requests_sent(monkeypatch):
+    """Every HTTP request an httpx client tries to send."""
+    sent = []
+
+    async def record(self, request, **kwargs):
+        sent.append(str(request.url))
+        raise httpx.ConnectError("blocked in test", request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", record)
+    return sent
+
+
+@pytest.mark.parametrize("provider", ["cartesia", "elevenlabs"])
+@pytest.mark.parametrize("voice_id", UNSAFE_VOICE_IDS)
+async def test_validate_voice_language_sends_no_request_for_a_non_plain_id(
+    provider, voice_id, requests_sent
+):
+    with pytest.raises(ValueError):
+        await catalog.validate_voice_language(provider, voice_id, "model-a", "k", "de")
+    assert requests_sent == []
+
+
+async def test_validate_voice_language_asks_for_a_plain_id(requests_sent):
+    """Guards the guard: a plain id reaches the provider, URL-encoded."""
+    with pytest.raises(httpx.ConnectError):
+        await catalog.validate_voice_language(
+            "cartesia", "plain-id_1", "model-a", "k", "de"
+        )
+    assert requests_sent == ["https://api.cartesia.ai/voices/plain-id_1"]
+
+
+@pytest.mark.parametrize("voice_id", [*UNSAFE_VOICE_IDS, None, 7])
+def test_voice_url_segment_rejects_anything_but_a_plain_id(voice_id):
+    assert catalog.voice_url_segment(voice_id) is None
+    assert catalog.plain_voice_id(voice_id) is None
+
+
+def test_voice_url_segment_keeps_a_plain_id():
+    assert catalog.voice_url_segment("a1-B_2") == "a1-B_2"

@@ -96,6 +96,7 @@ from hailhq.core.voice_catalog import (
     default_voice_owner,
     house_default_voice,
     house_key,
+    plain_voice_id,
 )
 from hailhq.core.voice_genders import (
     Gender,
@@ -809,7 +810,11 @@ def _house_tts(
         if not override_provider and voice_provider in TTS_PRESET_MODELS
         else None
     )
-    unscoped_voice = None if override_provider or preset else voice_id_override
+    # Cartesia and ElevenLabs take the id as given: one that is not a plain
+    # voice id is never sent, and Hail's backup voices speak instead.
+    unscoped_voice = (
+        None if override_provider or preset else _plain_or_warn(voice_id_override)
+    )
     defaults = {
         "cartesia": settings.cartesia_voice_id,
         "elevenlabs": settings.elevenlabs_voice_id,
@@ -960,10 +965,25 @@ def _org_tts(
     return speaker if org.provider == "cartesia" else WithoutSpellTags(speaker)
 
 
+def _plain_or_warn(voice: str | None) -> str | None:
+    """``voice`` when it is a plain voice id; else None, logged."""
+    if voice and plain_voice_id(voice) is None:
+        logger.warning("ignoring a voice id that is not a plain id")
+        return None
+    return voice
+
+
 def _provider_tts(
     org: ResolvedLayer, voice_id_override: str | None, language: str | None
 ) -> agents_tts.TTS:
     voice = voice_id_override or org.params.get("voice_id")
+    if org.provider in ("cartesia", "elevenlabs"):
+        # Cartesia and ElevenLabs take the id as given, ElevenLabs in its URL
+        # path: a value that is not a plain voice id is never sent, and the
+        # workspace's own voice speaks instead.
+        voice = _plain_or_warn(voice_id_override) or _plain_or_warn(
+            org.params.get("voice_id")
+        )
     if org.provider == "cartesia":
         kwargs: dict[str, Any] = {
             "model": org.params.get("model") or settings.cartesia_model

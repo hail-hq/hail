@@ -173,6 +173,11 @@ class ToolSpec:
     # ToolContext fields the tool cannot run without ("api", "time_limit").
     # A call whose context leaves one of them None does not get the tool.
     needs: frozenset[str] = frozenset()
+    # True for a tool only a workspace member on the line gets (the person's
+    # number matches a member's). Everyone else is the business's customer:
+    # the voicebot leaves the tool out, and the prompt's sentence about it
+    # falls back to its ToolLine ``without`` text.
+    members_only: bool = False
 
 
 def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:

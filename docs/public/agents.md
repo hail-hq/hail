@@ -31,9 +31,16 @@ CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
 all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
-(add time to the call), `send_dtmf` (keypad presses),
+(add time to the call), `send_dtmf` (keypad presses) and
 `wait_for_other_party` (stay quiet while the other person checks
-something) and Hail's settings guide.
+something). Hail's settings guide is added when a workspace member is on
+the line (their profile phone number matches); other callers get a short
+apology instead of setup steps.
+
+A call with `agent_id` takes the agent's settings for every field the
+request leaves out. `voice_config` merges key by key: a request that keeps
+the agent's `language` and names no voice keeps the agent's voice. A new
+`language` uses that language's default voice.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
