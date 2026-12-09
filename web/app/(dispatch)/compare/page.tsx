@@ -35,7 +35,7 @@ export default function ComparePage() {
       />
       <header className="costs-hero costs-hero--compact">
         <div className="wrap">
-          <h1 className="dispatch-h1">Side by side.</h1>
+          <h1 className="dispatch-h1">Compare AI model costs side by side</h1>
         </div>
       </header>
 
