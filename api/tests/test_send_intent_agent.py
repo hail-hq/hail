@@ -379,3 +379,15 @@ async def test_an_agent_paused_while_the_model_reads_sends_no_reply(
     assert resp.json()["state"] == "skipped"
     assert resp.json()["reason"] == "no_agent"
     sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_an_email_run_without_funds_never_reaches_the_model(
+    client, async_session, sms_mock, add_phone_number, model: AsyncMock
+) -> None:
+    org, _agent, _domain, inbound = await _seed_email_run(async_session, credits=0)
+    await add_phone_number(async_session, org, "+14155550100")
+
+    data = await _tool_sms(client, inbound.id, body="The client called back.")
+
+    assert data["ok"] is False
+    model.assert_not_awaited()

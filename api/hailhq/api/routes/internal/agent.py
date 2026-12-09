@@ -2257,19 +2257,26 @@ async def _run_member_phone(
     db: AsyncSession, body: AgentEmailRunSmsRequest
 ) -> str | None:
     """The number the email run's ``send_sms`` will text, read before the
-    thread lock for the send intent check; None when the name does not
-    name one member with a phone, or the text was already sent. The route resolves it again under the
-    lock (see ``_screened_result``)."""
+    thread lock for the send intent check. None when the name does not name
+    one member with a phone, the text was already sent, the run is not
+    running or the workspace has no funds: the route answers those under
+    the lock (see ``_screened_result``)."""
     inbound = await db.get(Email, body.inbound_email_id)
-    if inbound is None or inbound.direction != "inbound":
+    if (
+        inbound is None
+        or inbound.direction != "inbound"
+        or inbound.agent_reply_state != "processing"
+    ):
         return None
-    # A retry of a text already sent: the route answers it under the lock.
-    if await _prior_send(db, Sms, inbound.organization_id, body.tool_invocation_id):
+    org = inbound.organization_id
+    if await _prior_send(db, Sms, org, body.tool_invocation_id):
         return None
-    matches = await resolve_member_phones(
-        db, inbound.organization_id, body.recipient_name
-    )
-    return matches[0] if len(matches) == 1 else None
+    matches = await resolve_member_phones(db, org, body.recipient_name)
+    if len(matches) != 1 or matches[0] is None:
+        return None
+    if not await has_funds(db, org, "text", country=country_of(matches[0])):
+        return None
+    return matches[0]
 
 
 @router.post("/email-run/send-sms", response_model=AgentSendResponse)
