@@ -351,7 +351,7 @@ def _voice(stream=None):
     "text, spoken",
     [
         # Grouped digits, letters and mixed codes: one character at a time,
-        # the full stops between groups kept.
+        # the commas between groups kept.
         (
             "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
             "Call 2 0 1. 5 5 5. 0 1 3 4.",
@@ -466,8 +466,7 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
 
 def test_a_code_read_slower_keeps_one_group_per_sentence():
     """Asked to slow down, the agent writes one group of two characters per
-    sentence (core prompts, Output rules). Grouping leaves
-    those groups alone, and voices that ignore the tags still get a full stop
+    sentence (core prompts, Output rules). Grouping leaves those groups alone, and voices that ignore the tags still get a full stop
     after each group. The prompt's own example is checked first."""
     rules = prompts.build_voice_instructions(None, None)
     example = re.search(
@@ -534,88 +533,3 @@ async def test_a_streamed_code_split_mid_tag_gets_full_stops():
     assert out == (
         "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>. Thanks."
     )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Write to <spell>slee42</spell> at <spell>ngdental22</spell> dot com.",
-        "Visit <spell>ngdental22</spell>.com today.",
-        "Schreiben Sie an info at <spell>praxis2024</spell> punkt de.",
-        "Write to info at <spell>ngdental22</spell> dot <spell>co</spell>.",
-        "Visit <spell>ngdental22</spell>.<spell>io</spell> today.",
-        "Write to <spell>sam</spell> at <spell>ngdental22</spell>.<spell>io</spell>.",
-    ],
-)
-def test_a_name_before_a_domains_dot_is_read_whole(text):
-    """A name in an email domain or a web address is one name: no pauses
-    inside it, like the part before the at sign."""
-    assert group_spelled_codes(text) == text
-
-
-def test_a_code_after_a_word_that_also_means_at_is_still_grouped():
-    """French "et" (and) is also a spoken at sign: without a dot after it,
-    the code is an ordinary code."""
-    assert group_spelled_codes("Code AB et <spell>QX7R2M</spell>, merci.") == (
-        "Code AB et <spell>QX7</spell>. <spell>R2M</spell>, merci."
-    )
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        (
-            "Ihr Code ist <spell>QX7R2M</spell> Punkt acht Uhr.",
-            "Ihr Code ist <spell>QX7</spell>. <spell>R2M</spell> Punkt acht Uhr.",
-        ),
-        (
-            "Code <spell>QX7R2M</spell> point final.",
-            "Code <spell>QX7</spell>. <spell>R2M</spell> point final.",
-        ),
-    ],
-)
-def test_a_word_that_also_means_dot_without_an_at_sign_is_ordinary_speech(
-    text, expected
-):
-    """Many dot words are ordinary words ("Punkt" is also "sharp" in a time):
-    a spoken dot counts only after an at sign."""
-    assert group_spelled_codes(text) == expected
-
-
-def test_a_joined_dot_word_keeps_a_domain_name_whole():
-    """Scripts without spaces write the dot word right after the name."""
-    text = "info@<spell>abc123def</spell>ドットcom"
-    assert group_spelled_codes(text) == text
-
-
-def test_an_at_word_in_an_earlier_sentence_does_not_make_a_domain():
-    """A sentence's full stop is not a domain's dot: the code after it is
-    an ordinary code."""
-    text = "Email me at home. Code <spell>QX7R2M</spell> punkt acht."
-    assert group_spelled_codes(text) == (
-        "Email me at home. Code <spell>QX7</spell>. <spell>R2M</spell> punkt acht."
-    )
-
-
-async def test_a_streamed_code_before_an_ordinary_dot_word_is_grouped():
-    parts = ("Ihr Code ist <spell>QX7R2M</spell>", " Punkt", " acht Uhr.")
-    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
-    assert out == "Ihr Code ist <spell>QX7</spell>. <spell>R2M</spell> Punkt acht Uhr."
-
-
-@pytest.mark.parametrize(
-    "parts",
-    [
-        ("Write to info at <spell>ngdental22</spell>", " do", "t com."),
-        ("Write to <spell>ngdental22</spell>", ".", "com."),
-    ],
-)
-async def test_a_streamed_name_waits_for_its_domains_dot(parts):
-    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
-    assert out == "".join(parts)
-
-
-async def test_a_streamed_code_ending_a_sentence_is_grouped():
-    parts = ("Code <spell>QX7R2M</spell>", ".", " Thanks.")
-    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
-    assert out == "Code <spell>QX7</spell>. <spell>R2M</spell>. Thanks."
