@@ -57,7 +57,12 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
-from hailhq.voicebot.knowledge import ReplySearch, reply_knowledge, with_knowledge
+from hailhq.voicebot.knowledge import (
+    ReplySearch,
+    reply_knowledge,
+    with_knowledge,
+    worth_searching,
+)
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -208,12 +213,15 @@ async def _prepare(
                 }
                 for row in rows
             ]
-    # A retry after a send has no tools, so no search either.
-    search = ReplySearch(claimed.agent.organization_id) if not sent else None
+    text = f"{email.subject or ''}\n{plain_body(email)}"
+    # A retry after a send has no tools, so no search either; nor does a
+    # filler email ("thanks"): it would only add a model round.
+    searchable = not sent and worth_searching(text.strip())
+    search = ReplySearch(claimed.agent.organization_id) if searchable else None
     section = await reply_knowledge(
         claimed.agent.organization_id,
         claimed.agent.id,
-        f"{email.subject or ''}\n{plain_body(email)}",
+        text,
         agent_knowledge=claimed.agent.knowledge,
         search=search,
     )

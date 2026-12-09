@@ -63,7 +63,12 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
-from hailhq.voicebot.knowledge import ReplySearch, reply_knowledge, with_knowledge
+from hailhq.voicebot.knowledge import (
+    ReplySearch,
+    reply_knowledge,
+    with_knowledge,
+    worth_searching,
+)
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -199,11 +204,16 @@ async def _prepare(
         clock=reply_clock(claimed.sms),
         tool_names=[s.name for s in integration or []],
     )
-    search = ReplySearch(claimed.agent.organization_id)
+    body = claimed.sms.body or ""
+    # A filler text ("thanks") gets no search tool: it would only add a
+    # model round.
+    search = (
+        ReplySearch(claimed.agent.organization_id) if worth_searching(body) else None
+    )
     section = await reply_knowledge(
         claimed.agent.organization_id,
         claimed.agent.id,
-        claimed.sms.body or "",
+        body,
         agent_knowledge=claimed.agent.knowledge,
         search=search,
     )

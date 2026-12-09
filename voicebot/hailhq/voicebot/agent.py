@@ -3627,6 +3627,9 @@ async def _run_call(
         # Setup help is for the workspace's own members, not its customers.
         agent_tools = for_other_party(agent_tools, member=member)
         tool_names = [t.info.name for t in agent_tools]
+        if knowledge is not None and SEARCH_TOOL not in tool_names:
+            # The tool build failed: the rules must not name a missing tool.
+            knowledge.search_off()
         if agent_tools:
             logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
     finally:

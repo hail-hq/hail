@@ -256,6 +256,27 @@ async def test_chat_from_the_db_has_only_texts_and_the_current_text_last(
     assert "I don't have that number." not in str(messages)
 
 
+async def test_prepare_gives_no_search_tool_to_a_filler_text(
+    async_session, monkeypatch
+) -> None:
+    """A filler text ("thanks") gets the rules but no search tool: a search
+    would only add a model round."""
+    await _seed(async_session)
+    claimed = await text_agent.claim_pending_reply(async_session)
+
+    async def section(*_args, **_kwargs):
+        return "# Business documents"
+
+    monkeypatch.setattr(textbot, "reply_knowledge", section)
+
+    _, search = await textbot._prepare(claimed)
+    assert search is not None  # "Can I book for Tuesday?"
+
+    claimed.sms.body = "thanks"
+    _, search = await textbot._prepare(claimed)
+    assert search is None
+
+
 async def test_prepare_adds_the_default_steps_of_the_connected_tools(
     async_session,
 ) -> None:

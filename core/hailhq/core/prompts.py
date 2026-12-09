@@ -1111,8 +1111,10 @@ KNOWLEDGE_CODES_RULE = (
     "A code in the latest messages matches no code in the documents "
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
-    '("Do you mean ...?"), naming at most two. Never say you cannot find '
-    "the product without offering these."
+    '("Do you mean ...?"), naming at most two. When the person already '
+    "said which they mean earlier in this conversation, use that code and "
+    "do not ask again. Never say you cannot find the product without "
+    "offering these."
 )
 
 

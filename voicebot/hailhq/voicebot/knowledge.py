@@ -91,7 +91,6 @@ __all__ = [
     "CallKnowledge",
     "ReplySearch",
     "fold_old_searches",
-    "last_user_text",
     "recent_user_text",
     "reply_knowledge",
     "with_knowledge",
@@ -289,14 +288,6 @@ def fold_old_searches(chat_ctx: Any) -> Any:
     for i in old:
         folded.items[i] = items[i].model_copy(update={"output": _FOLDED})
     return folded
-
-
-def last_user_text(chat_ctx: Any) -> str:
-    """The text of the latest caller message in ``chat_ctx``."""
-    for item in reversed(list(getattr(chat_ctx, "items", []))):
-        if getattr(item, "type", None) == "message" and item.role == "user":
-            return (item.text_content or "").strip()
-    return ""
 
 
 def recent_user_text(
@@ -499,6 +490,11 @@ class CallKnowledge:
             return None
         self._tool = True
         return self.search
+
+    def search_off(self) -> None:
+        """The call ended up without the search_knowledge tool (its build
+        failed): the rules stop telling the model to call it."""
+        self._tool = False
 
     async def context_for(self, text: str) -> str | None:
         """The reference block for the caller's ``text``. When the agent

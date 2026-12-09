@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
@@ -28,7 +27,6 @@ from hailhq.voicebot.knowledge import (
     CallKnowledge,
     ReplySearch,
     fold_old_searches,
-    last_user_text,
     recent_user_text,
     reply_knowledge,
     with_knowledge,
@@ -336,16 +334,6 @@ def test_texts_and_email_search_two_words() -> None:
     assert not worth_searching("Thanks?")
 
 
-def test_last_user_text() -> None:
-    items = [
-        SimpleNamespace(type="message", role="user", text_content="first"),
-        SimpleNamespace(type="message", role="assistant", text_content="reply"),
-        SimpleNamespace(type="message", role="user", text_content=" second "),
-        SimpleNamespace(type="function_call", role=None, text_content=None),
-    ]
-    assert last_user_text(SimpleNamespace(items=items)) == "second"
-
-
 async def test_reply_knowledge_for_texts_and_email(async_session) -> None:
     org, agent_id = await seed(async_session)
     section = await reply_knowledge(org, agent_id, "What does error E-204 mean?")
@@ -401,7 +389,7 @@ async def test_llm_node_adds_pieces_to_a_copy_only(async_session, monkeypatch) -
         seen.append(chat_ctx)
 
     monkeypatch.setattr(LiveKitAgent.default, "llm_node", fake_default)
-    assert last_user_text(history) == "what does error E 204 mean"
+    assert recent_user_text(history) == "what does error E 204 mean"
     await agent.llm_node(history, [], None)
     sent = seen[0]
     assert sent is not history
