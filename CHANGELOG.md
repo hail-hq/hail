@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls: long numbers and codes are read with a clear pause between groups, in every voice.
+- Calls: asked to say a number or code more slowly, the agent says it two characters at a time.
 
 ## [0.53.0] (2026-12-09)
 
