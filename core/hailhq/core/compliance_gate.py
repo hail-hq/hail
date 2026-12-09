@@ -284,8 +284,8 @@ async def _check_phone_destination(
 INTENT_TIMEOUT_S = 4.0
 # The answer is a few short fields.
 _INTENT_MAX_TOKENS = 400
-# Per piece of content, to bound the time and price of one check (about
-# 10,000 tokens). A longer piece keeps its start and its end.
+# All pieces of content together, to bound the time and price of one
+# check (about 10,000 tokens). A longer piece keeps its start and its end.
 _INTENT_MAX_CHARS = 40_000
 
 _INTENT_SCHEMA = {
@@ -385,13 +385,13 @@ def _intent_reason(refusal: str, channel: str) -> str:
     )
 
 
-def _shorten(text: str) -> str:
-    """``text`` cut to ``_INTENT_MAX_CHARS``: its first three quarters and
+def _shorten(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters: its first three quarters and
     its last quarter."""
-    if len(text) <= _INTENT_MAX_CHARS:
+    if len(text) <= limit:
         return text
-    tail = _INTENT_MAX_CHARS // 4
-    return text[: _INTENT_MAX_CHARS - tail - 5] + "\n...\n" + text[-tail:]
+    tail = limit // 4
+    return text[: limit - tail - 5] + "\n...\n" + text[-tail:]
 
 
 def _valid_intent_answer(answer: Any) -> bool:
@@ -421,9 +421,11 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
     if not text_reader_configured():
         detail["skipped"] = "not_configured"
         return GateResult(allowed=True, checks=checks)
-    if any(len(v) > _INTENT_MAX_CHARS for v in parts.values()):
+    if sum(len(v) for v in parts.values()) > _INTENT_MAX_CHARS:
         detail["truncated"] = True
-        parts = {k: _shorten(v) for k, v in parts.items()}
+        # Each piece gets an equal share of the limit.
+        share = _INTENT_MAX_CHARS // len(parts)
+        parts = {k: _shorten(v, share) for k, v in parts.items()}
     detail["model"] = settings.anthropic_backup_model
     system = _INTENT_SYSTEM.format(
         channel=content.channel,

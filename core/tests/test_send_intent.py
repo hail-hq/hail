@@ -322,3 +322,15 @@ async def test_the_gates_run_the_check_last(
     assert not result.allowed
     assert "intent" not in result.checks
     model.assert_not_awaited()
+
+
+async def test_the_limit_covers_all_pieces_together(model: AsyncMock) -> None:
+    half = compliance_gate._INTENT_MAX_CHARS // 2
+    content = SendContent(
+        channel="call",
+        parts={"instructions": "i" * (half + 100), "opening_line": "o" * (half + 100)},
+        message_type="informational",
+    )
+    await check_send_intent(content, TO)
+    sent = json.loads(model.await_args.kwargs["prompt"])
+    assert sum(len(v) for v in sent.values()) <= compliance_gate._INTENT_MAX_CHARS

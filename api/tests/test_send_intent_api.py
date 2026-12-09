@@ -17,6 +17,7 @@ from hailhq.core.models import Agent, ApiKey, AuditLog, Call, Sms
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .conftest import insert_org_and_key
 from .test_sms_api import _seed_dedicated_number
 
 TO = "+14155550142"
@@ -218,6 +219,33 @@ async def test_an_informational_text_is_sent(
     assert resp.status_code == 201, resp.text
     intent = (await _audit(async_session, "sms.create")).payload["compliance"]["intent"]
     assert intent["checked"] is True
+
+
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("/calls", {"system_prompt": "Offer our spring discount."}),
+        ("/sms", {"body": "20% off this weekend!"}),
+    ],
+)
+async def test_a_workspace_without_credits_never_reaches_the_model(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    model: AsyncMock,
+    path: str,
+    body: dict,
+) -> None:
+    """The model call costs money: the funds check runs first."""
+    _, _, plain = await insert_org_and_key(
+        async_session, org_slug="no-credits", initial_credit_cents=0
+    )
+    resp = await client.post(
+        path,
+        json={"to": TO, "recipient_consent": True, **body},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 402
+    model.assert_not_awaited()
 
 
 def test_only_customer_written_sends_pass_content() -> None:

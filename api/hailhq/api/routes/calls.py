@@ -585,6 +585,9 @@ async def create_call(
                 ),
             )
 
+    # Funds before the compliance gate: its send intent check calls a paid
+    # model, which a workspace without credits must not reach.
+    await require_funds(db, principal, idem, "call")
     # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap,
     # then the send intent check on what the caller wrote (the agent's
     # instructions when the request left them out). Also before any Call
@@ -662,7 +665,6 @@ async def create_call(
             idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
         ) from exc
 
-    await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
     #    pool. Pool numbers are never explicitly addressable; naming one would

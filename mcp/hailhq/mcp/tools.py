@@ -2303,7 +2303,9 @@ _CONSENT_OBTAINED_AT = _d(
 )
 _MESSAGE_TYPE = _d(
     "Purpose of the communication for consent checks. Transactional or service "
-    "messages are ``informational``; promotional messages are ``marketing``."
+    "messages are ``informational``; promotional messages are ``marketing``. "
+    "A call or text that looks like a sales message but is marked "
+    "``informational`` is refused."
 )
 _PHONE_TO = _d("Recipient phone number in E.164 format, such as ``+14155551234``.")
 _FILTER_TO = _d("Only items sent to this E.164 phone number.")

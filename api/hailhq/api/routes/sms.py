@@ -301,6 +301,8 @@ async def create_sms(
     except HTTPException as exc:
         raise await cache_failure(idem, exc) from None
 
+    # Funds first: the send intent check in the gate calls a paid model.
+    await require_funds(db, principal, idem, "text", to=body.to)
     # Before the trial claim below locks the workspace: the send intent
     # check waits for a model.
     gate = await check_sms_allowed(
@@ -329,8 +331,6 @@ async def create_sms(
                 status_code=http_status.HTTP_403_FORBIDDEN, detail=gate.reason
             ),
         )
-
-    await require_funds(db, principal, idem, "text", to=body.to)
 
     # The dedicated-number requirement is conditional on the destination
     # corridor (Task 5). For alphanumeric-eligible corridors with no explicit
