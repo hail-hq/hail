@@ -1,9 +1,11 @@
 """Long spelled numbers are read in groups."""
 
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from hailhq.core import prompts
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
     MAX_HELD,
@@ -460,3 +462,23 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
     speaker.emit("error", "after close")
     speaker.emit("metrics_collected", "after close")
     assert errors == ["boom"] and metrics == ["m"]
+
+
+def test_a_code_read_slower_keeps_one_group_per_sentence():
+    """Asked to slow down, the agent writes one group of two to four
+    characters per sentence (core prompts, Output rules). Grouping leaves
+    those groups alone, and voices that ignore the tags still get a full stop
+    after each group. The prompt's own example is checked first."""
+    rules = prompts.build_voice_instructions(None, None)
+    example = re.search(
+        r"each in its own tag, like ((?:<spell>\w+</spell>\. )+)", rules
+    ).group(1)
+    for slow in (
+        example.strip(),
+        "<spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
+        "<spell>SL</spell>. <spell>EE</spell>. <spell>42</spell>.",
+    ):
+        assert group_spelled_codes(slow, "US") == slow
+        spoken = without_tags(slow)
+        assert "," not in spoken
+        assert spoken.count(".") == slow.count("</spell>")
