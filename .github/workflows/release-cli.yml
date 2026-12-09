@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: write # publish a GitHub Release on this repo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # GoReleaser needs full history for changelog generation
 
