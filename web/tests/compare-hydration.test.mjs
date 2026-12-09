@@ -134,8 +134,8 @@ test("a comparison opened after the build day hydrates without stale date text",
 
 test("the costs tables opened days after the build hydrate and count stale days from the browser's clock", async () => {
   const page = await browser.newPage({
-    locale: "it-IT",
-    timezoneId: "Europe/Rome",
+    locale: "de-DE",
+    timezoneId: "Europe/Berlin",
   });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
