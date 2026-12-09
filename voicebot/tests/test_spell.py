@@ -460,3 +460,12 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
     speaker.emit("error", "after close")
     speaker.emit("metrics_collected", "after close")
     assert errors == ["boom"] and metrics == ["m"]
+
+
+def test_a_code_read_slower_keeps_one_group_per_sentence():
+    """Asked to slow down, the agent writes one group per sentence (core
+    prompts, Output rules). Grouping leaves short groups alone, and voices
+    that ignore the tags still get a full stop after each group."""
+    slow = "<spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>."
+    assert group_spelled_codes(slow, "US") == slow
+    assert without_tags(group_spelled_codes(slow, "US")) == "+1. 2 0 1. 5 5 5. 0 1 3 4."

@@ -297,6 +297,10 @@ and serial numbers, wrap them in <spell>...</spell> so they are read out \
 character by character. Inside the tag write digits as digits and letters as \
 letters, like <spell>78789898</spell>. Never write digits as words inside the \
 tag. Keep the tag when you repeat one.
+- If they ask you to say a number or code more slowly, or did not catch it, \
+say it again in short groups, one group per sentence, each in its own tag, \
+like <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>. Then ask once \
+whether they got it.
 - When saying a web address, omit "https://" and other formatting.
 - Avoid acronyms, abbreviations, and words with unclear pronunciation when a \
 plain word works.
