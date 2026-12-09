@@ -26,6 +26,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: the agent presses a menu key only after the menu offers it.
 - Calls: the agent confirms the result before it ends a business call.
 
+### Fixed
+
+- SMS: a STOP with punctuation (`Stop.`, `STOP!`), `REVOKE` and `OPT OUT` now opt the sender out.
+
 ## [0.52.0] (2026-12-07)
 
 Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
