@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import string
 import unicodedata
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -136,7 +135,6 @@ _LIMIT = (
 )
 _FAILED = "The search did not work. Try again, or say you are not sure."
 SEARCH_TOOL = SEARCH_KNOWLEDGE.name
-_PUNCTUATION = string.punctuation + "¿¡？！。，"
 # What an old search result becomes in later model requests.
 _FOLDED = "Earlier search results, left out. Search again if you need them."
 # The load ended without anything to search (no pieces, or it failed): a
@@ -147,12 +145,28 @@ _UNAVAILABLE = (
 )
 
 
-def _nothing_found(queries: list[str]) -> str:
-    return (
+def _nothing_found(searched: list[str], skipped: list[str]) -> str:
+    """No passage for ``searched``; ``skipped`` were past the search limit
+    and never run, so the model must not read them as "not found"."""
+    text = (
         "Nothing in the documents matches: "
-        + "; ".join(queries)
+        + "; ".join(searched)
         + ". Try other variations, or say you could not find it."
     )
+    if skipped:
+        text += " Not searched (search limit reached): " + "; ".join(skipped) + "."
+    return text
+
+
+def _strip_punctuation(word: str) -> str:
+    """``word`` without leading or trailing punctuation, in any script
+    (Unicode category P*)."""
+    start, end = 0, len(word)
+    while start < end and unicodedata.category(word[start]).startswith("P"):
+        start += 1
+    while end > start and unicodedata.category(word[end - 1]).startswith("P"):
+        end -= 1
+    return word[start:end]
 
 
 def _lead(first: list[Hit], rest: list[Hit], limit: int) -> list[Hit]:
@@ -227,7 +241,7 @@ def worth_searching(text: str, *, call: bool = False) -> bool:
     # It still counts as a word next to one that means something ("error
     # 5", "page 4").
     split = text.split()
-    lone = [_lone_digit(w.strip(_PUNCTUATION)) for w in split]
+    lone = [_lone_digit(_strip_punctuation(w)) for w in split]
     kept = [
         not lone[i] or (i > 0 and lone[i - 1]) or (i + 1 < len(lone) and lone[i + 1])
         for i in range(len(split))
@@ -341,6 +355,17 @@ def _merge(lists: list[list[Hit]], limit: int) -> list[Hit]:
 
 def _query_key(query: str) -> str:
     return " ".join(query.casefold().split())
+
+
+def _fresh_queries(queries: list[str], answered: dict[str, Any]) -> dict[str, str]:
+    """The queries not answered yet, by key (``_query_key``), each as the
+    model first wrote it, in order."""
+    fresh: dict[str, str] = {}
+    for query in queries:
+        key = _query_key(query)
+        if key not in answered and key not in fresh:
+            fresh[key] = query
+    return fresh
 
 
 class CallKnowledge:
@@ -572,11 +597,9 @@ class CallKnowledge:
             return Refusal(_NOT_READY if loading else _UNAVAILABLE)
         if self._turn != self._turn_key:
             self._turn_key, self._turn_searches = self._turn, 0
-        fresh = list(
-            dict.fromkeys(
-                _query_key(q) for q in queries if _query_key(q) not in self._answers
-            )
-        )
+        # Each new query by its key, searched as the model wrote it (case
+        # and all): the embedding sees the original text.
+        fresh = _fresh_queries(queries, self._answers)
         room = min(
             CALL_MAX_SEARCHES - self._searches,
             TURN_MAX_SEARCHES - self._turn_searches,
@@ -584,13 +607,15 @@ class CallKnowledge:
         if fresh and room <= 0:
             logger.warning("knowledge: search limit reached")
             return Refusal(_LIMIT)
-        run = fresh[: max(room, 0)]
+        run = list(fresh)[: max(room, 0)]
+        past = set(list(fresh)[len(run) :])
+        skipped = [fresh[k] for k in fresh if k in past]
         self._searches += len(run)
         self._turn_searches += len(run)
         try:
-            vectors = await asyncio.gather(*(self._vector_for(q) for q in run))
-            for query, vector in zip(run, vectors):
-                self._answers[query] = await self._search(query, vector, TOOL_PIECES)
+            vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
+            for key, vector in zip(run, vectors):
+                self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
             lists = [
                 self._answers[_query_key(q)]
                 for q in queries
@@ -613,7 +638,8 @@ class CallKnowledge:
             self._turn_searches -= unused
             logger.warning("knowledge tool search failed (%s)", type(exc).__name__)
             return Refusal(_FAILED)
-        return pieces_section(hits, codes) or _nothing_found(queries)
+        searched = [q for q in queries if _query_key(q) not in past]
+        return pieces_section(hits, codes) or _nothing_found(searched, skipped)
 
     async def _vector_for(self, text: str) -> np.ndarray | None:
         """The question's vector, or None (keyword search) on an error or
@@ -705,27 +731,25 @@ class ReplySearch:
         self._codes: CodeBook | None = None
 
     async def __call__(self, queries: list[str]) -> str:
-        fresh = list(
-            dict.fromkeys(
-                _query_key(q) for q in queries if _query_key(q) not in self._answers
-            )
-        )
+        fresh = _fresh_queries(queries, self._answers)
         room = REPLY_MAX_SEARCHES - self._searches
         if fresh and room <= 0:
             return Refusal(_LIMIT)
-        run = fresh[:room]
+        run = list(fresh)[: max(room, 0)]
+        past = set(list(fresh)[len(run) :])
+        skipped = [fresh[k] for k in fresh if k in past]
         self._searches += len(run)
         try:
             embedder = get_embedder()
             vectors = await asyncio.gather(
-                *(_reply_vector(embedder, query) for query in run)
+                *(_reply_vector(embedder, fresh[key]) for key in run)
             )
-            for query, vector in zip(run, vectors):
+            for key, vector in zip(run, vectors):
                 async with session_scope() as db:
-                    self._answers[query] = await search_pieces(
+                    self._answers[key] = await search_pieces(
                         db,
                         self.organization_id,
-                        query,
+                        fresh[key],
                         vector,
                         TOOL_PIECES,
                         model=embedder.model if embedder else None,
@@ -744,7 +768,8 @@ class ReplySearch:
             self._searches -= sum(1 for q in run if q not in self._answers)
             logger.warning("knowledge tool search failed (%s)", type(exc).__name__)
             return Refusal(_FAILED)
-        return pieces_section(hits, codes) or _nothing_found(queries)
+        searched = [q for q in queries if _query_key(q) not in past]
+        return pieces_section(hits, codes) or _nothing_found(searched, skipped)
 
     async def with_closest(
         self, text: str, hits: list[Hit], limit: int

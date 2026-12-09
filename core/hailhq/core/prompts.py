@@ -1100,9 +1100,10 @@ KNOWLEDGE_SEARCH_RULE = (
     "the conversation's language that you are checking, or that you are "
     "trying other spellings, so the person never waits in silence. On a "
     "call, when the search does not settle it, or the answer is long (a "
-    "list, a data sheet), offer to send it in writing: by text if you can "
-    "send texts on this call, otherwise by email. Tell them they can reply "
-    "to it with more questions."
+    "list, a data sheet), offer to send it in writing, but only with a tool "
+    "you have on this call: by text if you can send texts, otherwise by "
+    "email if you can send email. Tell them they can reply to it with more "
+    "questions. With neither tool, never promise a message."
 )
 # The serial IDs closest to a code that matched none (hailhq.core.knowledge.codes).
 KNOWLEDGE_CODES_HEADING = "# Closest product codes in the business's documents"

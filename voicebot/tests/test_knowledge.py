@@ -287,6 +287,8 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "I'm busy",
         "Hold on a sec",
         "1 second",
+        # Punctuation of any script around the lone digit.
+        "«1» second",
         "Hang on",
         "Just a moment",
     ):
@@ -692,6 +694,14 @@ async def test_search_tool_limits(async_session, monkeypatch) -> None:
     assert not isinstance(await search(["NG M2R4000 TS"]), Refusal)
     monkeypatch.setattr(module, "CALL_MAX_SEARCHES", 3)
     assert isinstance(await search(["NG M4T12000 LV"]), Refusal)
+
+
+def test_nothing_found_names_queries_past_the_limit() -> None:
+    # A query never run must not read as "not in the documents".
+    text = module._nothing_found(["NG K4000 LV"], ["NG M2R4000 TS"])
+    assert "matches: NG K4000 LV." in text
+    assert "Not searched (search limit reached): NG M2R4000 TS." in text
+    assert "Not searched" not in module._nothing_found(["a"], [])
 
 
 async def test_search_tool_says_when_nothing_can_be_searched(async_session) -> None:
