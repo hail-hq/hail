@@ -111,6 +111,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
+from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot import text_watch
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
@@ -143,7 +144,7 @@ from hailhq.voicebot.pipeline import (
     resolve_org_configs,
     stt_takes_keyterms,
 )
-from hailhq.voicebot.recording import start_recording, stop_recording
+from hailhq.voicebot.recording import CallRecorder, start_recording, stop_recording
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
 from hailhq.voicebot.spell import group_spelled_stream, number_region
@@ -691,6 +692,8 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
             logger.exception("publish_dtmf failed for digit=%r code=%d", digit, code)
             raise
         logger.info("published dtmf digit=%r code=%d", digit, code)
+        # The call recording writes the key's tone (best effort, never raises).
+        call_recording.note_dtmf(ctx.room, digit)
 
     return _send_dtmf
 
@@ -2009,7 +2012,7 @@ async def _drop_call_room(
 
 # The whole room teardown at shutdown (joining an earlier one, and one
 # retry) ends within this, so the leg records right after it are written
-# early in LiveKit's 10 s shutdown_process_timeout. The answer and handover
+# early in LiveKit's shutdown_process_timeout. The answer and handover
 # post waits (ANSWER_POST_SHUTDOWN_WAIT_SECONDS each) still come before the
 # usage write. A teardown still running then gets the same time again at the
 # very end of shutdown (finish_room_teardown).
@@ -3677,9 +3680,29 @@ async def _run_call(
         session_host=False,
     )
 
+    # The in-process recorder, once the call is answered and records.
+    recorder: list[CallRecorder] = []
+    # Set when shutdown begins: a recorder that starts later adds no audio.
+    capture_over = {"done": False}
+
     async def record_answered_call() -> None:
-        # Do not consume recording allowance during ringing or on unanswered calls.
+        # Record nothing during ringing or on unanswered calls.
         await answer_event.wait()
+        if call_recording.RECORDED_BY == "hail":
+            started = await CallRecorder.start(
+                call_id,
+                ctx.room,
+                role_of=lambda identity: (
+                    "handover_contact"
+                    if is_handover_leg(identity, call_id)
+                    else "caller"
+                ),
+            )
+            if started is not None:
+                recorder.append(started)
+                if capture_over["done"]:
+                    started.stop_capture()
+            return
         await start_recording(call_id, ctx.room.name, ctx.api)
 
     recording_task = asyncio.create_task(record_answered_call())
@@ -3692,8 +3715,16 @@ async def _run_call(
             return
         try:
             await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
-        except (TimeoutError, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError):
+            # A failed or slow start never stops the shutdown chain.
+            logger.warning("call_id=%s recording start did not finish", call_id)
             recording_task.cancel()
+            # Bounded: the start's cleanup writes to the database and can
+            # wait on the call's row lock. The stale recording sweep fixes a
+            # row it leaves behind.
+            await asyncio.wait({recording_task}, timeout=6)
+        if call_recording.RECORDED_BY == "hail":
+            return  # The upload runs after the room teardown (below).
         await stop_recording(call_id, ctx.api, ctx.room.name)
 
     room_name = ctx.room.name
@@ -3860,15 +3891,24 @@ async def _run_call(
     async def _shutdown_then_finish_recording() -> None:
         # Shutdown callbacks run concurrently in the agents SDK, so chain
         # explicitly: finalizer and usage write first, recording stop after.
+        # The recording ends with the call, not after the slow steps below.
+        capture_over["done"] = True
+        if recorder:
+            recorder[0].stop_capture()
         try:
             await _shutdown()
         finally:
             try:
                 await finish_recording()
             finally:
-                # Last: a room teardown still running must not die with
-                # the job process.
-                await finish_room_teardown(bridge_state, call_id)
+                try:
+                    # A room teardown still running must not die with the
+                    # job process, nor wait behind a recording upload.
+                    await finish_room_teardown(bridge_state, call_id)
+                finally:
+                    # Last: the upload needs no room, and can take seconds.
+                    if recorder:
+                        await recorder[0].finish()
 
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:

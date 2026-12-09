@@ -83,6 +83,7 @@ from hailhq.core.pool import sweep_pool_reservations
 from hailhq.core.providers.email.ses import SesEmailProvider
 from hailhq.core.providers.telnyx import close_http_client
 from hailhq.core.reconcile import sweep_stale_calls
+from hailhq.core.recordings import sweep_stale_recordings
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.secret_cipher import SecretCipher, SecretKeyMissing
 from hailhq.core.telemetry import (
@@ -143,11 +144,22 @@ async def _backstop_sweeper_loop() -> None:
                 stale_calls = await sweep_stale_calls(session, grace_seconds=grace)
                 released = await sweep_pool_reservations(session, grace_seconds=grace)
                 await session.commit()
+            # Own transaction: it deletes storage objects while it holds row
+            # locks, and must not delay or roll back the two sweeps above.
+            async with session_scope() as session:
+                stale_recordings = await sweep_stale_recordings(session)
+                await session.commit()
             if stale_calls:
                 logger.warning(
                     "call reconciler force-closed %d stale call(s): %s",
                     len(stale_calls),
                     stale_calls,
+                )
+            if stale_recordings:
+                logger.warning(
+                    "recording sweeper failed %d unfinished recording(s): %s",
+                    len(stale_recordings),
+                    stale_recordings,
                 )
             if released:
                 logger.warning(
