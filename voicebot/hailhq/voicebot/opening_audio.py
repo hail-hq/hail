@@ -9,6 +9,7 @@ the same audio early, through the same path a ``say`` uses (the agent's
 https://docs.livekit.io/reference/python/livekit/agents/index.html#livekit.agents.AgentSession.say
 
 Fails open: any problem leaves the greeting to the normal text to speech.
+A voice that fails here is reported like any voice failure in the call.
 """
 
 from __future__ import annotations
