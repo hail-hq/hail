@@ -314,8 +314,9 @@ async def _screen_text(db: AsyncSession, text: str, to: str | None) -> _Screened
 async def _screened_result(screened: _ScreenedText, to: str) -> GateResult:
     """The check's result for the recipient the route holds under its lock.
     When the pre-lock read named another recipient or none (the call went
-    live, or its number changed, between the two reads), the check runs
-    now, under the lock: no text skips it."""
+    live, its number changed, or credits arrived between the two reads),
+    the check runs now, under the lock: no text skips it. That race is
+    rare, so holding the lock for the model then is accepted."""
     if screened.to == to:
         return screened.result
     return await check_send_intent(_agent_text(screened.text), to)
@@ -1368,20 +1369,23 @@ async def agent_send_sms(
     body: AgentSendSmsRequest,
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentSendResponse:
-    # Before the call lock (see _screen_text). A call that is not live
-    # gets no check here: the route answers below without sending.
+    # Before the call lock (see _screen_text). A call that is not live, a
+    # retry of a text already sent, or a call without funds gets no check
+    # here: the route answers below without sending.
     live = await db.get(Call, body.call_id)
-    screened = await _screen_text(
-        db,
-        body.body,
-        (
-            _other_party(live)
-            if live is not None and live.status == "in_progress"
-            else None
-        ),
+    await _tag_call(db, live)
+    to = (
+        _other_party(live)
+        if live is not None and live.status == "in_progress"
+        else None
     )
+    if to and (
+        await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
+        or await _shared_denial(db, live, "text", to)
+    ):
+        to = None
+    screened = await _screen_text(db, body.body, to)
     call = await _load_call_for_update(db, body.call_id)
-    await _tag_call(db, call)
     if call is None:
         return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
     org = call.organization_id
@@ -1657,6 +1661,18 @@ async def agent_reply_sms(
         from_=inbound.from_e164,
         to=inbound.to_e164,
     )
+    # Before the thread lock (see _screen_text), and before the agent is
+    # read, so a pause made while the model reads still counts. A retry of
+    # a reply already sent, or a workspace without funds, gets no check
+    # here: the route answers below without sending.
+    reply_body = body.body[:SMS_MAX_BODY_CHARS]
+    to = inbound.from_e164
+    if await prior_reply(db, inbound) is not None or not await has_funds(
+        db, org, "text", country=country_of(to)
+    ):
+        to = None
+    screened = await _screen_text(db, reply_body, to)
+
     number = (
         await db.get(PhoneNumber, inbound.to_number_id)
         if inbound.to_number_id
@@ -1675,10 +1691,6 @@ async def agent_reply_sms(
         or number.provisioning_state != "active"
     ):
         return AgentReplySmsResponse(ok=False, state="skipped", reason=NO_AGENT_SKIP)
-
-    # Before the thread lock (see _screen_text).
-    reply_body = body.body[:SMS_MAX_BODY_CHARS]
-    screened = await _screen_text(db, reply_body, inbound.from_e164)
 
     # One request per thread at a time: the lock is held until the reply row
     # is committed, so a retry that races the original sees it below and the
@@ -2246,10 +2258,13 @@ async def _run_member_phone(
 ) -> str | None:
     """The number the email run's ``send_sms`` will text, read before the
     thread lock for the send intent check; None when the name does not
-    name one member with a phone. The route resolves it again under the
+    name one member with a phone, or the text was already sent. The route resolves it again under the
     lock (see ``_screened_result``)."""
     inbound = await db.get(Email, body.inbound_email_id)
     if inbound is None or inbound.direction != "inbound":
+        return None
+    # A retry of a text already sent: the route answers it under the lock.
+    if await _prior_send(db, Sms, inbound.organization_id, body.tool_invocation_id):
         return None
     matches = await resolve_member_phones(
         db, inbound.organization_id, body.recipient_name

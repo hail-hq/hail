@@ -307,3 +307,75 @@ async def test_the_same_recipient_reuses_the_pre_lock_check(
     screened = await _screen_text(async_session, "See you at 3.", PERSON)
     assert await _screened_result(screened, PERSON) is screened.result
     model.assert_awaited_once()
+
+
+async def test_a_retry_of_a_sent_text_never_reaches_the_model(
+    client, async_session, sms_mock, add_phone_number, model: AsyncMock
+) -> None:
+    call = await _insert_live_call(async_session, uuid.uuid4(), add_phone_number)
+    raw = _sms_payload(call.id, body="See you at 3.")
+    for _ in range(2):
+        resp = await client.post(
+            "/internal/agent/send-sms", content=raw, headers=_signed(raw)
+        )
+        assert resp.json()["ok"] is True
+    model.assert_awaited_once()
+    sms_mock.send_sms.assert_awaited_once()
+
+
+async def test_a_call_without_funds_never_reaches_the_model(
+    client, async_session, sms_mock, add_phone_number, model: AsyncMock
+) -> None:
+    call = await _insert_live_call(
+        async_session, uuid.uuid4(), add_phone_number, billed=True
+    )
+    assert (await _send_on_call(client, call, "See you at 3."))["ok"] is False
+    model.assert_not_awaited()
+
+
+async def test_a_reply_retry_never_reaches_the_model(
+    client, async_session, sms_mock, model: AsyncMock
+) -> None:
+    _org, _agent, _number, sms_id = await _seed_text_thread(async_session)
+    raw = _reply_payload(sms_id)
+    for _ in range(2):
+        resp = await client.post(
+            "/internal/agent/reply-sms", content=raw, headers=_signed(raw)
+        )
+        assert resp.json()["state"] == "done"
+    model.assert_awaited_once()
+
+
+async def test_an_agent_paused_while_the_model_reads_sends_no_reply(
+    client, async_session, session_factory, sms_mock, model: AsyncMock
+) -> None:
+    """The route reads the agent after the check, so a pause made while the
+    model reads still stops the reply."""
+    _org, agent, _number, sms_id = await _seed_text_thread(async_session)
+
+    async def pause_then_answer(**_kwargs):
+        async with session_factory() as other:
+            row = await other.get(type(agent), agent.id)
+            row.status = "paused"
+            await other.commit()
+        return _answer()
+
+    model.side_effect = pause_then_answer
+
+    async def per_request_session():
+        async with session_factory() as s:
+            yield s
+
+    saved = app.dependency_overrides[get_session]
+    app.dependency_overrides[get_session] = per_request_session
+    try:
+        raw = _reply_payload(sms_id)
+        resp = await client.post(
+            "/internal/agent/reply-sms", content=raw, headers=_signed(raw)
+        )
+    finally:
+        app.dependency_overrides[get_session] = saved
+
+    assert resp.json()["state"] == "skipped"
+    assert resp.json()["reason"] == "no_agent"
+    sms_mock.send_sms.assert_not_awaited()
