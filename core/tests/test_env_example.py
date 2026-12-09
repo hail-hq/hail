@@ -26,7 +26,7 @@ READ_OUTSIDE_PYTHON = {
     "HAIL_TERRAFORM_STATE_BUCKET",
     "HAIL_TERRAFORM_STATE_REGION",
     "HAIL_TRACKING_DOMAIN",
-    "OPENROUTER_API_KEY",  # marketing image and video scripts
+    "OPENROUTER_API_KEY",  # the marketing media scripts in hail-website
 }
 
 # Vendor-only names that do not say which API the key calls. Google's SDKs
