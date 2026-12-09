@@ -152,8 +152,13 @@ class TelnyxNumberDiscovery:
         if region:
             params["filter[administrative_area]"] = region
         try:
+            # Several searches run at once (a place search checks a few
+            # places): a short rate limit is waited out once.
             data = await TelnyxClient(self._api_key, self._client).request(
-                "GET", "/available_phone_numbers", params=params
+                "GET",
+                "/available_phone_numbers",
+                params=params,
+                retry_rate_limit=True,
             )
         except httpx.HTTPStatusError as exc:
             # HTTPStatusError retains the raw body. Only explicit no-coverage
@@ -275,6 +280,39 @@ async def _priced_quotes(
     # sub-cent price must skip this offer, not fail the whole carrier.
     priced = [(q, cents(q.monthly_cost)) for q in quotes]
     return [(q, m) for q, m in priced if q.currency == "USD" and m > 0]
+
+
+async def place_names(
+    country: str, region: str, client: httpx.AsyncClient | None = None
+) -> dict[str, int]:
+    """Telnyx's place names for local numbers in a US state or Canadian
+    province (``GET /inventory_coverage``, grouped by locality), with how
+    many numbers each has. Raises when Telnyx does not answer."""
+    api = TelnyxClient(client=client or get_http_client())
+    names: dict[str, int] = {}
+    page = 1
+    while True:
+        body = await api.request(
+            "GET",
+            "/inventory_coverage",
+            params={
+                "filter[country_code]": country,
+                "filter[administrative_area]": region,
+                "filter[groupBy]": "locality",
+                "filter[phone_number_type]": "local",
+                "filter[count]": "true",
+                "page[size]": "250",
+                "page[number]": str(page),
+            },
+            retry_rate_limit=True,
+        )
+        for row in body.get("data") or []:
+            name = row.get("group")
+            if isinstance(name, str) and name:
+                names[name] = names.get(name, 0) + int(row.get("count") or 0)
+        if page >= int((body.get("meta") or {}).get("total_pages") or 1):
+            return names
+        page += 1
 
 
 async def telnyx_stock(

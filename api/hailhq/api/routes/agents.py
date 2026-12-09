@@ -28,7 +28,11 @@ from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.numbers import NOT_CONFIGURED
 from hailhq.core import inbound_routing
-from hailhq.core.agent_tools.registry import integration_tool_names, known_tool_names
+from hailhq.core.agent_tools.registry import (
+    integration_tool_names,
+    known_tool_names,
+    unlisted_tool_names,
+)
 from hailhq.core.call_flows import (
     InboundNotConfigured,
     flow_can_answer,
@@ -105,16 +109,19 @@ async def _load_owned(db: AsyncSession, agent_id: UUID, org_id: UUID) -> Agent:
     return agent
 
 
-def _check_tools(tools: list[str] | None) -> None:
-    """Unknown tool names fail here, not on the first call that uses the agent."""
+def _check_tools(tools: list[str] | None) -> list[str] | None:
+    """Unknown tool names fail here, not on the first call that uses the
+    agent. Returns the list without the tools no list holds."""
     if tools is None:
-        return
+        return None
     known = known_tool_names()
     unknown = sorted(set(tools) - known)
     if unknown:
         raise unprocessable(
             f"unknown tools: {', '.join(unknown)}", loc=["body", "tools"]
         )
+    unlisted = unlisted_tool_names()
+    return [t for t in tools if t not in unlisted]
 
 
 def _check_integration_tools(names: list[str] | None) -> list[str] | None:
@@ -259,7 +266,7 @@ async def create_agent(
 ) -> AgentResponse:
     """Create an agent. Route numbers to it with PATCH /numbers/{id}, or
     place calls with it via ``agent_id`` on POST /calls."""
-    _check_tools(body.tools)
+    tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
     if body.knowledge:
@@ -278,7 +285,7 @@ async def create_agent(
         voice_config=(
             await _saved_voice(db, principal.organization_id, body.voice_config)
         ).model_dump(mode="json"),
-        tools=_with_handover_tool(body.tools, bool(handover)),
+        tools=_with_handover_tool(tools, bool(handover)),
         max_duration_seconds=body.max_duration_seconds,
         handover_max_duration_seconds=body.handover_max_duration_seconds,
         voice_enabled=body.voice_enabled,
@@ -373,7 +380,7 @@ async def update_agent(
     changes.pop("handover_contacts", None)
     changes.pop("http_tools", None)
     if "tools" in changes:
-        _check_tools(changes["tools"])
+        changes["tools"] = _check_tools(changes["tools"])
     if "integration_tools" in changes:
         if changes["integration_tools"] is None:
             changes.pop("integration_tools")

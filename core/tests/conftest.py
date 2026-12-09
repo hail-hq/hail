@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
-from hailhq.core import voice_catalog
+from hailhq.core import carrier_places, voice_catalog
 from hailhq.core.knowledge import tagger
 from hailhq.core.providers.voice import twilio
 
@@ -26,6 +26,13 @@ def no_kept_twilio_prices(monkeypatch: pytest.MonkeyPatch):
     """Each test starts with no Twilio price kept from another test."""
     monkeypatch.setattr(twilio, "_priced", {})
     monkeypatch.setattr(twilio, "_priced_locks", {})
+
+
+@pytest.fixture(autouse=True)
+def no_live_carrier_place_names(monkeypatch: pytest.MonkeyPatch):
+    """Tests never read a carrier's real place names; none unless a test
+    sets them."""
+    monkeypatch.setattr(carrier_places, "other_names", AsyncMock(return_value=[]))
 
 
 @pytest.fixture(autouse=True)

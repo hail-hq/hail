@@ -27,6 +27,7 @@ from uuid import UUID
 from hailhq.core.agent_tools.extend_call import NAME as EXTEND_TOOL
 from hailhq.core.call_limits import (
     EXTEND_MAX_TOTAL_SECONDS,
+    default_call_limit_seconds,
     duration_words,
     soft_end_lead_seconds,
 )
@@ -38,6 +39,15 @@ PAUSE_SECONDS = 1.0
 _POLL_SECONDS = 0.2
 # Closer to the end than this, the note is skipped: the goodbye is next.
 SOFT_END_MIN_SECONDS = 10.0
+
+
+def call_limit_seconds(metadata: dict[str, Any]) -> int:
+    """Every call has a time limit: the call's own when it is a positive
+    number, else :func:`default_call_limit_seconds`. So a hold or a silent
+    line always ends, at the latest at the limit."""
+    value = metadata.get("max_duration_seconds")
+    number = isinstance(value, int | float) and not isinstance(value, bool)
+    return int(value) if number and value > 0 else default_call_limit_seconds()
 
 
 class CallLimit:

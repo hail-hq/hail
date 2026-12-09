@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
           enable-cache: false
@@ -30,7 +30,7 @@ jobs:
           uv sync --all-packages --all-extras
           uv run python scripts/ops/sync_voice_genders.py --summary-file /tmp/sync-summary.md
       - name: Open PR on change
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
         with:
           branch: voices/genders-sync
           title: "chore(voice): voice gender sync"

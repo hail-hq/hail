@@ -1242,6 +1242,30 @@ async def test_post_calls_rejects_unknown_tool(
     assert "launch_rocket" in resp.text
 
 
+async def test_post_calls_accepts_tools_every_call_keeps(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "tools": ["end_call", "wait_for_other_party", "hail_settings_help"],
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    metadata = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert metadata["tools"] == ["end_call"]
+
+
 async def test_post_calls_forwards_tools_in_dispatch_metadata(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
@@ -1455,7 +1479,8 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
         ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
-        (None, [{"contact_id": "test", "label": "Sam"}], 0, None),
+        # Every call has a limit: a default of 0 means 300 seconds, not none.
+        (None, [{"contact_id": "test", "label": "Sam"}], 0, 2835),
     ],
 )
 async def test_outbound_native_limit_reserves_only_available_handover(
@@ -1474,9 +1499,7 @@ async def test_outbound_native_limit_reserves_only_available_handover(
 
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
-    monkeypatch.setattr(
-        calls_mod.settings, "hail_voice_max_duration_seconds", agent_limit
-    )
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", agent_limit)
     resolve_targets = AsyncMock(return_value=targets)
     monkeypatch.setattr(calls_mod, "handover_targets", resolve_targets)
     resp = await client.post(

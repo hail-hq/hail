@@ -47,7 +47,12 @@ at call end. It never uses the call's chain. With none of them, AMD is skipped
 and the call talks. A per-call LLM, or an org LLM without fallback, is used
 alone. An org LLM with fallback goes first, then every usable house
 classifier: its fallback chain starts with Sonnet 5.5, which rejects a forced
-tool.
+tool. The hold check (a word heard during a hold) uses the same classifiers,
+with one change: with a per-call LLM, or an org LLM without fallback, it
+uses the house classifiers instead of the conversation model
+(`build_hold_classifier` in `agent.py`), and with none of them a word ends
+the hold. With an org LLM and fallback on, it tries the org model first,
+as AMD does.
 
 `ANTHROPIC_MODEL` as the classifier works only when that model accepts a
 forced tool (Haiku 5.5 does, Sonnet 5.5 does not, see Forced tools). With

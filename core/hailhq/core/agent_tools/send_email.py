@@ -16,7 +16,13 @@ import unicodedata
 import uuid
 from typing import Any
 
-from hailhq.core.agent_tools.spec import NO_CALL, SPOKEN_FALLBACK, ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import (
+    NO_CALL,
+    Refusal,
+    ToolContext,
+    ToolSpec,
+    api_answer,
+)
 from hailhq.core.caller_email_lines import caller_email_lines
 from hailhq.core.config import settings
 from hailhq.core.email_sender import head_retired_by_other_org
@@ -46,7 +52,7 @@ def is_self_recipient(name: str, *, on_call: bool = False) -> bool:
     return name.strip().casefold() in names
 
 
-_UNAVAILABLE = "Email is not available right now."
+_UNAVAILABLE = Refusal("Email is not available right now.")
 # Longest org name in the fixed lines of an email to the caller.
 MAX_ORG_NAME_CHARS = 100
 # Control, format and surrogate characters: they could break or disguise text.
@@ -194,9 +200,9 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     # through and 422 at the route, surfacing only a generic apology. Catch
     # it here with tailored, actionable prompts instead of posting at all.
     if not recipient_name:
-        return "I need the recipient's name before I can send the email."
+        return Refusal("I need the recipient's name before I can send the email.")
     if not subject.strip() or not body_text.strip():
-        return "I need a subject and a message before I can send the email."
+        return Refusal("I need a subject and a message before I can send the email.")
     if ctx.inbound_email_id is not None:
         # Same message, same id: a retried run cannot send it twice, and a
         # different message to the same person still goes.
@@ -242,7 +248,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
             },
         },
     )
-    return str(resp.get("spoken", SPOKEN_FALLBACK))
+    return api_answer(resp)
 
 
 SPEC = ToolSpec(

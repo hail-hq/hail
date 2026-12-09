@@ -1,7 +1,8 @@
 # Call duration limits
 
-Set `max_duration_seconds` on the agent or workspace. A call runs through
-three steps:
+Set `max_duration_seconds` on the agent or workspace. Every call has a
+limit: with none set, `HAIL_VOICE_MAX_DURATION_SECONDS` applies, and when
+that is 0 or less, 300 seconds. A call runs through three steps:
 
 1. **Soft end.** Shortly before the limit, the agent gets a private note
    (never spoken): finish the task, confirm the outcome details it still
@@ -14,9 +15,8 @@ three steps:
    before the new end, at most half of the time then left. The limit's
    clock starts where the goodbye timer is armed (before machine detection
    and the greeting), not when the tools are built.
-2. **Extension.** `extend_call` is on every call with a time limit,
-   whatever its `tools` list says (it is hidden only when the call has no
-   limit or the voicebot has no API client). It adds 1 to 10 minutes per
+2. **Extension.** `extend_call` is on every call, whatever its `tools`
+   list says (it is hidden only when the voicebot has no API client). It adds 1 to 10 minutes per
    use, and at most 10 minutes per call in total. The API adds only what the workspace's
    plan minutes and balance pay for. It prices the whole call with the new
    limit, the way a call start does (per-call fee from the plan first),
@@ -49,7 +49,7 @@ worker or later room API requests.
 | Caller | Agent limit + 80s ringing + 30s hangup grace + 600s (the most `extend_call` can add) |
 | Caller with an eligible transfer | Above + handover limit + 25s pickup checks |
 | New handover contact | Handover limit + 30s ringing + 25s pickup checks + 30s grace |
-| Agent limit disabled (`0`) | Omit the caller limit; a later handover leg still receives its own positive limit |
+| Agent limit not set, or `0` | The workspace limit, else `HAIL_VOICE_MAX_DURATION_SECONDS`, else 300s (0 or less is never "no limit"), with the caller budget above |
 | Inbound caller | Existing trunk policy; this change does not alter shared inbound trunks |
 
 For a 300-second agent limit, an ordinary outbound call receives a

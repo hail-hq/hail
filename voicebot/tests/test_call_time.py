@@ -7,7 +7,8 @@ from uuid import UUID
 import pytest
 from hailhq.core.agent_tools import extend_call
 from hailhq.core.agent_tools.spec import ToolContext
-from hailhq.core.call_limits import EXTEND_MAX_TOTAL_SECONDS
+from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS, EXTEND_MAX_TOTAL_SECONDS
+from hailhq.core.config import settings as core_settings
 from hailhq.voicebot import agent, call_time
 from hailhq.voicebot.call_time import CallLimit, soft_end_note, warn_before_end
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
@@ -426,3 +427,25 @@ def test_session_shape_used_by_pause_check():
     assert not call_time._quiet(
         SimpleNamespace(user_state="listening", agent_state="speaking")
     )
+
+
+@pytest.mark.parametrize("value", [None, 0, -5, "600", True])
+def test_every_call_gets_a_limit(monkeypatch, value):
+    """A call that sets no usable limit gets the deployment's, so a hold or
+    a silent line always ends."""
+    monkeypatch.setattr(core_settings, "hail_voice_max_duration_seconds", 420)
+    assert call_time.call_limit_seconds({"max_duration_seconds": value}) == 420
+    assert call_time.call_limit_seconds({}) == 420
+
+
+@pytest.mark.parametrize("default", [0, -1])
+def test_a_deployment_without_a_limit_still_limits_calls(monkeypatch, default):
+    monkeypatch.setattr(core_settings, "hail_voice_max_duration_seconds", default)
+    assert call_time.call_limit_seconds({"max_duration_seconds": 0}) == 300
+    assert call_time.call_limit_seconds({"max_duration_seconds": None}) == 300
+    assert DEFAULT_CALL_LIMIT_SECONDS == 300
+
+
+def test_a_calls_own_limit_wins(monkeypatch):
+    monkeypatch.setattr(core_settings, "hail_voice_max_duration_seconds", 300)
+    assert call_time.call_limit_seconds({"max_duration_seconds": 900}) == 900

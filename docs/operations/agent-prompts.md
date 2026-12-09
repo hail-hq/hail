@@ -90,7 +90,8 @@ Existing duration limits and interruption handling still apply.
 
 A tool spec with `on_every_call=True` stays on every call, whatever the
 `tools` list says, and skips the availability check. Today that is
-`end_call`, `extend_call`, `send_dtmf` and the settings guide. A tool that
+`end_call`, `extend_call`, `send_dtmf`, `wait_for_other_party` and the
+settings guide. A tool that
 cannot run without part of the call's context names it in `needs`
 (`extend_call` needs `api` and `time_limit`): a call without it does not get
 the tool, and the fallback after a failed build keeps only every-call tools

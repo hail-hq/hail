@@ -56,7 +56,8 @@ async def test_gemini_synthesizes_with_the_correct_credentials(monkeypatch, mode
         )
         renderer = build_tts(org, language="en")
         try:
-            assert type(renderer) is gemini_tts.TTS
+            # Gemini does not read <spell> tags: it gets text without them.
+            assert type(renderer._wrapped) is gemini_tts.TTS
             async with renderer.synthesize("Good morning.") as stream:
                 assert (
                     sum([chunk.frame.samples_per_channel async for chunk in stream])

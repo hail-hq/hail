@@ -16,7 +16,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from hailhq.core.agent_tools.spec import NO_CALL, ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import NO_CALL, Refusal, ToolContext, ToolSpec
 from hailhq.core.call_limits import (
     EXTEND_MAX_TOTAL_SECONDS,
     EXTEND_STEP_MAX_MINUTES,
@@ -26,20 +26,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 NAME = "extend_call"
 
-_UNAVAILABLE = "I can't add time to this call right now."
+# Every answer that adds no time is a Refusal (the tool_call event says
+# ok false).
+_UNAVAILABLE = Refusal("I can't add time to this call right now.")
+_ENDING = Refusal("The call is already ending.")
 _FINISH = " Finish the task in the time left and confirm the details you still need."
 # Why the API refused, as the model reads it. Never billing words the
 # agent could repeat to the other party.
-_AFTER_TRANSFER = "Time can't be added to this call after a transfer."
+_AFTER_TRANSFER = Refusal("Time can't be added to this call after a transfer.")
 _REFUSALS = {
-    "max_total": "This call already has all the extra time it can get.",
-    "balance": "More time can't be added to this call.",
+    "max_total": Refusal("This call already has all the extra time it can get."),
+    "balance": Refusal("More time can't be added to this call."),
     # The API's reason once a handover dial was approved.
     "handover": _AFTER_TRANSFER,
     # The voicebot's: a contact on the line, or a transfer tried.
     "transferred": _AFTER_TRANSFER,
 }
-_REFUSED = "Time could not be added right now."
+_REFUSED = Refusal("Time could not be added right now.")
 
 
 def _minutes(raw: Any) -> int | None:
@@ -67,12 +70,14 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
         return _UNAVAILABLE
     blocked = limit.blocked()
     if blocked == "ending":
-        return "The call is already ending."
+        return _ENDING
     if blocked is not None:
         return _REFUSALS.get(blocked, _REFUSED)
     minutes = _minutes(args.get("minutes"))
     if minutes is None:
-        return f"Ask for a whole number of minutes from 1 to {EXTEND_STEP_MAX_MINUTES}."
+        return Refusal(
+            f"Ask for a whole number of minutes from 1 to {EXTEND_STEP_MAX_MINUTES}."
+        )
     before = limit.limit_seconds
     reply = await ctx.api.post(
         "/internal/agent/extend-call",
@@ -82,18 +87,19 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     if isinstance(now, int):
         # Only grows: a reply to a resent request cannot shorten it.
         limit.set_limit(now)
-    if limit.blocked() == "ending":
-        # The goodbye started while the request ran.
-        return "The call is already ending."
-    left = duration_words(limit.seconds_left())
     added = limit.limit_seconds - before
+    if limit.blocked() == "ending":
+        # The goodbye started while the request ran. Minutes the API added
+        # still count (they are billed), so that run is not a refusal.
+        return _ENDING if added <= 0 else str(_ENDING)
+    left = duration_words(limit.seconds_left())
     # A resent request whose first try added less than asked comes back
     # refused, but the limit grew: that is the answer that counts.
     if added <= 0 and not reply.get("ok"):
         refusal = _REFUSALS.get(str(reply.get("reason")), _REFUSED)
-        return f"{refusal} The call ends in about {left}.{_FINISH}"
+        return Refusal(f"{refusal} The call ends in about {left}.{_FINISH}")
     if added <= 0:
-        return f"The call ends in about {left}."
+        return Refusal(f"The call ends in about {left}.")
     out = f"Added {duration_words(added)}. The call now ends in about {left}."
     if not reply.get("extend_left_seconds"):
         out += " No more time can be added after this."

@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import schemas
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import all_tools, call_tools
 from hailhq.core.agent_tools.send_email import (
     EMAIL_RUN_SPEC,
     MAX_ORG_NAME_CHARS,
@@ -19,7 +20,8 @@ from hailhq.core.agent_tools.send_email import (
     caller_email_subject,
     is_self_recipient,
 )
-from hailhq.core.agent_tools.spec import ToolContext
+from hailhq.core.agent_tools.spec import Refusal, ToolContext
+from hailhq.core.agent_tools.thread_history import _NO_THREAD as NO_THREAD
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -496,7 +498,8 @@ async def test_thread_history_refuses_another_org(async_session):
         _ctx(call_id=call.id, organization_id=uuid.uuid4()), {}
     )
 
-    assert out == "There is nothing earlier."
+    # No thread it may read: a refusal, not an empty thread.
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def test_thread_history_without_agent_on_call(async_session):
@@ -505,7 +508,7 @@ async def test_thread_history_without_agent_on_call(async_session):
     out = await tools["thread_history"].execute(
         _ctx(call_id=uuid.uuid4(), organization_id=org), {}
     )
-    assert out == "There is nothing earlier."
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def _many(session, n=5):
@@ -615,7 +618,7 @@ async def test_thread_history_withheld_caller(async_session):
     await async_session.commit()
     tool = {t.name: t for t in all_tools()}["thread_history"]
     ctx = _ctx(call_id=call.id, organization_id=org)
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    assert await tool.execute(ctx, {}) == NO_THREAD
     assert await tool.execute(ctx, {"item_id": "sms:" + str(uuid.uuid4())}) == (
         "I can't find that message."
     )
@@ -759,13 +762,17 @@ async def test_thread_history_scope_of_another_org_reads_nothing(async_session):
         organization_id=uuid.uuid4(),
         thread=ThreadScope(org, call.agent_id, "+33612345678", "+14155550100"),
     )
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    out = await tool.execute(ctx, {})
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def test_thread_history_without_call_or_scope_reads_nothing():
     tool = {t.name: t for t in all_tools()}["thread_history"]
     ctx = _ctx(call_id=None)
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    out = await tool.execute(ctx, {})
+    assert out == NO_THREAD and isinstance(out, Refusal)
+    for args in ({"before": "sms:x"}, {"query": "order"}, {"source": "sms"}):
+        assert isinstance(await tool.execute(ctx, args), Refusal)
     assert await tool.execute(ctx, {"item_id": "sms:x"}) == (
         "I can't find that message."
     )
@@ -810,3 +817,14 @@ def test_tools_field_names_every_call_tool(model):
     for spec in all_tools():
         if spec.on_every_call:
             assert spec.name in text, (model.__name__, spec.name)
+
+
+@pytest.mark.parametrize(
+    "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
+)
+def test_tools_description_names_every_tool_each_call_keeps(model) -> None:
+
+    description = model.model_fields["tools"].description
+    for spec in call_tools():
+        if spec.on_every_call and spec.name != hail_help.SPEC.name:
+            assert spec.name in description, (model.__name__, spec.name)

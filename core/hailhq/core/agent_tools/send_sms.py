@@ -13,7 +13,13 @@ import uuid
 from typing import Any
 
 from hailhq.core.agent_tools.send_email import MAX_RECIPIENT_NAME_CHARS
-from hailhq.core.agent_tools.spec import NO_CALL, SPOKEN_FALLBACK, ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import (
+    NO_CALL,
+    Refusal,
+    ToolContext,
+    ToolSpec,
+    api_answer,
+)
 from hailhq.core.config import settings
 from hailhq.core.models import PhoneNumber
 from sqlalchemy import select
@@ -21,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_BODY_CHARS = 480  # ~3 SMS segments; the internal route imports this as its cap
 
-_UNAVAILABLE = "Text messaging is not available right now."
+_UNAVAILABLE = Refusal("Text messaging is not available right now.")
 
 
 async def _is_available(organization_id: uuid.UUID, session: AsyncSession) -> bool:
@@ -50,7 +56,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     # through and 422 at the route, surfacing only a generic apology. Catch
     # it here with a tailored, actionable prompt instead of posting at all.
     if not body_text.strip():
-        return "I need the message text before I can send it."
+        return Refusal("I need the message text before I can send it.")
     resp = await ctx.api.post(
         "/internal/agent/send-sms",
         {
@@ -59,7 +65,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
             "body": body_text,
         },
     )
-    return str(resp.get("spoken", SPOKEN_FALLBACK))
+    return api_answer(resp)
 
 
 async def _execute_for_email(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -72,9 +78,9 @@ async def _execute_for_email(ctx: ToolContext, args: dict[str, Any]) -> str:
     ]
     body_text = str(args.get("body", ""))[:MAX_BODY_CHARS]
     if not recipient_name:
-        return "I need the recipient's name before I can send the text."
+        return Refusal("I need the recipient's name before I can send the text.")
     if not body_text.strip():
-        return "I need the message text before I can send it."
+        return Refusal("I need the message text before I can send it.")
     resp = await ctx.api.post(
         "/internal/agent/email-run/send-sms",
         {
@@ -90,7 +96,7 @@ async def _execute_for_email(ctx: ToolContext, args: dict[str, Any]) -> str:
             "body": body_text,
         },
     )
-    return str(resp.get("spoken", SPOKEN_FALLBACK))
+    return api_answer(resp)
 
 
 SPEC = ToolSpec(

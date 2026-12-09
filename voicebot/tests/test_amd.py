@@ -16,6 +16,7 @@ from uuid import UUID
 
 import pytest
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.config import settings as core_settings
 from hailhq.core.models import Call, CallEvent
 from hailhq.voicebot import amd as amd_mod
 from hailhq.voicebot import ivr as ivr_mod
@@ -778,9 +779,6 @@ async def _drive_entrypoint(
     if not real_amd_models:
         monkeypatch.setattr(agent_mod, "build_amd_models", lambda *a, **k: models)
     monkeypatch.setattr(agent_mod, "run_amd", run_amd_override or _fake_run_amd)
-    monkeypatch.setattr(
-        agent_mod.settings, "hail_voice_max_duration_seconds", 0, raising=False
-    )
 
     ctx = _FakeAmdCtx(
         metadata=json.dumps(
@@ -823,7 +821,7 @@ async def test_noise_recovery_preserves_recording_lifecycle(
 ):
     from hailhq.voicebot import agent as agent_mod
 
-    monkeypatch.setattr(agent_mod.settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     start = AsyncMock()
     stop = AsyncMock()

@@ -39,7 +39,7 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.route_prefixes import request_mount_prefix
-from hailhq.core.agent_tools.registry import known_tool_names
+from hailhq.core.agent_tools.registry import known_tool_names, unlisted_tool_names
 from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
@@ -55,10 +55,9 @@ from hailhq.core.call_allowance import (
 )
 from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
-from hailhq.core.call_limits import outbound_call_backstop
+from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import check_call_allowed
-from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
@@ -299,11 +298,8 @@ async def _cap_to_balance(
         if await get_balance_cents(db, org) <= 0:
             await _refuse_unfunded(db, principal, idem, legs)
         logger.warning("call price unknown for org %s; default limit", org)
-        # A limit of 0 means none (HAIL_VOICE_MAX_DURATION_SECONDS=0).
         return (
-            shorter_limit(
-                max_duration_seconds, settings.hail_voice_max_duration_seconds
-            ),
+            shorter_limit(max_duration_seconds, default_call_limit_seconds()),
             None,
         )
     per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
@@ -511,6 +507,12 @@ async def create_call(
                     f"unknown tools: {', '.join(unknown)}", loc=["body", "tools"]
                 ),
             )
+        # The hold tool and the settings guide may be named: every call
+        # keeps them whatever the list says, so they are dropped here.
+        unlisted = unlisted_tool_names()
+        body = body.model_copy(
+            update={"tools": [t for t in body.tools if t not in unlisted]}
+        )
 
     # Language/provider compatibility gate, reject before any Call row is
     # created. Deterministic on request + org config, so failures are
@@ -704,7 +706,7 @@ async def create_call(
     max_duration_seconds = (
         (agent.max_duration_seconds if agent else None)
         or (org_call_settings.max_duration_seconds if org_call_settings else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     ai_disclosure_line = (agent.ai_disclosure_line if agent else None) or (
         org_call_settings.ai_disclosure_line if org_call_settings else None
