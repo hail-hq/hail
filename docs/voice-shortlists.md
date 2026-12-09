@@ -63,6 +63,10 @@ options remain available, including those without house suggestions.
 Charon (Gemini) is Hail's default voice in every language Gemini speaks. The
 picker shows it first and calls with no saved voice speak it.
 
+Each preset voice (Gemini, xAI, AssemblyAI) carries `multilingual: true` in
+the catalogue: one voice speaks every language its provider supports. Cartesia
+and ElevenLabs choices leave the key out.
+
 `core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
 language, each listened to at phone quality and approved by the owner. Each
 entry has a provider, a voice ID, a gender and a reason.
