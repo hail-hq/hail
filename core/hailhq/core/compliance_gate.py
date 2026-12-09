@@ -431,6 +431,7 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
         country=country_of(to_e164) or "unknown",
     )
     failures: list[str] = []
+    raised = ""
     started = time.monotonic()
     try:
         # read_text has its own time limit; this one also covers what comes
@@ -449,12 +450,13 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
     except TimeoutError:
         answer, failures = None, ["timeout"]
     except Exception as exc:
-        logger.warning("send intent check failed (%s)", type(exc).__name__)
-        answer, failures = None, ["error"]
+        answer, failures, raised = None, ["error"], f", {type(exc).__name__}"
     detail["latency_ms"] = round((time.monotonic() - started) * 1000)
     if not _valid_intent_answer(answer):
         detail["error"] = failures[0] if failures else "bad_answer"
-        logger.warning("send intent check not done, send allowed (%s)", detail["error"])
+        logger.warning(
+            "send intent check not done, send allowed (%s%s)", detail["error"], raised
+        )
         return GateResult(allowed=True, checks=checks)
     detail["checked"] = True
     for key in _INTENT_SCHEMA["required"]:
@@ -468,6 +470,19 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
     )
 
 
+async def _check_send_intent_released(
+    db: AsyncSession, content: SendContent, to_e164: str
+) -> GateResult:
+    """``check_send_intent`` after ending the gate's read-only transaction.
+    The model can take seconds, and a request must not hold one of the few
+    pooled connections while it waits. The routes that pass ``content``
+    have written nothing yet, and their sessions keep loaded rows on commit
+    (``expire_on_commit=False``)."""
+    if db.in_transaction():
+        await db.commit()
+    return await check_send_intent(content, to_e164)
+
+
 async def check_call_allowed(
     db: AsyncSession,
     organization_id: UUID,
@@ -477,7 +492,9 @@ async def check_call_allowed(
 ) -> GateResult:
     """Pre-send checks for an outbound call: suppression, national DNC,
     premium-rate prefix block, velocity cap, then the send intent check
-    when ``content`` is given (last: it is the slow one).
+    when ``content`` is given (last: it is the slow one). With ``content``,
+    the gate commits the session before the model call: pass it only
+    before the route writes anything.
 
     Note on the velocity cap: it counts ``usage_events`` rows
     (``channel='voice'``), which the voicebot writes at call *completion*
@@ -509,7 +526,7 @@ async def check_call_allowed(
         return GateResult(allowed=False, reason=reason, checks=checks)
 
     if content is not None:
-        intent = await check_send_intent(content, to_e164)
+        intent = await _check_send_intent_released(db, content, to_e164)
         checks.update(intent.checks)
         if not intent.allowed:
             return GateResult(allowed=False, reason=intent.reason, checks=checks)
@@ -540,7 +557,8 @@ async def check_sms_allowed(
 ) -> GateResult:
     """Pre-send checks for an outbound SMS: suppression, national DNC,
     premium-rate prefix block, velocity cap, then the send intent check
-    when ``content`` is given. Mirrors
+    when ``content`` is given (it commits the session first, as in
+    ``check_call_allowed``). Mirrors
     ``check_call_allowed``'s single-E.164 shape (not
     ``check_email_allowed``'s list shape) — Twilio's Messages API is
     single-recipient per call.
@@ -585,7 +603,7 @@ async def check_sms_allowed(
         return GateResult(allowed=False, reason=reason, checks=checks)
 
     if content is not None:
-        intent = await check_send_intent(content, to_e164)
+        intent = await _check_send_intent_released(db, content, to_e164)
         checks.update(intent.checks)
         if not intent.allowed:
             return GateResult(allowed=False, reason=intent.reason, checks=checks)

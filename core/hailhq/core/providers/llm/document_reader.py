@@ -345,9 +345,10 @@ async def read_text(
 ) -> dict[str, Any] | None:
     """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
     JSON that matches ``schema``. One try. ``system`` (when given) holds
-    the instructions, so ``prompt`` can be untrusted data alone. None when it is not configured,
-    or the call fails, times out, stops early or gives no JSON: the caller
-    goes on without it. On a failure, ``failures`` (when given) gets why:
+    the instructions, so ``prompt`` can be untrusted data alone. None when
+    it is not configured, or the call fails, times out, stops early or gives
+    no JSON: the caller goes on without it. On a failure, ``failures``
+    (when given) gets why:
     ``error`` (the call failed or timed out: a try again may help),
     ``stopped`` (the answer stopped early, such as at ``max_tokens``) or
     ``json``. Logs only the exception type, never the prompt or the
