@@ -18,6 +18,11 @@ starts the other ("400" and "4000") still counts a lot: a recognizer that
 writes numbers as digits often drops or adds a zero ("four hundred" for
 "four thousand"). A few spoken letters ("l v") may form one part ("lv").
 
+A code with no letter part (an article number such as "4711-2030") is
+compared digit by digit with the numbers said, and is offered only when it
+has at least ``_MIN_BARE_DIGITS`` digits and one digit at most is wrong: a
+shorter number is mostly a price or a count.
+
 Only codes with a digit part near one of the message's digit parts are
 scored, so a workspace with thousands of codes stays fast. A message with
 no number of two digits or more gets no suggestions: a single digit is
@@ -27,7 +32,7 @@ mostly a count ("3 units").
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from uuid import UUID
@@ -77,6 +82,9 @@ _MAX_SCORED = 400
 # A message needs a number of at least this many digits for suggestions: a
 # single digit is mostly a count ("3 units"), not a code.
 _MIN_DIGITS = 2
+# A code with no letter part needs this many digits to be offered: a
+# shorter number said is mostly a price or a count.
+_MIN_BARE_DIGITS = 5
 
 _WORD = regex.compile(r"[\p{L}\p{M}\p{N}]+")
 _PART = regex.compile(r"\p{N}+|[\p{L}\p{M}]+")
@@ -189,6 +197,10 @@ class _Code:
     display: str
     parts: tuple[str, ...]
     digits: tuple[str, ...]
+    # The code's parts joined ("ngm2r4000lv"): what a full mention spells.
+    spelled: str
+    # No letter part: compared digit by digit (``_bare_score``).
+    bare: bool
 
 
 class CodeBook:
@@ -202,8 +214,13 @@ class CodeBook:
             # A one-digit part ("4" in "M4T") starts half the numbers said:
             # it never makes a code near, or it would fill ``_MAX_SCORED``.
             digits = tuple(p for p in parts if _is_digits(p) and len(p) >= _MIN_DIGITS)
+            bare = all(_is_digits(p) for p in parts)
+            if bare and sum(map(len, parts)) < _MIN_BARE_DIGITS:
+                continue
             if digits:
-                self._codes.append(_Code(key, display, parts, digits))
+                self._codes.append(
+                    _Code(key, display, parts, digits, "".join(parts), bare)
+                )
 
     def __len__(self) -> int:
         return len(self._codes)
@@ -213,26 +230,20 @@ class CodeBook:
         best first, at most ``MAX_SUGGESTIONS``. Empty when ``text`` has no
         digit, names its only code in full, or nothing is close."""
         said = _message_parts(text)
-        numbers = list(
-            dict.fromkeys(
-                p
-                for p in said
-                if p != _BREAK and _is_digits(p) and len(p) >= _MIN_DIGITS
-            )
-        )[:_MAX_NUMBERS]
+        numbers = _numbers(said)
         # A code said in full needs no suggestion, but another code in the
         # same text still may (a call turn joins the caller's last
-        # sentences): the full code's numbers become breaks, and the rest of
-        # the text is ranked again.
+        # sentences): the words that spelled it become breaks, and the rest
+        # of the text is ranked again.
         while numbers and self._codes:
             full, scored = self._rank(said, numbers)
             if not full:
                 break
-            taken = full & set(numbers)
-            if not taken:
+            marked = _mark(said, full)
+            if marked == said:
                 return []
-            said = [_BREAK if p in taken else p for p in said]
-            numbers = [n for n in numbers if n not in taken]
+            said = marked
+            numbers = _numbers(said)
         else:
             return []
         scored.sort(key=lambda s: -s[0])
@@ -244,7 +255,7 @@ class CodeBook:
     def _rank(
         self, said: list[str], numbers: list[str]
     ) -> tuple[set[str], list[tuple[float, str]]]:
-        """The digit parts of the codes ``said`` names in full, and the
+        """The codes ``said`` names in full (``_Code.spelled``), and the
         other codes close enough to suggest, with their scores."""
         # The nearest codes first, so the cap never depends on row order.
         near: list[tuple[int, _Code]] = []
@@ -261,15 +272,65 @@ class CodeBook:
         full: set[str] = set()
         scored: list[tuple[float, str]] = []
         for _, code in near[:_MAX_SCORED]:
-            windows = _windows(said, code.digits, numbers)
-            if not any(_letters_heard(w, code.parts) for w in windows):
-                continue
-            score = max(_score(w, code.parts) for w in windows)
+            if code.bare:
+                score = _bare_score(said, code.spelled)
+            else:
+                windows = _windows(said, code.digits, numbers)
+                if not any(_letters_heard(w, code.parts) for w in windows):
+                    continue
+                score = max(_score(w, code.parts) for w in windows)
             if score >= _EXACT:
-                full.update(code.digits)
+                full.add(code.spelled)
             elif score >= MIN_SCORE:
                 scored.append((score, code.display))
         return full, scored
+
+
+def _numbers(said: Sequence[str]) -> list[str]:
+    """The distinct numbers of ``said`` long enough to be part of a code,
+    at most ``_MAX_NUMBERS``."""
+    return list(
+        dict.fromkeys(
+            p for p in said if p != _BREAK and _is_digits(p) and len(p) >= _MIN_DIGITS
+        )
+    )[:_MAX_NUMBERS]
+
+
+def _runs(said: Sequence[str], chars: int) -> Iterator[tuple[int, int, str]]:
+    """Each stretch of neighbouring parts of ``said`` with no break, at most
+    ``chars`` characters joined: (start, end, the parts joined)."""
+    for i in range(len(said)):
+        joined = ""
+        for j in range(i, len(said)):
+            if said[j] == _BREAK or len(joined) + len(said[j]) > chars:
+                break
+            joined += said[j]
+            yield i, j + 1, joined
+
+
+def _mark(said: list[str], spelled: set[str]) -> list[str]:
+    """``said`` with the parts that spell one of the ``spelled`` codes in
+    full ("ng k 40 00 lv") turned into breaks; the other parts stay, even
+    the same numbers in another code."""
+    out = list(said)
+    for start, end, joined in _runs(said, max(map(len, spelled))):
+        if joined in spelled:
+            out[start:end] = [_BREAK] * (end - start)
+    return out
+
+
+def _bare_score(said: Sequence[str], spelled: str) -> float:
+    """How well a code of digits only appears in ``said``: neighbouring
+    numbers joined ("4711 2030"), one wrong digit allowed. 1.0 is exact;
+    0 when two digits or more are wrong."""
+    best = 0.0
+    for _, _, joined in _runs(said, len(spelled) + 1):
+        if not joined.isdigit():
+            continue
+        wrong = _distance(joined, spelled)
+        if wrong <= 1:
+            best = max(best, 1 - wrong / max(len(joined), len(spelled)))
+    return best
 
 
 def _letters_heard(said: Sequence[str], code: Sequence[str]) -> bool:

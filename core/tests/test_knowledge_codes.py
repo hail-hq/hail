@@ -52,6 +52,27 @@ def test_a_code_said_in_full_leaves_another_misheard_one() -> None:
     assert book().closest("NG-K4000-LV, also NG K 8000?")[0] == "NG-K8000-LV"
 
 
+def test_a_full_code_leaves_the_same_number_in_another_code() -> None:
+    # Only the words that spelled the full code are set aside: the same
+    # number in the misheard code after it still counts.
+    said = "NG-K4000-LV and the m2 r 4000 tx"
+    assert book().closest(said)[0] == "NG-M2R4000-TS"
+    # A full code with its number said in two parts still frees the rest.
+    said = "ng k 40 00 lv and the m2r 400 ts"
+    assert book().closest(said)[0] == "NG-M2R4000-TS"
+
+
+def test_a_code_of_digits_only_is_offered_when_one_digit_is_wrong() -> None:
+    digits = book([*CODES, "4711-2030", "100234", "4711"])
+    assert digits.closest("article 10234 please") == ["100234"]
+    assert digits.closest("is 4711 2031 in stock") == ["4711-2030"]
+    # Said in full, or two digits wrong: nothing to offer.
+    assert digits.closest("is 4711 2030 in stock") == []
+    assert digits.closest("article 109934") == []
+    # Too short to be told from a price or a count.
+    assert len(book(["4711"])) == 0
+
+
 def test_counts_prices_and_plain_words_are_no_code() -> None:
     assert book().closest("I need 3 units") == []
     assert book().closest("I need 30 units") == []

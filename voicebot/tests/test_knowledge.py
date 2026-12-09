@@ -22,7 +22,7 @@ from hailhq.core.models import (
 from hailhq.core.prompts import KNOWLEDGE_CODES_HEADING, KNOWLEDGE_NO_MATCH
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import SpeechSanitizingAgent, _add_search_tool
 from hailhq.voicebot.knowledge import (
     CallKnowledge,
     ReplySearch,
@@ -189,6 +189,11 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
     # With the search tool: a question that finds nothing gets the search
     # rule, a filler turn does not (it would only add a model round).
     assert await knowledge.searcher() is not None
+    # Not before the agent has the tool (``search_on``).
+    assert await knowledge.context_for("do you sell garden furniture") == (
+        KNOWLEDGE_NO_MATCH
+    )
+    knowledge.search_on()
     assert await knowledge.context_for("do you sell garden furniture") != (
         KNOWLEDGE_NO_MATCH
     )
@@ -661,7 +666,8 @@ async def test_search_tool_finds_with_variations(async_session) -> None:
     # Nothing found: a plain answer that names the queries.
     nothing = await search(["garden furniture"])
     assert "garden furniture" in nothing
-    # Once the tool exists, the turn's rules say when to use it.
+    # Once the agent has the tool, the turn's rules say when to use it.
+    knowledge.search_on()
     section = await knowledge.context_for("what does error E 204 mean")
     assert "search_knowledge" in (section or "")
 
@@ -684,6 +690,32 @@ async def test_search_tool_limits(async_session, monkeypatch) -> None:
     assert isinstance(await search(["NG M4T12000 LV"]), Refusal)
 
 
+async def test_parallel_searches_run_a_shared_query_once(
+    async_session, monkeypatch
+) -> None:
+    """Two tool calls in one model response: the query both name is
+    searched and counted once."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    await knowledge.context_for("which voltage")
+    run = knowledge._search
+    searched: list[str] = []
+
+    async def counting(text, vector, limit):
+        searched.append(text)
+        await asyncio.sleep(0)
+        return await run(text, vector, limit)
+
+    monkeypatch.setattr(knowledge, "_search", counting)
+    await asyncio.gather(
+        search(["NG K4000 LV", "NG K8000 LV"]), search(["NG K4000 LV"])
+    )
+    assert searched.count("NG K4000 LV") == 1
+    assert knowledge._searches == 2
+
+
 def test_nothing_found_names_queries_past_the_limit() -> None:
     # A query never run must not read as "not in the documents".
     text = module._nothing_found(["NG K4000 LV"], ["NG M2R4000 TS"])
@@ -701,6 +733,37 @@ async def test_search_tool_says_when_nothing_can_be_searched(async_session) -> N
     answer = await knowledge.search(["anything"])
     assert isinstance(answer, Refusal)
     assert answer == module._UNAVAILABLE
+
+
+class _ToolAgent:
+    """The part of a LiveKit agent ``_add_search_tool`` uses."""
+
+    def __init__(self) -> None:
+        self.tools: list = ["end_call"]
+
+    async def update_tools(self, tools: list) -> None:
+        self.tools = tools
+
+
+async def test_the_search_tool_joins_the_call_after_the_access_check(
+    async_session,
+) -> None:
+    """The call starts without the tool (the greeting never waits for the
+    check); the agent gets it, and the rules name it, once the check says
+    the agent uses the knowledge base."""
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    agent = _ToolAgent()
+    await _add_search_tool(agent, knowledge, "search_knowledge")
+    assert agent.tools == ["end_call", "search_knowledge"]
+    assert knowledge._tool
+
+    org, agent_id = await seed(async_session, agent_knowledge=False)
+    knowledge = await loaded(org, agent_id)
+    agent = _ToolAgent()
+    await _add_search_tool(agent, knowledge, "search_knowledge")
+    assert agent.tools == ["end_call"]
+    assert not knowledge._tool
 
 
 async def test_no_search_tool_without_the_knowledge_base(async_session) -> None:

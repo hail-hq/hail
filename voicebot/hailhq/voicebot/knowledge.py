@@ -389,6 +389,9 @@ class CallKnowledge:
         self._turn_key = ""
         self._turn_searches = 0
         self._answers: dict[str, list[Hit]] = {}
+        # One search at a time: two tool calls in one model response would
+        # otherwise both run (and count) a query neither has answered yet.
+        self._lock = asyncio.Lock()
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._load(), name="knowledge-load")
@@ -480,21 +483,19 @@ class CallKnowledge:
     async def searcher(self) -> Callable[[list[str]], Awaitable[str]] | None:
         """The search_knowledge tool's search, once the access check says
         the agent and workspace use the knowledge base; None when they do
-        not, or the check takes longer than ``ACCESS_CHECK_WAIT``."""
+        not, or the check takes longer than ``ACCESS_CHECK_WAIT``. The rules
+        name the tool only after ``search_on``."""
         try:
             await asyncio.wait_for(self._checked.wait(), ACCESS_CHECK_WAIT)
         except asyncio.TimeoutError:
             logger.warning("knowledge: access check too slow; no search tool")
             return None
-        if not self._uses:
-            return None
-        self._tool = True
-        return self.search
+        return self.search if self._uses else None
 
-    def search_off(self) -> None:
-        """The call ended up without the search_knowledge tool (its build
-        failed): the rules stop telling the model to call it."""
-        self._tool = False
+    def search_on(self) -> None:
+        """The agent has the search_knowledge tool now: the rules tell the
+        model when to call it."""
+        self._tool = True
 
     async def context_for(self, text: str) -> str | None:
         """The reference block for the caller's ``text``. When the agent
@@ -588,6 +589,10 @@ class CallKnowledge:
         run in this call is answered from memory and not counted. Refused
         past ``TURN_MAX_SEARCHES`` in the current caller turn or
         ``CALL_MAX_SEARCHES`` in the call. Never raises."""
+        async with self._lock:
+            return await self._search_queries(queries)
+
+    async def _search_queries(self, queries: list[str]) -> str:
         if not self.ready:
             loading = self._task is None or not self._task.done()
             return Refusal(_NOT_READY if loading else _UNAVAILABLE)
@@ -725,8 +730,14 @@ class ReplySearch:
         self._searches = 0
         self._answers: dict[str, list[Hit]] = {}
         self._codes: CodeBook | None = None
+        # One search at a time, as on calls (``CallKnowledge._lock``).
+        self._lock = asyncio.Lock()
 
     async def __call__(self, queries: list[str]) -> str:
+        async with self._lock:
+            return await self._search_queries(queries)
+
+    async def _search_queries(self, queries: list[str]) -> str:
         fresh = _fresh_queries(queries, self._answers)
         room = REPLY_MAX_SEARCHES - self._searches
         if fresh and room <= 0:

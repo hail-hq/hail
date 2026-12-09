@@ -164,7 +164,7 @@ from hailhq.voicebot.tools import (
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
-from livekit.agents.llm import LLM, LLMError
+from livekit.agents.llm import LLM, LLMError, Tool
 from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
@@ -435,6 +435,19 @@ class SpeechSanitizingAgent(Agent):
             group_spelled_stream(_sanitize_tts_stream(text), self.spell_region),
             model_settings,
         )
+
+
+async def _add_search_tool(agent: Agent, knowledge: CallKnowledge, tool: Tool) -> None:
+    """Give ``agent`` the search_knowledge ``tool`` once the knowledge access
+    check says it uses the knowledge base, then turn on the rules that name
+    it. Fails open: logged, the call goes on without the tool."""
+    try:
+        if await knowledge.searcher() is None:
+            return
+        await agent.update_tools([*agent.tools, tool])
+        knowledge.search_on()
+    except Exception as exc:
+        logger.warning("knowledge: search tool not added (%s)", type(exc).__name__)
 
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
@@ -3616,20 +3629,17 @@ async def _run_call(
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
             hold=hold.start,
             time_limit=call_limit,
-            # Built with the tools; kept only when the load's access check
-            # (started above, beside this setup) says the agent uses the
-            # knowledge base. Setup waits only for what is left of the check.
+            # Built with the tools, but held back: the agent gets it once the
+            # load's access check says it uses the knowledge base
+            # (``_add_search_tool``). The greeting never waits for the check.
             search_knowledge=knowledge.search if knowledge is not None else None,
         )
-        if knowledge is None or await knowledge.searcher() is None:
-            agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
+        search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
+        agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
         known, member = await party_task
         # Setup help is for the workspace's own members, not its customers.
         agent_tools = for_other_party(agent_tools, member=member)
         tool_names = [t.info.name for t in agent_tools]
-        if knowledge is not None and SEARCH_TOOL not in tool_names:
-            # The tool build failed: the rules must not name a missing tool.
-            knowledge.search_off()
         if agent_tools:
             logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
     finally:
@@ -3672,6 +3682,11 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    search_task = (
+        asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
+        if knowledge is not None and search_tool is not None
+        else None
+    )
     # Music starts a hold only once a person is on the line and no phone menu
     # plays: before that, the menu handling and the opening own the silence.
     hold.can_hold = lambda: agent.phone_menu is None or not agent.phone_menu.active
@@ -3843,6 +3858,9 @@ async def _run_call(
             if text_watch_task is not None and not text_watch_task.done():
                 text_watch_task.cancel()
                 await asyncio.gather(text_watch_task, return_exceptions=True)
+            if search_task is not None and not search_task.done():
+                search_task.cancel()
+                await asyncio.gather(search_task, return_exceptions=True)
             if event_tasks:
                 await asyncio.gather(*list(event_tasks), return_exceptions=True)
             if answer_tasks:
