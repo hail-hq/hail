@@ -15,6 +15,7 @@ import {
   TTSCompareTable,
 } from "./compare-table";
 import { MAX_COMPARE, compareHref } from "@/lib/url";
+import { useAsOf } from "./render-time";
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import {
   comparisonKey,
@@ -26,7 +27,6 @@ type Props = {
   llm: LLMRow[];
   stt: STTRow[];
   tts: TTSRow[];
-  renderedAt: number;
 };
 
 const noSubscription = () => () => {};
@@ -47,7 +47,7 @@ function parseIds(raw: string | null, knownIds: Map<string, string>): string[] {
   return [...new Set(filtered)].slice(0, MAX_COMPARE);
 }
 
-export function CompareModels({ llm, stt, tts, renderedAt }: Props) {
+export function CompareModels({ llm, stt, tts }: Props) {
   // Deep-linked ?m= ids are validated against the real catalog before they
   // ever reach state, so a garbage id can never occupy one of the
   // MAX_COMPARE slots and silently block later adds.
@@ -147,8 +147,7 @@ export function CompareModels({ llm, stt, tts, renderedAt }: Props) {
     setIds([]);
   }, []);
 
-  // Match the static response during hydration, then use the browser clock.
-  const asOf = linked === null ? new Date(renderedAt) : new Date();
+  const asOf = useAsOf();
   const today = asOf.toISOString().slice(0, 10);
 
   return (

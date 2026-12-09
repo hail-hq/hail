@@ -1,6 +1,6 @@
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import { CopyableCode } from "./copyable-code";
-import { isStale, daysSince } from "@/lib/staleness";
+import { isStale, daysSince, STALE_AFTER_DAYS } from "@/lib/staleness";
 import {
   formatCloning,
   langs,
@@ -20,7 +20,7 @@ type Cell = React.ReactNode;
 type CompareRow = { label: string; cells: Cell[]; emphasis?: boolean };
 
 function StaleMaybe({ date, asOf }: { date: string; asOf?: Date }) {
-  return isStale(date, 30, asOf) ? (
+  return isStale(date, STALE_AFTER_DAYS, asOf) ? (
     <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
   ) : null;
 }

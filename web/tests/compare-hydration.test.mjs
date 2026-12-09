@@ -132,6 +132,36 @@ test("a comparison opened after the build day hydrates without stale date text",
   }
 });
 
+test("the costs tables opened days after the build hydrate and count stale days from the browser's clock", async () => {
+  const page = await browser.newPage({
+    locale: "it-IT",
+    timezoneId: "Europe/Rome",
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    // Late enough that every price reads stale in the browser, whatever the
+    // built HTML showed.
+    const later = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
+    await page.clock.setFixedTime(later);
+    await page.goto(`${origin}/costs`, { waitUntil: "networkidle" });
+    const oldest = models.reduce((a, b) =>
+      a.last_verified < b.last_verified ? a : b,
+    );
+    const days = Math.floor(
+      (later.getTime() - Date.parse(`${oldest.last_verified}T00:00:00Z`)) /
+        (24 * 60 * 60 * 1000),
+    );
+    await page
+      .getByText(`Stale ${days}d`, { exact: true })
+      .first()
+      .waitFor({ timeout: 3000 });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("products sharing a provider model ID can be added, shared and removed independently", async () => {
   const page = await browser.newPage();
   const errors = [];
