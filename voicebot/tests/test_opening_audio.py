@@ -2,7 +2,9 @@
 from that audio, without changing what is said."""
 
 import asyncio
+import dataclasses
 import inspect
+from types import SimpleNamespace
 
 import pytest
 from hailhq.voicebot.agent import SpeechSanitizingAgent, opening_line, speak_greeting
@@ -11,7 +13,7 @@ from livekit import rtc
 from livekit.agents import AgentSession, APIConnectionError
 from livekit.agents import tts as agents_tts
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
-from livekit.agents.voice.generation import perform_tts_inference
+from livekit.agents.voice.generation import _TTSGenerationData, perform_tts_inference
 
 from ._fakes import FakeAnnouncingSession
 
@@ -95,16 +97,23 @@ class _Opening(OpeningAudio):
         self.feed: asyncio.Queue = asyncio.Queue()
 
     def _synthesize(self, text):
+        """Frames come from ``feed``; None ends the line, an exception fails
+        it as LiveKit reports a voice that failed after its retries."""
         self.calls.append(text)
+        data = SimpleNamespace(audio_ch=None, error=None)
 
         async def frames():
-            while (frame := await self.feed.get()) is not None:
-                yield frame
+            while (item := await self.feed.get()) is not None:
+                if isinstance(item, Exception):
+                    data.error = item
+                    return
+                yield item
 
         async def idle() -> bool:
             return True
 
-        return asyncio.ensure_future(idle()), frames()
+        data.audio_ch = frames()
+        return asyncio.ensure_future(idle()), data
 
 
 def _frame() -> rtc.AudioFrame:
@@ -146,6 +155,29 @@ async def test_a_line_that_ends_without_audio_is_synthesized_at_play_time():
     assert await played == [frame]
     assert opening.calls == [LINE, LINE]
     await opening.aclose()
+
+
+async def test_a_voice_that_fails_mid_line_leaves_the_line_to_the_greeting():
+    opening = _Opening()
+    opening.start(_line)
+    await opening.feed.put(_frame())
+    await opening.feed.put(RuntimeError("voice dropped"))
+    await opening._task
+    # Half a greeting is never played: the greeting synthesizes it again.
+    assert opening.audio_for(LINE) is None
+
+
+async def test_audio_being_played_survives_aclose():
+    opening = _Opening()
+    opening.start(_line)
+    frame = _frame()
+    await opening.feed.put(frame)
+    await opening.feed.put(None)
+    await opening._task
+    audio = opening.audio_for(LINE)
+    assert audio is not None
+    await opening.aclose()
+    assert await _frames(audio) == [frame]
 
 
 async def test_another_line_is_not_played_from_the_early_audio():
@@ -249,3 +281,7 @@ def test_livekit_tts_inference_keeps_the_arguments_used():
         "model",
         "provider",
     } <= set(params)
+    # The result fields read: the frames, and why the synthesis ended.
+    assert {"audio_ch", "error"} <= {
+        f.name for f in dataclasses.fields(_TTSGenerationData)
+    }

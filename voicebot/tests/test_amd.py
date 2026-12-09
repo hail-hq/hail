@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, Mock
@@ -18,6 +19,7 @@ import pytest
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings as core_settings
 from hailhq.core.models import Call, CallEvent
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import amd as amd_mod
 from hailhq.voicebot import ivr as ivr_mod
 from hailhq.voicebot.amd import (
@@ -752,7 +754,6 @@ async def _drive_entrypoint(
 
     ``shutdown=False`` keeps the call up, for tests that drive later turns:
     shutdown closes the phone menu."""
-    from hailhq.voicebot import agent as agent_mod
 
     org_id = UUID("11111111-2222-3333-4444-555555555555")
     call_id = await _make_call_row(async_session)
@@ -819,7 +820,6 @@ def entrypoint_under_test(ctx: Any):
 async def test_noise_recovery_preserves_recording_lifecycle(
     async_session, monkeypatch, answered
 ):
-    from hailhq.voicebot import agent as agent_mod
 
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
@@ -847,11 +847,13 @@ async def test_noise_recovery_preserves_recording_lifecycle(
         stop.assert_not_awaited()
 
 
-async def _amd_events(async_session: AsyncSession, call_id: UUID) -> list[CallEvent]:
-    # The entrypoint writes the row in the background, so the greeting never
-    # waits for the database; a call that has not shut down may still be
-    # writing it.
-    for _ in range(100):
+async def _amd_events(
+    async_session: AsyncSession, call_id: UUID, *, wait: bool = True
+) -> list[CallEvent]:
+    """``wait``: the entrypoint writes the row in the background, so the
+    greeting never waits for the database; a call that has not shut down
+    may still be writing it."""
+    for _ in range(100 if wait else 1):
         events = list(
             (
                 await async_session.execute(
@@ -1118,15 +1120,14 @@ async def test_the_greeting_does_not_wait_for_the_amd_result_row(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slow database connection once held the greeting for seconds."""
-    from hailhq.voicebot import agent as agent_mod
 
     written = agent_mod.write_call_event
     release = asyncio.Event()
 
-    async def slow_amd_row(call_id, kind, payload):
+    async def slow_amd_row(call_id, kind, payload, **kwargs):
         if kind == "amd_result":
             await release.wait()
-        await written(call_id, kind, payload)
+        await written(call_id, kind, payload, **kwargs)
 
     monkeypatch.setattr(agent_mod, "write_call_event", slow_amd_row)
     # Before the fix the entrypoint waited here for the row.
@@ -1140,10 +1141,13 @@ async def test_the_greeting_does_not_wait_for_the_amd_result_row(
         timeout=10,
     )
     assert len(session.say_calls) == 1
-    assert await _amd_events(async_session, call_id) == []
+    assert await _amd_events(async_session, call_id, wait=False) == []
+    released_at = datetime.now(timezone.utc)
     release.set()
     events = await _amd_events(async_session, call_id)
     assert events[0].payload["category"] == "human"
+    # Dated at the verdict, not at the late insert.
+    assert events[0].occurred_at < released_at
 
 
 _OPENINGS: list = []
@@ -1181,7 +1185,6 @@ class _RecordedOpening:
 async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_person(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, category: str
 ) -> None:
-    from hailhq.voicebot import agent as agent_mod
 
     _OPENINGS.clear()
     monkeypatch.setattr(agent_mod, "OpeningAudio", _RecordedOpening)
@@ -1217,7 +1220,6 @@ async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_pers
 
 def _count_amd_models(monkeypatch, models) -> list:
     """Hand ``models`` to the entrypoint and count the builds."""
-    from hailhq.voicebot import agent as agent_mod
 
     built: list = []
     monkeypatch.setattr(

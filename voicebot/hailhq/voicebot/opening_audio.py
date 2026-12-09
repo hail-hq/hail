@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 
 from livekit import rtc
 from livekit.agents import Agent, AgentSession, ModelSettings, utils
-from livekit.agents.voice.generation import perform_tts_inference
+from livekit.agents.voice.generation import _TTSGenerationData, perform_tts_inference
 
 logger = logging.getLogger("hailhq.voicebot")
 
@@ -34,7 +34,8 @@ class OpeningAudio:
     ``start`` waits for the line (after the answer, see the caller), then
     synthesizes it. ``audio_for`` returns the frames for that exact line,
     including frames still arriving, or None to synthesize it as usual.
-    A synthesis that ends without audio is redone at play time.
+    A synthesis that fails before it is played leaves the line to the normal
+    text to speech; one that ends without audio is redone at play time.
     """
 
     def __init__(self, session: AgentSession, agent: Agent) -> None:
@@ -43,6 +44,7 @@ class OpeningAudio:
         self._text: str | None = None
         self._frames: list[rtc.AudioFrame] = []
         self._done = False
+        self._failed = False
         self._changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._claimed = False
@@ -52,9 +54,11 @@ class OpeningAudio:
             return
         self._task = asyncio.create_task(self._run(line), name="opening_audio")
 
-    def _synthesize(self, text: str) -> tuple[asyncio.Task[bool], AsyncIterator]:
+    def _synthesize(self, text: str) -> tuple[asyncio.Task[bool], _TTSGenerationData]:
+        """LiveKit's synthesis for a ``say``: frames arrive on ``audio_ch``;
+        ``error`` is set when the voice failed after its retries."""
         tts = self._session.tts
-        task, data = perform_tts_inference(
+        return perform_tts_inference(
             node=self._agent.tts_node,
             input=_once(text),
             model_settings=ModelSettings(),
@@ -62,7 +66,6 @@ class OpeningAudio:
             model=tts.model if tts else None,
             provider=tts.provider if tts else None,
         )
-        return task, data.audio_ch
 
     async def _run(self, line: Callable[[], Awaitable[str | None]]) -> None:
         try:
@@ -70,17 +73,22 @@ class OpeningAudio:
             if not text or self._claimed:
                 return
             self._text = text
-            task, frames = self._synthesize(text)
+            task, data = self._synthesize(text)
             try:
-                async for frame in frames:
+                async for frame in data.audio_ch:
                     self._frames.append(frame)
                     self._changed.set()
             finally:
                 await utils.aio.cancel_and_wait(task)
+            if data.error is not None:
+                # Part of the line is no greeting: the normal text to speech,
+                # with its retries and fallback voices, says it instead.
+                self._failed = True
+                logger.warning("opening line synthesis failed", exc_info=data.error)
         except asyncio.CancelledError:
             raise
         except Exception:
-            # The greeting then synthesizes the line itself.
+            self._failed = True
             logger.warning("opening line synthesis failed", exc_info=True)
         finally:
             self._done = True
@@ -90,7 +98,7 @@ class OpeningAudio:
         """Audio for ``text`` if this is the line being prepared, else None.
         Claims the opening: a line not started yet is never synthesized."""
         self._claimed = True
-        if self._text != text or (self._done and not self._frames):
+        if self._text != text or (self._done and (self._failed or not self._frames)):
             return None
         return self._replay(text)
 
@@ -104,21 +112,23 @@ class OpeningAudio:
                 self._changed.clear()
                 await self._changed.wait()
         if sent:
+            # A voice that fails mid-line once playing would also cut a
+            # normal say short: nothing to redo without repeating words.
             return
         # The early synthesis ended without audio: say the line anyway.
-        task, frames = self._synthesize(text)
+        task, data = self._synthesize(text)
         try:
-            async for frame in frames:
+            async for frame in data.audio_ch:
                 yield frame
         finally:
             await utils.aio.cancel_and_wait(task)
 
     async def aclose(self) -> None:
-        """Stop a synthesis still running and drop the audio."""
+        """Stop a synthesis still running. Audio already prepared stays for
+        a replay in progress."""
         self._claimed = True
         if self._task is not None:
             await utils.aio.cancel_and_wait(self._task)
-        self._frames = []
 
 
 __all__ = ["OpeningAudio"]
