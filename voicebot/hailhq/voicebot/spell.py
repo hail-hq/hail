@@ -150,12 +150,14 @@ _EMAIL_AFTER_FORMS = ("@", *(w + " " for w in _AT_WORDS), *_AT_WORDS_JOINED)
 _DOMAIN_WORDS = 4
 # Before a code in an email domain: the at sign or its word, then up to
 # three more words or codes of the domain (at mail dot <spell>x1</spell>).
+# A domain's written dot has no space after it: "at home. Code" is two
+# sentences, not a domain.
 _AT_BEFORE = re.compile(
     r"(?:@|(?<![^\W_])(?:"
     + "|".join(re.escape(w) for w in _AT_WORDS)
     + r")\s+|(?:"
     + "|".join(re.escape(w) for w in _AT_WORDS_JOINED)
-    + rf")\s*)(?:{_ITEM}(?:[\s.-]+|\s+(?:"
+    + rf")\s*)(?:{_ITEM}(?:[\s-]+|\.|\s+(?:"
     + "|".join(re.escape(w) for w in _DOT_WORDS)
     + rf")\s+)){{0,{_DOMAIN_WORDS - 1}}}$",
     re.IGNORECASE,

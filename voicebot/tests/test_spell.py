@@ -465,8 +465,8 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
 
 
 def test_a_code_read_slower_keeps_one_group_per_sentence():
-    """Asked to slow down, the agent writes one group of two to four
-    characters per sentence (core prompts, Output rules). Grouping leaves
+    """Asked to slow down, the agent writes one group of two characters per
+    sentence (core prompts, Output rules). Grouping leaves
     those groups alone, and voices that ignore the tags still get a full stop
     after each group. The prompt's own example is checked first."""
     rules = prompts.build_voice_instructions(None, None)
@@ -583,6 +583,15 @@ def test_a_joined_dot_word_keeps_a_domain_name_whole():
     """Scripts without spaces write the dot word right after the name."""
     text = "info@<spell>abc123def</spell>ドットcom"
     assert group_spelled_codes(text) == text
+
+
+def test_an_at_word_in_an_earlier_sentence_does_not_make_a_domain():
+    """A sentence's full stop is not a domain's dot: the code after it is
+    an ordinary code."""
+    text = "Email me at home. Code <spell>QX7R2M</spell> punkt acht."
+    assert group_spelled_codes(text) == (
+        "Email me at home. Code <spell>QX7</spell>. <spell>R2M</spell> punkt acht."
+    )
 
 
 async def test_a_streamed_code_before_an_ordinary_dot_word_is_grouped():
