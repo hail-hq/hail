@@ -59,11 +59,14 @@ __all__ = [
     "TEAM_EMAIL_LABEL",
     "TEXT_PREAMBLE",
     "THREAD_TOOL_HINT_TEXT",
+    "TOOL_GUIDES",
+    "TOOL_GUIDES_HEADING",
     "TOOL_LINES",
     "VOICE_CONFIGURATION_HELP",
     "VOICE_PREAMBLE",
     "VOICE_PREAMBLE_INBOUND",
     "SenderTrust",
+    "ToolGuide",
     "ToolLine",
     "build_email_instructions",
     "build_text_instructions",
@@ -75,6 +78,7 @@ __all__ = [
     "number_with_one_zone",
     "other_party_section",
     "safe_clock_section",
+    "tool_guide_section",
 ]
 
 # Keep customer configuration help separate from private runtime instructions.
@@ -802,6 +806,85 @@ TOOL_LINES: tuple[ToolLine, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class ToolGuide:
+    """One default step for a tool an agent turns on (``integration_tools``).
+
+    It goes in the prompt only when the run has the tools in ``needs`` (all
+    of them, or any one when ``any_of``), so it never names a tool the run
+    lacks. The business's own instructions come after it and win. A new
+    tool's default steps need one entry in :data:`TOOL_GUIDES`, never new
+    code."""
+
+    text: str
+    needs: frozenset[str]
+    any_of: bool = False
+
+
+TOOL_GUIDES_HEADING = """# Connected tools
+
+Default steps for the business's help desk tools. When the business's own \
+instructions say otherwise, follow them instead."""
+
+TOOL_GUIDES: tuple[ToolGuide, ...] = (
+    ToolGuide(
+        "- Tickets are your team's own records. With the person, speak of "
+        "their request: never say ticket, help desk or the tool's name, and "
+        "give a ticket number only when they ask for one.",
+        frozenset(
+            {"zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"}
+        ),
+        any_of=True,
+    ),
+    ToolGuide(
+        "- When the person asks about a problem or request they already "
+        "raised, use zendesk_find_tickets first, so they do not have to "
+        "repeat it. Tell them where it stands in plain words.",
+        frozenset({"zendesk_find_tickets"}),
+    ),
+    ToolGuide(
+        "- When their problem already has a ticket, add what they told you to "
+        "that ticket with zendesk_update_ticket instead of opening another one.",
+        frozenset({"zendesk_update_ticket"}),
+    ),
+    ToolGuide(
+        "- When they report a new problem or ask for something the team must "
+        "follow up on, collect what the team needs to act: what happened, any "
+        "reference they have (an order, booking or account), and the best way "
+        "to reach them. Sum it up, check it with them, then use "
+        "zendesk_create_ticket.",
+        frozenset({"zendesk_create_ticket"}),
+    ),
+    ToolGuide(
+        "- Say the team has their request only after the tool confirms it. If "
+        "the tool fails, do not dwell on it: the team still sees this "
+        "conversation. Never promise when the team will solve it.",
+        frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
+        any_of=True,
+    ),
+)
+
+
+def tool_guide_section(
+    tool_names: Collection[str] | None,
+    guides: Iterable[ToolGuide] = TOOL_GUIDES,
+) -> str | None:
+    """The default steps for the run's tools (see :class:`ToolGuide`), or
+    None when it has none. ``tool_names`` None means Hail's built-in tools
+    only: the guides are for tools an agent turns on one by one."""
+    if tool_names is None:
+        return None
+    have = set(tool_names)
+    lines = [
+        g.text
+        for g in guides
+        if (bool(g.needs & have) if g.any_of else g.needs <= have)
+    ]
+    if not lines:
+        return None
+    return TOOL_GUIDES_HEADING + "\n\n" + "\n".join(lines)
+
+
 def fit_to_tools(
     text: str,
     tool_names: Collection[str] | None,
@@ -836,6 +919,9 @@ def build_voice_instructions(
     :func:`fit_to_tools`."""
     preamble = VOICE_PREAMBLE_INBOUND if direction == "inbound" else VOICE_PREAMBLE
     preamble = fit_to_tools(preamble, tool_names)
+    guide = tool_guide_section(tool_names)
+    if guide:
+        preamble = f"{preamble}\n\n{guide}"
     caller = (system_prompt or "").strip()
     out = preamble if not caller else f"{preamble}\n\n{VOICE_HEADING}\n\n{caller}"
     if other_party:
@@ -854,14 +940,19 @@ def build_text_instructions(
     *,
     thread_tool: bool = False,
     clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> str:
     """The system message for an SMS reply. ``thread_tool`` (the reply has the
     ``thread_history`` tool) adds :data:`THREAD_TOOL_HINT_TEXT` to the
     framing. ``clock`` (see :func:`clock_section`) goes after the business
-    instructions."""
+    instructions. ``tool_names`` as in :func:`fit_to_tools`: the default
+    steps of the reply's connected tools join the framing."""
     framing = (
         f"{TEXT_PREAMBLE} {THREAD_TOOL_HINT_TEXT}" if thread_tool else TEXT_PREAMBLE
     )
+    guide = tool_guide_section(tool_names)
+    if guide:
+        framing = f"{framing}\n\n{guide}"
     caller = (system_prompt or "").strip()
     body = f"{framing}\n\n{TEXT_HEADING}\n\n{caller}" if caller else framing
     return _end_reply(body, clock)
@@ -914,6 +1005,9 @@ def build_email_instructions(
     framing = f"{PLATFORM_PRIVACY}\n\n{preamble} {EMAIL_SENDER_LINES[trust]}"
     if sends_tried:
         framing = f"{framing} {EMAIL_SENDS_TRIED_LINE}"
+    guide = tool_guide_section(tool_names)
+    if guide:
+        framing = f"{framing}\n\n{guide}"
     return _end_reply(f"{framing}\n\n{TEXT_HEADING}\n\n{system_prompt or ''}", clock)
 
 

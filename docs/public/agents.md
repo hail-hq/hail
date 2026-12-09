@@ -282,6 +282,12 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   saved contact or a team member) has their tickets from both found and
   updated, on calls, texts and email. A caller's new ticket goes to their
   email's Zendesk user, so replies reach their email inbox.
+- With the tools on, the agent already knows when to use them: it checks the
+  person's tickets before asking them to repeat a problem, adds to an open
+  ticket instead of opening another, checks a new request with them before
+  filing it, and speaks of their request, not of tickets or your help desk.
+  Write your own rules in the agent's instructions (for example which
+  requests need a ticket); they win when they differ.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.

@@ -15,6 +15,7 @@ No database migration.
 
 ### Added
 
+- Agents with help desk tools on get default steps for them: check the person's tickets first, add to an open ticket instead of opening another, check a new request with them before filing it, and speak of their request, not of tickets. The agent's own instructions win when they differ.
 - Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
 
 ### Changed
