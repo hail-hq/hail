@@ -5,9 +5,8 @@ A run of characters in one tag is read as one fast stream, so callers ask to
 hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
 groups of three, the last group two to four characters, one tag each, with a
 full stop between them for a clear pause: 2015550134 is read as 201. 555.
-0134, and SLEE42 as SLE. E42. A full stop was chosen because it ends a
-sentence in every language Hail speaks, so a voice pauses there rather than
-naming it; on a test call a comma was too short a pause for a Gemini voice.
+0134, and SLEE42 as SLE. E42. Voices pause at a full stop and do not name
+it; on a test call a comma was too short a pause for a Gemini voice.
 Spaces in a code split it the same way. An international number keeps its
 country code apart: +12015550134 is read as +1. 201. 555. 0134. A run of
 digits that is a valid phone number, in the call's region or as a North
@@ -15,8 +14,8 @@ American number with its leading 1, is read in the groups of that number's
 own format (12015550134 as 1. 201. 555. 0134), each part whole up to five
 digits; so is a valid international number (+44 20 7946 0958). Other
 digits are read in threes. The part of an email address before the at sign
-is read whole: it is one name. So is a name in an email domain or a web
-address, before its dot. Codes with other
+is read whole: it is one name. So is a name before the dot of an email
+domain (after an at sign) or of a written web address. Codes with other
 characters (a dash, a dot, an at sign) are left as written, since those
 characters are part of what is said.
 
@@ -130,18 +129,45 @@ _EMAIL_AFTER = re.compile(
     + rf")\s*{_DOMAIN})",
     re.IGNORECASE,
 )
-# After a code in a domain or a web address: its dot (spoken or written),
-# then a word.
+# After a code in a web address: its written dot, then a word.
+_WRITTEN_DOT_AFTER = re.compile(r"\.(?=[^\W_])")
+# Scripts without spaces between words: no space needs to come before these.
+_DOT_WORDS_JOINED = ("ドット", "点", "닷", "점")
+# After a code in an email domain: its spoken or written dot, then a word.
+# Many dot words are ordinary words too ("Punkt acht Uhr"), so a spoken dot
+# counts only after an at sign (:data:`_AT_BEFORE`).
 _DOT_AFTER = re.compile(
     r"(?:\s+(?:"
     + "|".join(re.escape(w) for w in _DOT_WORDS)
-    + r")(?![^\W_])\s*|\.)(?=[^\W_])",
+    + r")(?![^\W_])\s*|\s*(?:"
+    + "|".join(re.escape(w) for w in _DOT_WORDS_JOINED)
+    + r")\s*|\.)(?=[^\W_])",
     re.IGNORECASE,
 )
 # The at sign and its words, for text that may still grow into an address.
 _EMAIL_AFTER_FORMS = ("@", *(w + " " for w in _AT_WORDS), *_AT_WORDS_JOINED)
 # Words a domain can take before its dot; more means ordinary speech.
 _DOMAIN_WORDS = 4
+# Before a code in an email domain: the at sign or its word, then up to
+# three more words or codes of the domain (at mail dot <spell>x1</spell>).
+_AT_BEFORE = re.compile(
+    r"(?:@|(?<![^\W_])(?:"
+    + "|".join(re.escape(w) for w in _AT_WORDS)
+    + r")\s+|(?:"
+    + "|".join(re.escape(w) for w in _AT_WORDS_JOINED)
+    + rf")\s*)(?:{_ITEM}(?:[\s.-]+|\s+(?:"
+    + "|".join(re.escape(w) for w in _DOT_WORDS)
+    + rf")\s+)){{0,{_DOMAIN_WORDS - 1}}}$",
+    re.IGNORECASE,
+)
+# How far back to look for that at sign: a few words of a domain.
+_AT_LOOKBACK = 120
+
+
+def _after_at(before: str) -> bool:
+    """Whether a code that comes after ``before`` is in an email domain: an
+    at sign or its word comes just before it."""
+    return _AT_BEFORE.search(before[-_AT_LOOKBACK:]) is not None
 
 
 def _may_become_email_after(tail: str) -> bool:
@@ -212,28 +238,35 @@ def _local_part(match: re.Match[str]) -> bool:
     )
 
 
-def _domain_part(match: re.Match[str]) -> bool:
-    """Whether the code tag ``match`` is a name in an email domain or a web
-    address (at <spell>ngdental22</spell> dot com): letters, no plus, and a
-    dot after it, spoken or written, then a word. A name is read whole, like
-    the part before the at sign."""
-    return (
-        not match.group(1)
-        and not match.group(2).replace(" ", "").isdigit()
-        and _DOT_AFTER.match(match.string, match.end()) is not None
-    )
+def _domain_part(match: re.Match[str], before: str = "") -> bool:
+    """Whether the code tag ``match`` is a name in an email domain (at
+    <spell>ngdental22</spell> dot com) or a web address
+    (<spell>ngdental22</spell>.com): letters, no plus, and a dot after it,
+    then a word. A spoken dot counts only after an at sign. ``before``: the
+    text that came before ``match.string`` (a stream's earlier chunks). A
+    name is read whole, like the part before the at sign."""
+    if match.group(1) or match.group(2).replace(" ", "").isdigit():
+        return False
+    at = _after_at(before + match.string[: match.start()])
+    after = _DOT_AFTER if at else _WRITTEN_DOT_AFTER
+    return after.match(match.string, match.end()) is not None
 
 
-def _may_become_dot_after(tail: str) -> bool:
+def _may_become_dot_after(tail: str, spoken: bool) -> bool:
     """Whether ``tail``, the text after a code so far, can still become a
-    domain's dot and the word after it when more text comes."""
+    domain's dot and the word after it when more text comes. ``spoken``:
+    whether a spoken dot counts (the code follows an at sign)."""
+    if tail in ("", "."):
+        return True
+    if not spoken:
+        return False
     text = tail.lstrip()
     if len(tail) - len(text) > 2:
         return False
     text = text.lower()
-    if text in ("", "."):
+    if text == ".":
         return True
-    for word in _DOT_WORDS:
+    for word in (*_DOT_WORDS, *_DOT_WORDS_JOINED):
         if len(text) < len(word) and word.startswith(text):
             return True  # the dot's word, not complete yet
         if text.startswith(word) and text[len(word) :].strip() == "":
@@ -294,15 +327,16 @@ def _international_groups(digits: str) -> list[str] | None:
     return ["+" + parts[0], *_phone_parts(parts[1:])]
 
 
-def group_spelled_codes(text: str, region: str | None = None) -> str:
+def group_spelled_codes(text: str, region: str | None = None, before: str = "") -> str:
     """Group every long code in ``text``. ``region`` is the call's region,
-    for phone numbers written without a country code."""
+    for phone numbers written without a country code. ``before`` is the
+    text said just before ``text``, for an at sign there."""
 
     def grouped(match: re.Match[str]) -> str:
         plus, code_text = match.group(1), match.group(2)
         if plus and not code_text.replace(" ", "").isdigit():
             return match.group(0)
-        if _local_part(match) or _domain_part(match):
+        if _local_part(match) or _domain_part(match, before):
             return match.group(0)
         if not plus:
             joined = code_text.replace(" ", "")
@@ -363,7 +397,7 @@ def _tag_start(buf: str) -> int:
     return 0
 
 
-def _ready(buf: str) -> int:
+def _ready(buf: str, before: str = "") -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
     a closed tag waits until the text after it shows whether it is the
     start of an email address or a name before a domain's dot, and a tail
@@ -380,7 +414,9 @@ def _ready(buf: str) -> int:
             and not code.group(2).replace(" ", "").isdigit()
             and (
                 _may_become_email_after(buf[closed + len(CLOSE) :])
-                or _may_become_dot_after(buf[closed + len(CLOSE) :])
+                or _may_become_dot_after(
+                    buf[closed + len(CLOSE) :], _after_at(before + buf[:opened])
+                )
             )
         ):
             return opened
@@ -396,10 +432,11 @@ async def group_spelled_stream(
     close tag is dropped when it comes: the voice never gets half a tag. A
     newer open tag before that close owns it: the old tag never closed."""
     buf = ""
+    sent = ""  # the end of the text already sent, for an at sign there
     dropped = False
     async for chunk in source:
         buf += chunk
-        cut = _ready(buf)
+        cut = _ready(buf, sent)
         if dropped:
             closed, newer = buf.find(CLOSE), buf.find(OPEN)
             if newer != -1 and (closed == -1 or newer < closed):
@@ -407,20 +444,21 @@ async def group_spelled_stream(
             elif closed != -1:
                 buf = buf[:closed] + buf[closed + len(CLOSE) :]
                 dropped = False
-                cut = _ready(buf)
+                cut = _ready(buf, sent)
         if cut:
             out = buf[:cut]
             opened = out.rfind(OPEN)
             if opened != -1 and out.find(CLOSE, opened) == -1:
                 dropped = True  # its close tag comes in a later chunk
-            yield group_spelled_codes(_balanced(out), region)
+            yield group_spelled_codes(_balanced(out), region, sent)
+            sent = (sent + out)[-_AT_LOOKBACK:]
             buf = buf[cut:]
     if buf:
         closed, newer = buf.find(CLOSE), buf.find(OPEN)
         if dropped and closed != -1 and (newer == -1 or closed < newer):
             buf = buf[:closed] + buf[closed + len(CLOSE) :]
         # The reply may end inside a tag.
-        yield group_spelled_codes(_balanced(buf), region)
+        yield group_spelled_codes(_balanced(buf), region, sent)
 
 
 def _one_by_one(match: re.Match[str]) -> str:

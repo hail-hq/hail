@@ -559,9 +559,42 @@ def test_a_code_after_a_word_that_also_means_at_is_still_grouped():
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Ihr Code ist <spell>QX7R2M</spell> Punkt acht Uhr.",
+            "Ihr Code ist <spell>QX7</spell>. <spell>R2M</spell> Punkt acht Uhr.",
+        ),
+        (
+            "Code <spell>QX7R2M</spell> point final.",
+            "Code <spell>QX7</spell>. <spell>R2M</spell> point final.",
+        ),
+    ],
+)
+def test_a_word_that_also_means_dot_without_an_at_sign_is_ordinary_speech(
+    text, expected
+):
+    """Many dot words are ordinary words ("Punkt" is also "sharp" in a time):
+    a spoken dot counts only after an at sign."""
+    assert group_spelled_codes(text) == expected
+
+
+def test_a_joined_dot_word_keeps_a_domain_name_whole():
+    """Scripts without spaces write the dot word right after the name."""
+    text = "info@<spell>abc123def</spell>ドットcom"
+    assert group_spelled_codes(text) == text
+
+
+async def test_a_streamed_code_before_an_ordinary_dot_word_is_grouped():
+    parts = ("Ihr Code ist <spell>QX7R2M</spell>", " Punkt", " acht Uhr.")
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "Ihr Code ist <spell>QX7</spell>. <spell>R2M</spell> Punkt acht Uhr."
+
+
+@pytest.mark.parametrize(
     "parts",
     [
-        ("Write to <spell>ngdental22</spell>", " do", "t com."),
+        ("Write to info at <spell>ngdental22</spell>", " do", "t com."),
         ("Write to <spell>ngdental22</spell>", ".", "com."),
     ],
 )
