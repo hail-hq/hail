@@ -481,7 +481,7 @@ hail email domain route <domain-id> --agent <agent-id>
 ```
 
 The same call over the API is `PATCH /v1/email-domains/{id}` with `email_agent_id`.
-Send `null` to stop replies. The agent must be `live`. Routing an address turns on the agent's `email_enabled`.
+Send `null` to stop replies. The agent must be `live`. Routing an agent's first address turns on its `email_enabled`.
 
 `email_agent_scope` says who the agent answers:
 

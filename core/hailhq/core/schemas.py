@@ -2680,8 +2680,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             "The agent that answers mail to this address. The agent must be "
-            "live; routing turns on its email_enabled. A custom domain must be "
-            "verified with inbound and sending on. Null stops agent replies. "
+            "live; its first address turns on its email_enabled. A custom domain "
+            "must be verified with inbound and sending on. Null stops agent replies. "
             "Omit to leave unchanged."
         ),
     )

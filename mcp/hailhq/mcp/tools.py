@@ -3509,6 +3509,7 @@ def register_tools(
         allowed tools. Mail without a passing DMARC result gets no reply.
         A custom domain must be verified with inbound and sending on.
         A field left out keeps its value, except that a new agent starts at ``"members"``.
+        Routing an agent's first address turns on its ``email_enabled``.
 
         Returns the updated ``EmailDomainResponse`` as a dict, or
         ``{"error": "<message>"}``.

@@ -1613,7 +1613,7 @@ async def _hail_mail_and_agent(
     assert domain.status_code == 201, domain.text
     agent = await client.post(
         "/agents",
-        json={"name": "Inbox", "system_prompt": "Help.", **agent_fields},
+        json={"name": "Inbox", "system_prompt": "Help."} | agent_fields,
         headers=headers,
     )
     assert agent.status_code == 201, agent.text
@@ -1755,6 +1755,41 @@ async def test_patch_same_agent_keeps_its_email_off_switch(
     resp = await client.patch(
         f"/email-domains/{domain_id}",
         json={"email_agent_id": agent_id, "email_agent_scope": "members"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
+async def test_patch_second_address_keeps_its_email_off_switch(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent that already answers an address keeps Email off on a new one."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    custom_id, agent_id = await _custom_domain_and_agent(
+        client, async_session, headers, org_id, status="verified", inbound=True
+    )
+    routed = await client.patch(
+        f"/email-domains/{custom_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
+    assert routed.status_code == 200, routed.text
+    off = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+    hail_mail_id, _ = await _hail_mail_and_agent(
+        client, headers, monkeypatch, name="Desk"
+    )
+    resp = await client.patch(
+        f"/email-domains/{hail_mail_id}",
+        json={"email_agent_id": agent_id},
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
