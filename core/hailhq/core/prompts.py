@@ -828,9 +828,18 @@ instructions say otherwise, follow them instead."""
 
 TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ToolGuide(
+        "- Tickets are your team's own records. With the person, speak of "
+        "their request: never say ticket, help desk or the tool's name, and "
+        "give a ticket number only when they ask for one.",
+        frozenset(
+            {"zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"}
+        ),
+        any_of=True,
+    ),
+    ToolGuide(
         "- When the person asks about a problem or request they already "
         "raised, use zendesk_find_tickets first, so they do not have to "
-        "repeat it. Give the ticket number and status in plain words.",
+        "repeat it. Tell them where it stands in plain words.",
         frozenset({"zendesk_find_tickets"}),
     ),
     ToolGuide(
@@ -842,14 +851,14 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "- When they report a new problem or ask for something the team must "
         "follow up on, collect what the team needs to act: what happened, any "
         "reference they have (an order, booking or account), and the best way "
-        "to reach them. Sum it up, "
-        "and after their yes, use zendesk_create_ticket. Then give them the "
-        "ticket number.",
+        "to reach them. Sum it up, check it with them, then use "
+        "zendesk_create_ticket.",
         frozenset({"zendesk_create_ticket"}),
     ),
     ToolGuide(
-        "- Say a ticket was opened or updated only after the tool confirms it. "
-        "Never promise when the team will solve it.",
+        "- Say the team has their request only after the tool confirms it. If "
+        "the tool fails, do not dwell on it: the team still sees this "
+        "conversation. Never promise when the team will solve it.",
         frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
         any_of=True,
     ),

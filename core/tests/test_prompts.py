@@ -525,6 +525,8 @@ def test_ticket_steps_only_for_the_tools_the_run_has() -> None:
     assert "zendesk_create_ticket" not in only_find
     assert "zendesk_update_ticket" not in only_find
     assert "only after the tool confirms it" not in only_find
+    # The rule to keep tickets out of the talk joins with any ticket tool.
+    assert "never say ticket, help desk or the tool's name" in only_find
     assert prompts.tool_guide_section(["end_call", "send_sms"]) is None
     assert prompts.tool_guide_section([]) is None
     # None means Hail's built-in tools: no connected-tool steps.

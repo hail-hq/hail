@@ -147,7 +147,8 @@ SPECS: Final[tuple[ToolSpec, ...]] = (
         CREATE,
         "Open a new Zendesk ticket for the person you are talking to. Use it "
         "when they report a problem or ask for something your team must "
-        "follow up on. Say what you will file and get their yes first.",
+        "follow up on. Sum up what you will pass to the team and get their "
+        "yes first.",
         {
             "type": "object",
             "properties": {
