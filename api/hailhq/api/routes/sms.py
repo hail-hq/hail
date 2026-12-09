@@ -309,8 +309,16 @@ async def create_sms(
         db,
         principal.organization_id,
         body.to,
-        content=SendContent(
-            channel="text", parts={"text": body.body}, message_type=body.message_type
+        # Texts a person sends in the console are not checked: the check
+        # covers sends from API keys and MCP.
+        content=(
+            None
+            if principal.console_session
+            else SendContent(
+                channel="text",
+                parts={"text": body.body},
+                message_type=body.message_type,
+            )
         ),
     )
     if not gate.allowed:

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from hailhq.api import deps
 from hailhq.core import compliance_gate
 from hailhq.core.models import Agent, ApiKey, AuditLog, Call, Sms
 from sqlalchemy import select
@@ -264,3 +265,50 @@ def test_only_customer_written_sends_pass_content() -> None:
             ):
                 passing.add(str(path.relative_to(root)))
     assert passing == {"api/routes/calls.py", "api/routes/sms.py"}
+
+
+@pytest.mark.parametrize("console_session", [True, False])
+async def test_console_sends_skip_the_check_and_mcp_sends_do_not(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+    console_session: bool,
+) -> None:
+    """A person placing a call in the console is not checked. An MCP
+    OAuth token is a JWT too, but not a console session: it is checked."""
+    # As the other route tests do: the app is imported after conftest set
+    # up its settings.
+    from hailhq.api.main import app
+
+    org_id, api_key, _ = org_and_key
+    await add_phone_number(async_session, org_id)
+    model.return_value = _answer(is_sales_or_promotion=True)
+    principal = deps.Principal(
+        auth_kind="jwt",
+        api_key_id=None,
+        user_id=uuid.UUID(api_key.reference_id),
+        organization_id=org_id,
+        scopes=["*"],
+        console_session=console_session,
+    )
+    app.dependency_overrides[deps.get_current_principal] = lambda: principal
+    try:
+        resp = await client.post(
+            "/calls",
+            json={
+                "to": TO,
+                "system_prompt": "Offer the spring discount on our software.",
+                "recipient_consent": True,
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(deps.get_current_principal, None)
+    if console_session:
+        assert resp.status_code == 201, resp.text
+        model.assert_not_awaited()
+    else:
+        assert resp.status_code == 403
+        model.assert_awaited_once()

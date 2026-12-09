@@ -598,13 +598,19 @@ async def create_call(
         db,
         principal.organization_id,
         body.to,
-        content=SendContent(
-            channel="call",
-            parts={
-                "instructions": body.system_prompt or "",
-                "opening_line": body.first_message or "",
-            },
-            message_type=body.message_type,
+        # Calls a person places in the console are not checked: the
+        # check covers sends from API keys and MCP.
+        content=(
+            None
+            if principal.console_session
+            else SendContent(
+                channel="call",
+                parts={
+                    "instructions": body.system_prompt or "",
+                    "opening_line": body.first_message or "",
+                },
+                message_type=body.message_type,
+            )
         ),
     )
     if not gate.allowed:
