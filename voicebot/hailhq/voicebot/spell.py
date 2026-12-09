@@ -5,16 +5,17 @@ A run of characters in one tag is read as one fast stream, so callers ask to
 hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
 groups of three, the last group two to four characters, one tag each, with a
 full stop between them for a clear pause: 2015550134 is read as 201. 555.
-0134, and SLEE42 as SLE. E42. A full stop is the one mark every voice pauses
-at and none reads aloud; a comma is too short a pause for some voices, and
-some read a dash or an ellipsis out. Spaces in a code split it the same way. An
+0134, and SLEE42 as SLE. E42. A full stop was chosen because it ends a
+sentence in every language Hail speaks, so a voice pauses there rather than
+naming it; on a test call a comma was too short a pause for a Gemini voice. Spaces in a code split it the same way. An
 international number keeps its country code apart: +12015550134 is read as
 +1. 201. 555. 0134. A run of digits that is a valid phone number, in the
 call's region or as a North American number with its leading 1, is read in
 the groups of that number's own format (12015550134 as 1. 201. 555. 0134),
 each part whole up to five digits; so is a valid international number
 (+44 20 7946 0958). Other digits are read in threes. The part of an email
-address before the at sign is read whole: it is one name. Codes with other characters (a dash, a dot,
+address before the at sign is read whole: it is one name. So is a name in
+an email domain or a web address, before its dot. Codes with other characters (a dash, a dot,
 an at sign) are left as written, since those characters are part of what is
 said.
 
@@ -128,6 +129,14 @@ _EMAIL_AFTER = re.compile(
     + rf")\s*{_DOMAIN})",
     re.IGNORECASE,
 )
+# After a code in a domain or a web address: its dot (spoken or written),
+# then a word.
+_DOT_AFTER = re.compile(
+    r"(?:\s+(?:"
+    + "|".join(re.escape(w) for w in _DOT_WORDS)
+    + r")(?![^\W_])\s*|\.)(?=[^\W_])",
+    re.IGNORECASE,
+)
 # The at sign and its words, for text that may still grow into an address.
 _EMAIL_AFTER_FORMS = ("@", *(w + " " for w in _AT_WORDS), *_AT_WORDS_JOINED)
 # Words a domain can take before its dot; more means ordinary speech.
@@ -202,6 +211,35 @@ def _local_part(match: re.Match[str]) -> bool:
     )
 
 
+def _domain_part(match: re.Match[str]) -> bool:
+    """Whether the code tag ``match`` is a name in an email domain or a web
+    address (at <spell>ngdental22</spell> dot com): letters, no plus, and a
+    dot after it, spoken or written, then a word. A name is read whole, like
+    the part before the at sign."""
+    return (
+        not match.group(1)
+        and not match.group(2).replace(" ", "").isdigit()
+        and _DOT_AFTER.match(match.string, match.end()) is not None
+    )
+
+
+def _may_become_dot_after(tail: str) -> bool:
+    """Whether ``tail``, the text after a code so far, can still become a
+    domain's dot and the word after it when more text comes."""
+    text = tail.lstrip()
+    if len(tail) - len(text) > 2:
+        return False
+    text = text.lower()
+    if text in ("", "."):
+        return True
+    for word in _DOT_WORDS:
+        if len(text) < len(word) and word.startswith(text):
+            return True  # the dot's word, not complete yet
+        if text.startswith(word) and text[len(word) :].strip() == "":
+            return len(text) - len(word) <= 2  # the word after it can come
+    return False
+
+
 def _phone_parts(parts: list[str]) -> list[str]:
     """A phone number's format parts, each read whole up to
     ``MAX_PHONE_PART`` digits; a longer part in threes."""
@@ -263,7 +301,7 @@ def group_spelled_codes(text: str, region: str | None = None) -> str:
         plus, code_text = match.group(1), match.group(2)
         if plus and not code_text.replace(" ", "").isdigit():
             return match.group(0)
-        if _local_part(match):
+        if _local_part(match) or _domain_part(match):
             return match.group(0)
         if not plus:
             joined = code_text.replace(" ", "")
@@ -327,7 +365,7 @@ def _tag_start(buf: str) -> int:
 def _ready(buf: str) -> int:
     """How much of ``buf`` can go out now: an open tag waits for its close,
     a closed tag waits until the text after it shows whether it is the
-    start of an email address, and a tail that may begin a tag waits for
+    start of an email address or a name before a domain's dot, and a tail that may begin a tag waits for
     the next chunk."""
     opened = buf.rfind(OPEN)
     if opened != -1 and len(buf) - opened <= MAX_HELD:
@@ -339,7 +377,10 @@ def _ready(buf: str) -> int:
             code is not None
             and not code.group(1)
             and not code.group(2).replace(" ", "").isdigit()
-            and _may_become_email_after(buf[closed + len(CLOSE) :])
+            and (
+                _may_become_email_after(buf[closed + len(CLOSE) :])
+                or _may_become_dot_after(buf[closed + len(CLOSE) :])
+            )
         ):
             return opened
     return len(buf) - _tag_start(buf)

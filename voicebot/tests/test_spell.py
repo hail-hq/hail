@@ -351,7 +351,7 @@ def _voice(stream=None):
     "text, spoken",
     [
         # Grouped digits, letters and mixed codes: one character at a time,
-        # the commas between groups kept.
+        # the full stops between groups kept.
         (
             "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
             "Call 2 0 1. 5 5 5. 0 1 3 4.",
@@ -534,3 +534,43 @@ async def test_a_streamed_code_split_mid_tag_gets_full_stops():
     assert out == (
         "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>. Thanks."
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write to <spell>slee42</spell> at <spell>ngdental22</spell> dot com.",
+        "Visit <spell>ngdental22</spell>.com today.",
+        "Schreiben Sie an info at <spell>praxis2024</spell> punkt de.",
+    ],
+)
+def test_a_name_before_a_domains_dot_is_read_whole(text):
+    """A name in an email domain or a web address is one name: no pauses
+    inside it, like the part before the at sign."""
+    assert group_spelled_codes(text) == text
+
+
+def test_a_code_after_a_word_that_also_means_at_is_still_grouped():
+    """French "et" (and) is also a spoken at sign: without a dot after it,
+    the code is an ordinary code."""
+    assert group_spelled_codes("Code AB et <spell>QX7R2M</spell>, merci.") == (
+        "Code AB et <spell>QX7</spell>. <spell>R2M</spell>, merci."
+    )
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("Write to <spell>ngdental22</spell>", " do", "t com."),
+        ("Write to <spell>ngdental22</spell>", ".", "com."),
+    ],
+)
+async def test_a_streamed_name_waits_for_its_domains_dot(parts):
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "".join(parts)
+
+
+async def test_a_streamed_code_ending_a_sentence_is_grouped():
+    parts = ("Code <spell>QX7R2M</spell>", ".", " Thanks.")
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == "Code <spell>QX7</spell>. <spell>R2M</spell>. Thanks."
