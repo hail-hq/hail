@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import parseaddr
@@ -93,6 +94,7 @@ from hailhq.core.compliance_gate import (
     SendContent,
     check_email_allowed,
     check_handover_allowed,
+    check_send_intent,
     check_send_intent_released,
     check_sms_allowed,
     normalize_recipient,
@@ -278,22 +280,45 @@ def _meta(req: AgentSendBase) -> dict[str, str]:
     }
 
 
-async def _text_intent(db: AsyncSession, text: str, to_e164: str | None) -> GateResult:
-    """The send intent check (``compliance_gate.check_send_intent``) for a
-    text an agent wrote. Agent texts are declared ``transactional``, the
-    type their audit entries carry, so a sales or promotional text is
-    refused. Call it before the route takes its lock: it ends the read-only
-    transaction first, so no row lock or pooled connection is held while
-    the model reads, and the replay check the route makes under its lock
-    afterwards still sees a send that went out. No recipient yet: nothing to
-    check, the route refuses the send itself. Fails open."""
-    if not to_e164:
-        return GateResult(allowed=True)
-    return await check_send_intent_released(
-        db,
-        SendContent(channel="text", parts={"text": text}, message_type="transactional"),
-        to_e164,
+@dataclass(frozen=True)
+class _ScreenedText:
+    """The send intent check of one agent text, run before the route's
+    lock, and the recipient it ran for (None: not run)."""
+
+    text: str
+    to: str | None
+    result: GateResult
+
+
+def _agent_text(text: str) -> SendContent:
+    # Agent texts are declared ``transactional``, the type their audit
+    # entries carry: a sales or promotional text is refused.
+    return SendContent(
+        channel="text", parts={"text": text}, message_type="transactional"
     )
+
+
+async def _screen_text(db: AsyncSession, text: str, to: str | None) -> _ScreenedText:
+    """The send intent check (``compliance_gate.check_send_intent``) for a
+    text an agent wrote, run before the route takes its lock. It ends the
+    read-only transaction first, so no row lock or pooled connection is held
+    while the model reads, and the replay check the route makes under its
+    lock afterwards still sees a send that went out. No recipient yet: not
+    run (see ``_screened_result``). Fails open."""
+    if not to:
+        return _ScreenedText(text, None, GateResult(allowed=True))
+    result = await check_send_intent_released(db, _agent_text(text), to)
+    return _ScreenedText(text, to, result)
+
+
+async def _screened_result(screened: _ScreenedText, to: str) -> GateResult:
+    """The check's result for the recipient the route holds under its lock.
+    When the pre-lock read named another recipient or none (the call went
+    live, or its number changed, between the two reads), the check runs
+    now, under the lock: no text skips it."""
+    if screened.to == to:
+        return screened.result
+    return await check_send_intent(_agent_text(screened.text), to)
 
 
 async def _load_call_for_update(db: AsyncSession, call_id: UUID) -> Call | None:
@@ -1020,33 +1045,37 @@ async def _run_recipient(
     return await _known_email(db, inbound.organization_id, name)
 
 
-async def _sms_gate_denial(
-    org: UUID, meta: dict[str, str], gate: GateResult, intent: GateResult
-) -> AgentSendResponse | None:
-    """The audited ``ok=False`` answer when the compliance gate or the send
-    intent check refused an agent's text, else None. A refusal by the
-    intent check tells the agent why, so it can tell the person."""
+async def _gate_agent_text(
+    db: AsyncSession,
+    org: UUID,
+    to: str,
+    meta: dict[str, str],
+    screened: _ScreenedText,
+) -> tuple[dict[str, Any], AgentSendResponse | None]:
+    """The compliance gate, then the send intent check, for one agent text.
+    Returns the checks to audit, and the audited ``ok=False`` answer when
+    one refused. A refusal by the intent check tells the agent why, so it
+    can tell the person."""
+    gate = await check_sms_allowed(db, org, to)
     if not gate.allowed:
-        return await _deny(
+        return gate.checks, await _deny(
             org,
             action="agent.sms.blocked",
             resource_type="sms",
             spoken=_SPOKEN_NOT_ALLOWED,
             payload={**meta, "reason": gate.reason, "checks": gate.checks},
         )
-    if not intent.allowed:
-        return await _deny(
-            org,
-            action="agent.sms.blocked",
-            resource_type="sms",
-            spoken=_SPOKEN_SALES_TEXT,
-            payload={
-                **meta,
-                "reason": intent.reason,
-                "checks": {**gate.checks, **intent.checks},
-            },
-        )
-    return None
+    intent = await _screened_result(screened, to)
+    checks = {**gate.checks, **intent.checks}
+    if intent.allowed:
+        return checks, None
+    return checks, await _deny(
+        org,
+        action="agent.sms.blocked",
+        resource_type="sms",
+        spoken=_SPOKEN_SALES_TEXT,
+        payload={**meta, "reason": SALES_MESSAGE_SKIP, "checks": checks},
+    )
 
 
 async def _send_sms_to(
@@ -1062,16 +1091,15 @@ async def _send_sms_to(
     route_source: str,
     route_ref: dict[str, str],
     sent: str,
-    intent: GateResult,
+    screened: _ScreenedText,
     sent_replies: str | None = None,
 ) -> AgentSendResponse:
     """Gate, cap, pick a number, write the row, audit, and deliver one text.
     The caller chose ``recipient``: the person on the line, or a member.
-    ``intent`` is the send intent check the caller ran before its lock.
+    ``screened`` is the send intent check the caller ran before its lock.
     ``sent_replies`` is the answer when the sending number routes texts to
     ``agent_id``, so the person's reply reaches the agent."""
-    gate = await check_sms_allowed(db, org, recipient)
-    denial = await _sms_gate_denial(org, meta, gate, intent)
+    checks, denial = await _gate_agent_text(db, org, recipient, meta, screened)
     if denial is not None:
         return denial
 
@@ -1174,7 +1202,7 @@ async def _send_sms_to(
             "to": sms.to_e164,
             "consent_source": consent_source,
             "message_type": "transactional",
-            "compliance": {**gate.checks, **intent.checks},
+            "compliance": checks,
         },
         actor_kind="system",
     )
@@ -1340,10 +1368,10 @@ async def agent_send_sms(
     body: AgentSendSmsRequest,
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentSendResponse:
-    # Before the call lock (see _text_intent). A call that is not live
-    # gets no check: the route answers below without sending.
+    # Before the call lock (see _screen_text). A call that is not live
+    # gets no check here: the route answers below without sending.
     live = await db.get(Call, body.call_id)
-    intent = await _text_intent(
+    screened = await _screen_text(
         db,
         body.body,
         (
@@ -1428,12 +1456,11 @@ async def agent_send_sms(
             route_source="in-call send_sms",
             route_ref={"call_id": str(call.id)},
             sent=_SPOKEN_SMS_SENT,
-            intent=intent,
+            screened=screened,
             sent_replies=_SPOKEN_SMS_SENT_REPLIES,
         )
 
-    gate = await check_sms_allowed(db, org, counterpart)
-    denial = await _sms_gate_denial(org, _meta(body), gate, intent)
+    checks, denial = await _gate_agent_text(db, org, counterpart, _meta(body), screened)
     if denial is not None:
         return denial
 
@@ -1558,7 +1585,7 @@ async def agent_send_sms(
             "to": sms.to_e164,
             "consent_source": "voice_call",
             "message_type": "transactional",
-            "compliance": {**gate.checks, **intent.checks},
+            "compliance": checks,
         },
         actor_kind="system",
     )
@@ -1649,9 +1676,9 @@ async def agent_reply_sms(
     ):
         return AgentReplySmsResponse(ok=False, state="skipped", reason=NO_AGENT_SKIP)
 
-    # Before the thread lock (see _text_intent).
+    # Before the thread lock (see _screen_text).
     reply_body = body.body[:SMS_MAX_BODY_CHARS]
-    intent = await _text_intent(db, reply_body, inbound.from_e164)
+    screened = await _screen_text(db, reply_body, inbound.from_e164)
 
     # One request per thread at a time: the lock is held until the reply row
     # is committed, so a retry that races the original sees it below and the
@@ -1683,6 +1710,8 @@ async def agent_reply_sms(
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=SEND_BLOCKED_SKIP
         )
+    intent = await _screened_result(screened, inbound.from_e164)
+    checks = {**gate.checks, **intent.checks}
     if not intent.allowed:
         await write_audit_log(
             organization_id=org,
@@ -1693,8 +1722,8 @@ async def agent_reply_sms(
             payload={
                 "reply_to": str(inbound.id),
                 "agent_id": str(agent.id),
-                "reason": intent.reason,
-                "checks": {**gate.checks, **intent.checks},
+                "reason": SALES_MESSAGE_SKIP,
+                "checks": checks,
             },
             actor_kind="system",
         )
@@ -1736,7 +1765,7 @@ async def agent_reply_sms(
             "to": reply.to_e164,
             "consent_source": "inbound_sms",
             "message_type": "transactional",
-            "compliance": {**gate.checks, **intent.checks},
+            "compliance": checks,
         },
         actor_kind="system",
     )
@@ -2218,7 +2247,7 @@ async def _run_member_phone(
     """The number the email run's ``send_sms`` will text, read before the
     thread lock for the send intent check; None when the name does not
     name one member with a phone. The route resolves it again under the
-    lock and refuses those cases itself."""
+    lock (see ``_screened_result``)."""
     inbound = await db.get(Email, body.inbound_email_id)
     if inbound is None or inbound.direction != "inbound":
         return None
@@ -2234,7 +2263,7 @@ async def agent_email_run_send_sms(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentSendResponse:
     """The ``send_sms`` tool in an email run: a member by directory name."""
-    intent = await _text_intent(db, body.body, await _run_member_phone(db, body))
+    screened = await _screen_text(db, body.body, await _run_member_phone(db, body))
     run = await _email_run(
         db, body, model=Sms, action="agent.sms.blocked", resource_type="sms"
     )
@@ -2268,7 +2297,7 @@ async def agent_email_run_send_sms(
         route_source="email reply send_sms",
         route_ref={"email_id": str(inbound.id)},
         sent=_SPOKEN_SMS_SENT_MEMBER,
-        intent=intent,
+        screened=screened,
     )
 
 

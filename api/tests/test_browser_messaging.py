@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.browser_messaging import lease_browser_sms
+from hailhq.api.routes.internal.agent import _SPOKEN_SALES_TEXT
+from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_BYTES
 from hailhq.core.hmac_signing import sign
@@ -1175,10 +1178,6 @@ async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
 ):
     """A browser test text goes through the send intent check too. A refused
     text uses none of the three test texts."""
-    from hailhq.api.browser_messaging import lease_browser_sms
-    from hailhq.api.routes.internal.agent import _SPOKEN_SALES_TEXT
-    from hailhq.core import compliance_gate
-
     call, _ = await seed(async_session)
     await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
     await lease_browser_sms(async_session, call)

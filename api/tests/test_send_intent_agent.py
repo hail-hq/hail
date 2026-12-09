@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.main import app
-from hailhq.api.routes.internal.agent import _SPOKEN_SALES_TEXT
+from hailhq.api.routes.internal.agent import (
+    _SPOKEN_SALES_TEXT,
+    _screen_text,
+    _screened_result,
+)
 from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
@@ -279,3 +283,27 @@ async def test_a_text_reply_goes_when_the_model_times_out(
     sms_mock.send_sms.assert_awaited_once()
     (sent,) = await _audits(async_session, "agent.sms.reply")
     assert sent.payload["compliance"]["intent"]["error"] == "timeout"
+
+
+async def test_a_recipient_found_only_under_the_lock_is_still_checked(
+    async_session, model: AsyncMock
+) -> None:
+    """The pre-lock read found no recipient (the call was not live yet), the
+    locked read found one: the check runs then, so no text skips it."""
+    model.return_value = _answer(is_sales_or_promotion=True)
+    screened = await _screen_text(async_session, "Half price today!", None)
+    model.assert_not_awaited()
+
+    result = await _screened_result(screened, PERSON)
+
+    assert result.allowed is False
+    model.assert_awaited_once()
+    assert await _screened_result(screened, PERSON) is not screened.result
+
+
+async def test_the_same_recipient_reuses_the_pre_lock_check(
+    async_session, model: AsyncMock
+) -> None:
+    screened = await _screen_text(async_session, "See you at 3.", PERSON)
+    assert await _screened_result(screened, PERSON) is screened.result
+    model.assert_awaited_once()
