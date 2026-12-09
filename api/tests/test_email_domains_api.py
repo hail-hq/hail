@@ -1733,6 +1733,35 @@ async def test_patch_turns_email_on_for_the_agent_it_routes_to(
     assert agent["email_enabled"] is True
 
 
+async def test_patch_same_agent_keeps_its_email_off_switch(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Re-sending the routed agent (to change the scope) keeps Email off."""
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(client, headers, monkeypatch)
+    routed = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
+    assert routed.status_code == 200, routed.text
+    off = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id, "email_agent_scope": "members"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
 async def test_patch_leaves_email_off_when_the_route_is_refused(
     client: httpx.AsyncClient,
     org_and_key: tuple,

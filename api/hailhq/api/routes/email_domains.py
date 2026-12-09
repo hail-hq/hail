@@ -825,7 +825,8 @@ async def patch_email_domain(
     * **Inbound action edit** (``inbound_enabled`` / ``forward_to`` /
       ``forward_rate_per_hour``): any row kind.
     * **Agent route** (``email_agent_id`` / ``email_agent_scope``): any row
-      kind. The agent must be in the organization, live, and answer email.
+      kind. The agent must be in the organization and live; routing turns
+      on its Email.
     """
     stmt = select(EmailDomain).where(
         EmailDomain.id == domain_id,
@@ -927,7 +928,13 @@ async def patch_email_domain(
         # Giving an agent an address turns its Email on: an agent that has an
         # address but does not answer email would leave that mail unanswered.
         # Set after every check above, so a refused route changes nothing.
-        if body.email_agent_id is not None and not agent.email_enabled:
+        # Only a new route turns it on: re-sending the same agent (to change
+        # the scope) keeps an owner's own Email off switch.
+        if (
+            body.email_agent_id is not None
+            and body.email_agent_id != sd.email_agent_id
+            and not agent.email_enabled
+        ):
             agent.email_enabled = True
             agent.updated_at = datetime.now(timezone.utc)
             audit_email_on = True
