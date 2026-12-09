@@ -52,14 +52,14 @@ def test_groups_of_three_with_a_last_group_of_two_to_four(digits, groups):
     ],
 )
 def test_an_international_number_keeps_its_country_code_apart(number, spoken):
-    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    expected = ". ".join(f"<spell>{g}</spell>" for g in spoken)
     assert group_spelled_codes(f"<spell>{number}</spell>") == expected
 
 
 def test_a_plus_code_without_a_known_country_code_is_still_grouped():
     assert group_spelled_codes("<spell>+99912345678901</spell>") == (
-        "<spell>+999</spell>, <spell>123</spell>, <spell>456</spell>, "
-        "<spell>789</spell>, <spell>01</spell>"
+        "<spell>+999</spell>. <spell>123</spell>. <spell>456</spell>. "
+        "<spell>789</spell>. <spell>01</spell>"
     )
 
 
@@ -69,9 +69,9 @@ def test_letters_and_spaced_codes_are_grouped_too():
         "pin <spell>4821</spell>, or <spell>201 555 0134</spell>."
     )
     assert group_spelled_codes(text) == (
-        "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>, "
-        "code <spell>AB1</spell>, <spell>2CD</spell>, pin <spell>4821</spell>, "
-        "or <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
+        "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>, "
+        "code <spell>AB1</spell>. <spell>2CD</spell>, pin <spell>4821</spell>, "
+        "or <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>."
     )
 
 
@@ -110,7 +110,7 @@ def test_the_part_of_an_email_address_before_the_at_is_read_whole(text):
 )
 async def test_a_code_before_an_ordinary_at_word_is_grouped(after):
     """An at-word without a domain after it is ordinary speech."""
-    grouped = "<spell>QX7</spell>, <spell>R2M</spell>" + after
+    grouped = "<spell>QX7</spell>. <spell>R2M</spell>" + after
     assert group_spelled_codes("<spell>QX7R2M</spell>" + after) == grouped
     parts = ["Code <spell>QX7R2M</spell>", after[:4], after[4:]]
     out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
@@ -119,7 +119,7 @@ async def test_a_code_before_an_ordinary_at_word_is_grouped(after):
 
 def test_a_code_followed_by_other_words_is_still_grouped():
     assert group_spelled_codes("<spell>slee42</spell> attached") == (
-        "<spell>sle</spell>, <spell>e42</spell> attached"
+        "<spell>sle</spell>. <spell>e42</spell> attached"
     )
 
 
@@ -135,7 +135,7 @@ def test_a_code_followed_by_other_words_is_still_grouped():
     ],
 )
 def test_a_national_number_keeps_its_format_parts_whole(digits, region, spoken):
-    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    expected = ". ".join(f"<spell>{g}</spell>" for g in spoken)
     assert group_spelled_codes(f"<spell>{digits}</spell>", region) == expected
 
 
@@ -158,12 +158,12 @@ async def test_a_streamed_email_address_is_read_whole(parts):
     [
         (
             "Call <spell>2015550134</spell> at nine.",
-            "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell> at nine.",
+            "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell> at nine.",
         ),
         (
             "Call <spell>+12015550134</spell> at any time.",
             (
-                "Call <spell>+1</spell>, <spell>201</spell>, <spell>555</spell>, "
+                "Call <spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. "
                 "<spell>0134</spell> at any time."
             ),
         ),
@@ -179,7 +179,7 @@ async def test_a_number_before_at_is_still_grouped(text, spoken):
 async def test_a_streamed_code_before_other_words_is_grouped():
     parts = ["Code <spell>slee42</spell>", " and", " more."]
     out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
-    assert out == "Code <spell>sle</spell>, <spell>e42</spell> and more."
+    assert out == "Code <spell>sle</spell>. <spell>e42</spell> and more."
 
 
 async def _chunks(*parts):
@@ -202,7 +202,7 @@ async def _collect(stream):
 async def test_tags_split_across_chunks_are_grouped(parts):
     out = await _collect(group_spelled_stream(_chunks(*parts)))
     assert "".join(out) == (
-        "The number is <spell>201</spell>, <spell>555</spell>, " "<spell>0134</spell>."
+        "The number is <spell>201</spell>. <spell>555</spell>. " "<spell>0134</spell>."
     )
 
 
@@ -229,7 +229,7 @@ async def test_the_agent_speaks_grouped_numbers(monkeypatch):
     await agent.tts_node(_chunks("Call <spell>2015550134</spell>."), None)
     out = await _collect(seen[-1])
     assert "".join(out) == (
-        "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
+        "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>."
     )
 
 
@@ -244,7 +244,7 @@ async def test_the_agent_groups_numbers_for_the_calls_region(monkeypatch):
     await agent.tts_node(_chunks("Call <spell>02079460000</spell>."), None)
     out = await _collect(seen[-1])
     assert "".join(out) == (
-        "Call <spell>020</spell>, <spell>7946</spell>, <spell>0000</spell>."
+        "Call <spell>020</spell>. <spell>7946</spell>. <spell>0000</spell>."
     )
 
 
@@ -310,7 +310,7 @@ async def test_a_close_tag_split_after_a_long_held_tag_is_not_spoken():
 def test_a_phone_number_without_a_plus_is_read_in_its_own_groups(
     digits, region, spoken
 ):
-    expected = ", ".join(f"<spell>{g}</spell>" for g in spoken)
+    expected = ". ".join(f"<spell>{g}</spell>" for g in spoken)
     assert group_spelled_codes(f"<spell>{digits}</spell>", region) == expected
 
 
@@ -351,12 +351,12 @@ def _voice(stream=None):
     "text, spoken",
     [
         # Grouped digits, letters and mixed codes: one character at a time,
-        # the commas between groups kept.
+        # the full stops between groups kept.
         (
-            "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>.",
-            "Call 2 0 1, 5 5 5, 0 1 3 4.",
+            "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
+            "Call 2 0 1. 5 5 5. 0 1 3 4.",
         ),
-        ("Code <spell>AB1</spell>, <spell>2CD</spell>.", "Code A B 1, 2 C D."),
+        ("Code <spell>AB1</spell>. <spell>2CD</spell>.", "Code A B 1. 2 C D."),
         ("Pin <spell>4821</spell>.", "Pin 4 8 2 1."),
         # The spelled part of an email address.
         (
@@ -364,7 +364,7 @@ def _voice(stream=None):
             "s l e e 4 2 at northgate dental dot com",
         ),
         # A country code keeps its plus.
-        ("<spell>+44</spell>, <spell>207</spell>", "+4 4, 2 0 7"),
+        ("<spell>+44</spell>. <spell>207</spell>", "+4 4. 2 0 7"),
         # Other characters are part of what is said: only the markers go.
         ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and AB-12"),
         ("Done <spell>X", "Done X"),
@@ -374,16 +374,16 @@ def test_a_voice_without_spell_tags_gets_codes_one_character_at_a_time(text, spo
     assert without_tags(group_spelled_codes(text)) == spoken
 
 
-def test_a_voice_without_spell_tags_streams_the_codes_and_commas_only():
+def test_a_voice_without_spell_tags_streams_the_codes_and_pauses_only():
     stream = _Recorder()
     voice = WithoutSpellTags(_voice(stream))
     out = voice.stream()
-    out.push_text("Call <spell>201</spell>, <sp")
-    out.push_text("ell>555</spell>, <spell>0134</spell>. <")
+    out.push_text("Call <spell>201</spell>. <sp")
+    out.push_text("ell>555</spell>. <spell>0134</spell>. <")
     out.flush()
     out.push_text("Thanks.")
     out.end_input()
-    assert "".join(stream.pushed) == "Call 2 0 1, 5 5 5, 0 1 3 4. <Thanks."
+    assert "".join(stream.pushed) == "Call 2 0 1. 5 5 5. 0 1 3 4. <Thanks."
     assert not any("spell" in text for text in stream.pushed)
     assert stream.calls == ["flush", "end"]
     assert voice.label == "elevenlabs"
@@ -425,7 +425,7 @@ async def test_a_backup_voice_gets_the_text_without_spell_tags():
     chain = agents_tts.FallbackAdapter(
         [cartesia, WithoutSpellTags(backup)], max_retry_per_tts=0
     )
-    text = "Call <spell>201</spell>, <spell>555</spell>, <spell>0134</spell>."
+    text = "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>."
     async with chain.synthesize(
         text, conn_options=APIConnectOptions(max_retry=0, timeout=5)
     ) as speech:
@@ -433,7 +433,7 @@ async def test_a_backup_voice_gets_the_text_without_spell_tags():
     assert frames
     # Its recovery check after the failure gets the same text.
     assert cartesia.heard and set(cartesia.heard) == {text}
-    assert backup.heard == ["Call 2 0 1, 5 5 5, 0 1 3 4."]
+    assert backup.heard == ["Call 2 0 1. 5 5 5. 0 1 3 4."]
     await chain.aclose()
 
 
@@ -465,20 +465,76 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
 
 
 def test_a_code_read_slower_keeps_one_group_per_sentence():
-    """Asked to slow down, the agent writes one group of two to four
-    characters per sentence (core prompts, Output rules). Grouping leaves
-    those groups alone, and voices that ignore the tags still get a full stop
-    after each group. The prompt's own example is checked first."""
+    """Asked to slow down, the agent writes one group of two characters per
+    sentence (core prompts, Output rules). Grouping leaves those groups
+    alone, and voices that ignore the tags still get a full stop after each
+    group. The prompt's own example is checked first."""
     rules = prompts.build_voice_instructions(None, None)
     example = re.search(
         r"each in its own tag, like ((?:<spell>\w+</spell>\. )+)", rules
     ).group(1)
     for slow in (
         example.strip(),
-        "<spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
+        (
+            "<spell>+1</spell>. <spell>20</spell>. <spell>15</spell>. <spell>55</spell>. "
+            "<spell>01</spell>. <spell>34</spell>."
+        ),
+        "<spell>QX</spell>. <spell>7R</spell>. <spell>2M9</spell>.",
         "<spell>SL</spell>. <spell>EE</spell>. <spell>42</spell>.",
     ):
         assert group_spelled_codes(slow, "US") == slow
         spoken = without_tags(slow)
         assert "," not in spoken
         assert spoken.count(".") == slow.count("</spell>")
+
+
+@pytest.mark.parametrize(
+    "text, tagged, spoken",
+    [
+        (
+            "The number is <spell>2015550134</spell>.",
+            (
+                "The number is <spell>201</spell>. <spell>555</spell>. "
+                "<spell>0134</spell>."
+            ),
+            "The number is 2 0 1. 5 5 5. 0 1 3 4.",
+        ),
+        (
+            "Is it <spell>+12015550134</spell>?",
+            (
+                "Is it <spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. "
+                "<spell>0134</spell>?"
+            ),
+            "Is it +1. 2 0 1. 5 5 5. 0 1 3 4?",
+        ),
+        (
+            "Code <spell>QX7R2M</spell>!",
+            "Code <spell>QX7</spell>. <spell>R2M</spell>!",
+            "Code Q X 7. R 2 M!",
+        ),
+        (
+            "Call <spell>2015550134</spell>, then ask for Sam Lee.",
+            (
+                "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>, "
+                "then ask for Sam Lee."
+            ),
+            "Call 2 0 1. 5 5 5. 0 1 3 4, then ask for Sam Lee.",
+        ),
+    ],
+)
+def test_groups_end_with_a_full_stop_and_the_sentence_keeps_its_mark(
+    text, tagged, spoken
+):
+    """A full stop between groups, for every voice: the mark after the code
+    is the sentence's own, never doubled."""
+    assert group_spelled_codes(text) == tagged
+    assert without_tags(tagged) == spoken
+    assert ".." not in tagged and ".." not in spoken
+
+
+async def test_a_streamed_code_split_mid_tag_gets_full_stops():
+    parts = ("Call <spe", "ll>20155", "50134</sp", "ell>. Thanks.")
+    out = "".join(await _collect(group_spelled_stream(_chunks(*parts))))
+    assert out == (
+        "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>. Thanks."
+    )

@@ -207,15 +207,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "9c96bb29f5b1f70aff11b2365fb62b2cabf9aba49554a02217b77eccb4254d04",
+    (None, None): "523082c1313c19911f1fca3ea641a95b5e7b5459b608fa65370d64fd653235e7",
     (None, "inbound"): (
-        "fe71db896d28b67866b84636e408598642999e3757e49b17afd40b95be25e0d2"
+        "ab5ce0688ecbf81c802dacb9020544a6eaf0327270d9a3819dc5f2b0afc6e503"
     ),
     ("Be kind.", None): (
-        "8faf9177170837b7ff2e0f2dd2884168f1f0bb45ca08827655163a5de33bbe97"
+        "d9746df61a75f9d144079a9a18c44fcc945b4ba37d166f1ed832652d8e3a065f"
     ),
     ("Be kind.", "inbound"): (
-        "4c7000728ca15c58573247be8e49fcee91642573663e2148703cc36f53ad941b"
+        "cb4d2142f924b435fdae300c252be96f7a63668cc48a6f2c7dcb07a88adf90aa"
     ),
 }
 
@@ -225,7 +225,7 @@ def test_voice_prompt_reads_a_code_slower_on_request() -> None:
     pauses at each full stop, also voices that ignore the spell tags."""
     text = prompts.build_voice_instructions(None, None)
     assert "more slowly, or did not catch it" in text
-    assert "groups of two to four characters, one group per sentence" in text
+    assert "groups of two characters, one group per sentence" in text
     # It overrides the one-or-two-sentence rule for this one reply.
     assert "This reply may be longer than two sentences." in text
 

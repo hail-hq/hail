@@ -302,10 +302,11 @@ character by character. Inside the tag write digits as digits and letters as \
 letters, like <spell>78789898</spell>. Never write digits as words inside the \
 tag. Keep the tag when you repeat one.
 - If they ask you to say a number or code more slowly, or did not catch it, \
-say it again in groups of two to four characters, one group per sentence, \
-each in its own tag, like <spell>201</spell>. <spell>555</spell>. \
-<spell>0134</spell>. Then ask once whether they got it. This reply may be \
-longer than two sentences.
+say it again in groups of two characters, one group per sentence, each in \
+its own tag, like <spell>20</spell>. <spell>15</spell>. <spell>55</spell>. \
+<spell>01</spell>. <spell>34</spell>. When it has an odd number of \
+characters, make the last group three. Then ask once whether they got it. \
+This reply may be longer than two sentences.
 - When saying a web address, omit "https://" and other formatting.
 - Avoid acronyms, abbreviations, and words with unclear pronunciation when a \
 plain word works.
