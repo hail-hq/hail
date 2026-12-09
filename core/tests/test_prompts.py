@@ -3,7 +3,13 @@ from datetime import datetime, timezone
 
 import pytest
 from hailhq.core import prompts
-from hailhq.core.agent_tools import list_contacts, read_email, send_email, send_sms
+from hailhq.core.agent_tools import (
+    list_contacts,
+    read_email,
+    send_email,
+    send_sms,
+    zendesk,
+)
 from hailhq.core.agent_tools.send_email import SELF_RECIPIENT
 from hailhq.core.agent_tools.spec import fit_descriptions
 
@@ -207,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "523082c1313c19911f1fca3ea641a95b5e7b5459b608fa65370d64fd653235e7",
+    (None, None): "cda9ac5c9638dcc6cc7b86bf9f8ac2471ac1e7668cb06bc68e882c97da13b977",
     (None, "inbound"): (
-        "ab5ce0688ecbf81c802dacb9020544a6eaf0327270d9a3819dc5f2b0afc6e503"
+        "76e46dd98c59833e7bd65da2139e1d7d70986d649c5fc2a00c8048ed120db6a8"
     ),
     ("Be kind.", None): (
-        "d9746df61a75f9d144079a9a18c44fcc945b4ba37d166f1ed832652d8e3a065f"
+        "6e5d5ff0ee458d354b40aa7511839b242992db08418b2195bc629d2be7b8a557"
     ),
     ("Be kind.", "inbound"): (
-        "cb4d2142f924b435fdae300c252be96f7a63668cc48a6f2c7dcb07a88adf90aa"
+        "ae51d7b2314f12d3e3a727ad7752be2302ed498f7e53c47e3dd40ebd3cf920c0"
     ),
 }
 
@@ -532,3 +538,24 @@ def test_ticket_steps_only_for_the_tools_the_run_has() -> None:
     # None means Hail's built-in tools: no connected-tool steps.
     assert prompts.tool_guide_section(None) is None
     assert prompts.TOOL_GUIDES_HEADING not in prompts.build_voice_instructions(None)
+
+
+def test_calls_stay_quick() -> None:
+    """Busy callers: a word or two to acknowledge, no saying back what they
+    said, no summary of the whole request or the call."""
+    text = prompts.build_voice_instructions(None, None)
+    assert "never say back what they just told you" in text
+    assert "Never sum up the whole request or the call." in text
+    assert "never ask for what you already have" in text
+    assert "summarize the outcome" not in text
+
+
+def test_ticket_steps_ask_neither_contact_nor_confirmation() -> None:
+    """The ticket tool links the person's phone or email itself, and a ticket
+    is the team's own record: no read-back, no yes asked first."""
+    section = prompts.tool_guide_section(["zendesk_create_ticket"])
+    assert section is not None
+    assert "do not ask how to reach them" in section
+    assert "Do not read the request back or ask them to confirm it" in section
+    create = next(s for s in zendesk.SPECS if s.name == "zendesk_create_ticket")
+    assert "confirm" in create.description and "yes first" not in create.description
