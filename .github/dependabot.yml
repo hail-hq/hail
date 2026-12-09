@@ -1,4 +1,5 @@
-# Keeps the commit pins of the GitHub Actions in .github/workflows current.
+# Keeps the GitHub Actions in .github/workflows current: the commit pins of
+# third-party actions, and the major version tags of GitHub's and Docker's.
 # Minor and patch updates come in one weekly PR; each new major version comes
 # in its own PR, so a breaking change never holds back a security patch.
 # Pull request CI runs only the actions in ci.yml. Before merging an update to
