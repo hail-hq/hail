@@ -413,8 +413,9 @@ async def create_call(
     the other call.* events) for the status, call.summarized for the transcript
     and a short summary. Requires recipient_consent=true on the request body;
     Hail does not verify lawful basis to contact the recipient, the caller
-    warrants it. A call whose instructions read as a sales or promotional
-    pitch must set message_type to marketing, or it is refused with 403.
+    warrants it. If a call's instructions read like a sales or promotional
+    pitch, set message_type to marketing; otherwise Hail refuses the call
+    with 403.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:

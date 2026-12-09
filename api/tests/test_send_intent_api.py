@@ -71,7 +71,7 @@ async def test_a_sales_call_marked_informational_is_refused(
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]
-    assert detail.startswith("This call reads as a sales or promotional message")
+    assert detail.startswith("This call looks like a sales message")
     assert "contact support" in detail
     assert (await async_session.execute(select(Call))).scalars().all() == []
 
@@ -190,7 +190,7 @@ async def test_a_sales_text_marked_informational_is_refused(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 403
-    assert resp.json()["detail"].startswith("This text reads as a sales")
+    assert resp.json()["detail"].startswith("This text looks like a sales message")
     assert json.loads(model.await_args.kwargs["prompt"]) == {
         "text": "20% off this weekend!"
     }

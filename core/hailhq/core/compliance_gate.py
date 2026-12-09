@@ -369,20 +369,19 @@ def _intent_refusal(answer: dict[str, Any], content: SendContent) -> str | None:
 def _intent_reason(refusal: str, channel: str) -> str:
     """The 403 sentence: fixed text, never the model's words."""
     noun = "call" if channel == "call" else "text"
-    verb = "placed" if channel == "call" else "sent"
+    verb = "place" if channel == "call" else "send"
     if refusal == "mislabeled_sales":
         return (
-            f"This {noun} reads as a sales or promotional message, but it is "
-            f"marked informational, so it was not {verb}. If the person agreed "
-            "to hear from you, send it again with message_type set to "
-            "marketing and consent_source saying how they agreed. If it is "
-            "not a sales message, contact support."
+            f"This {noun} looks like a sales message, but its message_type is "
+            f"informational, so Hail did not {verb} it. If the person agreed to "
+            f"hear from you, {verb} it again with message_type set to marketing "
+            "and consent_source saying how they agreed. If it is not a sales "
+            "message, contact support."
         )
     return (
-        f"This {noun} reads as a sales pitch to someone who did not ask to "
-        f"hear from you, so it was not {verb}. Send sales messages only to "
-        "people who agreed to hear from you. If you think this is a "
-        "mistake, contact support."
+        f"This {noun} looks like a sales pitch to someone who did not agree to "
+        f"hear from you, so Hail did not {verb} it. Send sales {noun}s only to "
+        "people who agreed. If you think this is a mistake, contact support."
     )
 
 

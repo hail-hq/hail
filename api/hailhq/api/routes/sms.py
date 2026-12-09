@@ -267,9 +267,9 @@ async def create_sms(
     picks an alphanumeric sender ID where the destination corridor allows
     it, or requires a dedicated SMS-capable number otherwise. Requires
     recipient_consent=true on the request body; Hail does not verify
-    lawful basis to contact the recipient, the caller warrants it. A text
-    that reads as a sales or promotional message must set message_type to
-    marketing, or it is refused with 403.
+    lawful basis to contact the recipient, the caller warrants it. If a
+    text is a sales or promotional message, set message_type to marketing;
+    otherwise Hail refuses the text with 403.
 
     Trial texts (only to the workspace's verified trial phone):
     with no from, Hail uses one when the workspace's own number cannot text
