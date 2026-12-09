@@ -36,7 +36,7 @@ A carrier that is not synced keeps any rows it already has.
 
 ## Build order
 
-This file is step 1 of per-destination call pricing. The steps after it ship in a fixed order: see "Order of work" in [CLAUDE.md](../../CLAUDE.md#order-of-work).
+This file is step 1 of per-destination call pricing. The steps after it ship in a fixed order: see "Order of work" in [AGENTS.md](../../AGENTS.md#order-of-work).
 
 ## Weekly refresh
 

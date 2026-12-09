@@ -1,7 +1,7 @@
 """`.env.example` stays clear: each API key names the API it calls, says
 what Hail uses it for, and maps to a setting the code reads.
 
-The rule lives in CLAUDE.md ("One key per API, named after that API").
+The rule lives in AGENTS.md ("One key per API, named after that API").
 """
 
 import re

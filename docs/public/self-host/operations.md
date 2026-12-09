@@ -1,6 +1,6 @@
 # Operations runbook
 
-This document is the single source of truth for how to develop, deploy, migrate, and release Hail. If you are an AI agent that starts work on this codebase, **read this document first** together with `CLAUDE.md`.
+This document is the single source of truth for how to develop, deploy, migrate, and release Hail. If you are an AI agent that starts work on this codebase, **read this document first** together with `AGENTS.md`.
 
 ## Quick reference
 
