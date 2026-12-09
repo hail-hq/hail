@@ -162,6 +162,29 @@ test("the costs tables opened days after the build hydrate and count stale days 
   }
 });
 
+test("a shared comparison page opened days after the build shows the browser's date", async () => {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    const later = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
+    await page.clock.setFixedTime(later);
+    await page.goto(`${origin}/costs/compare`);
+    const pair = await page
+      .locator(".costs-popular a[href^='/costs/compare/']")
+      .first()
+      .getAttribute("href");
+    await page.goto(`${origin}${pair}`, { waitUntil: "networkidle" });
+    await page
+      .locator(".dispatch-tape", { hasText: later.toISOString().slice(0, 10) })
+      .waitFor({ timeout: 3000 });
+    await page.locator(".stale-pill").first().waitFor({ timeout: 3000 });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("products sharing a provider model ID can be added, shared and removed independently", async () => {
   const page = await browser.newPage();
   const errors = [];

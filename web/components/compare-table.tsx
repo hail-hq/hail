@@ -94,12 +94,10 @@ export function LLMCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: LLMRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -148,7 +146,7 @@ export function LLMCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StalePill date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },
@@ -176,12 +174,10 @@ export function STTCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: STTRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -210,7 +206,7 @@ export function STTCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StalePill date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },
@@ -238,12 +234,10 @@ export function TTSCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: TTSRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -287,7 +281,7 @@ export function TTSCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StalePill date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },

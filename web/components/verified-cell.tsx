@@ -4,11 +4,10 @@ import { isStale, daysSince, STALE_AFTER_DAYS } from '@/lib/staleness';
 import { useAsOf } from './render-time';
 
 /** "Stale 32d" when a price was last checked too long ago, else nothing. */
-export function StalePill({ date, asOf }: { date: string; asOf?: Date }) {
-  const now = useAsOf();
-  const at = asOf ?? now;
-  return isStale(date, STALE_AFTER_DAYS, at) ? (
-    <span className="stale-pill">Stale {daysSince(date, at)}d</span>
+export function StalePill({ date }: { date: string }) {
+  const asOf = useAsOf();
+  return isStale(date, STALE_AFTER_DAYS, asOf) ? (
+    <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
   ) : null;
 }
 

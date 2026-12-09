@@ -147,8 +147,7 @@ export function CompareModels({ llm, stt, tts }: Props) {
     setIds([]);
   }, []);
 
-  const asOf = useAsOf();
-  const today = asOf.toISOString().slice(0, 10);
+  const today = useAsOf().toISOString().slice(0, 10);
 
   return (
     <>
@@ -210,11 +209,7 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedLLM.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <LLMCompareTable
-              models={selectedLLM}
-              currentIds={currentIds}
-              asOf={asOf}
-            />
+            <LLMCompareTable models={selectedLLM} currentIds={currentIds} />
           </div>
         </section>
       )}
@@ -230,11 +225,7 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedSTT.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <STTCompareTable
-              models={selectedSTT}
-              currentIds={currentIds}
-              asOf={asOf}
-            />
+            <STTCompareTable models={selectedSTT} currentIds={currentIds} />
           </div>
         </section>
       )}
@@ -250,11 +241,7 @@ export function CompareModels({ llm, stt, tts }: Props) {
                 {selectedTTS.length === 1 ? "model" : "models"}
               </span>
             </div>
-            <TTSCompareTable
-              models={selectedTTS}
-              currentIds={currentIds}
-              asOf={asOf}
-            />
+            <TTSCompareTable models={selectedTTS} currentIds={currentIds} />
           </div>
         </section>
       )}
