@@ -351,7 +351,7 @@ def _voice(stream=None):
     "text, spoken",
     [
         # Grouped digits, letters and mixed codes: one character at a time,
-        # the commas between groups kept.
+        # the full stops between groups kept.
         (
             "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
             "Call 2 0 1. 5 5 5. 0 1 3 4.",
@@ -466,15 +466,20 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
 
 def test_a_code_read_slower_keeps_one_group_per_sentence():
     """Asked to slow down, the agent writes one group of two characters per
-    sentence (core prompts, Output rules). Grouping leaves those groups alone, and voices that ignore the tags still get a full stop
-    after each group. The prompt's own example is checked first."""
+    sentence (core prompts, Output rules). Grouping leaves those groups
+    alone, and voices that ignore the tags still get a full stop after each
+    group. The prompt's own example is checked first."""
     rules = prompts.build_voice_instructions(None, None)
     example = re.search(
         r"each in its own tag, like ((?:<spell>\w+</spell>\. )+)", rules
     ).group(1)
     for slow in (
         example.strip(),
-        "<spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
+        (
+            "<spell>+1</spell>. <spell>20</spell>. <spell>15</spell>. <spell>55</spell>. "
+            "<spell>01</spell>. <spell>34</spell>."
+        ),
+        "<spell>QX</spell>. <spell>7R</spell>. <spell>2M9</spell>.",
         "<spell>SL</spell>. <spell>EE</spell>. <spell>42</spell>.",
     ):
         assert group_spelled_codes(slow, "US") == slow
