@@ -848,17 +848,25 @@ async def test_noise_recovery_preserves_recording_lifecycle(
 
 
 async def _amd_events(async_session: AsyncSession, call_id: UUID) -> list[CallEvent]:
-    return list(
-        (
-            await async_session.execute(
-                select(CallEvent).where(
-                    CallEvent.call_id == call_id, CallEvent.kind == "amd_result"
+    # The entrypoint writes the row in the background, so the greeting never
+    # waits for the database; a call that has not shut down may still be
+    # writing it.
+    for _ in range(100):
+        events = list(
+            (
+                await async_session.execute(
+                    select(CallEvent).where(
+                        CallEvent.call_id == call_id, CallEvent.kind == "amd_result"
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+        if events:
+            return events
+        await asyncio.sleep(0.02)
+    return events
 
 
 @pytest.mark.parametrize(
@@ -1104,6 +1112,107 @@ async def test_detection_failure_proceeds_like_a_human_answer(
 
     assert session.say_calls[0].startswith(AI_DISCLOSURE_LINE)
     assert ctx.delete_room_calls == 0
+
+
+async def test_the_greeting_does_not_wait_for_the_amd_result_row(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow database connection once held the greeting for seconds."""
+    from hailhq.voicebot import agent as agent_mod
+
+    written = agent_mod.write_call_event
+    release = asyncio.Event()
+
+    async def slow_amd_row(call_id, kind, payload):
+        if kind == "amd_result":
+            await release.wait()
+        await written(call_id, kind, payload)
+
+    monkeypatch.setattr(agent_mod, "write_call_event", slow_amd_row)
+    # Before the fix the entrypoint waited here for the row.
+    call_id, _ctx, session = await asyncio.wait_for(
+        _drive_entrypoint(
+            async_session,
+            monkeypatch,
+            amd_result=_prediction("human"),
+            shutdown=False,
+        ),
+        timeout=10,
+    )
+    assert len(session.say_calls) == 1
+    assert await _amd_events(async_session, call_id) == []
+    release.set()
+    events = await _amd_events(async_session, call_id)
+    assert events[0].payload["category"] == "human"
+
+
+_OPENINGS: list = []
+
+
+class _RecordedOpening:
+    """Stands in for OpeningAudio: records the line it would synthesize."""
+
+    def __init__(self, _session, _agent) -> None:
+        self.line: str | None = None
+        self.asked: list[str] = []
+        self.closed = False
+        self.task: asyncio.Task | None = None
+        _OPENINGS.append(self)
+
+    def start(self, line) -> None:
+        async def run():
+            self.line = await line()
+
+        self.task = asyncio.create_task(run())
+
+    def audio_for(self, text):
+        # No early audio: the greeting synthesizes as usual.
+        self.asked.append(text)
+
+    async def aclose(self) -> None:
+        self.closed = True
+        if self.task is not None:
+            self.task.cancel()
+
+
+@pytest.mark.parametrize(
+    "category", ["human", "uncertain", "machine-vm", "machine-ivr"]
+)
+async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_person(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, category: str
+) -> None:
+    from hailhq.voicebot import agent as agent_mod
+
+    _OPENINGS.clear()
+    monkeypatch.setattr(agent_mod, "OpeningAudio", _RecordedOpening)
+    answered = asyncio.Event()
+
+    async def detect(_session, _call_id, **_kwargs):
+        # AMD listens after the answer: let the line be prepared meanwhile.
+        for _ in range(100):
+            if _OPENINGS and _OPENINGS[0].line:
+                break
+            await asyncio.sleep(0.01)
+        answered.set()
+        return _prediction(category)
+
+    _call_id, _ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=None,
+        run_amd_override=detect,
+        answered=True,
+        shutdown=False,
+    )
+    assert answered.is_set()
+    (opening,) = _OPENINGS
+    assert opening.closed
+    if category in ("human", "uncertain"):
+        # The prepared line is the line the greeting says.
+        assert opening.asked == session.say_calls == [opening.line]
+    else:
+        assert opening.asked == []
+        assert session.say_calls == []
 
 
 def _count_amd_models(monkeypatch, models) -> list:

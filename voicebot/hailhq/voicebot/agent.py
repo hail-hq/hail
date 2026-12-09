@@ -133,6 +133,7 @@ from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import PhoneMenu
 from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
 from hailhq.voicebot.leg_tracker import LegTracker
+from hailhq.voicebot.opening_audio import OpeningAudio
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     build_llm,
@@ -1486,6 +1487,37 @@ def blends_greeting(
     )
 
 
+def opening_line(
+    metadata: dict[str, Any],
+    language: str | None,
+    fitted: Callable[[], str | None] | None = None,
+) -> tuple[str | None, bool]:
+    """The line :func:`speak_greeting` says first, and whether the person can
+    speak over it. None when the opening is generated (no ``first_message``
+    and no disclosure). ``fitted`` as in :func:`speak_greeting`; it is
+    called only when the line uses it."""
+    disclosure, built_in_line = _opening_lines(metadata, language)
+    first_message = metadata.get("first_message")
+    if not first_message:
+        return disclosure, True
+    if not disclosure:
+        return first_message, True
+    if metadata.get("direction") == "inbound" and built_in_line:
+        # The AI line sits after the first sentence: a caller who speaks
+        # over the greeting must still hear it.
+        return (
+            greeting_with_ai_line(
+                first_message, after_greeting_text(metadata.get("org_name"), language)
+            ),
+            False,
+        )
+    # One turn, as written, except that the line comes without a greeting
+    # the notice already gave when that fit is ready (see
+    # fit_first_message). Never waited for.
+    line = (fitted() if fitted is not None else None) or first_message
+    return f"{disclosure} {line}", True
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -1495,10 +1527,12 @@ async def speak_greeting(
     on_opened: Callable[[], str | None] | None = None,
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
+    opening: OpeningAudio | None = None,
 ) -> None:
     """Open the call: disclosure (unless opted out), then the first message.
     ``fitted`` returns the first message as fitted to the disclosure, when
-    that is ready (see :func:`fit_first_message`).
+    that is ready (see :func:`fit_first_message`). ``opening`` holds the
+    line's audio when it was synthesized during answering machine detection.
 
     The disclosure leads by default and can only be skipped, never
     customized or reordered: its template is not reachable via
@@ -1534,7 +1568,7 @@ async def speak_greeting(
     opening answer it. A turn that ends while the greeting plays waits for
     that hook and gets its own reply after the opening.
     """
-    disclosure, built_in_line = _opening_lines(metadata, language)
+    disclosure, _ = _opening_lines(metadata, language)
     first_message = metadata.get("first_message")
     inbound = metadata.get("direction") == "inbound"
     if clear_pickup_turn and not inbound:
@@ -1567,28 +1601,16 @@ async def speak_greeting(
         if eou_task is not None:
             eou_task.cancel()
     try:
+        greeting, interruptible = opening_line(metadata, language, fitted)
+        if greeting:
+            audio = opening.audio_for(greeting) if opening is not None else None
+            await session.say(
+                greeting,
+                allow_interruptions=interruptible,
+                **({"audio": audio} if audio is not None else {}),
+            )
         if first_message:
-            interruptible = True
-            if not disclosure:
-                greeting = first_message
-            elif inbound and built_in_line:
-                greeting = greeting_with_ai_line(
-                    first_message,
-                    after_greeting_text(metadata.get("org_name"), language),
-                )
-                # The AI line sits after the first sentence: a caller who
-                # speaks over the greeting must still hear it.
-                interruptible = False
-            else:
-                # One turn, as written, except that the line comes without a
-                # greeting the notice already gave when that fit is ready
-                # (see fit_first_message). Never waited for.
-                line = (fitted() if fitted is not None else None) or first_message
-                greeting = f"{disclosure} {line}"
-            await session.say(greeting, allow_interruptions=interruptible)
             return
-        if disclosure:
-            await session.say(disclosure, allow_interruptions=True)
     finally:
         # Release even when say fails, so the agent is never left unable to reply.
         heard = on_opened() if on_opened is not None else None
@@ -3319,10 +3341,13 @@ async def _run_call(
     answer_tasks: set[asyncio.Task[None]] = set()
     answered = {"done": False}
     answer_event = asyncio.Event()
+    # Set on the answer signal itself, before the database write above.
+    sip_answered = asyncio.Event()
 
     def _maybe_mark_answered(participant: rtc.Participant) -> None:
         if answered["done"] or not is_sip_answer_signal(participant):
             return
+        sip_answered.set()
         logger.info("call_id=%s sip participant answered, marking in_progress", call_id)
 
         async def _run() -> None:
@@ -3860,6 +3885,8 @@ async def _run_call(
     # no audio track to classify, and AMD would sit on its 30s backstop
     # before giving up (observed: a leg rejected at :20.475 still held the
     # job until :50.700, then "entrypoint did not exit in time").
+    # The opening line's audio, synthesized while AMD listens (opening_audio.py).
+    opening: OpeningAudio | None = None
     if inbound:
         # The caller dialed us: a person is on the line, no machine to detect.
         amd_result = None
@@ -3884,6 +3911,18 @@ async def _run_call(
             llm_override=llm_cfg is not None,
             language=language,
         )
+
+        async def answered_line() -> str | None:
+            # After the answer, so an unanswered call costs no synthesis, and
+            # after the greeting fit, which runs while the phone rings (bounded
+            # by GREETING_FIT_SECONDS), so the line is the one said.
+            await sip_answered.wait()
+            if fit_task is not None:
+                await asyncio.wait({fit_task})
+            return opening_line(metadata, language, fitted_line)[0]
+
+        opening = OpeningAudio(session, agent)
+        opening.start(answered_line)
         amd_result = await run_amd(
             session, call_id, models=models, on_ready=signal_ready, room=ctx.room
         )
@@ -3900,19 +3939,25 @@ async def _run_call(
     ):
         pickup_words = _heard_so_far(session)
     if not inbound:
-        await write_call_event(
-            call_id,
-            "amd_result",
-            {
-                "category": amd_result.category.value if amd_result else None,
-                # Truncated like the `error` payload above: an IVR menu or a
-                # rambling voicemail greeting can run to multiple KB, and this
-                # row is written on every single call.
-                "transcript": ((pickup_words or "")[:500] if amd_result else None),
-                "reason": amd_result.reason if amd_result else "detection_failed",
-                "delay": amd_result.delay if amd_result else None,
-            },
+        # Not awaited: a slow database connection must not hold the greeting.
+        # The shutdown waits for event_tasks.
+        amd_event = asyncio.create_task(
+            write_call_event(
+                call_id,
+                "amd_result",
+                {
+                    "category": amd_result.category.value if amd_result else None,
+                    # Truncated like the `error` payload above: an IVR menu or
+                    # a rambling voicemail greeting can run to multiple KB, and
+                    # this row is written on every single call.
+                    "transcript": ((pickup_words or "")[:500] if amd_result else None),
+                    "reason": amd_result.reason if amd_result else "detection_failed",
+                    "delay": amd_result.delay if amd_result else None,
+                },
+            )
         )
+        event_tasks.add(amd_event)
+        amd_event.add_done_callback(event_tasks.discard)
 
     async def hangup_no_answer(end_reason: str) -> None:
         # Voicemail or a dead mailbox, hang up without speaking. We never
@@ -3932,6 +3977,8 @@ async def _run_call(
         await hangup_no_answer(amd_end_reason(category))
 
     if amd_result is not None and amd_result.category in MACHINE_HANGUP_CATEGORIES:
+        if opening is not None:
+            await opening.aclose()
         await hangup_machine(amd_result.category)
         return
 
@@ -3947,6 +3994,8 @@ async def _run_call(
         # speaks it once speech is classified as a person, or after a bounded
         # wait when speech cannot be classified.
         logger.info("call_id=%s phone tree detected, navigating", call_id)
+        if opening is not None:
+            await opening.aclose()
         agent.release_opening()
         arm_deferred_greeting(
             session,
@@ -3978,12 +4027,16 @@ async def _run_call(
                 on_opened=agent.release_opening,
                 language=language,
                 fitted=fitted_line,
+                opening=opening,
             )
             recovery.start()
         except Exception:
             logger.exception(
                 "call_id=%s greeting failed; session closed during detection", call_id
             )
+        finally:
+            if opening is not None:
+                await opening.aclose()
 
     if not shutting_down:
         text_watch_task = asyncio.create_task(
