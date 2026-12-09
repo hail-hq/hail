@@ -36,6 +36,29 @@ From when the other party stops talking to the agent's first sound:
 - A worker far from the model's region is not a fair speed test: a worker on
   a laptop on another continent added about 1 s to every reply.
 
+## Where the time of an outbound pickup goes
+
+From the end of the first words of the person who answers to the agent's
+first sound, on production calls from 2026-11-26 to 2026-12-09 (18 answers
+by a person: p50 1.3 s, p90 5.0 s, max 6.8 s).
+
+| Part                                     | Time                | Set in                                     |
+| ---------------------------------------- | ------------------- | ------------------------------------------ |
+| One short word, then silence             | 1.0 s               | `SHORT_PICKUP_*`, `amd.py`                 |
+| Longer greeting: its transcript arrives  | about 1.2 s         | the AMD transcriber and its voice detector |
+| Longer greeting: the check model answers | 0.7 to 1.2 s        | `build_classifier`, `amd.py`               |
+| The `amd_result` row write               | 0.05 s, up to 3.7 s | now written in the background              |
+| Voice start of the greeting              | 0.1 to 2.4 s        | now synthesized while AMD listens          |
+
+- A greeting longer than 1 s is never released before 1.5 s of silence
+  (LiveKit's `machine_silence_threshold`). That is the only wait between a
+  recording's sentences, so it stays.
+- The check model answers "unsure" on a business welcome ("Good afternoon,
+  thank you for calling ..."). AMD then waits for more speech, and the
+  person says hello again (2 of 18 answers, about 2.5 s more). Deciding on
+  silence instead races the normal verdict, so it is not done.
+- No check in this period used `postpone_termination`.
+
 ## Reply models compared (2026-12-03)
 
 Right answers of 24 and median time to the first word. Direct keys were

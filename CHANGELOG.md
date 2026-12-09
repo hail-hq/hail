@@ -26,6 +26,7 @@ No database migration.
 ### Changed
 
 - Email: routing an address to an agent with Email off turns its Email on, instead of refusing. An agent that already answers another address keeps its Email setting.
+- Calls Hail places: the agent starts its greeting sooner after a person answers.
 - Calls: asked to say a number or code more slowly, the agent says it one group at a time and checks that you got it.
 - If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 - Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
