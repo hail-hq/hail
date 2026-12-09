@@ -9,6 +9,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: long numbers and codes are read with a clear pause between groups, in every voice.
 - Calls: asked to say a number or code more slowly, the agent says it two characters at a time.
 
+### Fixed
+
+- Calls: every voice pauses between the groups of a long number without saying "point".
+
 ## [0.53.0] (2026-12-09)
 
 Your agent waits quietly when someone asks it to hold, and reads long numbers and codes slowly, one group at a time.

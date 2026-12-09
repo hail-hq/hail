@@ -5,22 +5,24 @@ A run of characters in one tag is read as one fast stream, so callers ask to
 hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
 groups of three, the last group two to four characters, one tag each, with a
 full stop between them for a clear pause: 2015550134 is read as 201. 555.
-0134, and SLEE42 as SLE. E42. Voices pause at a full stop and do not name
-it; on a test call a comma was too short a pause for a Gemini voice, and
-some voices read a dash or an ellipsis out. Spaces in a code split it the
-same way. An international number keeps its country code apart:
-+12015550134 is read as +1. 201. 555. 0134. A run of digits that is a valid
-phone number, in the call's region or as a North American number with its
-leading 1, is read in the groups of that number's own format (12015550134
-as 1. 201. 555. 0134), each part whole up to five digits; so is a valid
-international number (+44 20 7946 0958). Other digits are read in threes.
-The part of an email address before the at sign is read whole: it is one
-name. Codes with other characters (a dash, a dot, an at sign) are left as
-written, since those characters are part of what is said.
+0134, and SLEE42 as SLE. E42. Spaces in a code split it the same way. An
+international number keeps its country code apart: +12015550134 is read as
++1. 201. 555. 0134. A run of digits that is a valid phone number, in the
+call's region or as a North American number with its leading 1, is read in
+the groups of that number's own format (12015550134 as 1. 201. 555. 0134),
+each part whole up to five digits; so is a valid international number
+(+44 20 7946 0958). Other digits are read in threes. The part of an email
+address before the at sign is read whole: it is one name. Codes with other
+characters (a dash, a dot, an at sign) are left as written, since those
+characters are part of what is said.
 
 Only Cartesia reads the tags: every other voice gets the text without them
 (:class:`WithoutSpellTags`), each letter-and-digit code written one character
-at a time (201 as 2 0 1), with the full stops between groups kept.
+at a time (201 as 2 0 1). Between two groups such a voice gets its own pause
+mark (LiveKit's break markup, written in the voice's syntax: ``<short
+pause>`` for Gemini, ``[pause]`` for xAI), or a comma when it has none. Never
+a full stop: a voice that reads plain text heard "6. 9" as "six point nine"
+on a test call.
 """
 
 from __future__ import annotations
@@ -35,8 +37,14 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 
 OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
-# Between the groups of one code: every voice pauses at a full stop.
+# Between the groups of one code. Cartesia reads the tags and pauses at a
+# full stop; other voices get :func:`group_pause` instead.
 GROUP_SEPARATOR = ". "
+# LiveKit's provider-neutral pause; each voice's markup writes it in that
+# voice's own syntax, or leaves it unchanged when the voice has none.
+_BREAK = '<expr type="break" label="500ms"/>'
+# The pause for a voice with no pause mark of its own.
+PLAIN_PAUSE = ", "
 # A part of a phone number's own format up to this long is read whole, the
 # way people say it (7946 in 020 7946 0958, 12345 in a 5-digit block).
 MAX_PHONE_PART = 5
@@ -386,11 +394,25 @@ def _one_by_one(match: re.Match[str]) -> str:
     return plus + " ".join(code)
 
 
-def without_tags(text: str) -> str:
+# Two groups of one code, or two groups the agent wrote one per sentence.
+_BETWEEN_GROUPS = re.compile(
+    re.escape(CLOSE + GROUP_SEPARATOR) + r"(?=" + re.escape(OPEN) + ")"
+)
+
+
+def group_pause(tts: agents_tts.TTS) -> str:
+    """What goes between two groups of a code for ``tts``: its own pause
+    mark, or :data:`PLAIN_PAUSE` when its markup has none."""
+    native = tts.markup.convert(_BREAK)
+    return PLAIN_PAUSE if native == _BREAK else f" {native} "
+
+
+def without_tags(text: str, pause: str = PLAIN_PAUSE) -> str:
     """``text`` for a voice that does not read the tags: a code of letters
     and digits is written one character at a time, so the voice says 201 as
-    two, zero, one; the full stops between groups stay. A code with other
+    two, zero, one, and ``pause`` goes between its groups. A code with other
     characters (a dot, a dash) and unpaired markers lose only the markers."""
+    text = _BETWEEN_GROUPS.sub(CLOSE + pause, text)
     return _TAG.sub("", _CODE_TAG.sub(_one_by_one, text))
 
 
@@ -408,6 +430,7 @@ class WithoutSpellTags(agents_tts.TTS):
         )
         self._wrapped = tts
         self._label = tts.label
+        self._pause = group_pause(tts)
         # LiveKit listens for these on the session's voice (agent_activity):
         # an error that never reaches it leaves the agent silent on the line.
         tts.on("metrics_collected", self._on_metrics_collected)
@@ -442,12 +465,16 @@ class WithoutSpellTags(agents_tts.TTS):
         *,
         conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
     ) -> agents_tts.ChunkedStream:
-        return self._wrapped.synthesize(without_tags(text), conn_options=conn_options)
+        return self._wrapped.synthesize(
+            without_tags(text, self._pause), conn_options=conn_options
+        )
 
     def stream(
         self, *, conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS
     ) -> Any:
-        return _StreamWithoutTags(self._wrapped.stream(conn_options=conn_options))
+        return _StreamWithoutTags(
+            self._wrapped.stream(conn_options=conn_options), self._pause
+        )
 
     def prewarm(self) -> None:
         self._wrapped.prewarm()
@@ -468,25 +495,44 @@ class WithoutSpellTags(agents_tts.TTS):
         await self._wrapped.aclose()
 
 
+def _held_group(buf: str, cut: int) -> int:
+    """``cut``, moved back to the start of the last code when the text after
+    that code may still become the start of its next group."""
+    closed = buf.rfind(CLOSE, 0, cut)
+    if closed == -1:
+        return cut
+    after = buf[closed + len(CLOSE) : cut]
+    if len(after) >= len(GROUP_SEPARATOR + OPEN) or not (
+        GROUP_SEPARATOR + OPEN
+    ).startswith(after):
+        return cut
+    opened = buf.rfind(OPEN, 0, closed)
+    return cut if opened == -1 else opened
+
+
 class _StreamWithoutTags:
     """The wrapped voice's stream, given its text through
     :func:`without_tags`. A tag split across chunks is held until it is
-    whole."""
+    whole, and a closed code until the text after it shows whether another
+    group follows."""
 
-    def __init__(self, stream: agents_tts.SynthesizeStream) -> None:
+    def __init__(self, stream: agents_tts.SynthesizeStream, pause: str) -> None:
         self._stream = stream
+        self._pause = pause
         self._held = ""
 
     def push_text(self, text: str) -> None:
-        text = self._held + text
+        # The pause goes in as soon as both groups are here; the last code
+        # waits until the text after it shows whether a group follows.
+        text = _BETWEEN_GROUPS.sub(CLOSE + self._pause, self._held + text)
         # A code is spelled out only once its close tag is here.
-        cut = _ready(text)
+        cut = _held_group(text, _ready(text))
         self._held = text[cut:]
-        if out := without_tags(text[:cut]):
+        if out := without_tags(text[:cut], self._pause):
             self._stream.push_text(out)
 
     def _release(self) -> None:
-        if out := without_tags(self._held):
+        if out := without_tags(self._held, self._pause):
             self._stream.push_text(out)
         self._held = ""
 
