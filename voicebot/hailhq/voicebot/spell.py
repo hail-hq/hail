@@ -4,12 +4,14 @@ The prompt wraps codes in ``<spell>...</spell>`` (core prompts, Output rules).
 A run of characters in one tag is read as one fast stream, so callers ask to
 hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
 groups of three, the last group two to four characters, one tag each, with a
-comma between them for a short pause: 2015550134 is read as 201, 555, 0134,
-and SLEE42 as SLE, E42. Spaces in a code split it the same way. An
+full stop between them for a clear pause: 2015550134 is read as 201. 555.
+0134, and SLEE42 as SLE. E42. A full stop is the one mark every voice pauses
+at and none reads aloud; a comma is too short a pause for some voices, and
+some read a dash or an ellipsis out. Spaces in a code split it the same way. An
 international number keeps its country code apart: +12015550134 is read as
-+1, 201, 555, 0134. A run of digits that is a valid phone number, in the
++1. 201. 555. 0134. A run of digits that is a valid phone number, in the
 call's region or as a North American number with its leading 1, is read in
-the groups of that number's own format (12015550134 as 1, 201, 555, 0134),
+the groups of that number's own format (12015550134 as 1. 201. 555. 0134),
 each part whole up to five digits; so is a valid international number
 (+44 20 7946 0958). Other digits are read in threes. The part of an email
 address before the at sign is read whole: it is one name. Codes with other characters (a dash, a dot,
@@ -18,7 +20,7 @@ said.
 
 Only Cartesia reads the tags: every other voice gets the text without them
 (:class:`WithoutSpellTags`), each letter-and-digit code written one character
-at a time (201 as 2 0 1), with the grouping commas kept.
+at a time (201 as 2 0 1), with the full stops between groups kept.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 
 OPEN, CLOSE = "<spell>", "</spell>"
 MAX_GROUP = 4
+# Between the groups of one code: every voice pauses at a full stop.
+GROUP_SEPARATOR = ". "
 # A part of a phone number's own format up to this long is read whole, the
 # way people say it (7946 in 020 7946 0958, 12345 in a 5-digit block).
 MAX_PHONE_PART = 5
@@ -268,7 +272,7 @@ def group_spelled_codes(text: str, region: str | None = None) -> str:
             ]
             if len(groups) == 1:
                 return match.group(0)
-            return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
+            return GROUP_SEPARATOR.join(f"{OPEN}{g}{CLOSE}" for g in groups)
         digits = code_text.replace(" ", "")
         if len(digits) <= MAX_GROUP:
             return match.group(0)
@@ -280,7 +284,7 @@ def group_spelled_codes(text: str, region: str | None = None) -> str:
             # No known country code: group the digits, "+" on the first.
             groups = digit_groups(digits)
             groups[0] = "+" + groups[0]
-        return ", ".join(f"{OPEN}{g}{CLOSE}" for g in groups)
+        return GROUP_SEPARATOR.join(f"{OPEN}{g}{CLOSE}" for g in groups)
 
     return _CODE_TAG.sub(grouped, text)
 
@@ -385,7 +389,7 @@ def _one_by_one(match: re.Match[str]) -> str:
 def without_tags(text: str) -> str:
     """``text`` for a voice that does not read the tags: a code of letters
     and digits is written one character at a time, so the voice says 201 as
-    two, zero, one; the commas between groups stay. A code with other
+    two, zero, one; the full stops between groups stay. A code with other
     characters (a dot, a dash) and unpaired markers lose only the markers."""
     return _TAG.sub("", _CODE_TAG.sub(_one_by_one, text))
 
