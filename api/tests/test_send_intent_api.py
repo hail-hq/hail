@@ -252,18 +252,26 @@ async def test_a_workspace_without_credits_never_reaches_the_model(
 
 def test_only_customer_written_sends_ask_the_model() -> None:
     """The content the customer wrote reaches the send intent check from
-    POST /calls and POST /sms. Messages Hail writes itself never call it."""
+    POST /calls and POST /sms, and the texts an agent writes reach it from
+    the internal agent routes. Messages Hail writes itself never call it."""
     root = Path(__file__).resolve().parents[1] / "hailhq"
     calling: set[str] = set()
+    building: set[str] = set()
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in ("check_send_intent", "check_send_intent_released")
-            ):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            if node.func.id in ("check_send_intent", "check_send_intent_released"):
                 calling.add(str(path.relative_to(root)))
-    assert calling == {"api/routes/calls.py", "api/routes/sms.py"}
+            if node.func.id == "SendContent":
+                building.add(str(path.relative_to(root)))
+    routes = {
+        "api/routes/calls.py",
+        "api/routes/sms.py",
+        "api/routes/internal/agent.py",
+    }
+    assert calling == routes
+    assert building == routes
 
 
 @pytest.mark.parametrize(

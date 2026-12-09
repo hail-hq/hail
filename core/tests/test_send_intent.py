@@ -72,6 +72,9 @@ def model(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         # A marketing send carries consent_source: the sign of consent.
         (True, "unknown", "marketing", None),
         (True, "no", "marketing", "unsolicited_sales"),
+        # Texts an agent writes are declared transactional.
+        (False, "yes", "transactional", None),
+        (True, "yes", "transactional", "mislabeled_sales"),
     ],
 )
 async def test_decision_table(
