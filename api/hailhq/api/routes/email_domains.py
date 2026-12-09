@@ -882,7 +882,6 @@ async def patch_email_domain(
 
     # ---- agent route (any kind) ----
     # Null clears the route, so "sent" is what counts here.
-    email_turned_on: UUID | None = None
     if "email_agent_id" in body.model_fields_set:
         if body.email_agent_id is not None:
             agent = (
@@ -925,27 +924,6 @@ async def patch_email_domain(
                     loc=["body", "email_agent_id"],
                 )
         updates["email_agent_id"] = body.email_agent_id
-        # Giving an agent an address turns its Email on: an agent that has an
-        # address but does not answer email would leave that mail unanswered.
-        # Set after every check above, so a refused route changes nothing.
-        # Only the agent's first address turns it on. An agent that already
-        # answers another address (or this one) with Email off was switched
-        # off by its owner, and that switch stays.
-        if (
-            body.email_agent_id is not None
-            and not agent.email_enabled
-            and (
-                await db.execute(
-                    select(EmailDomain.id)
-                    .where(EmailDomain.email_agent_id == agent.id)
-                    .limit(1)
-                )
-            ).first()
-            is None
-        ):
-            agent.email_enabled = True
-            agent.updated_at = datetime.now(timezone.utc)
-            email_turned_on = agent.id
         # A new agent starts at members: an old "anyone" was chosen for the
         # agent before it, and a cleared or deleted route leaves it on the row.
         if body.email_agent_id not in (None, sd.email_agent_id):
@@ -1001,6 +979,29 @@ async def patch_email_domain(
                 body_html=html,
                 kind=SYSTEM_KIND_FORWARD_CONFIRM,
             )
+
+    # Giving an agent an address turns its Email on: an agent that has an
+    # address but does not answer email would leave that mail unanswered.
+    # Set after every refusal above (route checks, forward caps), so a
+    # refused route changes nothing. Only the agent's first address turns it
+    # on. An agent that already answers another address (or this one) with
+    # Email off was switched off by its owner, and that switch stays.
+    email_turned_on: UUID | None = None
+    if (
+        updates.get("email_agent_id") is not None
+        and not agent.email_enabled
+        and (
+            await db.execute(
+                select(EmailDomain.id)
+                .where(EmailDomain.email_agent_id == agent.id)
+                .limit(1)
+            )
+        ).first()
+        is None
+    ):
+        agent.email_enabled = True
+        agent.updated_at = datetime.now(timezone.utc)
+        email_turned_on = agent.id
 
     try:
         await db.execute(

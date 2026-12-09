@@ -10,8 +10,9 @@ import httpx
 import pytest
 from hailhq.api.main import app
 from hailhq.core.config import settings
+from hailhq.core.forward_targets import MAX_PENDING_TARGETS
 from hailhq.core.hail_mail import default_workspace_prefix, org_prefix_from_id
-from hailhq.core.models import ApiKey, EmailDomain, RetiredHailMailAddress
+from hailhq.core.models import ApiKey, AuditLog, EmailDomain, RetiredHailMailAddress
 from hailhq.core.schemas import EmailDomainResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1308,8 +1309,6 @@ async def test_email_domain_mutations_write_audit_log(
     hail-mail address?" / "who deleted the verified custom domain?" —
     so create, patch, verify, and delete all write a row.
     """
-    from hailhq.core.models import AuditLog
-
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
@@ -1369,8 +1368,6 @@ async def test_email_domain_custom_create_writes_audit_log(
     async_session: AsyncSession,
 ) -> None:
     """Custom-kind create also writes audit log (separate code path from hail_mail)."""
-    from hailhq.core.models import AuditLog
-
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
 
@@ -1713,6 +1710,7 @@ async def test_a_new_address_defaults_to_members(
 
 async def test_patch_turns_email_on_for_the_agent_it_routes_to(
     client: httpx.AsyncClient,
+    async_session: AsyncSession,
     org_and_key: tuple,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1731,6 +1729,21 @@ async def test_patch_turns_email_on_for_the_agent_it_routes_to(
     assert resp.json()["email_agent_id"] == agent_id
     agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
     assert agent["email_enabled"] is True
+    # Both trails show the change: the address's and the agent's.
+    patch_row = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "email_domain.patch")
+        )
+    ).scalar_one()
+    assert patch_row.payload["agent_email_enabled"] is True
+    agent_row = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "agent.update")
+        )
+    ).scalar_one()
+    assert str(agent_row.resource_id) == agent_id
+    assert agent_row.resource_type == "agent"
+    assert agent_row.payload == {"fields": ["email_enabled"]}
 
 
 async def test_patch_same_agent_keeps_its_email_off_switch(
@@ -1817,6 +1830,34 @@ async def test_patch_leaves_email_off_when_the_route_is_refused(
         headers=headers,
     )
     assert resp.status_code == 422
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
+async def test_patch_leaves_email_off_when_a_later_check_refuses(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after the route checks (the forward cap) keeps Email off."""
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(
+        client, headers, monkeypatch, email_enabled=False
+    )
+    full = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"forward_to": [f"s{i}@example.com" for i in range(MAX_PENDING_TARGETS)]},
+        headers=headers,
+    )
+    assert full.status_code == 200, full.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id, "forward_to": ["one-more@example.com"]},
+        headers=headers,
+    )
+    assert resp.status_code == 422, resp.text
+    assert "unconfirmed" in resp.text
     agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
     assert agent["email_enabled"] is False
 
