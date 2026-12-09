@@ -503,6 +503,8 @@ async def test_catalogue_marks_gemini_as_default_in_every_language_it_speaks(
         "aai-audrey",
     ]
     assert {voice["language"] for voice in french["voices"]} == {"fr"}
+    # Each preset voice speaks every language: the console marks it so.
+    assert all(voice["multilingual"] is True for voice in french["voices"])
     # Calls with no voice inherit Gemini in every language it speaks.
     assert french["default_voice"] == {"provider": "gemini", "id": gemini_voice}
     ukrainian = await catalog.voice_catalogue("uk", include_direct=True)
@@ -681,6 +683,7 @@ async def test_picker_offers_charon_in_every_language(live_lists, monkeypatch):
         "language": "en",
         "description": "",
         "accent": None,
+        "multilingual": True,
     }
     french = await catalog.voice_catalogue("fr", include_direct=True)
     gemini, xai = french["voices"]

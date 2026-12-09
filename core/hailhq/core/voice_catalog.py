@@ -849,6 +849,8 @@ async def _preset_choice(provider: str, language: str) -> dict | None:
         "language": language,
         "description": "",
         "accent": None,
+        # One preset voice speaks every language its provider supports.
+        "multilingual": True,
     }
 
 
