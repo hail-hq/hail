@@ -542,6 +542,9 @@ async def test_a_streamed_code_split_mid_tag_gets_full_stops():
         "Write to <spell>slee42</spell> at <spell>ngdental22</spell> dot com.",
         "Visit <spell>ngdental22</spell>.com today.",
         "Schreiben Sie an info at <spell>praxis2024</spell> punkt de.",
+        "Write to info at <spell>ngdental22</spell> dot <spell>co</spell>.",
+        "Visit <spell>ngdental22</spell>.<spell>io</spell> today.",
+        "Write to <spell>sam</spell> at <spell>ngdental22</spell>.<spell>io</spell>.",
     ],
 )
 def test_a_name_before_a_domains_dot_is_read_whole(text):

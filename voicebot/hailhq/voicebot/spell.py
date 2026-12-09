@@ -86,6 +86,9 @@ _AT_WORDS = (
 )
 # Scripts without spaces between words: no space needs to follow these.
 _AT_WORDS_JOINED = ("アットマーク", "アット", "艾特", "골뱅이")
+# Dot words in scripts without spaces between words: no space needs to
+# come before these.
+_DOT_WORDS_JOINED = ("ドット", "点", "닷", "점")
 # The spoken "dot" of a domain in the call languages; "." also counts.
 _DOT_WORDS = (
     "dot",
@@ -109,17 +112,16 @@ _DOT_WORDS = (
     "נקודה",
     "نقطة",
     "डॉट",
-    "ドット",
-    "点",
-    "닷",
-    "점",
+    *_DOT_WORDS_JOINED,
 )
+# What can come right after a domain's dot: a word, or a spelled code.
+_AFTER_DOT = r"(?=[^\W_]|<)"
 # A domain: one to four words or spelled codes, then a dot.
 _ITEM = r"(?:<spell>[^<]*</spell>|[^\W_]+)"
 _DOMAIN = (
     rf"{_ITEM}(?:[\s-]+{_ITEM}){{0,3}}?"
     r"(?:\s+(?:" + "|".join(re.escape(w) for w in _DOT_WORDS) + r")(?![^\W_])"
-    r"|\.(?=[^\W_]))"
+    r"|\." + _AFTER_DOT + ")"
 )
 _EMAIL_AFTER = re.compile(
     r"\s*(?:@|(?:"
@@ -129,11 +131,10 @@ _EMAIL_AFTER = re.compile(
     + rf")\s*{_DOMAIN})",
     re.IGNORECASE,
 )
-# After a code in a web address: its written dot, then a word.
-_WRITTEN_DOT_AFTER = re.compile(r"\.(?=[^\W_])")
-# Scripts without spaces between words: no space needs to come before these.
-_DOT_WORDS_JOINED = ("ドット", "点", "닷", "점")
-# After a code in an email domain: its spoken or written dot, then a word.
+# After a code in a web address: its written dot, then a word or a code.
+_WRITTEN_DOT_AFTER = re.compile(r"\." + _AFTER_DOT)
+# After a code in an email domain: its spoken or written dot, then a word
+# or a code.
 # Many dot words are ordinary words too ("Punkt acht Uhr"), so a spoken dot
 # counts only after an at sign (:data:`_AT_BEFORE`).
 _DOT_AFTER = re.compile(
@@ -141,7 +142,8 @@ _DOT_AFTER = re.compile(
     + "|".join(re.escape(w) for w in _DOT_WORDS)
     + r")(?![^\W_])\s*|\s*(?:"
     + "|".join(re.escape(w) for w in _DOT_WORDS_JOINED)
-    + r")\s*|\.)(?=[^\W_])",
+    + r")\s*|\.)"
+    + _AFTER_DOT,
     re.IGNORECASE,
 )
 # The at sign and its words, for text that may still grow into an address.
