@@ -145,7 +145,10 @@ async def generate_reply(
     ``MAX_TOOL_ROUNDS`` model calls. ``integration``: those tools, already
     loaded; None loads them."""
     if integration is None:
-        integration = await _integration_specs(claimed)
+        # Its own limit: it ran under the reply's timeout before it moved here.
+        integration = await asyncio.wait_for(
+            _integration_specs(claimed), timeout=LLM_TIMEOUT_SECONDS
+        )
     specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
     llm = build_llm(None, org_cfgs.get("llm"))
@@ -260,7 +263,10 @@ async def reply_once(api: AgentApiClient) -> bool:
 async def _reply_claimed(api: AgentApiClient, claimed: ClaimedReply, span=None) -> bool:
     sms = claimed.sms
     try:
-        integration = await _integration_specs(claimed)
+        # Its own limit: it ran under the reply's timeout before it moved here.
+        integration = await asyncio.wait_for(
+            _integration_specs(claimed), timeout=LLM_TIMEOUT_SECONDS
+        )
         messages = await _prepare(claimed, integration)
         text = await asyncio.wait_for(
             generate_reply(claimed, messages, integration),

@@ -286,7 +286,7 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   person's tickets before asking them to repeat a problem, adds to an open
   ticket instead of opening another, and asks before it opens a new one.
   Write your own rules in the agent's instructions (for example which
-  requests need a ticket); they come first when they differ.
+  requests need a ticket); they win when they differ.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.

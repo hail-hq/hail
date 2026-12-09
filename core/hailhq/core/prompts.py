@@ -840,8 +840,9 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ),
     ToolGuide(
         "- When they report a new problem or ask for something the team must "
-        "follow up on, collect what the team needs to act: what happened, "
-        "which product or order, and the best way to reach them. Sum it up, "
+        "follow up on, collect what the team needs to act: what happened, any "
+        "reference they have (an order, booking or account), and the best way "
+        "to reach them. Sum it up, "
         "and after their yes, use zendesk_create_ticket. Then give them the "
         "ticket number.",
         frozenset({"zendesk_create_ticket"}),
