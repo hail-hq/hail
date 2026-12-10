@@ -222,6 +222,19 @@ async def test_file_holds_everyone_on_their_side(async_session, storage, tmp_pat
     first = {name: speakers[name]["active_ms"][0][0] for name in speakers}
     assert first["caller"] < first["agent"] < first["handover_contact"]
 
+    # The waveform: one point per 100 ms block, per channel, 0 to 100. The
+    # caller is loud on the right first, the agent on the left after.
+    left_peaks, right_peaks = meta["recording_waveform"]
+    blocks = call.recording_duration_ms // recording.BLOCK_MS
+    assert len(left_peaks) == len(right_peaks) == blocks
+    assert all(0 <= p <= 100 for p in left_peaks + right_peaks)
+
+    def loud(peaks: list[int]) -> int:
+        return next(i for i, p in enumerate(peaks) if p >= 10)
+
+    assert loud(right_peaks) < loud(left_peaks)
+    assert max(left_peaks[: loud(right_peaks) + 1]) < 10
+
 
 async def test_key_presses_are_written_as_tones(async_session, storage, tmp_path):
     """A caller's keypad press on the right, the agent's on the left."""
@@ -317,6 +330,41 @@ async def test_length_limit_stops_and_marks_partial(
     assert call.metadata_["recording_status"] == "ready"
     assert call.metadata_["recording_partial"] is True
     assert call.recording_duration_ms < 500
+
+
+def test_a_long_waveform_keeps_the_loudest_point_of_each_stretch():
+    """Past WAVEFORM_POINTS blocks, each point is the loudest block of its
+    stretch, so a short loud moment still shows."""
+    blocks = recording.WAVEFORM_POINTS * 3
+    left = bytearray(blocks)
+    left[1000] = 90
+    right = bytearray([5]) * blocks
+    left_peaks, right_peaks = recording._waveform((left, right))
+    assert len(left_peaks) == len(right_peaks) == recording.WAVEFORM_POINTS
+    assert left_peaks[1000 // 3] == 90
+    assert sum(left_peaks) == 90
+    assert set(right_peaks) == {5}
+    assert recording._waveform((bytearray(), bytearray())) == []
+
+
+async def test_erasing_drops_the_waveform_with_the_audio(async_session, storage):
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    await agent.play(0.5, 440)
+    await rec.finish()
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_waveform"]
+
+    await delete_recording(call)
+    await async_session.commit()
+
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "erased"
+    assert "recording_waveform" not in call.metadata_
+    assert "recording_speakers" not in call.metadata_
 
 
 async def test_erased_during_the_call_keeps_no_audio(async_session, storage):

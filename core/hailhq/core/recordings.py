@@ -247,9 +247,12 @@ async def delete_recording(call: Call) -> None:
         await _delete_object(key)
     call.recording_s3_key = None
     call.recording_duration_ms = None
-    # The who-spoke-when timeline describes the audio: it goes with it.
+    # The who-spoke-when timeline and the waveform describe the audio: they
+    # go with it.
     meta = {
-        k: v for k, v in (call.metadata_ or {}).items() if k != "recording_speakers"
+        k: v
+        for k, v in (call.metadata_ or {}).items()
+        if k not in {"recording_speakers", "recording_waveform"}
     }
     call.metadata_ = {**meta, "recording_status": "erased"}
 

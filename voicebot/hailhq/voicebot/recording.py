@@ -162,6 +162,14 @@ ACTIVE_RMS = 300
 MIN_GAP_MS = 400
 MAX_SEGMENTS = 2000
 
+# --- The waveform ---------------------------------------------------------
+# The console draws the recording's waveform from these, so it can stream
+# the audio instead of downloading and decoding the whole file first. Per
+# channel, the loudest sample of each stretch, 0 to 100 (percent of full
+# scale). WAVEFORM_POINTS per channel is about 4 KB of JSON, more than a
+# drawer's width in bars.
+WAVEFORM_POINTS = 600
+
 # Keypad tones (standard DTMF pairs, Hz). Phones send keys as signals, not
 # sound, so the recorder writes the tone people would hear.
 DTMF_HZ = {
@@ -288,11 +296,26 @@ class _Activity:
         }
 
 
+def _waveform(levels: tuple[bytearray, ...]) -> list[list[int]]:
+    """Per channel, at most WAVEFORM_POINTS peaks: the loudest block level of
+    each equal stretch of the file."""
+    count = len(levels[0])
+    if count == 0:
+        return []
+    points = min(count, WAVEFORM_POINTS)
+    starts = np.arange(points) * count // points
+    return [
+        np.maximum.reduceat(np.frombuffer(level, dtype=np.uint8), starts).tolist()
+        for level in levels
+    ]
+
+
 def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) -> None:
     """Encoder thread: Opus blocks into an Ogg file until ``done`` and empty.
 
     Each item is ``(gap, block)``: ``gap`` dropped blocks before ``block``,
-    written as silence.
+    written as silence. Each block also adds its loudest sample per channel,
+    0 to 100, to ``out["levels"]``: one byte per channel per block.
 
     PyAV releases the GIL while libopus encodes, so encoding does not delay
     the call's event loop. On Linux the thread also runs at a lower priority
@@ -303,6 +326,7 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
             os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
         except OSError:
             pass
+    levels = out.setdefault("levels", (bytearray(), bytearray()))
     container = None
     try:
         container = av.open(path, "w", format="ogg")
@@ -321,6 +345,10 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
                     break
                 continue
             gap, block = item
+            peaks = np.abs(block.reshape(-1, 2).astype(np.int32)).max(axis=0)
+            for channel, level in enumerate(levels):
+                level.extend(bytes(gap))
+                level.append(min(100, int(peaks[channel]) * 100 // 32767))
             for data in [np.zeros_like(block)] * gap + [block]:
                 frame = av.AudioFrame.from_ndarray(data, format="s16", layout="stereo")
                 frame.sample_rate = SAMPLE_RATE
@@ -832,6 +860,7 @@ class CallRecorder:
             self._started_at,
             partial,
             [activity.result() for activity in self._speakers.values()],
+            _waveform(self._out.get("levels", (bytearray(),))),
         )
 
 
@@ -903,6 +932,7 @@ async def _mark_ready(
     started_at: float,
     partial: bool,
     speakers: list[dict],
+    waveform: list[list[int]],
 ) -> None:
     """Link the uploaded file. If the recording was erased meanwhile, delete it."""
     async with session_scope() as db:
@@ -925,6 +955,7 @@ async def _mark_ready(
             recording_partial=partial,
             recording_channels=CHANNELS,
             recording_speakers=speakers,
+            recording_waveform=waveform,
         )
         await db.commit()
 
