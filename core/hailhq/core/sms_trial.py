@@ -523,6 +523,49 @@ async def trial_hint_applies(db: AsyncSession, organization_id: UUID) -> bool:
     return await trial_texts_used(db, organization_id) < SMS_TRIAL_LIMIT
 
 
+async def _trial_number_for(
+    db: AsyncSession, organization_id: UUID, *, to: str, explicit_from: str | None
+) -> PhoneNumber | None:
+    """The trial number a text to ``to`` would go from, read without a
+    lock, or None when the trial does not apply."""
+    # Cheapest checks first: the destination, then one indexed lookup, then
+    # the trial number.
+    if not is_us(to):
+        return None
+    if not await is_verified_trial_phone(db, organization_id, to):
+        return None
+    if explicit_from is not None:
+        number = await trial_number_by_e164(db, explicit_from, ready=True)
+    else:
+        number = await trial_sender(db)
+    if number is None or number.organization_id is not None:
+        return None
+    return number
+
+
+async def trial_send_possible(
+    db: AsyncSession,
+    organization_id: UUID,
+    *,
+    to: str,
+    body: str,
+    limit: int,
+    explicit_from: str | None = None,
+) -> bool:
+    """Whether ``claim_trial_send`` with the same arguments would give a
+    trial send, read without the workspace lock. A caller uses it to skip
+    slow work for a text the claim will refuse; the claim still decides
+    under the lock."""
+    if (
+        await _trial_number_for(db, organization_id, to=to, explicit_from=explicit_from)
+        is None
+    ):
+        return False
+    if await trial_texts_used(db, organization_id) >= SMS_TRIAL_LIMIT:
+        return False
+    return trial_body(body, limit=limit) is not None
+
+
 async def claim_trial_send(
     db: AsyncSession,
     organization_id: UUID,
@@ -550,17 +593,10 @@ async def claim_trial_send(
     The verified phone is checked under the lock too, so a text never goes
     to a phone the workspace switched away from.
     """
-    # Cheapest checks first: the destination, then one indexed lookup, then
-    # the trial number.
-    if not is_us(to):
-        return None
-    if not await is_verified_trial_phone(db, organization_id, to):
-        return None
-    if explicit_from is not None:
-        number = await trial_number_by_e164(db, explicit_from, ready=True)
-    else:
-        number = await trial_sender(db)
-    if number is None or number.organization_id is not None:
+    number = await _trial_number_for(
+        db, organization_id, to=to, explicit_from=explicit_from
+    )
+    if number is None:
         return None
     await org_lock(db, organization_id)
     # Again under the lock: start_phone_proof and confirm_phone take the same
