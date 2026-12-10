@@ -449,6 +449,16 @@ def test_build_stt_language_pins_deepgram() -> None:
     assert build_stt()._opts.language == "en-US"
 
 
+def test_build_stt_deepgram_writes_numbers_as_digits_where_it_can() -> None:
+    """Deepgram's numerals option, in the languages it supports."""
+    from hailhq.voicebot.pipeline import build_stt
+
+    assert build_stt(language="it")._opts.numerals is True
+    assert build_stt()._opts.numerals is True  # no language: English
+    assert build_stt(language="hi")._opts.numerals is False
+    assert build_stt(language="multi")._opts.numerals is False
+
+
 def test_build_stt_speechmatics_house() -> None:
     """``_stt_options`` attrs verified against the installed
     livekit-plugins-speechmatics==1.6.6 (``speechmatics.STT.__init__`` stores

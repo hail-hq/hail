@@ -4,6 +4,12 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Knowledge base: your agent searches your documents again with other spellings when the first passages do not answer, and tells the caller it is checking.
+- Knowledge base: when a product code matches none in your files, your agent offers the closest codes.
+- Calls: the knowledge search reads the caller's last few sentences together, and spoken numbers are written as digits where speech recognition can.
+
 ### Changed
 
 - Calls: long numbers and codes are read with a clear pause between groups, in every voice.

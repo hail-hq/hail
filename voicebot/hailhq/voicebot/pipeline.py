@@ -1373,11 +1373,22 @@ def build_stt(
             )
         return byo
 
-    house_kwargs: dict[str, Any] = {"model": settings.deepgram_model}
+    # Spoken numbers as digits where Deepgram can ("three hundred" as "300"): a
+    # product code or an order number is then searched as written. A call
+    # with no language runs English; another code (AMD's "multi") gets none.
+    caps = SUPPORTED_LANGUAGES.get(language or "en")
+    numerals = caps is not None and caps.deepgram_numerals
+    house_kwargs: dict[str, Any] = {
+        "model": settings.deepgram_model,
+        "numerals": numerals,
+    }
     if language:
         house_kwargs["language"] = language
     if org_matches:
-        kwargs = {"model": org.params.get("model") or settings.deepgram_model}
+        kwargs = {
+            "model": org.params.get("model") or settings.deepgram_model,
+            "numerals": numerals,
+        }
         if language:
             kwargs["language"] = language
         if org.api_key is not None:

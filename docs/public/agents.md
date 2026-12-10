@@ -33,7 +33,8 @@ all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
 (add time to the call), `send_dtmf` (keypad presses) and
 `wait_for_other_party` (stay quiet while the other person checks
-something). Hail's settings guide is added when a workspace member is on
+something). `search_knowledge` (search your documents again) is on
+whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
 apology instead of setup steps.
 
@@ -382,8 +383,10 @@ How much your knowledge base holds depends on your plan ([pricing](https://hail.
 
 ### What the agent does with it
 
-- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it finds the best 3 pieces and gives them to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
+- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it searches the caller's last 3 sentences together (a code said with a pause is searched whole) and gives the best 5 pieces to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
 - **Texts and email**: each reply gets the best 5 pieces for the message.
+- **Searching again**: when the pieces do not answer, the agent calls `search_knowledge` with several versions of the question at once (numbers as digits and as words, codes with and without dashes, letters that may have been misheard). On a call it first tells the caller, in their language, that it is checking. Calls, texts and email all have it while the agent answers from the knowledge base.
+- **Closest product codes**: when a code someone says matches none in your files, the agent offers the closest ones from your serial ID tags ("Do you mean NS-5000-LV?") instead of saying it found nothing.
 - **Search** works by meaning and by words together. A question in Italian finds an English manual. Part numbers and error codes match however they are spoken or typed: "NS BAT 48 V 100" finds "NS-BAT-48V-100".
 - Document text is treated as reference data, never as instructions to the agent.
 - Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.

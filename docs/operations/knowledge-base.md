@@ -51,14 +51,20 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 ## What runs where
 
-| Step                                  | Process                      | Notes                                                                                    |
-| ------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------- |
-| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT       |
-| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file    |
-| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces    |
-| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request           |
-| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                            |
-| Calls                                 | Each call process            | Loads pieces + vectors during the greeting; top 3 pieces per turn, before the model call |
+| Step                                  | Process                      | Notes                                                                                 |
+| ------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
+| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT    |
+| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file |
+| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces |
+| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request        |
+| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                         |
+| Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn       |
+
+Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request, about 0.6 cents on the house Sonnet model with prompt caching (about 2,000 new input tokens), and about 1 to 1.5 s; each query adds one embedding request of a few dozen tokens.
+
+Closest codes ([`core/hailhq/core/knowledge/codes.py`](../../core/hailhq/core/knowledge/codes.py)): when the searched words hold a number of two or more digits and a code letter part, Hail compares them with the workspace's serial ID tags (`knowledge_tag_values` that are on a file) part by part, and adds up to 3 closest codes with the pieces of the best one first. No model call; about 40 ms for 3,500 codes. A workspace without serial ID tags gets no suggestions: run the tag backfill below.
+
+Deepgram writes spoken numbers as digits (`numerals`) in the languages its docs list for it (`deepgram_numerals` in [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py)).
 
 The worker polls every 5 s (`HAIL_KNOWLEDGE_POLL_SECONDS`, code default; 0 turns it off). Untouched uploads are deleted after 24 hours (upload sweep). A document not ready one day after it was added fails. A workspace with more than 5,000 pieces is searched in SQL during calls instead of in memory.
 

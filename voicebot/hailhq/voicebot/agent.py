@@ -131,7 +131,12 @@ from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import PhoneMenu
-from hailhq.voicebot.knowledge import CallKnowledge, last_user_text
+from hailhq.voicebot.knowledge import (
+    SEARCH_TOOL,
+    CallKnowledge,
+    fold_old_searches,
+    recent_user_text,
+)
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
 from hailhq.voicebot.pipeline import (
@@ -159,7 +164,7 @@ from hailhq.voicebot.tools import (
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
-from livekit.agents.llm import LLM, LLMError
+from livekit.agents.llm import LLM, LLMError, Tool
 from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
@@ -403,7 +408,8 @@ class SpeechSanitizingAgent(Agent):
             )
         elif self.knowledge is not None:
             # This model call only (a copy): pieces never stay in the history.
-            section = await self.knowledge.context_for(last_user_text(chat_ctx))
+            chat_ctx = fold_old_searches(chat_ctx)
+            section = await self.knowledge.context_for(recent_user_text(chat_ctx))
             if section:
                 chat_ctx = chat_ctx.copy()
                 chat_ctx.add_message(role="system", content=section)
@@ -429,6 +435,19 @@ class SpeechSanitizingAgent(Agent):
             group_spelled_stream(_sanitize_tts_stream(text), self.spell_region),
             model_settings,
         )
+
+
+async def _add_search_tool(agent: Agent, knowledge: CallKnowledge, tool: Tool) -> None:
+    """Give ``agent`` the search_knowledge ``tool`` once the knowledge access
+    check says it uses the knowledge base, then turn on the rules that name
+    it. Fails open: logged, the call goes on without the tool."""
+    try:
+        if await knowledge.searcher() is None:
+            return
+        await agent.update_tools([*agent.tools, tool])
+        knowledge.search_on()
+    except Exception as exc:
+        logger.warning("knowledge: search tool not added (%s)", type(exc).__name__)
 
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
@@ -1135,6 +1154,7 @@ async def build_tools_safely(
     prompt: Callable[[str], Awaitable[None]] | None = None,
     hold: Callable[[], Awaitable[None]] | None = None,
     time_limit: CallLimit | None = None,
+    search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1156,6 +1176,7 @@ async def build_tools_safely(
             prompt=prompt,
             hold=hold,
             time_limit=time_limit,
+            search_knowledge=search_knowledge,
         )
     except Exception:
         logger.exception(
@@ -1171,6 +1192,7 @@ async def build_tools_safely(
                 send_dtmf=send_dtmf,
                 spoke_since=spoke_since,
                 hold=hold,
+                search_knowledge=search_knowledge,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -3607,7 +3629,13 @@ async def _run_call(
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
             hold=hold.start,
             time_limit=call_limit,
+            # Built with the tools, but held back: the agent gets it once the
+            # load's access check says it uses the knowledge base
+            # (``_add_search_tool``). The greeting never waits for the check.
+            search_knowledge=knowledge.search if knowledge is not None else None,
         )
+        search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
+        agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
         known, member = await party_task
         # Setup help is for the workspace's own members, not its customers.
         agent_tools = for_other_party(agent_tools, member=member)
@@ -3654,6 +3682,11 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    search_task = (
+        asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
+        if knowledge is not None and search_tool is not None
+        else None
+    )
     # Music starts a hold only once a person is on the line and no phone menu
     # plays: before that, the menu handling and the opening own the silence.
     hold.can_hold = lambda: agent.phone_menu is None or not agent.phone_menu.active
@@ -3825,6 +3858,9 @@ async def _run_call(
             if text_watch_task is not None and not text_watch_task.done():
                 text_watch_task.cancel()
                 await asyncio.gather(text_watch_task, return_exceptions=True)
+            if search_task is not None and not search_task.done():
+                search_task.cancel()
+                await asyncio.gather(search_task, return_exceptions=True)
             if event_tasks:
                 await asyncio.gather(*list(event_tasks), return_exceptions=True)
             if answer_tasks:
