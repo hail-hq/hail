@@ -345,10 +345,6 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
                     break
                 continue
             gap, block = item
-            peaks = np.abs(block.reshape(-1, 2).astype(np.int32)).max(axis=0)
-            for channel, level in enumerate(levels):
-                level.extend(bytes(gap))
-                level.append(min(100, int(peaks[channel]) * 100 // 32767))
             for data in [np.zeros_like(block)] * gap + [block]:
                 frame = av.AudioFrame.from_ndarray(data, format="s16", layout="stereo")
                 frame.sample_rate = SAMPLE_RATE
@@ -356,6 +352,11 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
                 out["samples"] += data.shape[1] // 2
                 for packet in stream.encode(frame):
                     container.mux(packet)
+            # After the encode: a failed encode adds no points the file lacks.
+            peaks = np.abs(block.reshape(-1, 2).astype(np.int32)).max(axis=0)
+            for channel, level in enumerate(levels):
+                level.extend(bytes(gap))
+                level.append(min(100, int(peaks[channel]) * 100 // 32767))
         for packet in stream.encode(None):
             container.mux(packet)
     except Exception:
