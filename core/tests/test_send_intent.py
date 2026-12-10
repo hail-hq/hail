@@ -22,6 +22,7 @@ from hailhq.core.compliance_gate import (
     check_sms_allowed,
 )
 from hailhq.core.config import settings
+from hailhq.core.models import AuditLog
 from hailhq.core.providers.llm import document_reader
 from sqlalchemy import select
 
@@ -298,6 +299,50 @@ async def test_the_gates_never_ask_the_model(async_session, model: AsyncMock) ->
     assert (await check_sms_allowed(async_session, org_id, TO)).allowed
     assert (await check_call_allowed(async_session, org_id, TO)).allowed
     model.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("gate", "action", "setting"),
+    [
+        (check_sms_allowed, "sms.blocked", "hail_velocity_sms_per_hour"),
+        (check_call_allowed, "call.blocked", "hail_velocity_call_per_hour"),
+    ],
+)
+async def test_refused_sends_count_toward_the_velocity_cap(
+    async_session, monkeypatch: pytest.MonkeyPatch, gate, action, setting
+) -> None:
+    """A refused send costs Hail a model call, so the caps count it. Other
+    blocked sends and other workspaces do not count."""
+    org_id = uuid.uuid4()
+    monkeypatch.setattr(settings, setting, 2)
+    refused = {"checks": {"intent": {"refused": "mislabeled_sales"}}}
+    async_session.add_all(
+        [
+            AuditLog(organization_id=org_id, action=action, payload=refused),
+            # Checked and allowed, or blocked by another check: not counted.
+            AuditLog(
+                organization_id=org_id,
+                action=action,
+                payload={"checks": {"intent": {"refused": None}}},
+            ),
+            AuditLog(
+                organization_id=org_id,
+                action=action,
+                payload={"checks": {"suppression_hit": True}},
+            ),
+            AuditLog(organization_id=uuid.uuid4(), action=action, payload=refused),
+        ]
+    )
+    await async_session.commit()
+    result = await gate(async_session, org_id, TO)
+    assert result.allowed
+    assert result.checks["velocity"]["intent_refused_hour_count"] == 1
+
+    async_session.add(AuditLog(organization_id=org_id, action=action, payload=refused))
+    await async_session.commit()
+    result = await gate(async_session, org_id, TO)
+    assert not result.allowed
+    assert "velocity cap exceeded: 2" in result.reason
 
 
 async def test_the_released_check_ends_the_transaction_first(

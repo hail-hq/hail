@@ -50,7 +50,13 @@ from typing import Any, Literal
 from uuid import UUID
 
 from hailhq.core.config import settings
-from hailhq.core.models import ChannelSuspension, Sms, Suppression, UsageEvent
+from hailhq.core.models import (
+    AuditLog,
+    ChannelSuspension,
+    Sms,
+    Suppression,
+    UsageEvent,
+)
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -191,6 +197,7 @@ async def _check_velocity(
     per_hour: int,
     per_day: int,
     unit: str,
+    refused_action: str | None = None,
 ) -> tuple[dict[str, int], str | None]:
     """Shared hour/day velocity check for all channels — one query covers
     both windows (the day window is a superset of the hour window, so two
@@ -201,6 +208,12 @@ async def _check_velocity(
     Org scoping is applied here (``model.organization_id``), not left to
     the caller's filters — a caller that forgot it would silently count
     across all tenants and turn a per-org cap global.
+
+    ``refused_action``: also count the sends the send intent check refused,
+    the ``audit_log`` rows of that action whose intent check refused. A
+    refused send costs the workspace nothing but costs Hail a model call,
+    so the caps bound those too. The caps bound a workspace's sends, so
+    this reads at most a few thousand rows through ``idx_audit_org_time``.
 
     Returns the ``checks["velocity"]`` detail dict plus a deny reason, or
     ``None`` if under both caps."""
@@ -220,16 +233,39 @@ async def _check_velocity(
         )
     )
     row = (await db.execute(stmt)).one()
-    checks = {"hour_count": row.hour_count, "day_count": row.day_count}
+    hour_count, day_count = row.hour_count, row.day_count
+    checks = {"hour_count": hour_count, "day_count": day_count}
+    if refused_action is not None:
+        refused = (
+            await db.execute(
+                select(
+                    func.count()
+                    .filter(AuditLog.occurred_at >= hour_ago)
+                    .label("hour_count"),
+                    func.count().label("day_count"),
+                ).where(
+                    AuditLog.organization_id == organization_id,
+                    AuditLog.occurred_at >= day_ago,
+                    AuditLog.action == refused_action,
+                    AuditLog.payload[("checks", "intent", "refused")].astext.is_not(
+                        None
+                    ),
+                )
+            )
+        ).one()
+        checks["intent_refused_hour_count"] = refused.hour_count
+        checks["intent_refused_day_count"] = refused.day_count
+        hour_count += refused.hour_count
+        day_count += refused.day_count
 
-    if row.hour_count >= per_hour:
+    if hour_count >= per_hour:
         return checks, (
-            f"velocity cap exceeded: {row.hour_count} {unit} in the last hour "
+            f"velocity cap exceeded: {hour_count} {unit} in the last hour "
             f"(limit {per_hour})"
         )
-    if row.day_count >= per_day:
+    if day_count >= per_day:
         return checks, (
-            f"velocity cap exceeded: {row.day_count} {unit} in the last day "
+            f"velocity cap exceeded: {day_count} {unit} in the last day "
             f"(limit {per_day})"
         )
     return checks, None
@@ -520,6 +556,7 @@ async def check_call_allowed(
         per_hour=settings.hail_velocity_call_per_hour,
         per_day=settings.hail_velocity_call_per_day,
         unit="calls",
+        refused_action="call.blocked",
     )
     checks["velocity"] = velocity_checks
     if reason is not None:
@@ -586,6 +623,7 @@ async def check_sms_allowed(
         per_hour=settings.hail_velocity_sms_per_hour,
         per_day=settings.hail_velocity_sms_per_day,
         unit="texts",
+        refused_action="sms.blocked",
     )
     checks["velocity"] = velocity_checks
     if reason is not None:
