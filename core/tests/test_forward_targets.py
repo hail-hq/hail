@@ -325,4 +325,3 @@ async def test_stopped_member_row_is_not_promoted(async_session):
     assert await statuses_for(async_session, org_id, ["me@acme.com"]) == {
         "me@acme.com": "stopped"
     }
-
