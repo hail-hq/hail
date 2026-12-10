@@ -166,12 +166,9 @@ async def _prepare(
         refusal = await run_refusal(db, claimed.domain, email)
         if refusal is not None:
             return refusal
-        # Under "members" the refusal check above already proved membership.
-        trust = (
-            "member"
-            if claimed.domain.email_agent_scope == "members"
-            else await sender_trust(db, email)
-        )
+        # Asked every time: under "members" a caller answering a call's
+        # follow-up email passes the refusal check without being a member.
+        trust = await sender_trust(db, email)
         # A send from an earlier attempt: no tools, so a reworded message cannot
         # go out twice. The model still writes the reply.
         sent = await tool_sends_for_reply(db, email)

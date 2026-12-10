@@ -2250,7 +2250,13 @@ async def test_post_calls_rejects_reserved_recording_metadata(
 
 
 @pytest.mark.parametrize(
-    "key", ["pbx_check_number_id", "pbx_check_code_sha256", "caller_hidden_reason"]
+    "key",
+    [
+        "pbx_check_number_id",
+        "pbx_check_code_sha256",
+        "caller_hidden_reason",
+        "help_desk_email",
+    ],
 )
 async def test_post_calls_rejects_reserved_pbx_check_metadata(
     client, async_session, org_and_key, livekit_mock, add_phone_number, key

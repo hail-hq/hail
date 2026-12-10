@@ -266,6 +266,49 @@ the caller's own address on file, with limits. Caller ID can be faked.
   `agent.email.blocked` audit row.
 - An unknown name and a name shared by several people get one answer, so a
   caller cannot probe the saved contacts.
+- No address in the contact book: the connected Zendesk user found by the
+  caller's number (`_keep_help_desk_email`, at most 4 s, before the call
+  row lock). A send the refusals that need no recipient would stop
+  (`_email_refusal`: funds, the per-call cap, the email and agent caps) or
+  a replay never waits for it. The call's `metadata.help_desk_email`
+  (`HELP_DESK_EMAIL_META`), committed at once, holds `none`, `failed`, or
+  `found:` and an HMAC-SHA256 of the call id and the address (key derived
+  from `HAIL_PROVIDER_SECRET_KEY`), never the address: call reads and
+  webhooks echo call metadata.
+  - `found:`: a spelled address is checked against the hash without a new
+    lookup and never replaces the help desk address; `me` without one
+    looks the address up again, and a failed lookup then keeps the hash.
+  - `failed` (an error or the 4 s wait ran out): `me` without an address
+    answers "could not be checked, try again" and looks again next time; a
+    spelled address takes the spoken path below, with its caps.
+  - No secret key (self-host): the address found is used for that send
+    and nothing is kept; a spelled address is compared with it in memory.
+- Still none: the caller may spell one (`email_address`, only with `me`).
+  This reverses the old "no spoken address" rule for the caller's own
+  follow-up only (owner decision, 2026-12-09). Caps: one per call, one per
+  address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a day. Its
+  own footer (`footer_spoken`). A different spoken address never replaces
+  one on file. Only when the workspace has an address to send from does
+  the refusal ask for one; otherwise it offers to take a message. Once the call's spelled address got its email, a new `me`
+  with nothing on file answers the limit, not "ask them to spell it".
+- An email to the caller goes out from the address routed to the call's
+  agent (`_routed_reply_domain`), and only then is it marked
+  `metadata.caller_follow_up = "true"` (a call email). Under `members`,
+  `sender_refusal` lets through a DMARC-proven reply that references a call
+  email (to the caller's own address, never to a contact named on the
+  call) sent from that address to that exact address alone (`reply_address`:
+  case and a trailing dot ignored, a `+tag` kept), within `FOLLOW_UP_REPLY_WINDOW` (14 days from the
+  call email). The agent's reply in that thread stores the call email's id
+  under `caller_follow_up` (`follow_up_root`), so a reply that references
+  only the agent's latest reply passes too, for as many rounds as the
+  thread cap allows. The run's history and thread include the call email
+  (`_call_email_to`), shown as the agent's own words. The "you answer"
+  tool line, first answer and retry alike, is only for a hail-mail sender:
+  a custom domain sends from `noreply@`. The run then treats them as an
+  outside sender (`sender_trust`), not a member.
+- Spoken addresses are counted as `spoken_address_key` (lowercase, no
+  trailing dot, no `+tag`: only these spam caps fold `+tag` aliases), stored in `metadata.spoken_address`, under a
+  per-workspace advisory lock (`spoken-email:<org>`).
 
 In an email run, `me` is the sender that DMARC proved. Like a name saved
 with their address, it sends its own email, and the run's reply still

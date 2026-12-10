@@ -274,6 +274,10 @@ CALLER_HIDDEN_META = "caller_hidden_reason"
 # The phone system sent one of the workspace's own numbers as the caller.
 CALLER_HIDDEN_OWN_NUMBER = "phone_system_sent_own_number"
 CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
+# Call.metadata key the agent's send_email writes about the caller's help
+# desk email ("none", "failed", or "found:" and a keyed hash, never the
+# address); POST /calls rejects it.
+HELP_DESK_EMAIL_META = "help_desk_email"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -367,8 +371,9 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object attached to the call and echoed back on "
             "reads. Not interpreted by Hail. Keys starting with "
-            "'recording_' and the keys 'failure_code' and "
-            "'caller_hidden_reason' are reserved and rejected."
+            "'recording_' and the keys 'failure_code', "
+            "'caller_hidden_reason' and 'help_desk_email' are reserved and "
+            "rejected."
         ),
     )
 
@@ -378,7 +383,8 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. Ownership and phone code check calls are found by
-        # theirs. A caller must not be able to plant them.
+        # theirs. HELP_DESK_EMAIL_META says what the send route found of the
+        # caller's help desk email. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
@@ -391,7 +397,7 @@ class CallCreate(ConsentAttestationMixin):
                         PHONE_CHECK_METADATA_PREFIX,
                     )
                 )
-                or k in ("failure_code", CALLER_HIDDEN_META)
+                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
             )
         )
         if bad:
@@ -2598,6 +2604,11 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         "reply_to_email_id",
         "inbound_email_id",
         "thread_sender",
+        # A call's email to the caller (email_agent.FOLLOW_UP_KEY and
+        # SPOKEN_ADDRESS_KEY): a planted key would let the recipient's reply
+        # pass the "members" scope, or count toward the spoken-address caps.
+        "caller_follow_up",
+        "spoken_address",
     }
 )
 
@@ -2694,7 +2705,9 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             "Who the agent answers. 'members': verified members of the "
-            "organization whose mail passes DMARC. 'anyone': every sender whose "
+            "organization whose mail passes DMARC, and a caller answering the "
+            "email their call sent them, who gets the same tools the agent has "
+            "on calls. 'anyone': every sender whose "
             "mail passes DMARC and the spam and header rules; such a sender can "
             "make the agent use its tools. Mail without a DMARC pass gets no "
             "reply. Omit to leave unchanged, except that a new agent starts at "
@@ -2838,7 +2851,11 @@ class EmailDomainResponse(BaseModel):
     )
     email_agent_scope: EmailAgentScope = Field(
         default="members",
-        description="Who the agent answers: 'members' or 'anyone'.",
+        description=(
+            "Who the agent answers: 'members' (members, and a caller answering "
+            "the email their call sent them, who gets the same tools the agent "
+            "has on calls) or 'anyone'."
+        ),
     )
     created_at: datetime = Field(
         description="When this domain was added, ISO 8601 timestamp."
@@ -3099,8 +3116,9 @@ class EmailCreate(ConsentAttestationMixin):
             "Free-form JSON object attached to the email and echoed back on "
             "reads. Not interpreted by Hail. The keys 'forwarded_from', "
             "'forward_headers', 'system_kind', 'reply_to_email_id', "
-            "'inbound_email_id' and 'thread_sender' are reserved for Hail's own "
-            "bookkeeping and are rejected."
+            "'inbound_email_id', 'thread_sender', 'caller_follow_up' and "
+            "'spoken_address' are reserved for Hail's own bookkeeping and are "
+            "rejected."
         ),
     )
     attachment_ids: list[UUID] | None = Field(

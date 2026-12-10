@@ -2847,7 +2847,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code' and 'caller_hidden_reason' are reserved and rejected.
+	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -3242,7 +3242,7 @@ type EmailCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
 	MessageType *EmailCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the email and echoed back on reads. Not interpreted by Hail. The keys 'forwarded_from', 'forward_headers', 'system_kind', 'reply_to_email_id', 'inbound_email_id' and 'thread_sender' are reserved for Hail's own bookkeeping and are rejected.
+	// Metadata Free-form JSON object attached to the email and echoed back on reads. Not interpreted by Hail. The keys 'forwarded_from', 'forward_headers', 'system_kind', 'reply_to_email_id', 'inbound_email_id', 'thread_sender', 'caller_follow_up' and 'spoken_address' are reserved for Hail's own bookkeeping and are rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -3357,7 +3357,7 @@ type EmailDomainPatch struct {
 	// EmailAgentId The agent that answers mail to this address. The agent must be live; its first address turns on its email_enabled. A custom domain must be verified with inbound and sending on. Null stops agent replies. Omit to leave unchanged.
 	EmailAgentId *openapi_types.UUID `json:"email_agent_id,omitempty"`
 
-	// EmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+	// EmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC, and a caller answering the email their call sent them, who gets the same tools the agent has on calls. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
 	EmailAgentScope *EmailDomainPatchEmailAgentScope `json:"email_agent_scope,omitempty"`
 
 	// ForwardRatePerHour Cap on forwarded messages per hour. Omit to leave unchanged.
@@ -3387,7 +3387,7 @@ type EmailDomainPatch struct {
 	SendsEnabled *bool `json:"sends_enabled,omitempty"`
 }
 
-// EmailDomainPatchEmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+// EmailDomainPatchEmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC, and a caller answering the email their call sent them, who gets the same tools the agent has on calls. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
 type EmailDomainPatchEmailAgentScope string
 
 // EmailDomainResponse Read view for an email domain.
@@ -3408,7 +3408,7 @@ type EmailDomainResponse struct {
 	// EmailAgentId The agent that answers mail to this address. Null when none does.
 	EmailAgentId *openapi_types.UUID `json:"email_agent_id,omitempty"`
 
-	// EmailAgentScope Who the agent answers: 'members' or 'anyone'.
+	// EmailAgentScope Who the agent answers: 'members' (members, and a caller answering the email their call sent them, who gets the same tools the agent has on calls) or 'anyone'.
 	EmailAgentScope *EmailDomainResponseEmailAgentScope `json:"email_agent_scope,omitempty"`
 
 	// ForwardRatePerHour Configured cap on forwarded messages per hour, if set.
@@ -3468,7 +3468,7 @@ type EmailDomainResponse struct {
 	VerifiedAt *time.Time `json:"verified_at"`
 }
 
-// EmailDomainResponseEmailAgentScope Who the agent answers: 'members' or 'anyone'.
+// EmailDomainResponseEmailAgentScope Who the agent answers: 'members' (members, and a caller answering the email their call sent them, who gets the same tools the agent has on calls) or 'anyone'.
 type EmailDomainResponseEmailAgentScope string
 
 // EmailDomainResponseKind 'hail_mail' (Hail-hosted address) or 'custom' (your own domain).

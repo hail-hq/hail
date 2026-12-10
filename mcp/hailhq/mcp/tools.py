@@ -3493,7 +3493,9 @@ def register_tools(
             EmailAgentScope | None,
             _d(
                 "Who the agent answers: ``members`` (verified members of the "
-                "workspace whose mail passes DMARC) or ``anyone`` (every sender "
+                "workspace whose mail passes DMARC, and a caller answering the "
+                "email their call sent them, who gets the same tools the agent "
+                "has on calls) or ``anyone`` (every sender "
                 "whose mail passes DMARC and the spam checks). Omitted: the "
                 "current scope stays; a newly set agent starts at ``members``."
             ),

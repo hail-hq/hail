@@ -55,8 +55,10 @@ your saved contacts (`POST /v1/contacts`, MCP `create_contact`). A name shared b
 two people, or not on file, sends nothing, and both get the same answer.
 
 When a caller says "email me", the agent sends to the email saved for the caller's
-number. It never falls back to a name. Caller ID picks that address, and caller ID
-can be faked, so:
+number: in your contacts, else in your connected help desk (Zendesk). It never falls
+back to a name. With no email on file, the agent asks the caller to spell their
+address, reads it back, and sends there after a yes. Caller ID picks a saved
+address, and caller ID can be faked, so:
 
 - Each email to the caller has a fixed subject start, first line and footer that
   say it was sent because of a phone call with your organization. They are in
@@ -64,11 +66,20 @@ can be faked, so:
 - If the agent uses the caller's saved name and it would reach someone else,
   nothing is sent.
 - One call sends at most 3 emails.
+- An address the caller says gets a footer that says someone gave it on a call.
+  It never replaces an address you have on file for the caller.
+
+When the agent also answers an email address (see [Answer email with an agent](#answer-email-with-an-agent)),
+the email to the caller comes from that address, so the caller's reply reaches
+the agent and it answers from the same instructions and documents. This works
+under `members` too. A text works the same way when the number that sends it
+routes texts to the agent.
 
 The words `me` and `caller` (in email also `sender` and `you`) always mean the
 person the agent talks to, never a contact with that name. In an email conversation, "email me"
-goes to the sender, whose address is proven by DMARC. The agent never emails an address someone says or types. It answers
-that it can only email addresses on file, to prevent spam.
+goes to the sender, whose address is proven by DMARC. Apart from the caller's own address on a
+call, the agent never emails an address someone says or types. It answers that it can only
+email addresses on file, to prevent spam.
 
 ## Hand over to a person
 
@@ -494,7 +505,9 @@ Send `null` to stop replies. The agent must be `live`. Routing an agent's first 
 
 `email_agent_scope` says who the agent answers:
 
-- `members` (default): verified members of the organization.
+- `members` (default): verified members of the organization, and a person answering a
+  recent email a call sent them from this address, who gets the same tools the agent has
+  on calls.
 - `anyone`: every sender. A stranger can then make the agent use its tools, so choose this
   only for an agent that is safe to reach from the internet.
 
