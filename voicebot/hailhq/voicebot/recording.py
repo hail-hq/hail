@@ -705,11 +705,15 @@ class CallRecorder:
             pass
 
     async def finish(self) -> None:
-        """Close the file, upload it and set the status. Never raises."""
+        """Close the file, upload it and set the status. Raises only a
+        cancel of this task."""
         try:
             size = os.path.getsize(self._path)
         except OSError:
             size = 0
+        # This runs in finally blocks after an earlier cancel: only a cancel
+        # sent during the steps below (cancelling() goes up) is for this task.
+        cancels = asyncio.current_task().cancelling()
         try:
             await asyncio.wait_for(self._finish(), timeout=_finish_deadline(size))
         except BaseException as exc:
@@ -727,7 +731,10 @@ class CallRecorder:
             status = await _status(self.call_id)
             if status not in (None, "ready") and await self._delete_upload():
                 await _set_status(self.call_id, "failed")
-            if isinstance(exc, asyncio.CancelledError):
+            if (
+                isinstance(exc, asyncio.CancelledError)
+                and asyncio.current_task().cancelling() > cancels
+            ):
                 raise
         finally:
             self._remove_file()
@@ -741,11 +748,19 @@ class CallRecorder:
         object."""
         if self._upload is None:
             return True
+        # finish() calls this after its own cancel: only a cancel sent during
+        # the wait below (cancelling() goes up) is for this task.
+        cancels = asyncio.current_task().cancelling()
         try:
             await asyncio.wait_for(
                 asyncio.shield(self._upload), timeout=UPLOAD_GRACE_SECONDS
             )
-        except BaseException:
+        except asyncio.CancelledError:
+            # This task was cancelled: stop here, and the stale recording
+            # sweep deletes the object.
+            if asyncio.current_task().cancelling() > cancels:
+                raise
+        except Exception:
             pass  # A failed upload left nothing.
         if not self._upload.done():
             # Still uploading: a delete now would run before the object lands

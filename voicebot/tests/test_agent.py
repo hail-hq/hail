@@ -1695,7 +1695,8 @@ async def test_soft_cap_cancelled_before_firing_does_not_speak() -> None:
     )
     await asyncio.sleep(0)  # let the task reach its sleep
     task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    with pytest.raises(asyncio.CancelledError):
+        await task  # the cancel reaches the caller
 
     assert session.say_calls == []
     assert ctx.delete_room_calls == 0
@@ -3116,6 +3117,62 @@ async def test_cancel_races_the_pickup() -> None:
     ctx.api.room.remove_participant.assert_awaited()
     assert session.input.enabled == [False, True]
     assert await cancel() is False
+
+
+async def test_shutdown_cancel_during_a_cancelled_dial_reaches_the_caller() -> None:
+    """The caller asked to stop the handover and the job shuts down at the
+    same time: the bridge task's own cancel is not taken for the dial's."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.sleep(3600)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
+    task = asyncio.create_task(bridge(BridgeRoute("+1", "+1", "ST", None, "Sam")))
+    await ringing.wait()
+    dial_task = state["dial_task"]
+    state["cancelled"] = True  # the stop request, as make_bridge_cancel sets it
+    task.cancel()  # the job shutdown; it also cancels the awaited dial
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert dial_task.cancelled()
+
+
+async def test_stop_request_after_an_earlier_cancel_still_returns_cancelled() -> None:
+    """A task that already caught a cancel then runs the handover: the
+    caller's stop is still an outcome, not a cancel of the task."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.sleep(3600)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+
+    async def after_a_cancel():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1
+        return await bridge(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    await ringing.wait()
+    assert await cancel() is True
+    assert (await task).outcome == "cancelled"
 
 
 async def test_cancel_drops_a_leg_that_joins_after_a_failed_remove() -> None:

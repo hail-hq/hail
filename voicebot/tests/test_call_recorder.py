@@ -601,3 +601,102 @@ async def test_upload_past_the_deadline_is_deleted(async_session, storage, monke
     assert call.metadata_["recording_status"] == "failed"
     assert storage.objects == {}
     assert storage.deleted == [call.metadata_["recording_object_key"]]
+
+
+async def test_cancel_while_waiting_on_the_upload_reaches_the_caller():
+    """A cancel of the finishing task stops the wait for a late upload,
+    and is never taken for a failed upload."""
+    upload = asyncio.get_running_loop().create_future()
+    rec = SimpleNamespace(_upload=upload, call_id=UUID(int=1), key="k")
+    task = asyncio.create_task(CallRecorder._delete_upload(rec))  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not upload.cancelled()  # the shield kept the upload going
+
+
+async def test_a_failed_upload_after_an_earlier_cancel_is_still_deleted(storage):
+    """finish() cleans up after its own cancel: a failed upload then still
+    goes on to the delete instead of re-raising."""
+    upload = asyncio.get_running_loop().create_future()
+    upload.set_exception(RuntimeError("upload failed"))
+    rec = SimpleNamespace(_upload=upload, call_id=UUID(int=1), key="k")
+
+    async def after_a_cancel() -> bool:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1, as in finish()'s cleanup
+        return await CallRecorder._delete_upload(rec)  # type: ignore[arg-type]
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    assert await task is True
+    assert storage.deleted == ["k"]
+
+
+async def test_cancel_during_finish_marks_failed_and_reaches_the_caller(
+    async_session, storage, monkeypatch
+):
+    """A shutdown that cancels finish() still marks the recording failed and
+    deletes the file, then the cancel reaches the caller."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    await agent.play(0.3, 440)
+    finishing = asyncio.Event()
+
+    async def slow_finish():
+        finishing.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(rec, "_finish", slow_finish)
+    task = asyncio.create_task(rec.finish())
+    await finishing.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "failed"
+    assert not os.path.exists(rec._path)
+
+
+async def test_a_cancel_not_sent_to_finish_is_not_raised(
+    async_session, storage, monkeypatch
+):
+    """A step inside finish() that ends on its own cancel is a failed
+    recording, not a cancel of the shutdown chain, even after the chain
+    caught an earlier cancel."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    await agent.play(0.3, 440)
+
+    async def cancelled_step():
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(rec, "_finish", cancelled_step)
+
+    async def after_a_cancel() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1, as in the shutdown chain's finally
+        await rec.finish()
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    await task  # no CancelledError
+
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "failed"
+    assert not os.path.exists(rec._path)
