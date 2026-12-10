@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from hailhq.core import google_cloud
 from hailhq.core.config import settings
 from hailhq.core.providers.places import google
 from hailhq.core.schemas import NumberPlace
@@ -32,9 +33,14 @@ def _google(handler) -> httpx.AsyncClient:
 
 
 @pytest.fixture(autouse=True)
-def _key(monkeypatch):
-    monkeypatch.setattr(google, "_warned_no_key", False)
-    monkeypatch.setattr(settings, "google_cloud_api_key", "test-key")
+def _project(monkeypatch):
+    monkeypatch.setattr(google, "_warned_no_project", False)
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
+
+    async def signed(url):
+        return {"Authorization": "Bearer test-token"}
+
+    monkeypatch.setattr(google_cloud, "auth_headers", signed)
 
 
 async def test_us_guess_has_its_state():
@@ -42,7 +48,7 @@ async def test_us_guess_has_its_state():
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent["url"] = str(request.url)
-        sent["key"] = request.headers["X-Goog-Api-Key"]
+        sent["auth"] = request.headers["Authorization"]
         sent["body"] = json.loads(request.content)
         return httpx.Response(
             200,
@@ -64,7 +70,7 @@ async def test_us_guess_has_its_state():
         NumberPlace(city="Manhattan", region="NY", label="Manhattan, NY, USA"),
     ]
     assert sent["url"] == "https://places.googleapis.com/v1/places:autocomplete"
-    assert sent["key"] == "test-key"
+    assert sent["auth"] == "Bearer test-token"
     # No sessionToken: it would not lower the bill (module docstring).
     assert sent["body"] == {
         "input": "nyc",
@@ -150,17 +156,17 @@ async def test_timeout_gives_no_places(caplog):
     assert "Google autocomplete failed" in caplog.text
 
 
-async def test_no_key_asks_nobody_and_warns_once(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "google_cloud_api_key", "")
+async def test_no_project_asks_nobody_and_warns_once(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "google_cloud_project", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("Google must not be called without a key")
+        raise AssertionError("Google must not be called without a project")
 
     async with _google(handler) as client:
         # Not a failure: exact city names only.
         assert await google.google_guesses("nyc", "US", client=client) == []
         assert await google.google_guesses("nyc", "US", client=client) == []
-    assert caplog.text.count("GOOGLE_CLOUD_API_KEY is not set") == 1
+    assert caplog.text.count("GOOGLE_CLOUD_PROJECT is not set") == 1
 
 
 @pytest.mark.parametrize("answer", [{}, {"suggestions": []}])
@@ -415,11 +421,11 @@ def test_area_across_the_180th_meridian_holds_its_points():
     assert not google._contains(viewport, {"latitude": -18.0, "longitude": 0.0})
 
 
-async def test_city_without_a_key_asks_nobody(monkeypatch):
-    monkeypatch.setattr(settings, "google_cloud_api_key", "")
+async def test_city_without_a_project_asks_nobody(monkeypatch):
+    monkeypatch.setattr(settings, "google_cloud_project", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("asked Google with no key")
+        raise AssertionError("asked Google with no project")
 
     async with _google(handler) as client:
         assert await google.google_city("abc", client=client) == (None, False)

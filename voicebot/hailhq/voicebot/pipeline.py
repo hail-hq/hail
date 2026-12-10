@@ -66,6 +66,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from google.auth.exceptions import GoogleAuthError
+from hailhq.core import google_cloud
 from hailhq.core.approved_voices import approved_voices
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
@@ -82,7 +83,6 @@ from hailhq.core.languages import (
 from hailhq.core.provider_config import (
     TTS_PRESET_MODELS,
     configured_house_voice_provider,
-    gemini_vertex_location,
     load_org_provider_configs,
     provider_cipher,
     tts_preset,
@@ -348,6 +348,16 @@ def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.L
     return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
 
 
+def _house_gemini(model: str) -> dict[str, Any]:
+    """Hail's own Gemini: Vertex AI, as Hail's Google Cloud service account."""
+    return {
+        "model": model,
+        "vertexai": True,
+        "project": google_cloud.project(),
+        "location": google_cloud.location(),
+    }
+
+
 def house_llm(
     provider: str, model: str, *, call: bool = False, **kwargs: Any
 ) -> agents_llm.LLM | None:
@@ -369,9 +379,9 @@ def house_llm(
             api_key=settings.openai_api_key,
             base_url=settings.openai_api_base_url,
         )
-    if not settings.gemini_api_key:
+    if not google_cloud.configured():
         return None
-    return google_plugin.LLM(model=model, api_key=settings.gemini_api_key, **kwargs)
+    return google_plugin.LLM(**_house_gemini(model), **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
@@ -596,17 +606,14 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             raise ProviderKeyError("no org or house anthropic key available")
         return anthropic_plugin.LLM(**kwargs)
     if org.provider == "google":
-        # Always pass the key, and the Gemini API (not Vertex AI): the plugin
-        # would otherwise read environment variables meant for Hail's own
-        # setup.
-        kwargs = {"model": model, "vertexai": False}
+        # Always say which API: the plugin would otherwise read environment
+        # variables meant for Hail's own setup. A workspace key calls the
+        # Gemini API; without one, Hail's own Gemini on Vertex AI.
         if org.api_key is not None:
-            kwargs["api_key"] = org.api_key
-        elif settings.gemini_api_key:
-            kwargs["api_key"] = settings.gemini_api_key
-        else:
+            return google_plugin.LLM(model=model, vertexai=False, api_key=org.api_key)
+        if not google_cloud.configured():
             raise ProviderKeyError("no org or house google key available")
-        return google_plugin.LLM(**kwargs)
+        return google_plugin.LLM(**_house_gemini(model))
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 
 
@@ -1018,7 +1025,7 @@ def _provider_tts(
         if org.provider == "gemini":
             if org.params.get("project") or org.params.get("location"):
                 raise ValueError("Use a Gemini API key for workspace speech.")
-            project = settings.google_cloud_project if org.api_key is None else ""
+            project = google_cloud.project() if org.api_key is None else ""
             endpoint_override = (
                 "GOOGLE_VERTEX_BASE_URL" if project else "GOOGLE_GEMINI_BASE_URL"
             )
@@ -1030,7 +1037,7 @@ def _provider_tts(
                     voice_name=voice,
                     vertexai=True,
                     project=project,
-                    location=gemini_vertex_location(),
+                    location=google_cloud.location(),
                 )
         if not key.strip():
             raise ValueError(

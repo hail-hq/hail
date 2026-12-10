@@ -1,0 +1,144 @@
+"""Hail's own Google Cloud access: one service account for every Google API
+Hail calls with its own account (Gemini models on Vertex AI, the Gemini
+voice list, Places API (New)).
+
+``GOOGLE_CLOUD_PROJECT`` names the project and ``GOOGLE_APPLICATION_CREDENTIALS``
+the service account's key file, which Google's Application Default
+Credentials read. No project: no house Google API is used. A workspace's own
+Gemini API key never goes through here.
+
+A new Google API joins by turning it on in the project and, when it needs
+one, granting the service account its role.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from functools import partial
+
+import google.auth
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request
+from hailhq.core.config import settings
+from hailhq.core.urls import join_url
+
+# Google's own SDKs (the LiveKit Gemini plugins) read the key file from the
+# environment, which a .env file alone does not set outside Docker.
+if settings.google_application_credentials:
+    os.environ.setdefault(
+        "GOOGLE_APPLICATION_CREDENTIALS", settings.google_application_credentials
+    )
+
+# cloud-platform covers Vertex AI and Places; the Gemini voice list is on the
+# Gemini API, which wants its own scope.
+SCOPES = (
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/generative-language",
+)
+# A token refresh is one HTTP request; a call or a typed search never waits
+# longer for it.
+AUTH_TIMEOUT = 4.0
+# After a failed credential lookup, wait this long before trying again.
+_RETRY_SECONDS = 60.0
+_auth: dict[str, object] = {"credentials": None, "failed_at": None}
+
+
+class GoogleCloudUnavailable(RuntimeError):
+    """No project is set, or its credentials could not be loaded in time."""
+
+
+def configured() -> bool:
+    return bool(settings.google_cloud_project)
+
+
+def project() -> str:
+    return settings.google_cloud_project
+
+
+def location() -> str:
+    """The Vertex AI location of every Gemini model Hail uses."""
+    value = settings.google_cloud_location or "global"
+    if value not in {"global", "us", "eu"}:
+        raise ValueError("GOOGLE_CLOUD_LOCATION must be global, us, or eu.")
+    return value
+
+
+def vertex_base_url() -> str:
+    """The project's Vertex AI root in its location."""
+    where = location()
+    host = (
+        "aiplatform.googleapis.com"
+        if where == "global"
+        else f"aiplatform.{where}.rep.googleapis.com"
+    )
+    return f"https://{host}/v1/projects/{project()}/locations/{where}"
+
+
+def vertex_model_url(model: str, method: str) -> str:
+    """The Vertex AI URL of one of Google's models, such as
+    ``generateContent`` or ``predict``."""
+    return join_url(vertex_base_url(), f"publishers/google/models/{model}:{method}")
+
+
+def _credentials():
+    if _auth["credentials"] is not None:
+        return _auth["credentials"]
+    failed_at = _auth["failed_at"]
+    if failed_at is not None and time.monotonic() - failed_at < _RETRY_SECONDS:
+        raise GoogleAuthError("Google Cloud credentials were unavailable.")
+    try:
+        credentials, _ = google.auth.default(scopes=list(SCOPES))
+    except (GoogleAuthError, OSError):
+        _auth["failed_at"] = time.monotonic()
+        raise
+    _auth.update(credentials=credentials, failed_at=None)
+    return credentials
+
+
+def _headers(url: str) -> dict[str, str]:
+    headers = {"x-goog-user-project": project()}
+    _credentials().before_request(
+        partial(Request(), timeout=AUTH_TIMEOUT), "POST", url, headers
+    )
+    return headers
+
+
+async def auth_headers(url: str) -> dict[str, str]:
+    """Signed headers for one request to ``url`` (a fresh token when the
+    last one expired). Raises ``GoogleCloudUnavailable``."""
+    if not configured():
+        raise GoogleCloudUnavailable("GOOGLE_CLOUD_PROJECT is not set.")
+    try:
+        async with asyncio.timeout(AUTH_TIMEOUT):
+            return await asyncio.to_thread(_headers, url)
+    except (GoogleAuthError, OSError, TimeoutError) as exc:
+        if isinstance(exc, TimeoutError) and _auth["credentials"] is None:
+            # The lookup thread keeps running; do not start one per request.
+            _auth["failed_at"] = time.monotonic()
+        raise GoogleCloudUnavailable(
+            "Google Cloud credentials are unavailable."
+        ) from exc
+
+
+async def available() -> bool:
+    """Whether a project is set and its credentials load."""
+    if not configured():
+        return False
+    try:
+        location()
+        async with asyncio.timeout(AUTH_TIMEOUT):
+            await asyncio.to_thread(_credentials)
+    except TimeoutError:
+        if _auth["credentials"] is None:
+            _auth["failed_at"] = time.monotonic()
+        return False
+    except (GoogleAuthError, OSError, ValueError):
+        return False
+    return True
+
+
+def reset() -> None:
+    """Forget loaded credentials (tests)."""
+    _auth.update(credentials=None, failed_at=None)

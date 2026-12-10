@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import respx
-from hailhq.core import approved_voices, provider_validation
+from hailhq.core import approved_voices, google_cloud, provider_validation
 from hailhq.core import voice_catalog as catalog
 from hailhq.core.approved_voices import ApprovedVoice
 from hailhq.core.config import settings
@@ -31,9 +31,8 @@ async def test_managed_gemini_preview_uses_the_vertex_location(
 ):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", location)
-    monkeypatch.setattr(settings, "gemini_api_key", "fallback-key")
     monkeypatch.setattr(
-        catalog, "_vertex_headers", lambda url: {"Authorization": "Bearer adc-token"}
+        google_cloud, "_headers", lambda url: {"Authorization": "Bearer adc-token"}
     )
 
     def respond(request):
@@ -68,49 +67,49 @@ async def test_vertex_credentials_are_looked_up_once(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
     monkeypatch.setattr(
-        catalog, "_vertex_auth", {"credentials": None, "failed_at": None}
+        google_cloud, "_auth", {"credentials": None, "failed_at": None}
     )
     lookups = []
 
     def missing(**kwargs):
         lookups.append(kwargs)
-        raise catalog.GoogleAuthError("no credentials")
+        raise google_cloud.GoogleAuthError("no credentials")
 
-    monkeypatch.setattr(catalog.google.auth, "default", missing)
+    monkeypatch.setattr(google_cloud.google.auth, "default", missing)
     assert not await catalog.preset_credentials_available("gemini")
     assert not await catalog.preset_credentials_available("gemini")
     assert len(lookups) == 1
 
     found = object()
-    monkeypatch.setattr(catalog, "_vertex_auth", {"credentials": None, "failed_at": 0})
-    monkeypatch.setattr(catalog.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(google_cloud, "_auth", {"credentials": None, "failed_at": 0})
+    monkeypatch.setattr(google_cloud.time, "monotonic", lambda: 1000.0)
 
     def available(**kwargs):
         lookups.append(kwargs)
         return found, "hail-speech"
 
-    monkeypatch.setattr(catalog.google.auth, "default", available)
+    monkeypatch.setattr(google_cloud.google.auth, "default", available)
     assert await catalog.preset_credentials_available("gemini")
     assert await catalog.preset_credentials_available("gemini")
-    assert catalog._vertex_credentials() is found
+    assert google_cloud._credentials() is found
     assert len(lookups) == 2
 
 
 async def test_slow_vertex_lookup_is_not_repeated_on_each_load(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
-    monkeypatch.setattr(catalog, "_GOOGLE_AUTH_TIMEOUT", 0.05)
+    monkeypatch.setattr(google_cloud, "AUTH_TIMEOUT", 0.05)
     auth = {"credentials": None, "failed_at": None}
-    monkeypatch.setattr(catalog, "_vertex_auth", auth)
+    monkeypatch.setattr(google_cloud, "_auth", auth)
     lookups = []
     release = threading.Event()
 
     def slow(**kwargs):
         lookups.append(kwargs)
         release.wait(5)
-        raise catalog.GoogleAuthError("no credentials")
+        raise google_cloud.GoogleAuthError("no credentials")
 
-    monkeypatch.setattr(catalog.google.auth, "default", slow)
+    monkeypatch.setattr(google_cloud.google.auth, "default", slow)
     assert not await catalog.preset_credentials_available("gemini")
     assert not await catalog.preset_credentials_available("gemini")
 
@@ -129,18 +128,18 @@ async def test_slow_vertex_lookup_is_not_repeated_on_each_load(monkeypatch):
 async def test_slow_vertex_lookup_in_a_preview_starts_the_retry_wait(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
-    monkeypatch.setattr(catalog, "_GOOGLE_AUTH_TIMEOUT", 0.05)
+    monkeypatch.setattr(google_cloud, "AUTH_TIMEOUT", 0.05)
     auth = {"credentials": None, "failed_at": None}
-    monkeypatch.setattr(catalog, "_vertex_auth", auth)
+    monkeypatch.setattr(google_cloud, "_auth", auth)
     lookups = []
     release = threading.Event()
 
     def slow(**kwargs):
         lookups.append(kwargs)
         release.wait(5)
-        raise catalog.GoogleAuthError("no credentials")
+        raise google_cloud.GoogleAuthError("no credentials")
 
-    monkeypatch.setattr(catalog.google.auth, "default", slow)
+    monkeypatch.setattr(google_cloud.google.auth, "default", slow)
     async with httpx.AsyncClient() as client:
         for _ in range(2):
             with pytest.raises(ValueError, match="credentials are unavailable"):
@@ -552,8 +551,10 @@ async def test_english_audition_keeps_regular_voices_available_for_preview(monke
 @pytest.fixture()
 def live_lists(monkeypatch):
     monkeypatch.setattr(catalog, "_fetch_preset_voices", _FETCH_PRESET_VOICES)
-    monkeypatch.setattr(settings, "google_cloud_project", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "gemini-key")
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+    monkeypatch.setattr(
+        google_cloud, "_headers", lambda url: {"Authorization": "Bearer adc-token"}
+    )
     monkeypatch.setattr(settings, "xai_api_key", "xai-key")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
 
@@ -587,7 +588,7 @@ async def test_voice_lists_load_every_page_from_each_provider(live_lists):
 
     rows = await catalog.preset_voices("gemini")
     assert [row["id"] for row in rows] == ["charon", "fr-ca-1"]
-    assert gemini.calls[0].request.headers["x-goog-api-key"] == "gemini-key"
+    assert gemini.calls[0].request.headers["Authorization"] == "Bearer adc-token"
     assert gemini.calls[1].request.url.params["page_token"] == "page-2"
     assert await catalog.preset_voices("xai") == [
         {"id": "eve", "name": "Eve", "gender": "", "locale": None}
@@ -643,10 +644,8 @@ async def test_a_failed_voice_list_waits_before_it_loads_again(live_lists):
     assert route.call_count == 1
 
 
-async def test_a_cloud_project_keeps_the_saved_gemini_voice_only(
-    live_lists, monkeypatch
-):
-    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+async def test_no_cloud_project_lists_no_gemini_voice(live_lists, monkeypatch):
+    monkeypatch.setattr(settings, "google_cloud_project", "")
     fetch = AsyncMock(return_value=[])
     monkeypatch.setattr(catalog, "_fetch_preset_voices", fetch)
 
@@ -1009,10 +1008,9 @@ async def test_a_listed_provider_is_kept_while_its_list_cannot_load(live_lists):
 
 
 @respx.mock
-async def test_a_gemini_voice_on_a_cloud_project_is_not_kept(hail_picker, monkeypatch):
-    # A Cloud project has no Gemini list, and Hail offers only Charon there:
-    # the old provider is dropped, so Hail's picker voice is saved.
-    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+async def test_a_gemini_voice_gemini_does_not_list_is_not_kept(hail_picker):
+    # Gemini's list does not name the voice: the old provider is dropped, so
+    # Hail's picker voice is saved.
     saved = {"voice_id": "Charon", "voice_provider": "gemini"}
 
     out = await catalog.with_voice_provider(

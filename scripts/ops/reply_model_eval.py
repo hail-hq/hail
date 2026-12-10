@@ -6,7 +6,8 @@ Run from the repo root with the keys of ``.env`` in the environment:
     PYTHONPATH=core uv run python scripts/ops/reply_model_eval.py out.json \\
         bedrock:eu.anthropic.claude-sonnet-5-5 openai:gpt-4.1
 
-A spec is ``bedrock:<model>``, ``openai:<model>``, ``google:<model>`` or
+A spec is ``bedrock:<model>``, ``openai:<model>``, ``google:google/<model>``
+(Vertex AI, needs ``GOOGLE_CLOUD_PROJECT``) or
 ``openrouter:<model>`` (needs ``OPENROUTER_API_KEY``). A Bedrock model gets
 the thinking value a live call sends it (``call_thinking``);
 ``bedrock:<model>@plain`` sends no thinking value. ``RUNS`` sets the runs per
@@ -25,9 +26,13 @@ import sys
 import time
 
 import anthropic
+import google.auth
 import openai
+from google.auth.transport.requests import Request
+from hailhq.core import google_cloud
 from hailhq.core.prompts import build_voice_instructions
 from hailhq.core.providers.llm.thinking import call_thinking
+from hailhq.core.urls import join_url
 
 RUNS = int(os.environ.get("RUNS", "4"))
 TOOLS = [
@@ -221,9 +226,14 @@ def client_for(provider):
     if provider == "openai":
         return openai.AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"], max_retries=0)
     if provider == "google":
+        # Vertex AI's OpenAI-compatible endpoint, as Hail's Google Cloud
+        # service account; models are named google/<model> there. The token
+        # lasts an hour, longer than a run.
+        credentials, _ = google.auth.default(scopes=list(google_cloud.SCOPES))
+        credentials.refresh(Request())
         return openai.AsyncOpenAI(
-            api_key=os.environ["GEMINI_API_KEY"],
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            api_key=credentials.token,
+            base_url=join_url(google_cloud.vertex_base_url(), "endpoints/openapi"),
             max_retries=0,
         )
     return openai.AsyncOpenAI(

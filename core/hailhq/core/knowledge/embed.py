@@ -1,18 +1,16 @@
-"""The knowledge base's embeddings: one hosted, OpenAI-compatible
-``/embeddings`` API, the same for ingest (document pieces) and search
-(questions).
+"""The knowledge base's embeddings: one hosted embedding API, the same for
+ingest (document pieces) and search (questions).
 
-The provider is a setting: any service that takes the OpenAI request
-``{"model", "input", "dimensions"}`` and answers ``{"data": [{"index",
-"embedding"}]}`` works (Gemini's OpenAI-compatible endpoint, OpenAI,
-OpenRouter). Settings, all code defaults (``hailhq.core.config``):
+Two kinds of API, both settings (code defaults, ``hailhq.core.config``):
 
-* ``hail_embedding_base_url``: the API root; requests go to
-  ``<base>/embeddings``. Default: Gemini's OpenAI-compatible root.
-* ``hail_embedding_api_key``: the Bearer token. Empty: the Google API key,
-  only while the base URL is Google's (a Google key is never sent to
-  another host). No key at all: the knowledge base runs on keyword search
+* ``hail_embedding_base_url`` empty (the default): the model on Vertex AI
+  (``:predict``), signed by Hail's Google Cloud service account
+  (``hailhq.core.google_cloud``). No Google Cloud project: keyword search
   alone, with one warning per process.
+* ``hail_embedding_base_url`` set: any service that takes the OpenAI request
+  ``{"model", "input", "dimensions"}`` at ``<base>/embeddings`` and answers
+  ``{"data": [{"index", "embedding"}]}`` (OpenAI, OpenRouter), with
+  ``hail_embedding_api_key`` as the Bearer token.
 * ``hail_embedding_model``: default ``gemini-embedding-001``.
 * ``hail_embedding_dimensions``: default 1536. ``knowledge_pieces.embedding``
   is ``halfvec(1536)``, so another width needs a migration and a re-embed;
@@ -41,6 +39,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
+from hailhq.core import google_cloud
 from hailhq.core.config import settings
 from hailhq.core.urls import join_url
 
@@ -60,7 +59,8 @@ logger = logging.getLogger(__name__)
 
 # The width of ``knowledge_pieces.embedding`` (the knowledge base migration).
 DIMS = 1536
-# Texts per request: Gemini's OpenAI-compatible endpoint takes at most 100.
+# Texts per request: Vertex AI takes at most 250, Gemini's OpenAI-compatible
+# endpoint 100.
 BATCH = 100
 # Characters of one text sent: pieces are about 500 tokens and CSV cards at
 # most 2,000 characters, so this only guards the model's input limit
@@ -71,7 +71,6 @@ MAX_INPUT_CHARS = 3000
 QUERY_TIMEOUT = 3.0
 # One batch of document pieces.
 BATCH_TIMEOUT = 30.0
-_GOOGLE_HOST = "generativelanguage.googleapis.com"
 
 
 # Answers that refuse the input itself (bad or too long); retrying the same
@@ -125,6 +124,7 @@ def _retry_after(response: httpx.Response) -> float | None:
 
 @dataclass(frozen=True)
 class EmbeddingConfig:
+    # Empty: the model on Vertex AI, through Hail's Google Cloud project.
     base_url: str
     api_key: str
     model: str
@@ -136,25 +136,28 @@ def embedding_config() -> EmbeddingConfig | None:
     key, or a width the column cannot hold). The reason is logged once."""
     base_url = settings.hail_embedding_base_url
     api_key = settings.hail_embedding_api_key
-    try:
-        parts = urlsplit(base_url)
-        parts.port  # noqa: B018 (raises ValueError on a bad port)
-        host = parts.hostname if parts.scheme in ("http", "https") else None
-    except ValueError:
-        host = None
-    if not host:
-        _warn_once(
-            "knowledge base: HAIL_EMBEDDING_BASE_URL is not an http(s) URL; "
-            "search uses keywords only"
-        )
-        return None
-    if not api_key and host == _GOOGLE_HOST:
-        api_key = settings.gemini_api_key
     model, dims = settings.hail_embedding_model, settings.hail_embedding_dimensions
-    if not api_key or not model:
+    if base_url:
+        try:
+            parts = urlsplit(base_url)
+            parts.port  # noqa: B018 (raises ValueError on a bad port)
+            host = parts.hostname if parts.scheme in ("http", "https") else None
+        except ValueError:
+            host = None
+        if not host:
+            _warn_once(
+                "knowledge base: HAIL_EMBEDDING_BASE_URL is not an http(s) URL; "
+                "search uses keywords only"
+            )
+            return None
+        ready = bool(api_key)
+    else:
+        api_key = ""
+        ready = google_cloud.configured()
+    if not ready or not model:
         _warn_once(
-            "knowledge base: no embedding API key (HAIL_EMBEDDING_API_KEY, or "
-            "GEMINI_API_KEY for the default Gemini URL); "
+            "knowledge base: no embedding API (GOOGLE_CLOUD_PROJECT, or "
+            "HAIL_EMBEDDING_BASE_URL with HAIL_EMBEDDING_API_KEY); "
             "search uses keywords only"
         )
         return None
@@ -210,25 +213,47 @@ class Embedder:
 
     def __init__(self, config: EmbeddingConfig) -> None:
         self._config = config
-        self._url = join_url(config.base_url, "embeddings")
+        self._vertex = not config.base_url
+        self._url = "" if self._vertex else join_url(config.base_url, "embeddings")
         self.model = config.model
 
-    async def _request(self, texts: list[str], timeout: float) -> np.ndarray:
+    async def _prepare(self, texts: list[str]) -> tuple[str, dict, dict[str, str]]:
+        """The URL, body and headers of one request."""
+        inputs = [t[:MAX_INPUT_CHARS] for t in texts]
+        if self._vertex:
+            url = google_cloud.vertex_model_url(self._config.model, "predict")
+            # No task type: the vectors then match the Gemini API's, so pieces
+            # embedded there need no re-embed.
+            body: dict = {
+                "instances": [{"content": t} for t in inputs],
+                "parameters": {"outputDimensionality": self._config.dims},
+            }
+            return url, body, await google_cloud.auth_headers(url)
         body = {
             "model": self._config.model,
-            "input": [t[:MAX_INPUT_CHARS] for t in texts],
+            "input": inputs,
             "dimensions": self._config.dims,
         }
+        return self._url, body, {"Authorization": f"Bearer {self._config.api_key}"}
+
+    def _rows(self, answer: dict) -> list:
+        """The vectors of an answer, in request order."""
+        if self._vertex:
+            return [p["embeddings"]["values"] for p in answer["predictions"]]
+        # Gemini leaves out ``"index": 0`` (a protobuf default).
+        data = sorted(answer["data"], key=lambda d: d.get("index", 0))
+        return [d["embedding"] for d in data]
+
+    async def _request(self, texts: list[str], timeout: float) -> np.ndarray:
         try:
+            url, body, headers = await self._prepare(texts)
             response = await _client().post(
-                self._url,
-                json=body,
-                headers={"Authorization": f"Bearer {self._config.api_key}"},
-                timeout=timeout,
+                url, json=body, headers=headers, timeout=timeout
             )
         except Exception as exc:
             # Any failure, also a bad URL or key setting (httpx.InvalidURL,
-            # UnicodeEncodeError), never only network errors.
+            # UnicodeEncodeError) or missing Google Cloud credentials, never
+            # only network errors.
             raise EmbeddingUnavailable(type(exc).__name__) from None
         if response.status_code != 200:
             raise EmbeddingUnavailable(
@@ -238,9 +263,7 @@ class Embedder:
                 status=response.status_code,
             )
         try:
-            # Gemini leaves out ``"index": 0`` (a protobuf default).
-            data = sorted(response.json()["data"], key=lambda d: d.get("index", 0))
-            rows = np.asarray([d["embedding"] for d in data], dtype=np.float32)
+            rows = np.asarray(self._rows(response.json()), dtype=np.float32)
         except (ValueError, KeyError, TypeError, AttributeError):
             raise EmbeddingUnavailable("an unreadable answer") from None
         if rows.shape != (len(texts), self._config.dims):

@@ -9,6 +9,7 @@ import json
 import httpx
 import numpy as np
 import pytest
+from hailhq.core import google_cloud
 from hailhq.core.config import settings
 from hailhq.core.knowledge import embed
 from hailhq.core.knowledge.embed import (
@@ -171,24 +172,83 @@ async def test_refused_input_is_marked(requests) -> None:
     assert not caught.value.refused
 
 
-def test_google_key_only_for_google_url(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "hail_embedding_api_key", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "google-key")
-    google = "https://generativelanguage.googleapis.com/v1beta/openai"
-    monkeypatch.setattr(settings, "hail_embedding_base_url", google)
-    assert embed.embedding_config().api_key == "google-key"
-    # Never sent to another host.
+def test_the_default_is_vertex_on_hails_google_cloud_project(monkeypatch) -> None:
+    monkeypatch.setattr(embed, "_warned", set())
+    monkeypatch.setattr(settings, "hail_embedding_base_url", "")
+    monkeypatch.setattr(settings, "hail_embedding_api_key", "own-key")
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
+    config = embed.embedding_config()
+    # The service account signs it: no key is sent.
+    assert (config.base_url, config.api_key) == ("", "")
+    monkeypatch.setattr(settings, "google_cloud_project", "")
+    assert get_embedder() is None
+
+
+def test_another_api_needs_its_own_key(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
     monkeypatch.setattr(
         settings, "hail_embedding_base_url", "https://api.openai.com/v1"
     )
+    monkeypatch.setattr(settings, "hail_embedding_api_key", "")
     assert get_embedder() is None
     monkeypatch.setattr(settings, "hail_embedding_api_key", "own-key")
     assert embed.embedding_config().api_key == "own-key"
     assert get_embedder().model == settings.hail_embedding_model
 
 
+async def test_vertex_request_shape(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
+    monkeypatch.setattr(settings, "google_cloud_location", "global")
+
+    async def signed(url):
+        return {"Authorization": "Bearer adc-token"}
+
+    monkeypatch.setattr(google_cloud, "auth_headers", signed)
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        count = len(json.loads(request.content)["instances"])
+        rows = [[0.0] * DIMS for _ in range(count)]
+        for i, row in enumerate(rows):
+            row[i] = 2.0
+        return httpx.Response(
+            200, json={"predictions": [{"embeddings": {"values": r}} for r in rows]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(embed, "_client", lambda: client)
+    config = EmbeddingConfig("", "", "gemini-embedding-001", DIMS)
+    vectors = await Embedder(config).embed(["a", "b"])
+    assert [int(np.argmax(v)) for v in vectors] == [0, 1]
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1)
+    request = seen[0]
+    assert str(request.url) == (
+        "https://aiplatform.googleapis.com/v1/projects/hail-project/locations/"
+        "global/publishers/google/models/gemini-embedding-001:predict"
+    )
+    assert request.headers["authorization"] == "Bearer adc-token"
+    # No task type: the vectors match the ones the Gemini API made.
+    assert json.loads(request.content) == {
+        "instances": [{"content": "a"}, {"content": "b"}],
+        "parameters": {"outputDimensionality": DIMS},
+    }
+
+
+async def test_missing_google_credentials_raise_unavailable(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
+
+    async def missing(url):
+        raise google_cloud.GoogleCloudUnavailable("no credentials")
+
+    monkeypatch.setattr(google_cloud, "auth_headers", missing)
+    config = EmbeddingConfig("", "", "gemini-embedding-001", DIMS)
+    with pytest.raises(EmbeddingUnavailable, match="GoogleCloudUnavailable"):
+        await Embedder(config).embed_query("q")
+
+
 def test_other_width_needs_a_migration(monkeypatch, caplog) -> None:
-    monkeypatch.setattr(settings, "hail_embedding_api_key", "k")
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
     monkeypatch.setattr(settings, "hail_embedding_dimensions", 768)
     monkeypatch.setattr(embed, "_warned", set())
     assert get_embedder() is None

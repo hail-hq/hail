@@ -16,14 +16,11 @@ import re
 import time
 from collections import defaultdict
 from collections.abc import Mapping
-from functools import partial
 from typing import Any
 from urllib.parse import quote
 
-import google.auth
 import httpx
-from google.auth.exceptions import GoogleAuthError
-from google.auth.transport.requests import Request
+from hailhq.core import google_cloud
 from hailhq.core.approved_voices import approved_voice_ids, approved_voices
 from hailhq.core.config import settings
 from hailhq.core.languages import (
@@ -36,7 +33,6 @@ from hailhq.core.languages import (
 from hailhq.core.provider_config import (
     TTS_PRESET_MODELS,
     configured_house_voice_provider,
-    gemini_vertex_location,
     tts_preset,
     tts_preset_configured,
 )
@@ -55,11 +51,6 @@ _preset_lists: dict[str, tuple[float, list[dict]]] = {}
 # When a provider's last list load failed. A failed load keeps the old list.
 _preset_failed_at: dict[str, float] = {}
 _preset_tasks: dict[str, asyncio.Task] = {}
-_GOOGLE_AUTH_TIMEOUT = 4.0
-# Reuse one credentials object (it refreshes its own token). After a failed
-# lookup, wait before asking again so picker loads do not each wait on it.
-_GOOGLE_AUTH_RETRY_SECONDS = 60.0
-_vertex_auth: dict[str, object] = {"credentials": None, "failed_at": None}
 SAMPLE_RATE = 24000
 
 
@@ -413,25 +404,23 @@ async def voice_catalogue(language: str, *, include_direct: bool = False) -> dic
     }
 
 
-def _gemini_list_key() -> str:
-    # The list needs a Gemini API key. Calls on a Cloud project may not speak
-    # every listed voice, so those keep the saved default only.
-    return "" if settings.google_cloud_project else settings.gemini_api_key.strip()
-
-
 # Providers whose voices a list can name. Any other provider's voices
 # (Cartesia, ElevenLabs, AssemblyAI) are only known from the client.
 _LISTED_PROVIDERS = frozenset({"gemini", "xai"})
 
 
 def _list_key(provider: str) -> str:
+    """The key the list loads with; for Gemini, the Google Cloud project whose
+    service account signs the request. Empty: no list."""
     if provider == "gemini":
-        return _gemini_list_key()
+        return google_cloud.project()
     return settings.xai_api_key.strip() if provider == "xai" else ""
 
 
 async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
-    """One provider's voices as {id, name, gender, locale}; locale None = any."""
+    """One provider's voices as {id, name, gender, locale}; locale None = any.
+    ``key`` is xAI's key; Gemini's list signs in as the Google Cloud service
+    account."""
     async with httpx.AsyncClient(timeout=15) as client:
         if provider == "xai":
             # https://docs.x.ai/developers/rest-api-reference/inference/voice
@@ -461,10 +450,9 @@ async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
             params: dict[str, str | int] = {"page_size": 1000}
             if token:
                 params["page_token"] = token
+            url = "https://generativelanguage.googleapis.com/v1beta/voices"
             response = await client.get(
-                "https://generativelanguage.googleapis.com/v1beta/voices",
-                headers={"x-goog-api-key": key},
-                params=params,
+                url, headers=await google_cloud.auth_headers(url), params=params
             )
             response.raise_for_status()
             body = response.json()
@@ -854,48 +842,10 @@ async def _preset_choice(provider: str, language: str) -> dict | None:
     }
 
 
-def _vertex_credentials():
-    if _vertex_auth["credentials"] is not None:
-        return _vertex_auth["credentials"]
-    failed_at = _vertex_auth["failed_at"]
-    if failed_at is not None and time.monotonic() - failed_at < (
-        _GOOGLE_AUTH_RETRY_SECONDS
-    ):
-        raise GoogleAuthError("Google Cloud credentials were unavailable.")
-    try:
-        credentials, _ = google.auth.default(
-            scopes=["https://www.googleapis.com/auth/cloud-platform"]
-        )
-    except (GoogleAuthError, OSError):
-        _vertex_auth["failed_at"] = time.monotonic()
-        raise
-    _vertex_auth.update(credentials=credentials, failed_at=None)
-    return credentials
-
-
 async def preset_credentials_available(provider: str) -> bool:
-    if provider != "gemini" or not settings.google_cloud_project:
-        return tts_preset_configured(provider)
-    try:
-        gemini_vertex_location()
-        async with asyncio.timeout(_GOOGLE_AUTH_TIMEOUT):
-            await asyncio.to_thread(_vertex_credentials)
-    except TimeoutError:
-        # The lookup thread keeps running; do not start another one per load.
-        if _vertex_auth["credentials"] is None:
-            _vertex_auth["failed_at"] = time.monotonic()
-        return False
-    except (GoogleAuthError, OSError, ValueError):
-        return False
-    return True
-
-
-def _vertex_headers(url: str) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    _vertex_credentials().before_request(
-        partial(Request(), timeout=_GOOGLE_AUTH_TIMEOUT), "POST", url, headers
-    )
-    return headers
+    if provider == "gemini":
+        return await google_cloud.available()
+    return tts_preset_configured(provider)
 
 
 async def synthesize_preset(
@@ -912,33 +862,18 @@ async def synthesize_preset(
     if provider == "gemini":
         model = TTS_PRESET_MODELS[provider]
         audio_format = {"audio": {"mimeType": "AUDIO_L16"}}
-        use_vertex = api_key is None and bool(settings.google_cloud_project)
+        use_vertex = api_key is None
         if use_vertex:
-            location = gemini_vertex_location()
-            host = (
-                "aiplatform.googleapis.com"
-                if location == "global"
-                else f"aiplatform.{location}.rep.googleapis.com"
-            )
-            project = settings.google_cloud_project
-            url = (
-                f"https://{host}/v1/projects/{project}/locations/{location}"
-                f"/publishers/google/models/{model}:generateContent"
-            )
+            # Hail's own voice: Vertex AI, as Hail's Google Cloud service account.
             try:
-                async with asyncio.timeout(_GOOGLE_AUTH_TIMEOUT):
-                    headers = await asyncio.to_thread(_vertex_headers, url)
-            except (GoogleAuthError, OSError, TimeoutError) as exc:
-                if (
-                    isinstance(exc, TimeoutError)
-                    and _vertex_auth["credentials"] is None
-                ):
-                    # The lookup thread keeps running; do not start one per preview.
-                    _vertex_auth["failed_at"] = time.monotonic()
+                url = google_cloud.vertex_model_url(model, "generateContent")
+                headers = await google_cloud.auth_headers(url)
+            except (google_cloud.GoogleCloudUnavailable, ValueError) as exc:
                 raise ValueError(
                     "Google Cloud speech credentials are unavailable."
                 ) from exc
         else:
+            # A workspace's own Gemini API key.
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             headers = {"x-goog-api-key": key}
         response = await client.post(

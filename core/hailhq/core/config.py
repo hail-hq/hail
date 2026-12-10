@@ -49,14 +49,13 @@ class Settings(BaseSettings):
     # transcription). Blank means OpenAI's default endpoint.
     openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
-    gemini_api_key: str = ""
+    # Hail's Google Cloud service account (hailhq.core.google_cloud): its key
+    # file and its project. Every Google API Hail calls on its own account
+    # (Gemini on Vertex AI, Places) uses it. Empty project: none is called.
     google_application_credentials: str = ""
     google_cloud_project: str = ""
-    # Google Cloud API key for every Google Cloud API except Gemini (the
-    # Gemini key is bound to a service account, which allows Gemini only):
-    # the number place search today. Empty: exact city names only.
-    google_cloud_api_key: str = ""
-    google_genai_use_vertexai: bool = True
+    # Vertex AI location of every Gemini model: global, us, or eu.
+    google_cloud_location: str = "global"
     anthropic_api_key: str = ""
 
     # LLM models for the FallbackAdapter chain (mode A, system_prompt only).
@@ -90,8 +89,6 @@ class Settings(BaseSettings):
     cartesia_api_key: str = ""
     eleven_api_key: str = ""
     speechmatics_api_key: str = ""
-    # Vertex AI location for Gemini speech: global, us, or eu.
-    google_cloud_location: str = "global"
     xai_api_key: str = ""
     assemblyai_api_key: str = ""
 
@@ -388,15 +385,13 @@ class Settings(BaseSettings):
     # Background pass over carrier verifications: retry unsent drafts and pull
     # the carrier's decision for submitted ones. 0 disables the worker.
     hail_verification_poll_seconds: int = 600
-    # Knowledge base embeddings: any OpenAI-compatible /embeddings API
-    # (hailhq.core.knowledge.embed). Code defaults only. An empty key uses
-    # GEMINI_API_KEY while the base URL is Google's; no key at all leaves the
-    # knowledge base on keyword search. The width must match the
-    # knowledge_pieces column (halfvec(1536)): another one needs a migration
-    # and a re-embed (docs/operations/knowledge-base.md).
-    hail_embedding_base_url: str = (
-        "https://generativelanguage.googleapis.com/v1beta/openai"
-    )
+    # Knowledge base embeddings (hailhq.core.knowledge.embed). Code defaults
+    # only. Empty base URL: the model on Vertex AI through Hail's Google Cloud
+    # service account. Set: any OpenAI-compatible /embeddings API with
+    # HAIL_EMBEDDING_API_KEY. Neither: keyword search only. The width must
+    # match the knowledge_pieces column (halfvec(1536)): another one needs a
+    # migration and a re-embed (docs/operations/knowledge-base.md).
+    hail_embedding_base_url: str = ""
     hail_embedding_api_key: str = ""
     hail_embedding_model: str = "gemini-embedding-001"
     hail_embedding_dimensions: int = 1536
@@ -506,12 +501,20 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-# Renamed keys Hail no longer reads, and their new names: warn when one is
-# still set, in the environment (Docker exports .env) or in a .env file.
-_RENAMED_KEYS = {"GOOGLE_API_KEY": "GEMINI_API_KEY"}
+# Keys Hail no longer reads, and what replaced them: warn when one is still
+# set, in the environment (Docker exports .env) or in a .env file.
+_RETIRED_KEYS = {
+    key: "Hail's Google Cloud service account (GOOGLE_CLOUD_PROJECT) replaced it"
+    for key in (
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    )
+}
 _env_files = [dotenv_values(f) for f in (".env", ".env.local") if os.path.isfile(f)]
-for _old, _new in _RENAMED_KEYS.items():
+for _old, _why in _RETIRED_KEYS.items():
     if os.environ.get(_old) or any(f.get(_old) for f in _env_files):
         logging.getLogger(__name__).warning(
-            "%s is set but Hail no longer reads it: rename it %s in .env", _old, _new
+            "%s is set but Hail no longer reads it: %s", _old, _why
         )
