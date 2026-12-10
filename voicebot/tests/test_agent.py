@@ -3144,6 +3144,37 @@ async def test_shutdown_cancel_during_a_cancelled_dial_reaches_the_caller() -> N
     assert dial_task.cancelled()
 
 
+async def test_stop_request_after_an_earlier_cancel_still_returns_cancelled() -> None:
+    """A task that already caught a cancel then runs the handover: the
+    caller's stop is still an outcome, not a cancel of the task."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.sleep(3600)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+
+    async def after_a_cancel():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1
+        return await bridge(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    await ringing.wait()
+    assert await cancel() is True
+    assert (await task).outcome == "cancelled"
+
+
 async def test_cancel_drops_a_leg_that_joins_after_a_failed_remove() -> None:
     """The ringing leg could not be removed: the dial request is cancelled,
     and when the contact picks up later anyway their leg is removed, so they

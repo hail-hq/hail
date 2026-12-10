@@ -919,13 +919,14 @@ def make_agent_bridge(
             )
         )
         bridge_state["dial_task"] = dial
+        cancels = asyncio.current_task().cancelling()
         try:
             await dial
         except asyncio.CancelledError:
             # A cancel of this task also cancels the dial it awaits: check
-            # the task itself, not only the dial.
+            # the task itself (cancelling() went up), not only the dial.
             if (
-                asyncio.current_task().cancelling()
+                asyncio.current_task().cancelling() > cancels
                 or not dial.cancelled()
                 or not bridge_state.get("cancelled")
             ):
@@ -3751,9 +3752,18 @@ async def _run_call(
             recording_task.cancel()
             await asyncio.gather(recording_task, return_exceptions=True)
             return
+        # This runs in finally blocks after an earlier cancel: only a cancel
+        # sent during the wait below (cancelling() goes up) is for this task.
+        cancels = asyncio.current_task().cancelling()
         try:
             await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
         except (Exception, asyncio.CancelledError) as exc:
+            # A job shutdown that cancels this task stops it, after the
+            # cleanup below. A start that ended on its own cancel does not.
+            own_cancel = (
+                isinstance(exc, asyncio.CancelledError)
+                and asyncio.current_task().cancelling() > cancels
+            )
             # A failed or slow start never stops the shutdown chain.
             logger.warning("call_id=%s recording start did not finish", call_id)
             recording_task.cancel()
@@ -3761,13 +3771,7 @@ async def _run_call(
             # wait on the call's row lock. The stale recording sweep fixes a
             # row it leaves behind.
             await asyncio.wait({recording_task}, timeout=6)
-            # A cancel of this task (a job shutdown) stops it here. Only a
-            # cancel caught now: cancelling() stays set after an earlier
-            # cancel, which the chain's finally blocks already went past.
-            if (
-                isinstance(exc, asyncio.CancelledError)
-                and asyncio.current_task().cancelling()
-            ):
+            if own_cancel:
                 raise
         if call_recording.RECORDED_BY == "hail":
             return  # The upload runs after the room teardown (below).

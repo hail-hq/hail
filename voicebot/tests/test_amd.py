@@ -950,11 +950,13 @@ async def test_cancel_during_the_recording_start_wait_reaches_the_caller(
     teardown.assert_awaited_once()  # the chain's finally blocks still ran
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_a_failed_recording_start_after_a_cancel_still_stops_egress(
-    async_session, monkeypatch
+    async_session, monkeypatch, failure
 ):
     """A cancel that hit earlier in the shutdown chain does not turn a
-    failed recording start into a re-raise: the egress is still stopped."""
+    failed recording start (an error, or a cancel of the start's own) into
+    a re-raise: the egress is still stopped."""
     monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
@@ -964,7 +966,7 @@ async def test_a_failed_recording_start_after_a_cancel_still_stops_egress(
     async def failing_start(*_args, **_kwargs):
         starting.set()
         await fail_start.wait()
-        raise RuntimeError("egress start failed")
+        raise failure("egress start failed")
 
     stop = AsyncMock()
     monkeypatch.setattr(agent_mod, "start_recording", failing_start)
