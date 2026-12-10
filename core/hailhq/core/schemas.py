@@ -255,9 +255,23 @@ class ConsentAttestationMixin(BaseModel):
         default="informational",
         description=(
             "'marketing' additionally requires a non-empty consent_source. "
+            "Use 'informational' for transactional/service communications."
+        ),
+    )
+
+
+def _phone_message_type(noun: str) -> Any:
+    """``message_type`` for calls and texts: the mixin's field, plus the
+    two refusals of the send intent check
+    (``compliance_gate._intent_refusal``). Email has no intent check."""
+    return Field(
+        default="informational",
+        description=(
+            "'marketing' additionally requires a non-empty consent_source. "
             "Use 'informational' for transactional/service communications. "
-            "A call or text that reads like a sales message but is marked "
-            "'informational' is refused with 403."
+            f"Hail refuses a {noun} that reads like a sales or promotional "
+            "message with 403 when it is marked 'informational', or when its "
+            "content shows the recipient did not agree to hear from you."
         ),
     )
 
@@ -298,6 +312,8 @@ def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
 
 class CallCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("call")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."
@@ -599,6 +615,8 @@ class CallListResponse(BaseModel):
 
 class SmsCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("text")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."

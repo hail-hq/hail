@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change.
+- Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a sales call or text whose content shows the recipient did not agree to hear from you.
 
 ## [0.54.0] (2026-12-10)
 

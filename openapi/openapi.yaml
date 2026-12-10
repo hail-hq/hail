@@ -410,7 +410,8 @@ paths:
         \ recipient_consent=true on the request body;\nHail does not verify lawful\
         \ basis to contact the recipient, the caller\nwarrants it. If a call's instructions\
         \ read like a sales or promotional\npitch, set message_type to marketing;\
-        \ otherwise Hail refuses the call\nwith 403."
+        \ otherwise Hail refuses the call\nwith 403. Hail also refuses a sales call\
+        \ whose instructions show the\nrecipient did not agree to hear from you."
       operationId: create_call_v1_calls_post
       parameters:
         - name: authorization
@@ -4704,9 +4705,11 @@ paths:
         recipient_consent=true on the request body; Hail does not verify\nlawful basis\
         \ to contact the recipient, the caller warrants it. If a\ntext is a sales\
         \ or promotional message, set message_type to marketing;\notherwise Hail refuses\
-        \ the text with 403.\n\nTrial texts (only to the workspace's verified trial\
-        \ phone):\nwith no from, Hail uses one when the workspace's own number cannot\
-        \ text\nthat US phone; set from to the trial number to use one directly."
+        \ the text with 403. Hail also refuses a sales\ntext whose content shows the\
+        \ recipient did not agree to hear from you.\n\nTrial texts (only to the workspace's\
+        \ verified trial phone):\nwith no from, Hail uses one when the workspace's\
+        \ own number cannot text\nthat US phone; set from to the trial number to use\
+        \ one directly."
       operationId: create_sms_v1_sms_post
       parameters:
         - name: authorization
@@ -9680,9 +9683,10 @@ components:
           title: Message Type
           description:
             "'marketing' additionally requires a non-empty consent_source.
-            Use 'informational' for transactional/service communications. A call
-            or text that reads like a sales message but is marked 'informational'
-            is refused with 403."
+            Use 'informational' for transactional/service communications. Hail refuses
+            a call that reads like a sales or promotional message with 403 when it
+            is marked 'informational', or when its content shows the recipient did
+            not agree to hear from you."
           default: informational
         to:
           type: string
@@ -10571,9 +10575,7 @@ components:
           title: Message Type
           description:
             "'marketing' additionally requires a non-empty consent_source.
-            Use 'informational' for transactional/service communications. A call
-            or text that reads like a sales message but is marked 'informational'
-            is refused with 403."
+            Use 'informational' for transactional/service communications."
           default: informational
         from:
           anyOf:
@@ -15254,9 +15256,10 @@ components:
           title: Message Type
           description:
             "'marketing' additionally requires a non-empty consent_source.
-            Use 'informational' for transactional/service communications. A call
-            or text that reads like a sales message but is marked 'informational'
-            is refused with 403."
+            Use 'informational' for transactional/service communications. Hail refuses
+            a text that reads like a sales or promotional message with 403 when it
+            is marked 'informational', or when its content shows the recipient did
+            not agree to hear from you."
           default: informational
         to:
           type: string

@@ -444,7 +444,8 @@ async def create_call(
     Hail does not verify lawful basis to contact the recipient, the caller
     warrants it. If a call's instructions read like a sales or promotional
     pitch, set message_type to marketing; otherwise Hail refuses the call
-    with 403.
+    with 403. Hail also refuses a sales call whose instructions show the
+    recipient did not agree to hear from you.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:

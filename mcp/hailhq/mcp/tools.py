@@ -2303,9 +2303,15 @@ _CONSENT_OBTAINED_AT = _d(
 )
 _MESSAGE_TYPE = _d(
     "Purpose of the communication for consent checks. Transactional or service "
+    "messages are ``informational``; promotional messages are ``marketing``."
+)
+# Calls and texts pass the send intent check; email does not.
+_PHONE_MESSAGE_TYPE = _d(
+    "Purpose of the communication for consent checks. Transactional or service "
     "messages are ``informational``; promotional messages are ``marketing``. "
-    "A call or text that looks like a sales message but is marked "
-    "``informational`` is refused."
+    "A call or text that looks like a sales message is refused when it is "
+    "marked ``informational``, or when its content shows the recipient did not "
+    "agree to be contacted."
 )
 _PHONE_TO = _d("Recipient phone number in E.164 format, such as ``+14155551234``.")
 _FILTER_TO = _d("Only items sent to this E.164 phone number.")
@@ -2574,7 +2580,7 @@ def register_tools(
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
         consent_source: Annotated[str | None, _CONSENT_SOURCE] = None,
         consent_obtained_at: Annotated[str | None, _CONSENT_OBTAINED_AT] = None,
-        message_type: Annotated[str, _MESSAGE_TYPE] = "informational",
+        message_type: Annotated[str, _PHONE_MESSAGE_TYPE] = "informational",
         agent_id: Annotated[
             str | None,
             _d(
@@ -2942,7 +2948,7 @@ def register_tools(
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
         consent_source: Annotated[str | None, _CONSENT_SOURCE] = None,
         consent_obtained_at: Annotated[str | None, _CONSENT_OBTAINED_AT] = None,
-        message_type: Annotated[str, _MESSAGE_TYPE] = "informational",
+        message_type: Annotated[str, _PHONE_MESSAGE_TYPE] = "informational",
     ) -> dict[str, Any]:
         """Send an outbound text message.
 

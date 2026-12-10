@@ -338,7 +338,8 @@ async def create_sms(
     recipient_consent=true on the request body; Hail does not verify
     lawful basis to contact the recipient, the caller warrants it. If a
     text is a sales or promotional message, set message_type to marketing;
-    otherwise Hail refuses the text with 403.
+    otherwise Hail refuses the text with 403. Hail also refuses a sales
+    text whose content shows the recipient did not agree to hear from you.
 
     Trial texts (only to the workspace's verified trial phone):
     with no from, Hail uses one when the workspace's own number cannot text
@@ -421,7 +422,9 @@ async def create_sms(
     if trial_from or (own_checked and (own_number is None or own_block is not None)):
         # Before the claim, which locks the workspace: the check commits and
         # waits for the model. A refused claim ends in a 422, so a text the
-        # claim will refuse skips the model.
+        # claim will refuse skips the model. The agent caps run after the
+        # claim, so a trial text they refuse still pays for one model call;
+        # the trial allows only a few texts to the workspace's own phone.
         if await trial_send_possible(
             db,
             principal.organization_id,
