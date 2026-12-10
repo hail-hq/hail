@@ -9,9 +9,11 @@ from hailhq.core import prompts
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.spell import (
     MAX_HELD,
+    PLAIN_PAUSE,
     WithoutSpellTags,
     _balanced,
     digit_groups,
+    group_pause,
     group_spelled_codes,
     group_spelled_stream,
     number_region,
@@ -343,6 +345,8 @@ def _voice(stream=None):
     voice.num_channels = 1
     voice.sample_rate = 24000
     voice.capabilities = SimpleNamespace(streaming=True, aligned_transcript=False)
+    # No pause mark of its own, like ElevenLabs.
+    voice.markup.convert.side_effect = lambda text: text
     voice.stream.return_value = stream
     return voice
 
@@ -351,12 +355,12 @@ def _voice(stream=None):
     "text, spoken",
     [
         # Grouped digits, letters and mixed codes: one character at a time,
-        # the full stops between groups kept.
+        # a comma between groups for a voice with no pause mark.
         (
             "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>.",
-            "Call 2 0 1. 5 5 5. 0 1 3 4.",
+            "Call 2 0 1, 5 5 5, 0 1 3 4.",
         ),
-        ("Code <spell>AB1</spell>. <spell>2CD</spell>.", "Code A B 1. 2 C D."),
+        ("Code <spell>AB1</spell>. <spell>2CD</spell>.", "Code A B 1, 2 C D."),
         ("Pin <spell>4821</spell>.", "Pin 4 8 2 1."),
         # The spelled part of an email address.
         (
@@ -364,7 +368,7 @@ def _voice(stream=None):
             "s l e e 4 2 at northgate dental dot com",
         ),
         # A country code keeps its plus.
-        ("<spell>+44</spell>. <spell>207</spell>", "+4 4. 2 0 7"),
+        ("<spell>+44</spell>. <spell>207</spell>", "+4 4, 2 0 7"),
         # Other characters are part of what is said: only the markers go.
         ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and AB-12"),
         ("Done <spell>X", "Done X"),
@@ -383,7 +387,7 @@ def test_a_voice_without_spell_tags_streams_the_codes_and_pauses_only():
     out.flush()
     out.push_text("Thanks.")
     out.end_input()
-    assert "".join(stream.pushed) == "Call 2 0 1. 5 5 5. 0 1 3 4. <Thanks."
+    assert "".join(stream.pushed) == "Call 2 0 1, 5 5 5, 0 1 3 4. <Thanks."
     assert not any("spell" in text for text in stream.pushed)
     assert stream.calls == ["flush", "end"]
     assert voice.label == "elevenlabs"
@@ -433,7 +437,7 @@ async def test_a_backup_voice_gets_the_text_without_spell_tags():
     assert frames
     # Its recovery check after the failure gets the same text.
     assert cartesia.heard and set(cartesia.heard) == {text}
-    assert backup.heard == ["Call 2 0 1. 5 5 5. 0 1 3 4."]
+    assert backup.heard == ["Call 2 0 1, 5 5 5, 0 1 3 4."]
     await chain.aclose()
 
 
@@ -467,8 +471,8 @@ async def test_a_voice_without_spell_tags_passes_on_errors_and_metrics():
 def test_a_code_read_slower_keeps_one_group_per_sentence():
     """Asked to slow down, the agent writes one group of two characters per
     sentence (core prompts, Output rules). Grouping leaves those groups
-    alone, and voices that ignore the tags still get a full stop after each
-    group. The prompt's own example is checked first."""
+    alone, and voices that ignore the tags get a pause between them, never a
+    full stop after a digit. The prompt's own example is checked first."""
     rules = prompts.build_voice_instructions(None, None)
     example = re.search(
         r"each in its own tag, like ((?:<spell>\w+</spell>\. )+)", rules
@@ -484,8 +488,8 @@ def test_a_code_read_slower_keeps_one_group_per_sentence():
     ):
         assert group_spelled_codes(slow, "US") == slow
         spoken = without_tags(slow)
-        assert "," not in spoken
-        assert spoken.count(".") == slow.count("</spell>")
+        assert spoken.count(",") == slow.count("</spell>") - 1
+        assert spoken.count(".") == 1 and spoken.endswith(".")
 
 
 @pytest.mark.parametrize(
@@ -497,7 +501,7 @@ def test_a_code_read_slower_keeps_one_group_per_sentence():
                 "The number is <spell>201</spell>. <spell>555</spell>. "
                 "<spell>0134</spell>."
             ),
-            "The number is 2 0 1. 5 5 5. 0 1 3 4.",
+            "The number is 2 0 1, 5 5 5, 0 1 3 4.",
         ),
         (
             "Is it <spell>+12015550134</spell>?",
@@ -505,12 +509,12 @@ def test_a_code_read_slower_keeps_one_group_per_sentence():
                 "Is it <spell>+1</spell>. <spell>201</spell>. <spell>555</spell>. "
                 "<spell>0134</spell>?"
             ),
-            "Is it +1. 2 0 1. 5 5 5. 0 1 3 4?",
+            "Is it +1, 2 0 1, 5 5 5, 0 1 3 4?",
         ),
         (
             "Code <spell>QX7R2M</spell>!",
             "Code <spell>QX7</spell>. <spell>R2M</spell>!",
-            "Code Q X 7. R 2 M!",
+            "Code Q X 7, R 2 M!",
         ),
         (
             "Call <spell>2015550134</spell>, then ask for Sam Lee.",
@@ -518,15 +522,16 @@ def test_a_code_read_slower_keeps_one_group_per_sentence():
                 "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>, "
                 "then ask for Sam Lee."
             ),
-            "Call 2 0 1. 5 5 5. 0 1 3 4, then ask for Sam Lee.",
+            "Call 2 0 1, 5 5 5, 0 1 3 4, then ask for Sam Lee.",
         ),
     ],
 )
 def test_groups_end_with_a_full_stop_and_the_sentence_keeps_its_mark(
     text, tagged, spoken
 ):
-    """A full stop between groups, for every voice: the mark after the code
-    is the sentence's own, never doubled."""
+    """A full stop between groups for Cartesia, which reads the tags, and a
+    pause for the others: the mark after the code is the sentence's own,
+    never doubled."""
     assert group_spelled_codes(text) == tagged
     assert without_tags(tagged) == spoken
     assert ".." not in tagged and ".." not in spoken
@@ -538,3 +543,50 @@ async def test_a_streamed_code_split_mid_tag_gets_full_stops():
     assert out == (
         "Call <spell>201</spell>. <spell>555</spell>. <spell>0134</spell>. Thanks."
     )
+
+
+def test_each_voice_gets_its_own_pause_between_groups():
+    """LiveKit writes its break markup in each voice's syntax; a voice with
+    none gets a comma. Never a full stop: a voice reading plain text said
+    "6. 9" as "six point nine" on a test call."""
+    from livekit.plugins import elevenlabs, google, xai
+
+    gemini = google.beta.GeminiTTS(
+        model="gemini-3.8-flash-tts", api_key="test", vertexai=False
+    )
+    assert group_pause(gemini) == " <short pause> "
+    assert group_pause(xai.TTS(api_key="test")) == " [pause] "
+    assert group_pause(elevenlabs.TTS(api_key="test")) == PLAIN_PAUSE
+
+
+@pytest.mark.parametrize("pause", [PLAIN_PAUSE, " <short pause> ", " [pause] "])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The number I have is <spell>+44 20 7946 0958</spell>. Is that right?",
+        "Your code is <spell>2015550134</spell>.",
+        "<spell>20</spell>. <spell>15</spell>. <spell>55</spell>. <spell>013</spell>.",
+        "Code <spell>QX7R2M</spell> and then <spell>SL</spell>. <spell>42</spell>.",
+    ],
+)
+def test_a_voice_without_tags_never_gets_a_full_stop_between_groups(text, pause):
+    tagged = group_spelled_codes(text, "GB")
+    for spoken in (
+        without_tags(tagged, pause),
+        _streamed(tagged, pause, size=1),
+        _streamed(tagged, pause, size=7),
+    ):
+        # One spelled character, a full stop, the next one: "6. 9".
+        assert not re.search(r"\b\w\. +\+?\w\b", spoken), spoken
+        assert spoken.count(pause.strip()) == tagged.count("</spell>. <spell>")
+
+
+def _streamed(text, pause, *, size):
+    stream = _Recorder()
+    voice = _voice(stream)
+    voice.markup.convert.side_effect = lambda marker: pause.strip()
+    out = WithoutSpellTags(voice).stream()
+    for start in range(0, len(text), size):
+        out.push_text(text[start : start + size])
+    out.end_input()
+    return "".join(stream.pushed)

@@ -95,6 +95,9 @@ def captured_plugins(monkeypatch):
                 self.kwargs = kwargs
                 calls.setdefault(name, []).append(Captured(kwargs))
 
+            # No pause mark of its own.
+            markup = SimpleNamespace(convert=lambda text: text)
+
             def on(self, *args, **kwargs):
                 pass
 
@@ -490,6 +493,8 @@ def test_preset_only_host_speaks_any_english_call(
         num_channels = 1
         sample_rate = 24000
         capabilities = SimpleNamespace(streaming=False, aligned_transcript=False)
+        # No pause mark of its own.
+        markup = SimpleNamespace(convert=lambda text: text)
 
         def __init__(self, **kwargs):
             captured_plugins.setdefault("assemblyai", []).append(Captured(kwargs))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from google.auth.exceptions import GoogleAuthError
@@ -65,6 +66,8 @@ def prod_like(monkeypatch):
                 aligned_transcript = False
 
             label = provider
+            # No pause mark of its own.
+            markup = SimpleNamespace(convert=lambda text: text)
 
             def __init__(self, **kwargs):
                 self.provider = provider
