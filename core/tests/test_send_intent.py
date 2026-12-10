@@ -308,6 +308,7 @@ async def test_the_gates_never_ask_the_model(async_session, model: AsyncMock) ->
     ("gate", "action", "setting"),
     [
         (check_sms_allowed, "sms.blocked", "hail_velocity_sms_per_hour"),
+        (check_sms_allowed, "agent.sms.blocked", "hail_velocity_sms_per_hour"),
         (check_call_allowed, "call.blocked", "hail_velocity_call_per_hour"),
     ],
 )

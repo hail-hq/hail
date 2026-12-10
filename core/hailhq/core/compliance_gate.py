@@ -201,7 +201,7 @@ async def _check_velocity(
     per_hour: int,
     per_day: int,
     unit: str,
-    refused_action: str | None = None,
+    refused_actions: tuple[str, ...] = (),
 ) -> tuple[dict[str, int], str | None]:
     """Shared hour/day velocity check for all channels — one query covers
     both windows (the day window is a superset of the hour window, so two
@@ -213,8 +213,9 @@ async def _check_velocity(
     the caller's filters — a caller that forgot it would silently count
     across all tenants and turn a per-org cap global.
 
-    ``refused_action``: also count the sends the send intent check refused,
-    the ``audit_log`` rows of that action whose intent check refused. A
+    ``refused_actions``: also count the sends the send intent check
+    refused, the ``audit_log`` rows of those actions whose intent check
+    refused. A
     refused send costs the workspace nothing but costs Hail a model call,
     so the caps bound those too. The caps bound a workspace's sends, so
     this reads at most a few thousand rows through ``idx_audit_org_time``.
@@ -239,7 +240,7 @@ async def _check_velocity(
     row = (await db.execute(stmt)).one()
     hour_count, day_count = row.hour_count, row.day_count
     checks = {"hour_count": hour_count, "day_count": day_count}
-    if refused_action is not None:
+    if refused_actions:
         refused = (
             await db.execute(
                 select(
@@ -250,7 +251,7 @@ async def _check_velocity(
                 ).where(
                     AuditLog.organization_id == organization_id,
                     AuditLog.occurred_at >= day_ago,
-                    AuditLog.action == refused_action,
+                    AuditLog.action.in_(refused_actions),
                     AuditLog.payload[("checks", "intent", "refused")].astext.is_not(
                         None
                     ),
@@ -561,7 +562,7 @@ async def check_call_allowed(
         per_hour=settings.hail_velocity_call_per_hour,
         per_day=settings.hail_velocity_call_per_day,
         unit="calls",
-        refused_action="call.blocked",
+        refused_actions=("call.blocked",),
     )
     checks["velocity"] = velocity_checks
     if reason is not None:
@@ -628,7 +629,8 @@ async def check_sms_allowed(
         per_hour=settings.hail_velocity_sms_per_hour,
         per_day=settings.hail_velocity_sms_per_day,
         unit="texts",
-        refused_action="sms.blocked",
+        # The customer's texts and the texts an agent writes.
+        refused_actions=("sms.blocked", "agent.sms.blocked"),
     )
     checks["velocity"] = velocity_checks
     if reason is not None:
