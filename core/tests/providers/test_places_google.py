@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from google.auth.exceptions import DefaultCredentialsError, RefreshError
 from hailhq.core import google_cloud
 from hailhq.core.config import settings
 from hailhq.core.providers.places import google
@@ -438,8 +439,8 @@ async def test_missing_credentials_turn_google_off_with_one_warning(
 
     async def missing(url):
         try:
-            raise google_cloud.GoogleAuthError("no key file")
-        except google_cloud.GoogleAuthError as exc:
+            raise DefaultCredentialsError("no key file")
+        except DefaultCredentialsError as exc:
             raise google_cloud.GoogleCloudUnavailable("unavailable") from exc
 
     monkeypatch.setattr(google_cloud, "auth_headers", missing)
@@ -454,6 +455,25 @@ async def test_missing_credentials_turn_google_off_with_one_warning(
             google.GoogleCity(None, False)
         )
     assert caplog.text.count("credentials cannot load") == 1
+
+
+async def test_a_failed_token_refresh_is_a_failure_to_retry(monkeypatch):
+    # The key file loaded, but Google's token endpoint failed this once: not
+    # "no credentials", so the caller does not read it as "no match".
+    async def refused(url):
+        try:
+            raise RefreshError("token endpoint said 503")
+        except RefreshError as exc:
+            raise google_cloud.GoogleCloudUnavailable("refresh") from exc
+
+    monkeypatch.setattr(google_cloud, "auth_headers", refused)
+
+    def handler(request):
+        raise AssertionError("no request without a token")
+
+    async with _google(handler) as client:
+        assert await google.google_guesses("nyc", "US", client=client) is None
+        assert (await google.google_city("place-1", client=client)).failed
 
 
 async def test_a_slow_token_refresh_is_a_failure_to_retry(monkeypatch):

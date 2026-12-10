@@ -43,6 +43,7 @@ import logging
 from typing import NamedTuple
 
 import httpx
+from google.auth.exceptions import DefaultCredentialsError
 from hailhq.core import google_cloud
 from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberPlace
@@ -162,7 +163,12 @@ async def _auth(url: str) -> dict[str, str] | None:
     try:
         return await google_cloud.auth_headers(url)
     except google_cloud.GoogleCloudUnavailable as exc:
-        if isinstance(exc.__cause__, TimeoutError):
+        # Only a key file that cannot load turns Google off. A slow or failed
+        # token refresh (RefreshError, TransportError) is a failure to retry.
+        cause = exc.__cause__
+        if isinstance(cause, TimeoutError) or not isinstance(
+            cause, (DefaultCredentialsError, OSError)
+        ):
             raise
         if not _warned_no_credentials:
             _warned_no_credentials = True

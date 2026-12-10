@@ -19,7 +19,7 @@ import time
 from functools import partial
 
 import google.auth
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import DefaultCredentialsError, GoogleAuthError
 from google.auth.transport.requests import Request
 from hailhq.core.config import settings
 from hailhq.core.urls import join_url
@@ -88,7 +88,7 @@ def _credentials():
         return _auth["credentials"]
     failed_at = _auth["failed_at"]
     if failed_at is not None and time.monotonic() - failed_at < _RETRY_SECONDS:
-        raise GoogleAuthError("Google Cloud credentials were unavailable.")
+        raise DefaultCredentialsError("Google Cloud credentials were unavailable.")
     try:
         credentials, _ = google.auth.default(scopes=list(SCOPES))
     except (GoogleAuthError, OSError):
@@ -114,6 +114,12 @@ async def auth_headers(url: str) -> dict[str, str]:
     try:
         async with asyncio.timeout(AUTH_TIMEOUT):
             return await asyncio.to_thread(_headers, url)
+    except asyncio.CancelledError:
+        # A caller's shorter deadline (a 3 s search) ended the wait: the
+        # lookup thread keeps running, so do not start one per request.
+        if _auth["credentials"] is None:
+            _auth.update(failed_at=time.monotonic(), slow=True)
+        raise
     except (GoogleAuthError, OSError, TimeoutError) as exc:
         if isinstance(exc, TimeoutError) and _auth["credentials"] is None:
             # The lookup thread keeps running; do not start one per request.
