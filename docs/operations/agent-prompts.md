@@ -277,7 +277,7 @@ the caller's own address on file, with limits. Caller ID can be faked.
   webhooks echo call metadata.
   - `found:`: a spelled address is checked against the hash without a new
     lookup and never replaces the help desk address; `me` without one
-    looks the address up again.
+    looks the address up again, and a failed lookup then keeps the hash.
   - `failed` (an error or the 4 s wait ran out): `me` without an address
     answers "could not be checked, try again" and looks again next time; a
     spelled address takes the spoken path below, with its caps.

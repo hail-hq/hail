@@ -46,7 +46,7 @@ from hailhq.api.browser_messaging import (
     verified_email,
 )
 from hailhq.api.numbers import resolve_sms_number
-from hailhq.api.routes.email_domains import get_email_provider
+from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
     deliver_email,
     resolve_hail_mail_sender,
@@ -613,7 +613,9 @@ async def _keep_help_desk_email(
         )
     except Exception as exc:
         logger.warning("help desk email lookup failed: %s", type(exc).__name__)
-        if kept != _HELP_DESK_FAILED:
+        # Never over a kept hash: a spelled address must still be checked
+        # against the help desk address, not take the spoken path.
+        if kept is None:
             await _keep_on_call(db, call.id, _HELP_DESK_FAILED)
         return None
     email = (found.user.email or "") if found is not None and found.user else ""
@@ -744,6 +746,19 @@ async def _routed_reply_domain(db: AsyncSession, call: Call) -> EmailDomain | No
     return (await db.execute(stmt)).scalars().first()
 
 
+async def _can_mint_hail_mail(db: AsyncSession, org: UUID) -> bool:
+    """A first send would create the workspace's hail-mail address: none
+    exists yet and the deployment has a hail-mail base domain."""
+    if not settings.hail_mail_base_domain:
+        return False
+    row = await db.scalar(
+        select(EmailDomain.id)
+        .where(EmailDomain.organization_id == org, EmailDomain.kind == "hail_mail")
+        .limit(1)
+    )
+    return row is None
+
+
 async def _no_address(
     db: AsyncSession, call: Call, meta: dict[str, str]
 ) -> AgentSendResponse:
@@ -753,9 +768,12 @@ async def _no_address(
     answers anyone. A custom domain is not offered: its sending address is
     ``noreply@``, which a caller should not write to. With neither, the
     agent offers to take a message."""
+    # Read before the sender probe below: on a unique conflict it rolls the
+    # session back, which expires every loaded row.
+    org, agent_id = call.organization_id, call.agent_id
     sends = await spoken_address_sends(
         db,
-        call.organization_id,
+        org,
         call.id,
         call.started_at or call.requested_at,
         "",
@@ -764,13 +782,31 @@ async def _no_address(
     # reached its daily cap: asking for another would only end in the limit.
     spelled = sends.on_call >= 1
     capped = sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
-    sends_from = await _routed_reply_domain(db, call) is not None
-    if not sends_from:
-        try:
-            await resolve_sender(db, call.organization_id, None, allow_ambiguous=True)
-            sends_from = True
-        except HTTPException:
-            pass
+    domain = (
+        await db.scalar(
+            select(EmailDomain)
+            .where(
+                EmailDomain.organization_id == org,
+                EmailDomain.email_agent_id == agent_id,
+                EmailDomain.kind == "hail_mail",
+                EmailDomain.email_agent_scope == "anyone",
+                EmailDomain.sends_enabled,
+                EmailDomain.verification_status == "verified",
+            )
+            .order_by(EmailDomain.created_at)
+            .limit(1)
+        )
+        if agent_id is not None and answers_emails(await db.get(Agent, agent_id))
+        else None
+    )
+    write_to = from_address_for(domain) if domain is not None else None
+    # Read only: resolve_sender may mint a hail-mail row or roll the session
+    # back, which would drop the call's row lock mid-request.
+    sends_from = (
+        await _routed_reply_domain(db, call) is not None
+        or bool(await verified_senders(db, org))
+        or await _can_mint_hail_mail(db, org)
+    )
     spoken = _SPOKEN_EMAIL_NO_SELF + (
         _SPOKEN_ADDRESS_USED
         if spelled
@@ -780,30 +816,12 @@ async def _no_address(
             else _SPOKEN_ASK_ADDRESS if sends_from else ""
         )
     )
-    domain = (
-        await db.scalar(
-            select(EmailDomain)
-            .where(
-                EmailDomain.organization_id == call.organization_id,
-                EmailDomain.email_agent_id == call.agent_id,
-                EmailDomain.kind == "hail_mail",
-                EmailDomain.email_agent_scope == "anyone",
-                EmailDomain.sends_enabled,
-                EmailDomain.verification_status == "verified",
-            )
-            .order_by(EmailDomain.created_at)
-            .limit(1)
-        )
-        if call.agent_id is not None
-        and answers_emails(await db.get(Agent, call.agent_id))
-        else None
-    )
-    if domain is not None:
-        spoken += _SPOKEN_WRITE_FIRST.format(address=from_address_for(domain))
+    if write_to is not None:
+        spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
     elif spelled or capped or not sends_from:
         spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
-        call.organization_id,
+        org,
         action="agent.email.blocked",
         resource_type="email",
         spoken=spoken,

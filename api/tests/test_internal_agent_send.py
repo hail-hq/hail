@@ -2154,7 +2154,8 @@ async def test_a_me_send_looks_the_help_desk_up_again_for_the_address(
     client, async_session, email_mock, add_phone_number, monkeypatch
 ):
     """Only the hash is kept, so "me" without a spelled address asks the
-    help desk again. If it fails then, nothing is sent."""
+    help desk again. If it fails then, nothing is sent, and the hash stays:
+    a spelled address is still checked against it."""
     org = uuid.uuid4()
     call = await _email_ready_call(async_session, org, add_phone_number)
     await async_session.commit()
@@ -2170,7 +2171,9 @@ async def test_a_me_send_looks_the_help_desk_up_again_for_the_address(
     data = await _send_email_me(client, call)
     assert data["ok"] is False and "could not be checked" in data["spoken"]
     await async_session.refresh(call)
-    assert call.metadata_["help_desk_email"] == "failed"
+    assert call.metadata_["help_desk_email"].startswith("found:")
+    other = await _send_email_me(client, call, "alex.kim@example.net")
+    assert other["ok"] is False and "already on file" in other["spoken"]
     assert await _sent_to(async_session) == [["sam.lee@example.net"]] * 2
 
 

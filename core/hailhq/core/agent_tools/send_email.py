@@ -277,9 +277,10 @@ SPEC = ToolSpec(
         "Send an email to a team member (use list_contacts to see who) or a "
         "saved contact, by name. When the person on the call wants it sent to "
         f'themselves ("me", "my email"), set recipient_name to "{SELF_RECIPIENT}". '
-        "If no address is on file for them, the result says so: then ask them "
-        "to spell their email address, read it back, and after their yes send "
-        "again with it as email_address. It cannot email any other address "
+        "If no address is on file for them, the result says so and what to do "
+        "next. Only when it says to, ask them to spell their email address, "
+        "read it back, and after their yes send again with it as "
+        "email_address. It cannot email any other address "
         "someone says. When the person on the call asks "
         "for the email, send it right away; their request is the "
         "confirmation. Reattach original files with their attachment_ids and reply_to_email_id from this person’s email thread. Never invent file IDs. Then say it is sent. Ask one short question only when "
