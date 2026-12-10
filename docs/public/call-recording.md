@@ -28,7 +28,10 @@ No LiveKit recording setup is needed.
 The file is stereo Ogg/Opus: the agent on the left channel, everyone else on
 the right (the caller, a handover contact, hold music, keypad tones). In the
 database, the call's `metadata` column keeps `recording_speakers`: for each
-person, the stretches of the call (in ms) with sound on their line.
+person, the stretches of the call (in ms) with sound on their line. It also
+keeps `recording_waveform`: per channel, up to 600 points from 0 to 100, the
+loudest moment of each equal stretch of the file. The console draws the
+waveform from it and streams the audio. Erasing a recording removes both.
 
 Recording never slows a call. The voicebot skips recording a new call when the
 host is busy or low on disk (the status is `unavailable`), and stops a
