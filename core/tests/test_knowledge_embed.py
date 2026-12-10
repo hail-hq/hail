@@ -269,3 +269,26 @@ def test_base_url_must_be_http(monkeypatch, caplog, url) -> None:
     monkeypatch.setattr(embed, "_warned", set())
     assert get_embedder() is None
     assert "http(s) URL" in caplog.text
+
+
+async def test_token_refresh_and_request_share_one_deadline(monkeypatch) -> None:
+    """A slow token refresh leaves the request only what is left of the
+    deadline, so a search on a call never waits twice the timeout."""
+    import asyncio
+
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
+
+    async def slow_token(url):
+        await asyncio.sleep(0.07)
+        return {"Authorization": "Bearer adc-token"}
+
+    class SlowClient:
+        async def post(self, *args, **kwargs):
+            await asyncio.sleep(0.07)
+            raise AssertionError("the deadline should have passed")
+
+    monkeypatch.setattr(google_cloud, "auth_headers", slow_token)
+    monkeypatch.setattr(embed, "_client", lambda: SlowClient())
+    config = EmbeddingConfig("", "", "gemini-embedding-001", DIMS)
+    with pytest.raises(EmbeddingUnavailable, match="TimeoutError"):
+        await Embedder(config).embed(["q"], timeout=0.1)

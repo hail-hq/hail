@@ -16,9 +16,15 @@ name: hail
 
 # Hail's Google Cloud key file (GOOGLE_APPLICATION_CREDENTIALS in .env, a
 # path on this host) goes into the API and the voicebot at one fixed path.
-# Unset: an empty file, and no Google API is called.
+# Unset: an empty file, and no Google API is called. Set to a missing file:
+# the containers do not start (no empty folder is made in its place).
 x-google-cloud-volumes: &google-cloud-volumes
-  - ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}:/run/secrets/google-credentials.json:ro
+  - type: bind
+    source: ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}
+    target: /run/secrets/google-credentials.json
+    read_only: true
+    bind:
+      create_host_path: false
 
 services:
   api:

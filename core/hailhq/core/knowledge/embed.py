@@ -246,12 +246,12 @@ class Embedder:
 
     async def _request(self, texts: list[str], timeout: float) -> np.ndarray:
         try:
-            # A Google token refresh counts against the same deadline.
+            # One deadline for the Google token refresh and the request.
             async with asyncio.timeout(timeout):
                 url, body, headers = await self._prepare(texts)
-            response = await _client().post(
-                url, json=body, headers=headers, timeout=timeout
-            )
+                response = await _client().post(
+                    url, json=body, headers=headers, timeout=timeout
+                )
         except Exception as exc:
             # Any failure, also a bad URL or key setting (httpx.InvalidURL,
             # UnicodeEncodeError) or missing Google Cloud credentials, never

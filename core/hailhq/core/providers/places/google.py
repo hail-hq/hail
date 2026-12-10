@@ -75,6 +75,7 @@ _PLACE_TYPES = ["locality", "sublocality", "postal_town", "administrative_area_l
 _TIMEOUT = httpx.Timeout(3.0)
 _TOTAL_SECONDS = 3.0
 _warned_no_project = False
+_warned_no_credentials = False
 
 
 class GooglePlace(NamedTuple):
@@ -152,6 +153,26 @@ def _parent_city(secondary: str, regions: dict[str, str]) -> str | None:
     return parts[0]
 
 
+async def _auth(url: str) -> dict[str, str] | None:
+    """Signed headers, or None when Hail's Google Cloud credentials cannot
+    load (a missing or bad key file): Google is then off, like with no
+    project, and one warning says so. A slow token refresh still raises,
+    so the caller counts it as a failure and tries again later."""
+    global _warned_no_credentials
+    try:
+        return await google_cloud.auth_headers(url)
+    except google_cloud.GoogleCloudUnavailable as exc:
+        if isinstance(exc.__cause__, TimeoutError):
+            raise
+        if not _warned_no_credentials:
+            _warned_no_credentials = True
+            logger.warning(
+                "number place search: Google Cloud credentials cannot load "
+                "(GOOGLE_APPLICATION_CREDENTIALS); searching exact city names only"
+            )
+        return None
+
+
 async def google_guesses(
     query: str, country: str, *, client: httpx.AsyncClient | None = None
 ) -> list[GooglePlace] | None:
@@ -177,7 +198,9 @@ async def google_guesses(
     }
     try:
         async with asyncio.timeout(_TOTAL_SECONDS):
-            headers = await google_cloud.auth_headers(AUTOCOMPLETE_URL)
+            headers = await _auth(AUTOCOMPLETE_URL)
+            if headers is None:
+                return []
             if client is None:
                 async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
                     resp = await own.post(AUTOCOMPLETE_URL, json=body, headers=headers)
@@ -256,7 +279,9 @@ async def google_city(
         return GoogleCity(None, False)
     try:
         async with asyncio.timeout(_TOTAL_SECONDS):
-            auth = await google_cloud.auth_headers(DETAILS_URL)
+            auth = await _auth(DETAILS_URL)
+            if auth is None:
+                return GoogleCity(None, False)
             if client is None:
                 async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
                     return GoogleCity(await _city(own, auth, place_id), False)

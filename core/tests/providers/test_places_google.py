@@ -429,3 +429,45 @@ async def test_city_without_a_project_asks_nobody(monkeypatch):
 
     async with _google(handler) as client:
         assert await google.google_city("abc", client=client) == (None, False)
+
+
+async def test_missing_credentials_turn_google_off_with_one_warning(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(google, "_warned_no_credentials", False)
+
+    async def missing(url):
+        try:
+            raise google_cloud.GoogleAuthError("no key file")
+        except google_cloud.GoogleAuthError as exc:
+            raise google_cloud.GoogleCloudUnavailable("unavailable") from exc
+
+    monkeypatch.setattr(google_cloud, "auth_headers", missing)
+
+    def handler(request):
+        raise AssertionError("Google must not be called without credentials")
+
+    async with _google(handler) as client:
+        for _ in range(3):
+            assert await google.google_guesses("nyc", "US", client=client) == []
+        assert await google.google_city("place-1", client=client) == (
+            google.GoogleCity(None, False)
+        )
+    assert caplog.text.count("credentials cannot load") == 1
+
+
+async def test_a_slow_token_refresh_is_a_failure_to_retry(monkeypatch):
+    async def slow(url):
+        try:
+            raise TimeoutError
+        except TimeoutError as exc:
+            raise google_cloud.GoogleCloudUnavailable("slow") from exc
+
+    monkeypatch.setattr(google_cloud, "auth_headers", slow)
+
+    def handler(request):
+        raise AssertionError("no request without a token")
+
+    async with _google(handler) as client:
+        assert await google.google_guesses("nyc", "US", client=client) is None
+        assert (await google.google_city("place-1", client=client)).failed
