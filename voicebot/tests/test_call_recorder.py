@@ -636,3 +636,67 @@ async def test_a_failed_upload_after_an_earlier_cancel_is_still_deleted(storage)
     task.cancel()
     assert await task is True
     assert storage.deleted == ["k"]
+
+
+async def test_cancel_during_finish_marks_failed_and_reaches_the_caller(
+    async_session, storage, monkeypatch
+):
+    """A shutdown that cancels finish() still marks the recording failed and
+    deletes the file, then the cancel reaches the caller."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    await agent.play(0.3, 440)
+    finishing = asyncio.Event()
+
+    async def slow_finish():
+        finishing.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(rec, "_finish", slow_finish)
+    task = asyncio.create_task(rec.finish())
+    await finishing.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "failed"
+    assert not os.path.exists(rec._path)
+
+
+async def test_a_cancel_not_sent_to_finish_is_not_raised(
+    async_session, storage, monkeypatch
+):
+    """A step inside finish() that ends on its own cancel is a failed
+    recording, not a cancel of the shutdown chain, even after the chain
+    caught an earlier cancel."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    await agent.play(0.3, 440)
+
+    async def cancelled_step():
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(rec, "_finish", cancelled_step)
+
+    async def after_a_cancel() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1, as in the shutdown chain's finally
+        await rec.finish()
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    await task  # no CancelledError
+
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "failed"
+    assert not os.path.exists(rec._path)

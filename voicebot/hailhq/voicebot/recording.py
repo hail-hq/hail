@@ -705,11 +705,15 @@ class CallRecorder:
             pass
 
     async def finish(self) -> None:
-        """Close the file, upload it and set the status. Never raises."""
+        """Close the file, upload it and set the status. Raises only a
+        cancel of this task."""
         try:
             size = os.path.getsize(self._path)
         except OSError:
             size = 0
+        # This runs in finally blocks after an earlier cancel: only a cancel
+        # sent during the steps below (cancelling() goes up) is for this task.
+        cancels = asyncio.current_task().cancelling()
         try:
             await asyncio.wait_for(self._finish(), timeout=_finish_deadline(size))
         except BaseException as exc:
@@ -727,7 +731,10 @@ class CallRecorder:
             status = await _status(self.call_id)
             if status not in (None, "ready") and await self._delete_upload():
                 await _set_status(self.call_id, "failed")
-            if isinstance(exc, asyncio.CancelledError):
+            if (
+                isinstance(exc, asyncio.CancelledError)
+                and asyncio.current_task().cancelling() > cancels
+            ):
                 raise
         finally:
             self._remove_file()
