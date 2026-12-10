@@ -12,6 +12,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- Call recordings are made by the voicebot itself and no longer use LiveKit recording minutes. Each is one stereo file, the agent on the left and everyone else on the right, including the person a call is handed over to and keypad tones.
 - Calls: long numbers and codes are read with a clear pause between groups, in every voice.
 - Calls: asked to say a number or code more slowly, the agent says it two characters at a time.
 

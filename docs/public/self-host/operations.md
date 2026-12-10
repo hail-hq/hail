@@ -869,7 +869,6 @@ psql "$DATABASE_URL" -c \
 
 (Refer to `CHANGELOG.md` "Deferred to v1.x" for the canonical list.)
 
-- LiveKit Egress recording → S3 (currently `recording.py` returns `None`)
 - `idempotency_keys` GC sweeper
 - SMTP-listener inbound email provider (`SmtpInboundProvider` is a stub)
 - `hail bootstrap` admin CLI (closes the manual DB-seed step above)

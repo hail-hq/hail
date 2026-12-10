@@ -21,6 +21,7 @@ from hailhq.core.models import Call, CallEvent
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import amd as amd_mod
 from hailhq.voicebot import ivr as ivr_mod
+from hailhq.voicebot import recording
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     NO_SPEECH_THRESHOLD_SECONDS,
@@ -820,6 +821,7 @@ async def test_noise_recovery_preserves_recording_lifecycle(
     async_session, monkeypatch, answered
 ):
 
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     start = AsyncMock()
@@ -844,6 +846,66 @@ async def test_noise_recovery_preserves_recording_lifecycle(
     else:
         start.assert_not_awaited()
         stop.assert_not_awaited()
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
+    """Answered calls start one recorder; its capture stops before shutdown
+    runs, and the upload runs after it. Egress is never used."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    order: list[str] = []
+    recorder = Mock(
+        stop_capture=Mock(side_effect=lambda: order.append("stop_capture")),
+        finish=AsyncMock(side_effect=lambda: order.append("finish")),
+    )
+    start = AsyncMock(return_value=recorder)
+    monkeypatch.setattr(agent_mod.CallRecorder, "start", start)
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        order.append("on_call_end")
+        return await real_on_call_end(*args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+    egress = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", egress)
+    monkeypatch.setattr(agent_mod, "stop_recording", egress)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("human"), answered=answered
+    )
+
+    egress.assert_not_awaited()
+    if answered:
+        start.assert_awaited_once()
+        assert start.await_args.args == (call_id, ctx.room)
+        role_of = start.await_args.kwargs["role_of"]
+        assert role_of(f"human-{call_id}-1") == "handover_contact"
+        assert role_of(f"caller-{call_id}") == "caller"
+        assert order == ["stop_capture", "on_call_end", "finish"]
+    else:
+        start.assert_not_awaited()
+        assert order == ["on_call_end"]
+
+
+async def test_worker_recorder_start_error_never_ends_the_call(
+    async_session, monkeypatch
+):
+    """A recorder that raises leaves the call, its shutdown and billing as is."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        agent_mod.CallRecorder, "start", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+
+    call_id, _ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("human"), answered=True
+    )
+
+    assert session.say_calls  # the call went on: the agent spoke
+    refreshed = await async_session.get(Call, call_id, populate_existing=True)
+    assert refreshed.status == "completed"
 
 
 async def _amd_events(
