@@ -757,8 +757,8 @@ async def test_a_split_data_sheet_is_read_around_the_best_piece(
     reply_answer = await ReplySearch(org)(question)
     for answer in (call_answer, reply_answer):
         assert "11.6 A" in answer and "12.9 A" in answer
-        # In document order, the way the sheet reads.
-        assert answer.index("12.9 A") < answer.index("11.6 A")
+        # The best piece leads, then the nearest pieces.
+        assert answer.index("11.6 A") < answer.index("12.9 A")
 
 
 async def test_search_tool_limits(async_session, monkeypatch) -> None:

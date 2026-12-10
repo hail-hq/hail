@@ -49,11 +49,10 @@ CANDIDATES = 20
 RRF_K = 60
 # The best piece is read with the text around it, up to this many pieces'
 # worth (``with_window``): enough for the other tables of a short data
-# sheet, and about the text of the pieces it replaces.
+# sheet, at most about 800 tokens more per search.
 WINDOW_PIECES = 3
 # About four characters per token.
-_PIECE_CHARS = TARGET_PIECE_TOKENS * 4
-WINDOW_CHARS = WINDOW_PIECES * _PIECE_CHARS
+WINDOW_CHARS = WINDOW_PIECES * TARGET_PIECE_TOKENS * 4
 # Pieces read on each side of the best one, at most.
 WINDOW_SPAN = 8
 
@@ -104,7 +103,9 @@ def has_neighbours(piece: Piece) -> bool:
 
 
 def window(best: Piece, nearby: Sequence[Piece]) -> list[Piece]:
-    """``best`` and the text around it in its document, in document order:
+    """``best`` first, then the text around it in its document, nearest
+    first, so a cut to a piece limit drops the farthest text (a file can
+    hold several products: the asked one leads):
     one more piece on each side at a time while the whole stays within
     ``WINDOW_PIECES`` pieces' worth of text. A side stops at a gap, at its
     end, or at a piece too long to fit."""
@@ -129,15 +130,16 @@ def window(best: Piece, nearby: Sequence[Piece]) -> list[Piece]:
             size += len(piece.text)
         if not open_sides:
             break
-    return sorted(chosen, key=lambda p: p.ordinal)
+    return chosen
 
 
 def with_window(hits: list[Hit], nearby: Sequence[Piece], limit: int) -> list[Hit]:
     """``hits`` with the best one read with the text around it (``window``):
     a data sheet's tables are often split over several small pieces, and
     the search finds the one that names the question's words. The window
-    takes as many of the ``limit`` places as normal pieces it is long, so a
-    reply carries about as much text as before. Its pieces take the best
+    adds to the ``limit`` hits and replaces none of them: a reply holds
+    every piece it held without the window, plus at most
+    ``WINDOW_PIECES - 1`` pieces' worth of text. Its pieces take the best
     one's score."""
     if not hits:
         return hits
@@ -147,9 +149,8 @@ def with_window(hits: list[Hit], nearby: Sequence[Piece], limit: int) -> list[Hi
         return hits[:limit]
     lead = [Hit(p, best.score) for p in pieces]
     seen = {p.id for p in pieces}
-    places = max(1, math.ceil(sum(len(p.text) for p in pieces) / _PIECE_CHARS))
-    rest = [h for h in hits[1:] if h.piece.id not in seen]
-    return [*lead, *rest[: max(0, limit - places)]]
+    rest = [h for h in hits[1:limit] if h.piece.id not in seen]
+    return [*lead, *rest]
 
 
 def fuse(ranked: Sequence[Sequence[UUID]], limit: int) -> list[tuple[UUID, float]]:

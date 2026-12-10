@@ -52,10 +52,12 @@ PLAIN_PAUSE = ", "
 MAX_PHONE_PART = 5
 # An open tag held longer than this is not waited for: speech goes on.
 MAX_HELD = 64
-# Letters and digits in any script, optionally split by single spaces.
-_CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?:[ -][^\W_]+)*)</spell>")
-# Spaces and dashes split a code into the parts it is said in.
-_PARTS = re.compile(r"[ -]")
+# Letters and digits in any script, optionally split by single spaces or
+# dashes. Spaces and dashes (the ASCII one and the Unicode hyphens and dashes a
+# document may hold) split a code into the parts it is said in.
+_SEPARATORS = "[ \\-\u2010\u2011\u2012\u2013]"
+_CODE_TAG = re.compile(rf"<spell>(\+?)([^\W_]+(?:{_SEPARATORS}[^\W_]+)*)</spell>")
+_PARTS = re.compile(_SEPARATORS)
 # A code followed by this is the part of an email address before the at
 # sign (``<spell>slee42</spell> at northgate dot com``): read it whole, as
 # grouping it would split one name (sle, e42).
@@ -209,7 +211,7 @@ def _local_part(match: re.Match[str]) -> bool:
     " at" (call 2015550134 at nine) is still a number."""
     return (
         not match.group(1)
-        and not match.group(2).replace(" ", "").isdigit()
+        and not _PARTS.sub("", match.group(2)).isdigit()
         and _EMAIL_AFTER.match(match.string, match.end()) is not None
     )
 
@@ -350,7 +352,7 @@ def _ready(buf: str) -> int:
         if (
             code is not None
             and not code.group(1)
-            and not code.group(2).replace(" ", "").isdigit()
+            and not _PARTS.sub("", code.group(2)).isdigit()
             and _may_become_email_after(buf[closed + len(CLOSE) :])
         ):
             return opened

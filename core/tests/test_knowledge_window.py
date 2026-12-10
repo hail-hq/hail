@@ -26,10 +26,10 @@ def _piece(ordinal: int, text: str, *, doc=DOC, csv_row=None) -> Piece:
     )
 
 
-def test_the_window_grows_both_ways_in_document_order() -> None:
+def test_the_window_leads_with_the_best_then_the_nearest() -> None:
     pieces = [_piece(i, f"part {i} " * 20) for i in range(6)]
     got = window(pieces[3], pieces)
-    assert [p.ordinal for p in got] == [0, 1, 2, 3, 4, 5]
+    assert [p.ordinal for p in got] == [3, 2, 4, 1, 5, 0]
 
 
 def test_the_window_stops_at_its_size() -> None:
@@ -38,7 +38,7 @@ def test_the_window_stops_at_its_size() -> None:
     got = window(pieces[1], pieces)
     # One big side fits, the second big one would pass the size; the side
     # past it stays closed.
-    assert [p.ordinal for p in got] == [0, 1]
+    assert [p.ordinal for p in got] == [1, 0]
 
 
 def test_the_window_stops_at_a_gap_and_keeps_to_its_document() -> None:
@@ -53,18 +53,21 @@ def test_a_spreadsheet_row_stands_alone() -> None:
     assert window(rows[1], rows) == [rows[1]]
 
 
-def test_with_window_leads_with_the_best_and_keeps_the_text_size() -> None:
+def test_with_window_adds_to_the_hits_and_replaces_none() -> None:
     sheet = [_piece(i, f"table {i} " * 40) for i in range(3)]
     others = [_piece(0, f"other {i}", doc=uuid.uuid4()) for i in range(6)]
     hits = [Hit(sheet[1], 1.0), *(Hit(p, 0.5) for p in others)]
     got = with_window(hits, sheet, 6)
-    assert [h.piece for h in got[:3]] == sheet
-    # The window takes as many places as pieces it is long: here one, so
-    # the five best others follow.
-    assert [h.piece for h in got[3:]] == others[:5][: len(got) - 3]
+    assert [h.piece for h in got[:3]] == [sheet[1], sheet[0], sheet[2]]
     assert all(h.score == 1.0 for h in got[:3])
+    # Every hit within the limit stays, after the window.
+    assert [h.piece for h in got[3:]] == others[:5]
+    # A neighbour that was a hit moves into the window, once.
+    hits = [Hit(sheet[1], 1.0), Hit(others[0], 0.6), Hit(sheet[2], 0.5)]
+    got = [h.piece for h in with_window(hits, sheet, 3)]
+    assert got == [sheet[1], sheet[0], sheet[2], others[0]]
     # Alone, the best piece changes nothing.
-    assert with_window(hits, [], 6) == hits[:6]
+    assert with_window(hits, [], 2) == hits[:2]
 
 
 def test_the_memory_index_finds_the_pieces_around_one() -> None:

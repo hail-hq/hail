@@ -172,11 +172,10 @@ def _strip_punctuation(word: str) -> str:
     return word[start:end]
 
 
-def _lead(first: list[Hit], rest: list[Hit], limit: int) -> list[Hit]:
-    """``first``, then ``rest`` without the pieces already in it, at most
-    ``limit``."""
+def _without(first: list[Hit], rest: list[Hit]) -> list[Hit]:
+    """``rest`` without the pieces already in ``first``."""
     seen = {h.piece.id for h in first}
-    return [*first, *(h for h in rest if h.piece.id not in seen)][:limit]
+    return [h for h in rest if h.piece.id not in seen]
 
 
 # The most of a message used as the search question.
@@ -558,8 +557,7 @@ class CallKnowledge:
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
-            hits = await self._with_window(hits, CALL_PIECES)
-            codes, hits = await self._with_closest(text, hits, CALL_PIECES)
+            codes, hits = await self._arrange(text, hits, CALL_PIECES)
             section = pieces_section(hits, codes, can_search=can_search)
         except Exception as exc:
             logger.warning("knowledge search failed (%s)", type(exc).__name__)
@@ -588,8 +586,9 @@ class CallKnowledge:
 
     async def _with_window(self, hits: list[Hit], limit: int) -> list[Hit]:
         """``hits`` with the best one read together with the pieces around
-        it (``index.with_window``). Fails open: on an error, ``hits``
-        alone (logged)."""
+        it (``index.with_window``). Fails open: on an error, ``hits`` cut to
+        ``limit`` (logged).
+        """
         if not hits:
             return hits
         try:
@@ -602,27 +601,36 @@ class CallKnowledge:
                     )
         except Exception as exc:
             logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
-            return hits
+            return hits[:limit]
         return with_window(hits, nearby, limit)
 
-    async def _with_closest(
+    async def _arrange(
         self, text: str, hits: list[Hit], limit: int
     ) -> tuple[list[str], list[Hit]]:
-        """The closest codes to ``text`` (see ``knowledge.codes``) and
-        ``hits`` led by the pieces of the closest one (keyword search: a
-        code needs no meaning, and no second embedding request). Fails
-        open: on an error, ``hits`` alone (logged)."""
+        """The closest codes to ``text`` and the pieces for the model: the
+        closest code's pieces first, then ``hits`` with the best one read
+        with the text around it, in the places left (see ``_with_window``:
+        nothing cuts the window afterwards)."""
+        codes, found = await self._closest(text)
+        rest = await self._with_window(_without(found, hits), limit - len(found))
+        return codes, [*found, *rest]
+
+    async def _closest(self, text: str) -> tuple[list[str], list[Hit]]:
+        """The closest codes to ``text`` (see ``knowledge.codes``) and the
+        pieces of the closest one (keyword search: a code needs no meaning,
+        and no second embedding request). Fails open: on an error, none
+        (logged)."""
         if not self._codes:
-            return [], hits
+            return [], []
         try:
             codes = await asyncio.to_thread(self._codes.closest, text)
             if not codes:
-                return [], hits
+                return [], []
             found = await self._search(codes[0], None, CODE_PIECES)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
-            return [], hits
-        return codes, _lead(found, hits, limit)
+            return [], []
+        return codes, found
 
     async def search(self, queries: list[str]) -> str:
         """search_knowledge on a call: each query searched like a turn
@@ -670,10 +678,7 @@ class CallKnowledge:
             while len(self._answers) > _CACHED_ANSWERS:
                 self._answers.pop(next(iter(self._answers)))
             hits = _merge(lists, TOOL_PIECES)
-            hits = await self._with_window(hits, TOOL_PIECES)
-            codes, hits = await self._with_closest(
-                "\n".join(queries), hits, TOOL_PIECES
-            )
+            codes, hits = await self._arrange("\n".join(queries), hits, TOOL_PIECES)
         except Exception as exc:
             # A failed search does not use up the budget: the retry may run.
             # Queries already answered stay counted (the retry reads them
@@ -814,8 +819,9 @@ class ReplySearch:
                 ],
                 TOOL_PIECES,
             )
-            hits = await _reply_window(self.organization_id, hits, TOOL_PIECES)
-            codes, hits = await self.with_closest("\n".join(queries), hits, TOOL_PIECES)
+            codes, hits = await _reply_arrange(
+                self, self.organization_id, "\n".join(queries), hits, TOOL_PIECES
+            )
         except Exception as exc:
             # As on calls: a failed query does not use up the budget.
             self._searches -= sum(1 for q in run if q not in self._answers)
@@ -824,12 +830,9 @@ class ReplySearch:
         searched = [q for q in queries if _query_key(q) not in past]
         return pieces_section(hits, codes) or _nothing_found(searched, skipped)
 
-    async def with_closest(
-        self, text: str, hits: list[Hit], limit: int
-    ) -> tuple[list[str], list[Hit]]:
-        """As ``CallKnowledge._with_closest``, in SQL: the workspace's codes
-        are read once per reply. Fails open: on an error, ``hits`` alone
-        (logged)."""
+    async def closest(self, text: str) -> tuple[list[str], list[Hit]]:
+        """As ``CallKnowledge._closest``, in SQL: the workspace's codes are
+        read once per reply. Fails open: on an error, none (logged)."""
         try:
             async with session_scope() as db:
                 if self._codes is None:
@@ -840,21 +843,37 @@ class ReplySearch:
                     else []
                 )
                 if not codes:
-                    return [], hits
+                    return [], []
                 found = await search_pieces(
                     db, self.organization_id, codes[0], None, CODE_PIECES
                 )
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
-            return [], hits
-        return codes, _lead(found, hits, limit)
+            return [], []
+        return codes, found
+
+
+async def _reply_arrange(
+    search: ReplySearch | None,
+    organization_id: UUID,
+    text: str,
+    hits: list[Hit],
+    limit: int,
+) -> tuple[list[str], list[Hit]]:
+    """As ``CallKnowledge._arrange``, in SQL. The closest codes come from
+    ``search`` (the reply has the search_knowledge tool)."""
+    codes, found = await search.closest(text) if search else ([], [])
+    rest = await _reply_window(
+        organization_id, _without(found, hits), limit - len(found)
+    )
+    return codes, [*found, *rest]
 
 
 async def _reply_window(
     organization_id: UUID, hits: list[Hit], limit: int
 ) -> list[Hit]:
     """As ``CallKnowledge._with_window``, in SQL. Fails open: on an
-    error, ``hits`` alone (logged)."""
+    error, ``hits`` cut to ``limit`` (logged)."""
     if not hits:
         return hits
     try:
@@ -862,7 +881,7 @@ async def _reply_window(
             nearby = await nearby_pieces(db, organization_id, hits[0].piece)
     except Exception as exc:
         logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
-        return hits
+        return hits[:limit]
     return with_window(hits, nearby, limit)
 
 
@@ -925,10 +944,9 @@ async def reply_knowledge(
                 REPLY_PIECES,
                 model=embedder.model if embedder else None,
             )
-        hits = await _reply_window(organization_id, hits, REPLY_PIECES)
-        codes: list[str] = []
-        if search is not None:
-            codes, hits = await search.with_closest(query, hits, REPLY_PIECES)
+        codes, hits = await _reply_arrange(
+            search, organization_id, query, hits, REPLY_PIECES
+        )
         return pieces_section(hits, codes, can_search=can_search) or no_match
     except Exception as exc:
         logger.warning("knowledge search for a reply failed (%s)", type(exc).__name__)

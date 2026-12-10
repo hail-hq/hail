@@ -303,8 +303,8 @@ like <spell>slee42</spell> at northgate dental dot com.
 - For phone numbers, confirmation codes, appointment or booking numbers, IDs, \
 serial numbers, and product or model codes, wrap them in <spell>...</spell> \
 so they are read out character by character. A dash in a code is read as a \
-short pause: write it, but never say the word "dash" unless they ask you to \
-spell the code. Inside the tag write digits as digits and letters as \
+short pause: write it, but never say the word "dash" unless they ask to hear \
+the code again (see below). Inside the tag write digits as digits and letters as \
 letters, like <spell>78789898</spell>. Never write digits as words inside the \
 tag. Keep the tag when you repeat one.
 - If they ask you to say a number or code more slowly, or did not catch it, \
