@@ -9,6 +9,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a sales call or text whose content shows the recipient did not agree to hear from you.
 - Texts your agent writes that look like sales or promotional messages are not sent.
 
+### Changed
+
+- Calls: your agent keeps calls quick. It acknowledges in a word or two, reads back only details that are costly to get wrong, and files a help desk request without reading it all back.
+
 ## [0.54.0] (2026-12-10)
 
 Your agent searches your documents during calls, texts, and email, understands product codes even when they are misheard, and offers the closest codes when none match exactly.

@@ -296,8 +296,10 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   email's Zendesk user, so replies reach their email inbox.
 - With the tools on, the agent already knows when to use them: it checks the
   person's tickets before asking them to repeat a problem, adds to an open
-  ticket instead of opening another, checks a new request with them before
-  filing it, and speaks of their request, not of tickets or your help desk.
+  ticket instead of opening another, asks only what the team still needs
+  before filing a new request (never how to reach them, since their number or
+  email is linked), and speaks of their request, not of tickets or your help
+  desk.
   Write your own rules in the agent's instructions (for example which
   requests need a ticket); they win when they differ.
 - They live in `integration_tools`, apart from `tools`: an agent with every
