@@ -613,7 +613,8 @@ class CallKnowledge:
         nothing cuts the window afterwards)."""
         codes, found = await self._closest(text)
         rest = await self._with_window(_without(found, hits), limit - len(found))
-        return codes, [*found, *rest]
+        # A code piece can sit next to the best hit: it is read once.
+        return codes, [*found, *_without(found, rest)]
 
     async def _closest(self, text: str) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` (see ``knowledge.codes``) and the
@@ -866,7 +867,8 @@ async def _reply_arrange(
     rest = await _reply_window(
         organization_id, _without(found, hits), limit - len(found)
     )
-    return codes, [*found, *rest]
+    # A code piece can sit next to the best hit: it is read once.
+    return codes, [*found, *_without(found, rest)]
 
 
 async def _reply_window(

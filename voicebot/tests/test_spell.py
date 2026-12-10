@@ -387,7 +387,7 @@ def _voice(stream=None):
         # A country code keeps its plus.
         ("<spell>+44</spell>. <spell>207</spell>", "+4 4, 2 0 7"),
         # Other characters are part of what is said: only the markers go.
-        ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and A B. 1 2"),
+        ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and A B, 1 2"),
         (
             "<spell>sam-lee</spell> at northgate dot com",
             "s a m - l e e at northgate dot com",

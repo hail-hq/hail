@@ -32,6 +32,8 @@ __all__ = [
     "MIN_BM25",
     "MIN_IDF_PIECES",
     "RRF_K",
+    "WINDOW_CHARS",
+    "WINDOW_PIECES",
     "WINDOW_SPAN",
     "Hit",
     "MemoryIndex",
@@ -49,10 +51,13 @@ CANDIDATES = 20
 RRF_K = 60
 # The best piece is read with the text around it, up to this many pieces'
 # worth (``with_window``): enough for the other tables of a short data
-# sheet, at most about 800 tokens more per search.
+# sheet. The text around it is at most ``WINDOW_PIECES - 1`` pieces' worth,
+# about 800 tokens more per search, however short the best piece is.
 WINDOW_PIECES = 3
 # About four characters per token.
 WINDOW_CHARS = WINDOW_PIECES * TARGET_PIECE_TOKENS * 4
+# The most text added around the best piece.
+_AROUND_CHARS = (WINDOW_PIECES - 1) * TARGET_PIECE_TOKENS * 4
 # Pieces read on each side of the best one, at most.
 WINDOW_SPAN = 8
 
@@ -103,12 +108,12 @@ def has_neighbours(piece: Piece) -> bool:
 
 
 def window(best: Piece, nearby: Sequence[Piece]) -> list[Piece]:
-    """``best`` first, then the text around it in its document, nearest
-    first, so a cut to a piece limit drops the farthest text (a file can
-    hold several products: the asked one leads):
-    one more piece on each side at a time while the whole stays within
-    ``WINDOW_PIECES`` pieces' worth of text. A side stops at a gap, at its
-    end, or at a piece too long to fit."""
+    """``best`` first (a file can hold several products: the asked one
+    leads), then the text around it in document order, so a table's header
+    comes before its rows. The text grows one more piece on each side at a
+    time while the added text stays within
+    ``WINDOW_PIECES - 1`` pieces' worth. A side stops at a gap, at its end,
+    or at a piece too long to fit."""
     if not has_neighbours(best):
         return [best]
     by_ordinal = {
@@ -116,21 +121,21 @@ def window(best: Piece, nearby: Sequence[Piece]) -> list[Piece]:
         for p in nearby
         if p.document_id == best.document_id and has_neighbours(p)
     }
-    chosen, size = [best], len(best.text)
+    chosen, size = [best], 0
     open_sides = {-1, 1}
     for step in range(1, WINDOW_SPAN + 1):
         for side in (-1, 1):
             if side not in open_sides:
                 continue
             piece = by_ordinal.get(best.ordinal + side * step)
-            if piece is None or size + len(piece.text) > WINDOW_CHARS:
+            if piece is None or size + len(piece.text) > _AROUND_CHARS:
                 open_sides.discard(side)
                 continue
             chosen.append(piece)
             size += len(piece.text)
         if not open_sides:
             break
-    return chosen
+    return [best, *sorted(chosen[1:], key=lambda p: p.ordinal)]
 
 
 def with_window(hits: list[Hit], nearby: Sequence[Piece], limit: int) -> list[Hit]:

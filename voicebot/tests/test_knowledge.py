@@ -6,8 +6,10 @@ import asyncio
 import uuid
 from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
@@ -757,8 +759,26 @@ async def test_a_split_data_sheet_is_read_around_the_best_piece(
     reply_answer = await ReplySearch(org)(question)
     for answer in (call_answer, reply_answer):
         assert "11.6 A" in answer and "12.9 A" in answer
-        # The best piece leads, then the nearest pieces.
+        # The best piece leads, then the rest in document order.
         assert answer.index("11.6 A") < answer.index("12.9 A")
+
+
+async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> None:
+    doc = uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[0], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, hits = await knowledge._arrange("AB12", [Hit(sheet[1], 1.0)], 5)
+    ids = [h.piece.id for h in hits]
+    assert len(ids) == len(set(ids)) == 3
 
 
 async def test_search_tool_limits(async_session, monkeypatch) -> None:

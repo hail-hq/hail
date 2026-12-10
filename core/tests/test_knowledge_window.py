@@ -26,10 +26,10 @@ def _piece(ordinal: int, text: str, *, doc=DOC, csv_row=None) -> Piece:
     )
 
 
-def test_the_window_leads_with_the_best_then_the_nearest() -> None:
+def test_the_window_leads_with_the_best_then_document_order() -> None:
     pieces = [_piece(i, f"part {i} " * 20) for i in range(6)]
     got = window(pieces[3], pieces)
-    assert [p.ordinal for p in got] == [3, 2, 4, 1, 5, 0]
+    assert [p.ordinal for p in got] == [3, 0, 1, 2, 4, 5]
 
 
 def test_the_window_stops_at_its_size() -> None:
@@ -39,6 +39,14 @@ def test_the_window_stops_at_its_size() -> None:
     # One big side fits, the second big one would pass the size; the side
     # past it stays closed.
     assert [p.ordinal for p in got] == [1, 0]
+
+
+def test_a_long_best_piece_leaves_the_text_around_it_whole() -> None:
+    # The cap is on the text added, so the cost per search stays bounded
+    # whatever the best piece's size.
+    side = "y" * (WINDOW_CHARS // 3)
+    pieces = [_piece(0, side), _piece(1, "z" * WINDOW_CHARS), _piece(2, side)]
+    assert [p.ordinal for p in window(pieces[1], pieces)] == [1, 0, 2]
 
 
 def test_the_window_stops_at_a_gap_and_keeps_to_its_document() -> None:

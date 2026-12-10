@@ -53,9 +53,9 @@ MAX_PHONE_PART = 5
 # An open tag held longer than this is not waited for: speech goes on.
 MAX_HELD = 64
 # Letters and digits in any script, optionally split by single spaces or
-# dashes. Spaces and dashes (the ASCII one and the Unicode hyphens and dashes a
-# document may hold) split a code into the parts it is said in.
-_SEPARATORS = "[ \\-\u2010\u2011\u2012\u2013]"
+# dashes. Spaces and dashes (the ASCII one and the Unicode hyphens, dashes
+# and minus signs a document may hold) split a code into the parts it is said in.
+_SEPARATORS = "[ \\-\u2010\u2011\u2012\u2013\u2014\u2212\ufe63\uff0d]"
 _CODE_TAG = re.compile(rf"<spell>(\+?)([^\W_]+(?:{_SEPARATORS}[^\W_]+)*)</spell>")
 _PARTS = re.compile(_SEPARATORS)
 # A code followed by this is the part of an email address before the at
