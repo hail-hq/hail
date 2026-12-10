@@ -703,6 +703,25 @@ async def route_email_domain(
         return _format_api_error(exc)
 
 
+async def set_email_domain_sending(
+    *,
+    client: HailClient,
+    domain_id: str,
+    sends_enabled: bool,
+) -> dict[str, Any]:
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    try:
+        return await client.set_email_domain_sending(
+            domain_id_, sends_enabled=sends_enabled
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
 async def quote_numbers(
     *,
     client: HailClient,
@@ -3534,6 +3553,55 @@ def register_tools(
                     email_agent_id=email_agent_id,
                     email_agent_scope=email_agent_scope,
                     clear_agent=clear_agent,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="set_email_domain_sending",
+        title="Turn sending from a custom domain on or off",
+        annotations=ToolAnnotations(
+            title="Turn sending from a custom domain on or off",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def set_email_domain_sending_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str,
+            _d(
+                "Custom email domain ID, the ``id`` of a ``kind='custom'`` row "
+                "from ``list_email_domains``."
+            ),
+        ],
+        sends_enabled: Annotated[
+            bool,
+            _d(
+                "``false`` turns the domain off: agents and sends without a "
+                "``from_`` stop picking it, a send naming it is refused, and its "
+                "email agent stops replying. ``true`` turns it back on."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Turn sending from a custom email domain on or off.
+
+        Stops agents sending from a domain while keeping it. A domain that has
+        sent email cannot be deleted, so turning it off is how to retire it.
+        Mail to the domain still arrives while it is off. Only custom domains
+        have this switch; the Hail-mail address keeps sending.
+
+        Returns the updated ``EmailDomainResponse`` as a dict (``sends_enabled``
+        shows the new state), or ``{"error": "<message>"}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await set_email_domain_sending(
+                    client=client,
+                    domain_id=domain_id,
+                    sends_enabled=sends_enabled,
                 )
         except HailAPIError as exc:
             return _format_api_error(exc)

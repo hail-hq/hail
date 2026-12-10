@@ -65,6 +65,8 @@ _DESTRUCTIVE = {
     # Replace active settings or routing and can stop subsequent replies.
     "route_number",
     "route_email_domain",
+    # Stops a domain sending and its agent replying.
+    "set_email_domain_sending",
     "update_agent",
     "release_number",
     "delete_knowledge_document",
@@ -100,7 +102,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 54
+_EXPECTED_COUNT = 55
 
 
 async def test_tool_count(tools_by_name) -> None:

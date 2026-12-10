@@ -10882,8 +10882,8 @@ components:
             - type: "null"
           title: Inbound Enabled
           description:
-            Whether to accept inbound mail on this domain. Requires forward_to
-            (or an existing one) when true. Omit to leave unchanged.
+            Whether to accept inbound mail on this domain. Forward addresses are
+            optional. Omit to leave unchanged.
         forward_to:
           anyOf:
             - items:
@@ -10955,11 +10955,9 @@ components:
         \ cap. These apply to either kind, but this\n  milestone routes inbound only\
         \ to ``hail_mail`` rows; custom-domain\n  inbound (MX delegation) is the next\
         \ milestone.\n\nEvery field is independently optional so ``PATCH`` semantics\
-        \ work the\nway callers expect: send only what you want to change. The route\n\
-        enforces the cross-field rules (the CHECK constraint on the table\nrequires\
-        \ an action when ``inbound_enabled`` is true) \u2014 we don't\nre-implement\
-        \ it here because the patch may merge with existing row\nstate to satisfy\
-        \ the invariant."
+        \ work the\nway callers expect: send only what you want to change. Inbound mail\n\
+        needs no forward address: it always lands in the workspace's email\nlist,\
+        \ and ``forward_to`` only adds copies."
     EmailDomainResponse:
       properties:
         id:

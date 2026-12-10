@@ -3348,11 +3348,9 @@ type EmailDomainListResponse struct {
 //     inbound (MX delegation) is the next milestone.
 //
 // Every field is independently optional so “PATCH“ semantics work the
-// way callers expect: send only what you want to change. The route
-// enforces the cross-field rules (the CHECK constraint on the table
-// requires an action when “inbound_enabled“ is true) — we don't
-// re-implement it here because the patch may merge with existing row
-// state to satisfy the invariant.
+// way callers expect: send only what you want to change. Inbound mail
+// needs no forward address: it always lands in the workspace's email
+// list, and “forward_to“ only adds copies.
 type EmailDomainPatch struct {
 	// EmailAgentId The agent that answers mail to this address. The agent must be live; its first address turns on its email_enabled. A custom domain must be verified with inbound and sending on. Null stops agent replies. Omit to leave unchanged.
 	EmailAgentId *openapi_types.UUID `json:"email_agent_id,omitempty"`
@@ -3366,7 +3364,7 @@ type EmailDomainPatch struct {
 	// ForwardTo Email addresses to forward inbound mail to (at most 10). A new address that is not a verified member's login email gets a confirm link and receives nothing until it is clicked — see GET /forward-targets. Omit to leave unchanged.
 	ForwardTo *[]string `json:"forward_to,omitempty"`
 
-	// InboundEnabled Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.
+	// InboundEnabled Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.
 	InboundEnabled *bool `json:"inbound_enabled,omitempty"`
 
 	// LocalPrefixName New name prefix: the part after the '+'. A free name inside the workspace, such as a person or team. Only valid on kind='hail_mail' rows. Omit to leave unchanged.

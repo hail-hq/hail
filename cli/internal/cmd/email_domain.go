@@ -42,6 +42,7 @@ Two flavors of identity (POST body 'kind' field):
 	cmd.AddCommand(newEmailDomainDnsCheckCmd(opts))
 	cmd.AddCommand(newEmailDomainDeleteCmd(opts))
 	cmd.AddCommand(newEmailDomainRouteCmd(opts))
+	cmd.AddCommand(newEmailDomainSendingCmd(opts))
 	return cmd
 }
 
@@ -449,6 +450,38 @@ its Email.`,
 	return cmd
 }
 
+func newEmailDomainSendingCmd(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "sending <id> on|off",
+		Short: "Turn sending from a custom domain on or off",
+		Long: `hail email domain sending: turn sending from a custom domain on or off.
+
+off: agents and sends without --from stop picking the domain, a send that
+names it is refused, and its email agent stops replying. Mail to the domain
+still arrives. A domain that has sent email cannot be deleted, so turning it
+off is how to retire it. on: the domain sends again. Only custom domains have
+this switch.`,
+		Args:      cobra.ExactArgs(2),
+		ValidArgs: []string{"on", "off"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := uuid.Parse(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid email domain id %q: %w", args[0], err)
+			}
+			var on bool
+			switch args[1] {
+			case "on":
+				on = true
+			case "off":
+				on = false
+			default:
+				return fmt.Errorf("say on or off, not %q", args[1])
+			}
+			return runEmailDomainRoute(cmd.Context(), opts, id, map[string]any{"sends_enabled": on})
+		},
+	}
+}
+
 func runEmailDomainRoute(ctx context.Context, opts *Options, id uuid.UUID, body map[string]any) error {
 	apiClient, err := opts.newClient()
 	if err != nil {
@@ -492,6 +525,13 @@ func printEmailDomain(opts *Options, sd *client.EmailDomainResponse) error {
 		fmt.Fprintf(opts.Stdout, "  Name:         %s\n", p)
 	}
 	fmt.Fprintf(opts.Stdout, "  Verification: %s\n", string(sd.VerificationStatus))
+	if sd.Kind == client.Custom {
+		sending := "on"
+		if sd.SendsEnabled != nil && !*sd.SendsEnabled {
+			sending = "off"
+		}
+		fmt.Fprintf(opts.Stdout, "  Sending:      %s\n", sending)
+	}
 	if sd.EmailAgentId != nil {
 		fmt.Fprintf(opts.Stdout, "  Agent:        %s\n", sd.EmailAgentId.String())
 		if sd.EmailAgentScope != nil {

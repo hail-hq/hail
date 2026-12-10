@@ -2651,11 +2651,9 @@ class EmailDomainPatch(_PrefixNames):
       inbound (MX delegation) is the next milestone.
 
     Every field is independently optional so ``PATCH`` semantics work the
-    way callers expect: send only what you want to change. The route
-    enforces the cross-field rules (the CHECK constraint on the table
-    requires an action when ``inbound_enabled`` is true) — we don't
-    re-implement it here because the patch may merge with existing row
-    state to satisfy the invariant.
+    way callers expect: send only what you want to change. Inbound mail
+    needs no forward address: it always lands in the workspace's email
+    list, and ``forward_to`` only adds copies.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2686,7 +2684,7 @@ class EmailDomainPatch(_PrefixNames):
     )
     inbound_enabled: bool | None = Field(
         default=None,
-        description="Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.",
+        description="Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.",
     )
     forward_to: list[str] | None = Field(
         default=None,

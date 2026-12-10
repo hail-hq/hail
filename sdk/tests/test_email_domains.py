@@ -252,6 +252,19 @@ async def test_email_domains_patch(base_url: str, api_key: str) -> None:
 
 
 @respx.mock
+async def test_email_domains_patch_turns_sending_off(
+    base_url: str, api_key: str
+) -> None:
+    payload = make_email_domain_response(kind="custom", domain="mail.example.com")
+    route = respx.patch(f"{base_url}/email-domains/{payload['id']}").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        await c.email_domains.patch(payload["id"], sends_enabled=False)
+    assert json.loads(route.calls.last.request.content) == {"sends_enabled": False}
+
+
+@respx.mock
 async def test_email_domains_delete(base_url: str, api_key: str) -> None:
     domain_id = "11111111-1111-1111-1111-111111111111"
     route = respx.delete(f"{base_url}/email-domains/{domain_id}").mock(

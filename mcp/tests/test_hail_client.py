@@ -262,3 +262,15 @@ async def test_route_email_domain_body(
     )
     await client.route_email_domain(domain_id, **kwargs)
     assert seen == body
+
+
+@pytest.mark.parametrize("on", [True, False])
+@respx.mock
+async def test_set_email_domain_sending_body(client: HailClient, on: bool) -> None:
+    domain_id = str(uuid4())
+    seen: dict[str, Any] = {}
+    respx.patch(f"{_BASE_URL}/email-domains/{domain_id}").mock(
+        side_effect=_email_domain_handler(seen)
+    )
+    await client.set_email_domain_sending(domain_id, sends_enabled=on)
+    assert seen == {"sends_enabled": on}

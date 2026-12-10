@@ -639,6 +639,7 @@ class _EmailDomainsResource:
         forward_to: list[str] | None = None,
         webhook_url: str | None = None,
         forward_rate_per_hour: int | None = None,
+        sends_enabled: bool | None = None,
         email_agent_id: str | UUID | None = None,
         email_agent_scope: str | None = None,
         clear_email_agent: bool = False,
@@ -651,6 +652,10 @@ class _EmailDomainsResource:
         ``forward_to``, ``webhook_url``, ``forward_rate_per_hour``) apply
         to any kind. Setting ``webhook_url`` mints a fresh secret and
         returns it once in the response's ``webhook_secret``.
+
+        ``sends_enabled=False`` turns a custom domain off: it is skipped as a
+        default sender, a send naming it is refused, and its agent stops
+        replying. ``True`` turns it back on. Only custom rows take it.
 
         ``email_agent_id`` makes an agent answer mail to this address;
         ``clear_email_agent=True`` stops that, and passing both raises
@@ -674,6 +679,8 @@ class _EmailDomainsResource:
             body["webhook_url"] = webhook_url
         if forward_rate_per_hour is not None:
             body["forward_rate_per_hour"] = forward_rate_per_hour
+        if sends_enabled is not None:
+            body["sends_enabled"] = sends_enabled
         if clear_email_agent:
             body["email_agent_id"] = None
         elif email_agent_id is not None:

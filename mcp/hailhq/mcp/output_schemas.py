@@ -161,6 +161,7 @@ OUTPUT_SCHEMAS = {
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
+    "set_email_domain_sending": _result(_model(api.EmailDomainResponse)),
     "quote_numbers": _result(_QUOTES),
     "acquire_number": _result(
         _model(api.PhoneNumberResponse, extra=_RETRY_KEY), error_fields=_RETRY_KEY

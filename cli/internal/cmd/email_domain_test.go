@@ -644,3 +644,47 @@ func TestEmailDomain_RouteNeedsAFlag(t *testing.T) {
 		t.Fatalf("expected no request, got %d", got)
 	}
 }
+
+func TestEmailDomain_SendingOffPatchesTheSwitch(t *testing.T) {
+	off := false
+	resp := sampleEmailDomainResponse("custom")
+	resp.SendsEnabled = &off
+	srv := newFakeServer(t, http.StatusOK, resp)
+	id := "11111111-1111-1111-1111-111111111111"
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "sending", id, "off",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPatch || srv.lastReq.URL.Path != "/v1/email-domains/"+id {
+		t.Fatalf("request = %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if len(body) != 1 || body["sends_enabled"] != false {
+		t.Fatalf("body = %v", body)
+	}
+	if !strings.Contains(stdout, "Sending:      off") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestEmailDomain_SendingRefusesAnotherWord(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("custom"))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "sending", "11111111-1111-1111-1111-111111111111", "pause",
+	)
+	if err == nil || !strings.Contains(err.Error(), "on or off") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("expected no request, got %d", got)
+	}
+}
