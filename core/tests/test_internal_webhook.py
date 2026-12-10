@@ -245,11 +245,7 @@ async def test_quote_posts_signed_legs_and_reads_prices(monkeypatch, configured)
     url, kwargs = session.calls[0]
     assert url == "https://hail.so/api/internal/voice-rates/quote"
     body = kwargs["data"]
-    assert json.loads(body) == {
-        "organization_id": "org-1",
-        "recording": False,
-        "legs": [_LEG],
-    }
+    assert json.loads(body) == {"organization_id": "org-1", "legs": [_LEG]}
     assert kwargs["headers"]["X-Hail-Signature"] == hmac_signing.sign(
         body, "test-secret"
     )
