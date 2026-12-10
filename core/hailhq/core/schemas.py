@@ -269,7 +269,7 @@ def _phone_message_type(noun: str) -> Any:
         description=(
             "'marketing' additionally requires a non-empty consent_source. "
             "Use 'informational' for transactional/service communications. "
-            f"Hail refuses a {noun} that reads like a marketing "
+            f"Hail refuses a {noun} that reads like a sales or promotional "
             "message with 403 when it is marked 'informational', or when its "
             "content shows the recipient did not agree to hear from you."
         ),

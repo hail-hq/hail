@@ -236,7 +236,7 @@ _SPOKEN_RUN_LIMIT = "That is the limit of messages for one email."
 _SPOKEN_TRIAL_TOO_LONG_FMT = "Keep trial texts to {n} characters. Nothing was sent."
 # Tool result when the send intent check refuses a text the agent wrote.
 _SPOKEN_MARKETING_TEXT = (
-    "Not sent: this text reads like a marketing message, and you"
+    "Not sent: this text reads like a sales or promotional message, and you"
     " cannot send those. Tell the person you cannot send that text."
 )
 # How long a queued reply counts as in flight. After this its delivery is
@@ -292,7 +292,7 @@ class _ScreenedText:
 
 def _agent_text(text: str) -> SendContent:
     # Agent texts are declared ``transactional``, the type their audit
-    # entries carry: a marketing text is refused.
+    # entries carry: a sales or promotional text is refused.
     return SendContent(
         channel="text", parts={"text": text}, message_type="transactional"
     )

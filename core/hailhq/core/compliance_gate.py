@@ -24,7 +24,7 @@ result is logged for every send, not just blocked ones.
 Send intent check (``SendContent``, calls and texts only): when the route
 passes the content its customer wrote to ``check_send_intent_released`` (a
 call's instructions and opening line, a text's body), a model reads it and
-returns facts: is it a marketing message, did the recipient ask
+returns facts: is it a sales or promotional message, did the recipient ask
 to be contacted, and a note on the destination's rules. The code decides
 (``_intent_refusal``): a marketing message is refused when it is not marked
 ``marketing``, or when the content shows the recipient did not ask for it.
@@ -395,7 +395,7 @@ def _intent_refusal(answer: dict[str, Any], content: SendContent) -> str | None:
     """Which rule refuses the send, or None. The model's facts in, the
     decision here:
 
-    * ``mislabeled_marketing``: a marketing message not declared as
+    * ``mislabeled_marketing``: a sales or promotional message not declared as
       ``marketing``.
     * ``unsolicited_marketing``: a marketing message whose content shows the
       recipient did not ask for it, whatever its declared type.

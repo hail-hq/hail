@@ -442,8 +442,8 @@ async def create_call(
     the other call.* events) for the status, call.summarized for the transcript
     and a short summary. Requires recipient_consent=true on the request body;
     Hail does not verify lawful basis to contact the recipient, the caller
-    warrants it. If a call's instructions read like a marketing message,
-    set message_type to marketing; otherwise Hail refuses the call
+    warrants it. If a call's instructions read like a sales or promotional
+    pitch, set message_type to marketing; otherwise Hail refuses the call
     with 403. Hail also refuses a marketing call whose instructions show the
     recipient did not agree to hear from you.
     """

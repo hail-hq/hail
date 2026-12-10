@@ -111,7 +111,7 @@ SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
 AGENT_CAPS_SKIP = "agent_caps"
 # The send intent check (``compliance_gate.check_send_intent``) found a
-# marketing reply. Agent texts are not marked marketing.
+# sales or promotional reply. Agent texts are not marked marketing.
 MARKETING_MESSAGE_SKIP = "marketing_message"
 # A failed send: the carrier could not be reached, or it refused the reply
 # (its own error code stays in ``sms.error_code`` of the reply row).
