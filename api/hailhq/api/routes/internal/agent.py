@@ -1375,8 +1375,9 @@ async def agent_send_sms(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentSendResponse:
     # Before the call lock (see _screen_text). A call that is not live, a
-    # retry of a text already sent, or a call without funds gets no check
-    # here: the route answers below without sending.
+    # retry of a text already sent, a call without funds, or a text the
+    # compliance gate refuses (opt-out, velocity cap) gets no check here:
+    # the route answers below without sending.
     live = await db.get(Call, body.call_id)
     await _tag_call(db, live)
     to = (
@@ -1388,6 +1389,7 @@ async def agent_send_sms(
         _browser_text_too_long(live, body.body)
         or await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
         or await _shared_denial(db, live, "text", to)
+        or not (await check_sms_allowed(db, live.organization_id, to)).allowed
     ):
         to = None
     screened = await _screen_text(db, body.body, to)
@@ -1669,12 +1671,16 @@ async def agent_reply_sms(
     )
     # Before the thread lock (see _screen_text), and before the agent is
     # read, so a pause made while the model reads still counts. A retry of
-    # a reply already sent, or a workspace without funds, gets no check
+    # a reply already sent, a thread at its reply limit, a workspace
+    # without funds, or a reply the compliance gate refuses gets no check
     # here: the route answers below without sending.
     reply_body = body.body[:SMS_MAX_BODY_CHARS]
     to = inbound.from_e164
-    if await prior_reply(db, inbound) is not None or not await has_funds(
-        db, org, "text", country=country_of(to)
+    if (
+        await prior_reply(db, inbound) is not None
+        or await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD
+        or not await has_funds(db, org, "text", country=country_of(to))
+        or not (await check_sms_allowed(db, org, to)).allowed
     ):
         to = None
     screened = await _screen_text(db, reply_body, to)
@@ -2265,8 +2271,9 @@ async def _run_member_phone(
     """The number the email run's ``send_sms`` will text, read before the
     thread lock for the send intent check. None when the name does not name
     one member with a phone, the text was already sent, the run is not
-    running, it used all its tool sends or the workspace has no funds: the
-    route answers those under the lock (see ``_screened_result``)."""
+    running, it used all its tool sends, the workspace has no funds or the
+    compliance gate refuses the number: the route answers those under the
+    lock (see ``_screened_result``)."""
     inbound = await db.get(Email, body.inbound_email_id)
     if (
         inbound is None
@@ -2283,6 +2290,8 @@ async def _run_member_phone(
     if len(matches) != 1 or matches[0] is None:
         return None
     if not await has_funds(db, org, "text", country=country_of(matches[0])):
+        return None
+    if not (await check_sms_allowed(db, org, matches[0])).allowed:
         return None
     return matches[0]
 

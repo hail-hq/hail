@@ -333,6 +333,22 @@ async def test_a_call_without_funds_never_reaches_the_model(
     model.assert_not_awaited()
 
 
+async def test_a_reply_at_the_thread_limit_never_reaches_the_model(
+    client, async_session, sms_mock, model: AsyncMock, monkeypatch
+) -> None:
+    from hailhq.api.routes.internal import agent as agent_routes
+
+    _org, _agent, _number, sms_id = await _seed_text_thread(async_session)
+    monkeypatch.setattr(agent_routes, "MAX_REPLIES_PER_THREAD", 0)
+    raw = _reply_payload(sms_id)
+    resp = await client.post(
+        "/internal/agent/reply-sms", content=raw, headers=_signed(raw)
+    )
+    assert resp.json()["state"] == "skipped"
+    model.assert_not_awaited()
+    sms_mock.send_sms.assert_not_awaited()
+
+
 async def test_a_reply_retry_never_reaches_the_model(
     client, async_session, sms_mock, model: AsyncMock
 ) -> None:
@@ -391,3 +407,37 @@ async def test_an_email_run_without_funds_never_reaches_the_model(
 
     assert data["ok"] is False
     model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", ["call", "reply", "email_run"])
+async def test_a_text_over_the_velocity_cap_never_reaches_the_model(
+    client,
+    async_session,
+    sms_mock,
+    add_phone_number,
+    model: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """The velocity cap bounds the model calls too: a text the compliance
+    gate refuses is not read, so an agent that keeps writing refused texts
+    cannot run up model calls past the cap."""
+    monkeypatch.setattr(settings, "hail_velocity_sms_per_hour", 0)
+    if route == "call":
+        call = await _insert_live_call(async_session, uuid.uuid4(), add_phone_number)
+        data = await _send_on_call(client, call, "See you at 3.")
+        assert data["ok"] is False
+    elif route == "reply":
+        _org, _agent, _number, sms_id = await _seed_text_thread(async_session)
+        raw = _reply_payload(sms_id)
+        resp = await client.post(
+            "/internal/agent/reply-sms", content=raw, headers=_signed(raw)
+        )
+        assert resp.json()["state"] == "skipped"
+    else:
+        org, _agent, _domain, inbound = await _seed_email_run(async_session)
+        await add_phone_number(async_session, org, "+14155550100")
+        data = await _tool_sms(client, inbound.id, body="The client called back.")
+        assert data["ok"] is False
+    model.assert_not_awaited()
+    sms_mock.send_sms.assert_not_awaited()

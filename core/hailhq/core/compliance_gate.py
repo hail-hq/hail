@@ -36,7 +36,7 @@ writes: ``send_sms`` and a text agent's reply (the internal agent routes
 call ``check_send_intent_released`` before they take their locks).
 Messages Hail writes itself pass none, the handover notice included (a
 Hail template to the workspace's own contact). The routes run the check
-after every check that refuses for free (the gate above, funds, the sender
+after the checks that refuse for free (the gate above, funds, the sender
 checks), so a send that fails anyway never pays for the model. If the
 model is not configured, slow or failing, the send goes ahead (fail open)
 and ``checks["intent"]`` says why it was not checked.
