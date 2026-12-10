@@ -111,6 +111,7 @@ from hailhq.core.email_agent import (
     answers_emails,
     emails_sent_on_call,
     follow_up_root,
+    reply_address,
     reply_references,
     reply_subject,
     routed_agent,
@@ -164,7 +165,7 @@ from hailhq.core.plans import PlanUse
 from hailhq.core.provider_config import load_org_provider_configs
 from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
-from hailhq.core.schemas import EMAIL_ADDR
+from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
@@ -447,16 +448,18 @@ _SPOKEN_ADDRESS_LIMIT = (
 _SPOKEN_EMAIL_SENT_REPLIES = "Email sent. When they reply to it, you answer."
 # Emails to spoken addresses, so a caller cannot turn calls into a way to
 # email strangers from the workspace's address: one per call, one per
-# address a day, and this many per workspace a day.
+# address a day, and this many per workspace a day. Owner decision,
+# 2026-12-09: limits are generous and stop only clear exaggeration or
+# abuse. No customer copy names this number.
 MAX_SPOKEN_EMAILS_PER_DAY = 50
 # Seconds the help desk may take to find the caller's email. The send runs
 # inside the voicebot's 10 s tool timeout.
 _HELP_DESK_EMAIL_WAIT = 4.0
-# Call metadata: _HELP_DESK_NONE, or _HELP_DESK_FOUND and a keyed hash of
-# the caller's help desk email (_address_hash). Never the address: API reads and webhooks echo
-# call metadata.
-_HELP_DESK_KEY = "help_desk_email"
+# Values under HELP_DESK_EMAIL_META: none found, the lookup failed, or
+# _HELP_DESK_FOUND and a keyed hash of the address (_address_hash). Never
+# the address: API reads and webhooks echo call metadata.
 _HELP_DESK_NONE = "none"
+_HELP_DESK_FAILED = "failed"
 _HELP_DESK_FOUND = "found:"
 _SPOKEN_HELP_DESK_UNCHECKED = (
     "Not sent: the caller's details could not be checked just now. Try again"
@@ -511,7 +514,7 @@ _HELP_DESK_HASH_LABEL = b"hail help desk email v1"
 
 def _address_hash(call_id: UUID, address: str) -> str:
     """What call metadata keeps of a help desk email: an HMAC-SHA256 of the
-    call id and the mailbox (``spoken_address_key``), keyed from
+    call id and the address (``reply_address``), keyed from
     ``HAIL_PROVIDER_SECRET_KEY``. A plain hash of an email address is
     reversed by guessing, and the call id ties it to this call. Raises
     ``SecretKeyMissing`` without the key."""
@@ -519,8 +522,40 @@ def _address_hash(call_id: UUID, address: str) -> str:
     if not secret:
         raise SecretKeyMissing("HAIL_PROVIDER_SECRET_KEY must be set")
     key = hmac.new(secret.encode(), _HELP_DESK_HASH_LABEL, hashlib.sha256).digest()
-    message = f"{call_id}:{spoken_address_key(address)}".encode()
+    message = f"{call_id}:{reply_address(address)}".encode()
     return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+async def _email_refusal(
+    db: AsyncSession, call: Call
+) -> tuple[str, dict[str, Any]] | None:
+    """The refusals of a call's email that need no recipient: funds, the
+    per-call cap, and the workspace's email and agent caps as they stand.
+    ``(spoken, audit payload)``, or None. Read only: the agent caps log
+    nothing for an empty recipient list, and the send itself checks the
+    recipient again."""
+    denial = await _shared_denial(db, call, "email")
+    if denial is not None:
+        return denial[0], {"reason": denial[1]}
+    org = call.organization_id
+    # Counted under the call row lock (_load_call_for_update) and before the
+    # commit that writes the new row, so concurrent sends on one call cannot
+    # both take the last slot.
+    if (
+        call.transport != "browser"
+        and await emails_sent_on_call(db, org, call.id) >= MAX_CALL_EMAILS
+    ):
+        return _SPOKEN_CALL_EMAIL_LIMIT, {"reason": "call_email_limit"}
+    gate = await check_email_allowed(db, org, [])
+    if not gate.allowed:
+        return _SPOKEN_NOT_ALLOWED, {"reason": gate.reason, "checks": gate.checks}
+    cap_denial = await check_agent_send_allowed(db, org, "email", [])
+    if cap_denial is not None:
+        return _SPOKEN_NOT_ALLOWED, {
+            "reason": "agent_caps",
+            "detail": cap_denial.reason,
+        }
+    return None
 
 
 async def _keep_help_desk_email(
@@ -532,29 +567,33 @@ async def _keep_help_desk_email(
 ) -> str | None:
     """Before the call row lock: for "me" when the contact book has no email
     for the caller, look the caller up by their number in the workspace's
-    connected help desk. Return the address found, and keep on the call
-    (``_HELP_DESK_KEY``, committed at once) only ``_HELP_DESK_NONE`` or
-    ``_HELP_DESK_FOUND`` and ``_address_hash``. A later send on the call
-    does not look again when nothing was found or when it checks a spelled
-    address against the hash; a "me" send without one looks again for the
-    address. No refusal later in the route loses what was kept. Outside the
+    connected help desk, and return the address found. Kept on the call
+    under ``HELP_DESK_EMAIL_META``, committed at once: ``_HELP_DESK_NONE``,
+    ``_HELP_DESK_FAILED``, or ``_HELP_DESK_FOUND`` and ``_address_hash``.
+
+    A send that will be refused anyway (a replay, funds, caps) does not
+    wait. Nothing found means no new lookup on the call. With a hash or a
+    failed lookup kept, a spelled address needs no lookup (it is checked
+    against the hash, or takes the spoken path); a "me" send without one
+    looks again for the address. Without ``HAIL_PROVIDER_SECRET_KEY`` a
+    found address is used for this send and nothing is kept. Outside the
     lock, so a retry of the same send is never let through while this
-    waits. A slow or failed lookup keeps nothing new and returns None:
-    ``_help_desk_email`` then reports it failed."""
+    waits."""
     if not is_self_recipient(recipient_name, on_call=True):
         return None
     call = await db.get(Call, call_id)
     if call is None or call.transport == "browser" or call.status != "in_progress":
         return None
     meta = call.metadata_ if isinstance(call.metadata_, dict) else {}
-    kept = meta.get(_HELP_DESK_KEY)
+    kept = meta.get(HELP_DESK_EMAIL_META)
     phone = _other_party(call)
     if not phone or kept == _HELP_DESK_NONE or (kept is not None and spoken):
         return None
     org = call.organization_id
-    # A retry of a send that already wrote its row only replays the outcome:
-    # no new help desk wait inside the voicebot's tool timeout.
+    # A retry of a send that already wrote its row only replays the outcome.
     if await _prior_send(db, Email, org, tool_invocation_id) is not None:
+        return None
+    if await _email_refusal(db, call) is not None:
         return None
     if await entry_email(db, org, phone, await find_by_phone(db, org, phone)):
         return None
@@ -572,53 +611,79 @@ async def _keep_help_desk_email(
             if conn is not None and person.phone
             else None
         )
-        email = (found.user.email or "") if found is not None and found.user else ""
-        email = email.lower() if EMAIL_ADDR.match(email) else ""
+    except Exception as exc:
+        logger.warning("help desk email lookup failed: %s", type(exc).__name__)
+        if kept != _HELP_DESK_FAILED:
+            await _keep_on_call(db, call.id, _HELP_DESK_FAILED)
+        return None
+    email = (found.user.email or "") if found is not None and found.user else ""
+    email = reply_address(email) if EMAIL_ADDR.match(email) else ""
+    try:
         value = (
             _HELP_DESK_FOUND + _address_hash(call.id, email)
             if email
             else _HELP_DESK_NONE
         )
-    except Exception as exc:
-        logger.warning("help desk email lookup failed: %s", type(exc).__name__)
-        return None
-    await db.execute(
-        update(Call)
-        .where(Call.id == call.id)
-        .values(metadata_=merge_object(Call.metadata_, {_HELP_DESK_KEY: value}))
-        .execution_options(synchronize_session=False)
-    )
-    await db.commit()
+    except SecretKeyMissing:
+        logger.warning("help desk email kept only for this send: no secret key")
+        return email
+    await _keep_on_call(db, call.id, value)
     return email or None
+
+
+async def _keep_on_call(db: AsyncSession, call_id: UUID, value: str) -> None:
+    """Merge ``value`` under HELP_DESK_EMAIL_META and commit. It only saves a
+    later send a wait, so it fails open."""
+    try:
+        await db.execute(
+            update(Call)
+            .where(Call.id == call_id)
+            .values(
+                metadata_=merge_object(Call.metadata_, {HELP_DESK_EMAIL_META: value})
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+    except SQLAlchemyError as exc:
+        logger.warning("help desk answer not kept: %s", type(exc).__name__)
+        await db.rollback()
 
 
 def _help_desk_email(
     call: Call, found: str | None, spoken: str | None
 ) -> str | Literal[False] | AgentSendResponse | None:
-    """The caller's help desk email for this send: ``found`` by this
-    request's lookup, or ``spoken`` when its hash matches the one kept.
-    None when the help desk has none. False when the lookup failed: the help
-    desk may hold an address that a spelled one must not replace. A spoken
-    address that is not the kept one is refused."""
+    """The caller's help desk email for this send, from ``found`` (this
+    request's lookup) or what the call keeps:
+
+    - the address, when ``found`` or a spoken address matching it;
+    - None: the help desk has none, or a failed lookup and a spoken
+      address, which takes the spoken path with its caps;
+    - False: no answer for a send without a spoken address (try again);
+    - a refusal: a spoken address that is not the help desk's one, or
+      cannot be compared with it."""
     meta = call.metadata_ if isinstance(call.metadata_, dict) else {}
-    kept = meta.get(_HELP_DESK_KEY)
-    if kept == _HELP_DESK_NONE:
+    kept = meta.get(HELP_DESK_EMAIL_META)
+    if not spoken:
+        return found or (None if kept == _HELP_DESK_NONE else False)
+    said = reply_address(spoken)
+    if len(said) > MAX_ADDRESS_CHARS or not EMAIL_ADDR.match(said):
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_INVALID)
+    if found:
+        return said if said == found else _on_file()
+    if kept in (_HELP_DESK_NONE, _HELP_DESK_FAILED):
         return None
     if not isinstance(kept, str) or not kept.startswith(_HELP_DESK_FOUND):
         return False
-    if not spoken:
-        return found or False
-    said = _said_address(spoken)
-    if len(said) > MAX_ADDRESS_CHARS or not EMAIL_ADDR.match(said):
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_INVALID)
     try:
         expected = _HELP_DESK_FOUND + _address_hash(call.id, said)
     except SecretKeyMissing:
         logger.warning("help desk email check needs HAIL_PROVIDER_SECRET_KEY")
-        return False
-    if not hmac.compare_digest(kept, expected):
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_ON_FILE)
-    return said
+        return _on_file()
+    return said if hmac.compare_digest(kept, expected) else _on_file()
+
+
+def _on_file() -> AgentSendResponse:
+    return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_ON_FILE)
 
 
 async def _sent_line(db: AsyncSession, call: Call, sent: Email) -> str:
@@ -631,6 +696,8 @@ async def _sent_line(db: AsyncSession, call: Call, sent: Email) -> str:
             domain is not None
             and domain.kind == "hail_mail"
             and domain.email_agent_id == call.agent_id
+            and call.agent_id is not None
+            and answers_emails(await db.get(Agent, call.agent_id))
         ):
             return _SPOKEN_EMAIL_SENT_REPLIES
     return _SPOKEN_EMAIL_SENT
@@ -681,9 +748,11 @@ async def _no_address(
     db: AsyncSession, call: Call, meta: dict[str, str]
 ) -> AgentSendResponse:
     """The refusal when the caller has no address on file, with the next
-    step: say their address, or write first to the agent's own hail-mail
-    address when it answers anyone. A custom domain is not offered: its
-    sending address is ``noreply@``, which a caller should not write to."""
+    step: say their address (only when the workspace has an address to send
+    from), or write first to the agent's own hail-mail address when it
+    answers anyone. A custom domain is not offered: its sending address is
+    ``noreply@``, which a caller should not write to. With neither, the
+    agent offers to take a message."""
     sends = await spoken_address_sends(
         db,
         call.organization_id,
@@ -695,10 +764,21 @@ async def _no_address(
     # reached its daily cap: asking for another would only end in the limit.
     spelled = sends.on_call >= 1
     capped = sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
+    sends_from = await _routed_reply_domain(db, call) is not None
+    if not sends_from:
+        try:
+            await resolve_sender(db, call.organization_id, None, allow_ambiguous=True)
+            sends_from = True
+        except HTTPException:
+            pass
     spoken = _SPOKEN_EMAIL_NO_SELF + (
         _SPOKEN_ADDRESS_USED
         if spelled
-        else _SPOKEN_ADDRESS_CAPPED if capped else _SPOKEN_ASK_ADDRESS
+        else (
+            _SPOKEN_ADDRESS_CAPPED
+            if capped
+            else _SPOKEN_ASK_ADDRESS if sends_from else ""
+        )
     )
     domain = (
         await db.scalar(
@@ -720,7 +800,7 @@ async def _no_address(
     )
     if domain is not None:
         spoken += _SPOKEN_WRITE_FIRST.format(address=from_address_for(domain))
-    elif spelled or capped:
+    elif spelled or capped or not sends_from:
         spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
         call.organization_id,
@@ -731,17 +811,12 @@ async def _no_address(
     )
 
 
-def _said_address(address: str) -> str:
-    """An address as written down from speech: no case, no trailing dot."""
-    return address.strip().lower().rstrip(".")
-
-
 async def _spoken_recipient(
     db: AsyncSession, call: Call, address: str, meta: dict[str, str]
 ) -> str | AgentSendResponse:
     """The address the caller said, when it looks like one and is under the
     caps."""
-    address = _said_address(address)
+    address = reply_address(address)
     if len(address) > MAX_ADDRESS_CHARS or not EMAIL_ADDR.match(address):
         return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_INVALID)
     # Two calls of one workspace count and send in turn: the lock holds
@@ -810,7 +885,7 @@ async def _call_recipient(
             if kept:
                 return kept, "caller"
         if own:
-            if spoken and _said_address(spoken) != _said_address(own):
+            if spoken and reply_address(spoken) != reply_address(own):
                 return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_ON_FILE)
             return own, "caller"
         if spoken:
@@ -2111,29 +2186,18 @@ async def agent_send_email(
     if call.status != "in_progress":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
 
-    denial = await _shared_denial(db, call, "email")
-    if denial is not None:
-        spoken, reason = denial
+    refusal = await _email_refusal(db, call)
+    if refusal is not None:
+        spoken, payload = refusal
         return await _deny(
             org,
             action="agent.email.blocked",
             resource_type="email",
             spoken=spoken,
-            payload={**_meta(body), "reason": reason},
+            payload={**_meta(body), **payload},
         )
 
     if call.transport != "browser":
-        # Counted under the call row lock (_load_call_for_update) and before
-        # the commit that writes the new row, so concurrent sends on one call
-        # cannot both take the last slot.
-        if await emails_sent_on_call(db, org, call.id) >= MAX_CALL_EMAILS:
-            return await _deny(
-                org,
-                action="agent.email.blocked",
-                resource_type="email",
-                spoken=_SPOKEN_CALL_EMAIL_LIMIT,
-                payload={**_meta(body), "reason": "call_email_limit"},
-            )
         resolved = await _call_recipient(
             db, call, body.recipient_name, _meta(body), body.email_address, found
         )

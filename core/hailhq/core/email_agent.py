@@ -95,6 +95,7 @@ __all__ = [
     "proves_sender",
     "queue_decision",
     "replies_in_thread",
+    "reply_address",
     "reply_clock",
     "reply_references",
     "reply_subject",
@@ -322,22 +323,26 @@ def _clean_ids(message_ids: Collection[str]) -> set[str]:
     return {i.strip() for i in message_ids if i and i.strip()}
 
 
-def _mailbox(address: ColumnElement[str]) -> ColumnElement[str]:
-    """``spoken_address_key`` in SQL: lowercase, no ``+tag``, no trailing
-    dot. A reply from the main mailbox matches a follow-up sent to one of
-    its aliases."""
-    low = func.lower(address)
-    local = func.split_part(func.split_part(low, "@", 1), "+", 1)
-    return func.concat(local, "@", func.rtrim(func.split_part(low, "@", 2), "."))
+def _recipient(address: ColumnElement[str]) -> ColumnElement[str]:
+    """``reply_address`` in SQL: lowercase, no trailing dot. A ``+tag`` is
+    kept: a reply passes only from the exact address the call email went
+    to."""
+    return func.rtrim(func.lower(func.btrim(address)), ".")
+
+
+def reply_address(address: str) -> str:
+    """The address a caller's reply must come from: the one the call email
+    went to, lowercase and without a trailing dot, ``+tag`` kept. Only the
+    spam caps fold ``+tag`` aliases (``spoken_address_key``)."""
+    return address.strip().lower().rstrip(".")
 
 
 def _to_alone(sender: str, model: Any = Email) -> ColumnElement[bool]:
-    """Outbound mail with ``sender`` as its one recipient, any ``+tag``
-    alias of their mailbox included."""
+    """Outbound mail with ``sender`` as its one recipient."""
     return and_(
         model.direction == "outbound",
         func.cardinality(model.to_addresses) == 1,
-        _mailbox(model.to_addresses[1]) == spoken_address_key(sender),
+        _recipient(model.to_addresses[1]) == reply_address(sender),
     )
 
 

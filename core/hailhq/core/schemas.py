@@ -274,6 +274,10 @@ CALLER_HIDDEN_META = "caller_hidden_reason"
 # The phone system sent one of the workspace's own numbers as the caller.
 CALLER_HIDDEN_OWN_NUMBER = "phone_system_sent_own_number"
 CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
+# Call.metadata key the agent's send_email writes about the caller's help
+# desk email ("none", "failed", or "found:" and a keyed hash, never the
+# address); POST /calls rejects it.
+HELP_DESK_EMAIL_META = "help_desk_email"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -379,9 +383,8 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. Ownership and phone code check calls are found by
-        # theirs. "help_desk_email" says whether the send route found the
-        # caller's email in the help desk (agent._HELP_DESK_KEY). A caller
-        # must not be able to plant them.
+        # theirs. HELP_DESK_EMAIL_META says what the send route found of the
+        # caller's help desk email. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
@@ -394,7 +397,7 @@ class CallCreate(ConsentAttestationMixin):
                         PHONE_CHECK_METADATA_PREFIX,
                     )
                 )
-                or k in ("failure_code", CALLER_HIDDEN_META, "help_desk_email")
+                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
             )
         )
         if bad:

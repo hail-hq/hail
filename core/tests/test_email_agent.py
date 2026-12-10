@@ -1743,14 +1743,14 @@ async def test_an_agent_reply_naming_no_call_email_opens_nothing(async_session):
 
 @pytest.mark.asyncio
 async def test_the_agent_sees_the_call_email_its_caller_answers(async_session):
-    """The call email went to a +tag alias; the caller answers from their
-    main mailbox. The run's thread shows it as the agent's own words."""
+    """The call email's address was written in another case with a
+    trailing dot. The run's thread shows it as the agent's own words."""
     org, agent, domain = await _seed(async_session)
     sent = await _sent_on_call(
         async_session,
         org,
         domain,
-        to_addresses=["sam.lee+calls@example.net"],
+        to_addresses=["Sam.Lee@Example.net."],
         body_text="The opening hours you asked about.",
     )
     row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
@@ -1848,15 +1848,26 @@ async def test_only_the_callers_own_verified_reply_passes(async_session, case):
 
 
 @pytest.mark.asyncio
-async def test_a_reply_from_the_main_mailbox_matches_an_alias(async_session):
-    """The follow-up went to a +tag alias written with a trailing dot; the
-    caller answers from their main mailbox."""
+@pytest.mark.parametrize(
+    ("sender", "passes"),
+    [("sam.lee+calls@example.net", True), (CALLER, False)],
+)
+async def test_a_reply_must_come_from_the_address_the_call_email_went_to(
+    async_session, sender, passes
+):
+    """Case and a trailing dot do not matter, a +tag does: the main mailbox
+    cannot answer a follow-up sent to one of its aliases."""
     org, _agent, domain = await _seed(async_session)
     sent = await _sent_on_call(
         async_session, org, domain, to_addresses=["Sam.Lee+calls@Example.net."]
     )
-    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
-    assert row.agent_reply_state == "pending"
+    row = await _ingest(
+        async_session, _reply_to(sent, sender=sender), envelope_from=sender
+    )
+    if passes:
+        assert row.agent_reply_state == "pending"
+    else:
+        assert row.metadata_["agent_skip_reason"] == "sender_not_member"
 
 
 @pytest.mark.asyncio
