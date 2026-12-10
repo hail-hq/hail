@@ -66,9 +66,7 @@ async def test_unsupported_vertex_location_makes_gemini_unavailable(monkeypatch)
 async def test_vertex_credentials_are_looked_up_once(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
-    monkeypatch.setattr(
-        google_cloud, "_auth", {"credentials": None, "failed_at": None}
-    )
+    monkeypatch.setattr(google_cloud, "_auth", {"credentials": None, "failed_at": None})
     lookups = []
 
     def missing(**kwargs):

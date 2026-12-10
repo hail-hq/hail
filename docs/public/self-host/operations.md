@@ -138,7 +138,8 @@ Gemini and place search matches exact city names.
    (Git ignores that name), readable by uid 1000 (the containers' user).
 4. In `.env`, set `GOOGLE_APPLICATION_CREDENTIALS=./google-credentials.json`
    and `GOOGLE_CLOUD_PROJECT` to the project id, then recreate the API and the
-   voicebot. Docker Compose mounts the file into both.
+   voicebot. Docker Compose mounts the file into both. Outside Docker, use the
+   file's absolute path.
 
 A new Google API joins the same way: turn it on in the project and, if it
 needs one, grant the service account its role.

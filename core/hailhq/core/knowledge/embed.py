@@ -246,7 +246,9 @@ class Embedder:
 
     async def _request(self, texts: list[str], timeout: float) -> np.ndarray:
         try:
-            url, body, headers = await self._prepare(texts)
+            # A Google token refresh counts against the same deadline.
+            async with asyncio.timeout(timeout):
+                url, body, headers = await self._prepare(texts)
             response = await _client().post(
                 url, json=body, headers=headers, timeout=timeout
             )

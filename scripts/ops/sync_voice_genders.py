@@ -32,6 +32,7 @@ import re
 import sys
 from pathlib import Path
 
+from hailhq.core.config import settings
 from hailhq.core.voice_catalog import _fetch_preset_voices
 from hailhq.core.voice_genders import PRESET_BACKUP_VOICES
 
@@ -153,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.env_file:
         load_env_file(args.env_file)
+        # Settings were read at import, before this file: the Gemini list
+        # signs in through settings.google_cloud_project.
+        settings.google_cloud_project = os.environ.get(
+            "GOOGLE_CLOUD_PROJECT", settings.google_cloud_project
+        )
     current = json.loads(GENDERS_FILE.read_text()) if GENDERS_FILE.exists() else {}
     merged = current
     for provider, env_key in PROVIDER_KEYS.items():
