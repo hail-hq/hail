@@ -10713,9 +10713,10 @@ components:
           title: Local Prefix Name
           description:
             "Name prefix of a hail_mail address: the part after the '+'.
-            A free name inside the workspace, such as a person or team. Only valid
-            for kind='hail_mail'. Falls back to a prefix derived from the organization
-            id if omitted."
+            An optional free name inside the workspace, such as a person or team.
+            Without one the address is <workspace>@<base>. Only valid for
+            kind='hail_mail'. Null or empty: no name. Omitted: the name part of
+            HAIL_MAIL_FROM if set, else a prefix derived from the organization id."
         local_prefix_user:
           anyOf:
             - type: string
@@ -10740,15 +10741,19 @@ components:
 
         For ``kind='hail_mail'`` ``domain`` is omitted; the server composes
 
-        the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``.
+        the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``,
 
-        Both prefixes are optional in the body. The workspace prefix falls back
+        or ``<local_prefix_workspace>@<base>`` when ``local_prefix_name`` is sent
 
-        to ``HAIL_MAIL_FROM`` or ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server
+        as null or empty. Both prefixes are optional in the body. The workspace
 
-        returns 503 if none is set. For ``kind='custom'`` ``domain`` is required
+        prefix falls back to ``HAIL_MAIL_FROM`` or
 
-        and the prefix fields must be omitted. ``local_prefix_user`` and
+        ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server returns 503 if none is set.
+
+        For ``kind='custom'`` ``domain`` is required and the prefix fields must
+
+        be omitted. ``local_prefix_user`` and
 
         ``local_prefix_org`` are the deprecated names of the two prefix fields."
     EmailDomainDnsCheck:
@@ -10859,9 +10864,10 @@ components:
             - type: "null"
           title: Local Prefix Name
           description:
-            "New name prefix: the part after the '+'. A free name inside
-            the workspace, such as a person or team. Only valid on kind='hail_mail'
-            rows. Omit to leave unchanged."
+            "New name prefix: the part after the '+'. An optional free name
+            inside the workspace, such as a person or team. Without one the address
+            is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or
+            empty removes the name. Omit to leave unchanged."
         local_prefix_user:
           anyOf:
             - type: string
@@ -10947,7 +10953,9 @@ components:
         "Body for PATCH /email-domains/{id}.\n\nTwo clusters of mutable\
         \ fields:\n\n* Hail-mail addressing \u2014 the workspace/name prefix pair\
         \ (only valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if\
-        \ a tenant tries\n  to PATCH these on a custom row).\n* Send switch \u2014\
+        \ a tenant tries\n  to PATCH these on a custom row). A null or empty name\
+        \ prefix removes\n  the name; on a custom row, which has none, it changes\
+        \ nothing.\n* Send switch \u2014\
         \ ``sends_enabled`` (only valid on ``kind='custom'``\n  rows; the handler\
         \ returns 422 otherwise). ``false`` stops the\n  domain from sending at all:\
         \ skipped by sender selection, explicit\n  ``from`` refused.\n* Inbound action\
@@ -10998,7 +11006,9 @@ components:
           title: Local Prefix Name
           description:
             "Name prefix of a hail_mail address: the part after the '+'.
-            A free name inside the workspace, such as a person or team. Null for kind='custom'."
+            An optional free name inside the workspace, such as a person or team.
+            Without one the address is <workspace>@<base>. Null for kind='custom'
+            and for a hail_mail address without a name."
         verification_status:
           type: string
           enum:

@@ -199,6 +199,43 @@ func TestEmailDomain_PrintsPrefixesFromAnOlderServer(t *testing.T) {
 	}
 }
 
+func TestEmailDomain_RegisterWithoutNameSendsEmptyName(t *testing.T) {
+	resp := sampleEmailDomainResponse("hail_mail")
+	resp.Domain = "alice@mail.hail.so"
+	resp.LocalPrefixName = nil
+	resp.LocalPrefixOrg = nil
+	srv := newFakeServer(t, http.StatusCreated, resp)
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "register",
+		"--kind", "hail_mail",
+		"--local-prefix-workspace", "alice",
+		"--local-prefix-name", "",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	// An empty name is sent, not dropped: the server reads it as "no name".
+	if name, present := body["local_prefix_name"]; !present || name != "" {
+		t.Fatalf("local_prefix_name must be sent empty, got %v", body)
+	}
+	if _, present := body["local_prefix_org"]; present {
+		t.Errorf("local_prefix_org should not be sent, got %v", body)
+	}
+	if !strings.Contains(stdout, "alice@mail.hail.so") {
+		t.Errorf("stdout missing address: %q", stdout)
+	}
+	if strings.Contains(stdout, "Name:") {
+		t.Errorf("a bare address prints no Name line: %q", stdout)
+	}
+}
+
 func TestEmailDomain_RegisterCustomReturnsDkim(t *testing.T) {
 	srv := newFakeServer(t, http.StatusCreated, sampleEmailDomainResponse("custom"))
 

@@ -3264,11 +3264,13 @@ type EmailCreateMessageType string
 // EmailDomainCreate Request body for POST /email-domains.
 //
 // For “kind='hail_mail'“ “domain“ is omitted; the server composes
-// the full address as “<local_prefix_workspace>+<local_prefix_name>@<base>“.
-// Both prefixes are optional in the body. The workspace prefix falls back
-// to “HAIL_MAIL_FROM“ or “HAIL_MAIL_DEFAULT_USER_PREFIX“; the server
-// returns 503 if none is set. For “kind='custom'“ “domain“ is required
-// and the prefix fields must be omitted. “local_prefix_user“ and
+// the full address as “<local_prefix_workspace>+<local_prefix_name>@<base>“,
+// or “<local_prefix_workspace>@<base>“ when “local_prefix_name“ is sent
+// as null or empty. Both prefixes are optional in the body. The workspace
+// prefix falls back to “HAIL_MAIL_FROM“ or
+// “HAIL_MAIL_DEFAULT_USER_PREFIX“; the server returns 503 if none is set.
+// For “kind='custom'“ “domain“ is required and the prefix fields must
+// be omitted. “local_prefix_user“ and
 // “local_prefix_org“ are the deprecated names of the two prefix fields.
 type EmailDomainCreate struct {
 	// Domain DNS domain to send from (e.g. 'acme.com'). Required for kind='custom'; must be omitted for kind='hail_mail'.
@@ -3277,7 +3279,7 @@ type EmailDomainCreate struct {
 	// Kind 'hail_mail' for a Hail-hosted address (domain omitted, composed from the prefix fields), or 'custom' to send from your own domain (domain required, prefix fields omitted).
 	Kind EmailDomainCreateKind `json:"kind"`
 
-	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. A free name inside the workspace, such as a person or team. Only valid for kind='hail_mail'. Falls back to a prefix derived from the organization id if omitted.
+	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Only valid for kind='hail_mail'. Null or empty: no name. Omitted: the name part of HAIL_MAIL_FROM if set, else a prefix derived from the organization id.
 	LocalPrefixName *string `json:"local_prefix_name,omitempty"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same meaning.
@@ -3337,7 +3339,8 @@ type EmailDomainListResponse struct {
 //
 //   - Hail-mail addressing — the workspace/name prefix pair (only valid on
 //     “kind='hail_mail'“ rows; the handler returns 422 if a tenant tries
-//     to PATCH these on a custom row).
+//     to PATCH these on a custom row). A null or empty name prefix removes
+//     the name; on a custom row, which has none, it changes nothing.
 //   - Send switch — “sends_enabled“ (only valid on “kind='custom'“
 //     rows; the handler returns 422 otherwise). “false“ stops the
 //     domain from sending at all: skipped by sender selection, explicit
@@ -3367,7 +3370,7 @@ type EmailDomainPatch struct {
 	// InboundEnabled Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.
 	InboundEnabled *bool `json:"inbound_enabled,omitempty"`
 
-	// LocalPrefixName New name prefix: the part after the '+'. A free name inside the workspace, such as a person or team. Only valid on kind='hail_mail' rows. Omit to leave unchanged.
+	// LocalPrefixName New name prefix: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or empty removes the name. Omit to leave unchanged.
 	LocalPrefixName *string `json:"local_prefix_name,omitempty"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same meaning.
@@ -3424,7 +3427,7 @@ type EmailDomainResponse struct {
 	// Kind 'hail_mail' (Hail-hosted address) or 'custom' (your own domain).
 	Kind EmailDomainResponseKind `json:"kind"`
 
-	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. A free name inside the workspace, such as a person or team. Null for kind='custom'.
+	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Null for kind='custom' and for a hail_mail address without a name.
 	LocalPrefixName *string `json:"local_prefix_name"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same value.

@@ -30,7 +30,8 @@ func newEmailDomainCmd(opts *Options) *cobra.Command {
 
 Two flavors of identity (POST body 'kind' field):
 
-  hail_mail   <user>+<org>@<HAIL_MAIL_BASE_DOMAIN> (operator-managed parent).
+  hail_mail   <workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>, or <workspace>@<HAIL_MAIL_BASE_DOMAIN>
+              without a name (operator-managed parent).
               Lands verified immediately; SES is never called.
   custom      Tenant DNS. SES returns 3 DKIM CNAMEs you must publish,
               then call 'verify' to flip the row to verified.`,
@@ -76,6 +77,10 @@ Examples:
   hail email domain register --kind hail_mail \
       --local-prefix-workspace acme --local-prefix-name amber
 
+  # Hail-mail with no name (acme@<base>):
+  hail email domain register --kind hail_mail \
+      --local-prefix-workspace acme --local-prefix-name ""
+
   # Custom domain (returns DKIM CNAMEs to publish):
   hail email domain register --kind custom --domain acme.com`,
 		Args:    cobra.NoArgs,
@@ -87,7 +92,7 @@ Examples:
 	cmd.Flags().StringVar(&f.kind, "kind", "", "Identity kind: hail_mail or custom")
 	cmd.Flags().StringVar(&f.domain, "domain", "", "DNS domain — required if --kind=custom; omit for --kind=hail_mail")
 	cmd.Flags().StringVar(&f.workspacePrefix, "local-prefix-workspace", "", "Part before the '+' for kind=hail_mail. It names the workspace, held by one workspace only (falls back to HAIL_MAIL_DEFAULT_USER_PREFIX plus a per-organization token)")
-	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "Part after the '+' for kind=hail_mail, a free name inside the workspace (falls back to a value derived from the organization id)")
+	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "Part after the '+' for kind=hail_mail, a free name inside the workspace. Pass \"\" for no name (<workspace>@<base>). Omitted: a value derived from the organization id")
 	// Old names of the two flags above, kept so existing scripts still work.
 	cmd.Flags().StringVar(&f.oldWorkspacePrefix, "local-prefix-user", "", "Deprecated: use --local-prefix-workspace")
 	_ = cmd.Flags().MarkDeprecated("local-prefix-user", "use --local-prefix-workspace")
@@ -143,12 +148,16 @@ func runEmailDomainRegister(
 		LocalPrefixWorkspace: strPtr(f.workspacePrefix),
 		LocalPrefixName:      strPtr(f.namePrefix),
 	}
+	// An empty --local-prefix-name asks for no name: <workspace>@<base>.
+	if f.namePrefix == "" && cmd.Flags().Changed("local-prefix-name") {
+		body.LocalPrefixName = &f.namePrefix
+	}
 	// A deprecated flag used alone is sent under its old key, so a server
 	// from before the rename still accepts it.
 	if f.workspacePrefix == "" {
 		body.LocalPrefixUser = strPtr(f.oldWorkspacePrefix)
 	}
-	if f.namePrefix == "" {
+	if f.namePrefix == "" && body.LocalPrefixName == nil {
 		body.LocalPrefixOrg = strPtr(f.oldNamePrefix)
 	}
 
