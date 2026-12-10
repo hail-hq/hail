@@ -143,7 +143,7 @@ async def test_places_is_not_read_as_a_number_id(client, org_and_key, monkeypatc
     route, and the text as typed is checked as an exact city name."""
     _, _, key = org_and_key
     monkeypatch.setattr(settings, "google_cloud_project", "")
-    monkeypatch.setattr(google, "_warned_no_key", True)
+    monkeypatch.setattr(google, "_warned_no_project", True)
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_google_cache", _TtlCache(10, 600))
     monkeypatch.setattr(number_places, "_city_cache", _TtlCache(10, 600))
