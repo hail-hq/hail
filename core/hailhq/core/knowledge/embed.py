@@ -59,8 +59,9 @@ logger = logging.getLogger(__name__)
 
 # The width of ``knowledge_pieces.embedding`` (the knowledge base migration).
 DIMS = 1536
-# Texts per request: Vertex AI takes at most 250, Gemini's OpenAI-compatible
-# endpoint 100.
+# Texts per request: Vertex AI takes at most 250 for gemini-embedding-001
+# (checked live on 2026-12-10: 250 answered, 251 refused), Gemini's
+# OpenAI-compatible endpoint 100.
 BATCH = 100
 # Characters of one text sent: pieces are about 500 tokens and CSV cards at
 # most 2,000 characters, so this only guards the model's input limit
