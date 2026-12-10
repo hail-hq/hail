@@ -51,6 +51,7 @@ __all__ = [
     "EMPTY_REPLY_SKIP",
     "EXPIRED_SKIP",
     "INSUFFICIENT_FUNDS_SKIP",
+    "MARKETING_MESSAGE_SKIP",
     "MAX_ATTEMPTS",
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
@@ -58,7 +59,6 @@ __all__ = [
     "PROVIDER_ERROR_SKIP",
     "REPLY_FAILED_SKIP",
     "RETRY_BACKOFF",
-    "SALES_MESSAGE_SKIP",
     "SEND_BLOCKED_SKIP",
     "SKIP_REASONS",
     "SMS_REGISTRATION_SKIP",
@@ -110,9 +110,9 @@ THREAD_CAP_SKIP = "thread_cap"
 SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
 AGENT_CAPS_SKIP = "agent_caps"
-# The send intent check (``compliance_gate.check_send_intent``) found a sales
-# or promotional reply. Agent texts are not marked marketing.
-SALES_MESSAGE_SKIP = "sales_message"
+# The send intent check (``compliance_gate.check_send_intent``) found a
+# marketing reply. Agent texts are not marked marketing.
+MARKETING_MESSAGE_SKIP = "marketing_message"
 # A failed send: the carrier could not be reached, or it refused the reply
 # (its own error code stays in ``sms.error_code`` of the reply row).
 PROVIDER_ERROR_SKIP = "provider_error"
@@ -131,7 +131,7 @@ SKIP_REASONS = frozenset(
         SEND_BLOCKED_SKIP,
         SMS_REGISTRATION_SKIP,
         AGENT_CAPS_SKIP,
-        SALES_MESSAGE_SKIP,
+        MARKETING_MESSAGE_SKIP,
         PROVIDER_ERROR_SKIP,
         CARRIER_REJECTED_SKIP,
         REPLY_FAILED_SKIP,

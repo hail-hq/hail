@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.browser_messaging import lease_browser_sms
-from hailhq.api.routes.internal.agent import _SPOKEN_SALES_TEXT
+from hailhq.api.routes.internal.agent import _SPOKEN_MARKETING_TEXT
 from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_BYTES
@@ -1184,7 +1184,7 @@ async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
     await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
     await lease_browser_sms(async_session, call)
     await async_session.commit()
-    model = AsyncMock(return_value=_answer(is_sales_or_promotion=True))
+    model = AsyncMock(return_value=_answer(is_marketing=True))
     monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: True)
     monkeypatch.setattr(compliance_gate, "read_text", model)
 
@@ -1197,7 +1197,7 @@ async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
 
     path = "/internal/agent/send-sms"
     refused = (await post(client, path, payload("20% off today only"))).json()
-    assert refused == {"ok": False, "spoken": _SPOKEN_SALES_TEXT}
+    assert refused == {"ok": False, "spoken": _SPOKEN_MARKETING_TEXT}
     sms_mock.send_sms.assert_not_called()
     model.return_value = _answer()
     for _ in range(3):

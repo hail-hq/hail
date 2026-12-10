@@ -29,7 +29,7 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
-A `place_call` or `send_sms` that reads like a sales or promotional message must set `message_type` to `marketing` and say in `consent_source` how the person agreed. Hail refuses one marked `informational`, and refuses a sales message whose content shows the person did not agree to hear from you.
+A `place_call` or `send_sms` that reads like a marketing message must set `message_type` to `marketing` and say in `consent_source` how the person agreed. Hail refuses one marked `informational`, and refuses a marketing message whose content shows the person did not agree to hear from you.
 
 | Tool                            | Does                                                                                                                                          |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
