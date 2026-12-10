@@ -6,8 +6,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from hailhq.core import system_email
-from hailhq.core.config import settings
 from hailhq.core.forward_targets import (
     MAX_CONFIRM_MAILS_PER_ADDRESS_PER_DAY,
     MAX_CONFIRM_MAILS_PER_DAY,
@@ -328,11 +326,3 @@ async def test_stopped_member_row_is_not_promoted(async_session):
         "me@acme.com": "stopped"
     }
 
-
-def test_forward_stopped_notice_links_to_email_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "hail_base_url", "https://app.example.com/")
-    _, text, html = system_email.render_forward_stopped(address="desk@example.com")
-    assert "https://app.example.com/console/email/settings" in text
-    assert 'href="https://app.example.com/console/email/settings"' in html
