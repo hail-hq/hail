@@ -25,6 +25,8 @@ from hailhq.core.models import (
 )
 from sqlalchemy import select
 
+from .test_send_intent_api import _answer
+
 SECRET = "browser-messaging-test"
 
 
@@ -1182,14 +1184,7 @@ async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
     await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
     await lease_browser_sms(async_session, call)
     await async_session.commit()
-    answer = {
-        "reason": "A discount offer.",
-        "is_sales_or_promotion": True,
-        "recipient_requested_contact": "unknown",
-        "declared_type_matches": False,
-        "recipient_country_rules_note": "",
-    }
-    model = AsyncMock(return_value=answer)
+    model = AsyncMock(return_value=_answer(is_sales_or_promotion=True))
     monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: True)
     monkeypatch.setattr(compliance_gate, "read_text", model)
 
@@ -1204,7 +1199,7 @@ async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
     refused = (await post(client, path, payload("20% off today only"))).json()
     assert refused == {"ok": False, "spoken": _SPOKEN_SALES_TEXT}
     sms_mock.send_sms.assert_not_called()
-    model.return_value = {**answer, "is_sales_or_promotion": False}
+    model.return_value = _answer()
     for _ in range(3):
         assert (await post(client, path, payload("A short text"))).json()["ok"]
     assert sms_mock.send_sms.call_count == 3

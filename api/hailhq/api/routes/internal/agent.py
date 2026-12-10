@@ -1364,6 +1364,11 @@ async def _shared_denial(
     return None
 
 
+def _browser_text_too_long(call: Call, text: str) -> bool:
+    """A browser test text holds at most 70 characters; emoji count twice."""
+    return call.transport == "browser" and len(text.encode("utf-16-le")) // 2 > 70
+
+
 @router.post("/send-sms", response_model=AgentSendResponse)
 async def agent_send_sms(
     body: AgentSendSmsRequest,
@@ -1380,7 +1385,8 @@ async def agent_send_sms(
         else None
     )
     if to and (
-        await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
+        _browser_text_too_long(live, body.body)
+        or await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
         or await _shared_denial(db, live, "text", to)
     ):
         to = None
@@ -1416,7 +1422,7 @@ async def agent_send_sms(
     if call.status != "in_progress":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
 
-    if call.transport == "browser" and len(body.body.encode("utf-16-le")) // 2 > 70:
+    if _browser_text_too_long(call, body.body):
         return AgentSendResponse(
             ok=False,
             spoken="Keep test texts to 70 characters. Emoji count twice. Nothing was sent.",
@@ -2259,8 +2265,8 @@ async def _run_member_phone(
     """The number the email run's ``send_sms`` will text, read before the
     thread lock for the send intent check. None when the name does not name
     one member with a phone, the text was already sent, the run is not
-    running or the workspace has no funds: the route answers those under
-    the lock (see ``_screened_result``)."""
+    running, it used all its tool sends or the workspace has no funds: the
+    route answers those under the lock (see ``_screened_result``)."""
     inbound = await db.get(Email, body.inbound_email_id)
     if (
         inbound is None
@@ -2270,6 +2276,8 @@ async def _run_member_phone(
         return None
     org = inbound.organization_id
     if await _prior_send(db, Sms, org, body.tool_invocation_id):
+        return None
+    if await tool_sends_for_reply(db, inbound) >= MAX_TOOL_SENDS:
         return None
     matches = await resolve_member_phones(db, org, body.recipient_name)
     if len(matches) != 1 or matches[0] is None:
