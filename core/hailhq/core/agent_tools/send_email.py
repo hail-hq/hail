@@ -2,10 +2,13 @@
 
 Recipients are names of org members (see ``list_contacts``) or saved
 contacts with an email address, or :data:`SELF_RECIPIENT` for the person
-on the call or the sender of the email. A spoken or typed address is never
-accepted: nothing proves the person owns it, and it would let anyone use
-the org's domain to send spam. Resolution, gate, cap, and billing run server-side in
-``/internal/agent/send-email``.
+on the call or the sender of the email. A typed address is never accepted,
+and a name never takes a spoken one: nothing proves the person owns it, and
+it would let anyone use the org's domain to send spam. The one exception is
+a follow-up to the caller with no address on file: ``email_address`` with
+:data:`SELF_RECIPIENT`, which the route caps per call, per address and per
+workspace and marks with fixed lines. Resolution, gate, cap, and billing run
+server-side in ``/internal/agent/send-email``.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 MAX_RECIPIENT_NAME_CHARS = 200
 MAX_SUBJECT_CHARS = 200
 MAX_BODY_CHARS = 5000
+# Longest address RFC 5321 allows on the wire.
+MAX_ADDRESS_CHARS = 254
 
 # recipient_name for the person the agent talks to: the caller's own address
 # on file on a call, the proven sender in an email run. Never a name lookup.
@@ -131,19 +136,29 @@ def caller_email_subject(
 
 
 def caller_email_body(
-    body_text: str, org_name: str | None, language: str | None = None
+    body_text: str,
+    org_name: str | None,
+    language: str | None = None,
+    *,
+    spoken: bool = False,
 ) -> str:
-    """The body of an email to the caller's own address on file: a fixed
-    first line and footer, in the call's language, around the agent's text.
-    Caller ID picked the address and can be faked, so the reader learns why
-    it came and that they can ignore it."""
+    """The body of an email to the caller's own address: a fixed first line
+    and footer, in the call's language, around the agent's text. Caller ID
+    picked the address on file and can be faked, and nothing proves a
+    ``spoken`` address is the caller's, so the reader learns why it came and
+    that they can ignore it."""
     lines = caller_email_lines(language)
     name = _org_name(org_name)
+    footer = (
+        _fill(lines.footer_spoken, lines.footer_spoken_unnamed, name)
+        if spoken
+        else _fill(lines.footer, lines.footer_unnamed, name)
+    )
     return (
         f"{_fill(lines.first_line, lines.first_line_unnamed, name)}\n\n"
         f"{body_text.strip()}\n\n"
         "-- \n"
-        f"{_fill(lines.footer, lines.footer_unnamed, name)}"
+        f"{footer}"
     )
 
 
@@ -233,6 +248,11 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
         invocation = uuid.uuid4()
         path = "/internal/agent/send-email"
         source = {"call_id": str(ctx.call_id)}
+        spoken = str(args.get("email_address") or "").strip()
+        if spoken:
+            # Whole: the route refuses one that is too long, and the model
+            # asks again.
+            source["email_address"] = spoken
     resp = await ctx.api.post(
         path,
         {
@@ -257,9 +277,10 @@ SPEC = ToolSpec(
         "Send an email to a team member (use list_contacts to see who) or a "
         "saved contact, by name. When the person on the call wants it sent to "
         f'themselves ("me", "my email"), set recipient_name to "{SELF_RECIPIENT}". '
-        "It cannot email an address someone says or "
-        "types. If asked to, politely say you can only email addresses already "
-        "on file, to prevent spam. When the person on the call asks "
+        "If no address is on file for them, the result says so: then ask them "
+        "to spell their email address, read it back, and after their yes send "
+        "again with it as email_address. It cannot email any other address "
+        "someone says. When the person on the call asks "
         "for the email, send it right away; their request is the "
         "confirmation. Reattach original files with their attachment_ids and reply_to_email_id from this person’s email thread. Never invent file IDs. Then say it is sent. Ask one short question only when "
         "the recipient, the channel (text or email) or the content is "
@@ -294,6 +315,15 @@ SPEC = ToolSpec(
                 "description": "Plain-text email body.",
                 "maxLength": MAX_BODY_CHARS,
             },
+            "email_address": {
+                "type": "string",
+                "maxLength": MAX_ADDRESS_CHARS,
+                "description": (
+                    f'Only with recipient_name "{SELF_RECIPIENT}", after the '
+                    "result said no address is on file: the address the person "
+                    "on the call spelled out and confirmed."
+                ),
+            },
         },
         "required": ["recipient_name", "subject", "body_text"],
     },
@@ -302,9 +332,19 @@ SPEC = ToolSpec(
     execute=_execute,
 )
 
+_RUN_PARAMETERS = {
+    **SPEC.parameters,
+    "properties": {
+        key: value
+        for key, value in SPEC.parameters["properties"].items()
+        if key != "email_address"
+    },
+}
+
 # In an email run there is no one on a call. The rest of the spec is the same.
 EMAIL_RUN_SPEC = dataclasses.replace(
     SPEC,
+    parameters=_RUN_PARAMETERS,
     description=(
         "Send an email to a team member (use list_contacts to see who) or a "
         "saved contact, by name. To email the sender of this email, set "

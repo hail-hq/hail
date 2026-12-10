@@ -413,10 +413,12 @@ func newEmailDomainRouteCmd(opts *Options) *cobra.Command {
 
 A new agent starts at members unless the same call passes --scope.
 --scope members (default): verified members of the organization whose mail
-passes DMARC. --scope anyone: every sender whose mail passes DMARC and the spam
-checks. With anyone, a stranger can make the agent use its tools. Mail without
-a DMARC pass gets no reply. A custom domain must be verified with inbound and
-sending on. Routing an agent's first address turns on its Email.`,
+passes DMARC, and a caller answering the email their call sent them, who gets
+the same tools the agent has on calls. --scope anyone: every sender whose mail
+passes DMARC and the spam checks. With anyone, a stranger can make the agent
+use its tools. Mail without a DMARC pass gets no reply. A custom domain must be
+verified with inbound and sending on. Routing an agent's first address turns on
+its Email.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := uuid.Parse(args[0])

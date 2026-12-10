@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -19,6 +22,7 @@ from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
+from hailhq.core.integrations import zendesk
 from hailhq.core.models import (
     Agent,
     AuditLog,
@@ -36,6 +40,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
+from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -362,6 +367,8 @@ async def test_send_email_reaches_a_saved_contact_by_name(
     assert (await _send_email_to_name(client, call, "sam lee"))["ok"] is True
     rows = (await async_session.execute(Email.__table__.select())).fetchall()
     assert [r.to_addresses for r in rows] == [["sam@northgate.test"]]
+    # Not the caller: a reply from this contact stays with the team.
+    assert "caller_follow_up" not in rows[0].metadata
 
 
 async def test_send_email_refuses_a_name_not_on_file(
@@ -1809,3 +1816,481 @@ async def test_send_sms_texts_from_the_registered_number(
     assert resp.json()["ok"] is True, resp.text
     sent = (await async_session.execute(select(Sms))).scalar_one()
     assert sent.from_e164 == "+14155550098"
+
+
+# --- Follow-up to the caller: spoken address, help desk email, reply route --
+
+
+async def _send_email_me(client, call, address=None, name="me", **extra):
+    payload = json.dumps(
+        {
+            "call_id": str(call.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            **extra,
+            "recipient_name": name,
+            "subject": "Your answer",
+            "body_text": "Here is what you asked about.",
+            **({"email_address": address} if address else {}),
+        }
+    ).encode()
+    resp = await client.post(
+        "/internal/agent/send-email", content=payload, headers=_signed(payload)
+    )
+    return resp.json()
+
+
+async def test_send_email_me_reaches_an_address_the_caller_said(
+    client, async_session, email_mock, add_phone_number
+):
+    """No address on file: the caller spells one. It gets the fixed lines,
+    with the footer for an address said on a call, and is marked."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    async_session.add(Organization(id=org, name="Northgate Dental", origin="human"))
+    await async_session.commit()
+
+    data = await _send_email_me(client, call, " Sam.Lee@Example.net ")
+    assert data == {"ok": True, "spoken": "Email sent."}
+    row = (await async_session.execute(select(Email))).scalar_one()
+    assert row.to_addresses == ["sam.lee@example.net"]
+    assert row.subject == "From a phone call with Northgate Dental: Your answer"
+    assert row.body_text.endswith(
+        "someone gave this email address during a phone call with Northgate"
+        " Dental. If that was not you, you can ignore it."
+    )
+    assert row.metadata_["spoken_address"] == "sam.lee@example.net"
+    # No address routes mail to the call's agent: a reply stays with the team.
+    assert "caller_follow_up" not in row.metadata_
+
+
+async def _another_call(session, call: Call) -> Call:
+    """A second live call on the same number."""
+    other = Call(
+        organization_id=call.organization_id,
+        from_number_id=call.from_number_id,
+        from_e164=call.from_e164,
+        to_e164="+14155550124",
+        status="in_progress",
+        voice_config={},
+        metadata_={CALL_META_BILLED: False},
+    )
+    session.add(other)
+    await session.commit()
+    return other
+
+
+async def test_a_spoken_address_gets_one_email_per_call_and_address(
+    client, async_session, email_mock, add_phone_number
+):
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
+
+    again = await _send_email_me(client, call, "alex.kim@example.net")
+    assert again["ok"] is False and "limit" in again["spoken"]
+    # Another call cannot send the same address a second email today.
+    other = await _another_call(async_session, call)
+    repeat = await _send_email_me(client, other, "SAM.LEE@example.net")
+    assert repeat["ok"] is False and "limit" in repeat["spoken"]
+    assert await _sent_to(async_session) == [["sam.lee@example.net"]]
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["sam.lee+news@example.net", "SAM.LEE@example.net.", "sam.lee@example.net"],
+)
+async def test_one_mailbox_counts_once_however_it_is_written(
+    client, async_session, email_mock, add_phone_number, written
+):
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
+    other = await _another_call(async_session, call)
+    data = await _send_email_me(client, other, written)
+    assert data["ok"] is False and "limit" in data["spoken"]
+
+
+async def test_a_workspace_has_a_daily_cap_on_spoken_addresses(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    monkeypatch.setattr(agent_route, "MAX_SPOKEN_EMAILS_PER_DAY", 1)
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
+    other = await _another_call(async_session, call)
+    data = await _send_email_me(client, other, "alex.kim@example.net")
+    assert data["ok"] is False and "limit" in data["spoken"]
+    # Capped: "me" with nothing on file says so, not "spell it".
+    again = (await _send_email_me(client, other))["spoken"]
+    assert "reached the limit for now" in again and "spell" not in again
+
+
+@pytest.mark.parametrize(
+    ("name", "address", "words"),
+    [
+        ("Sam Lee", "sam.lee@example.net", 'only for recipient_name "me"'),
+        ("me", "sam.lee at example", "not a complete email address"),
+    ],
+)
+async def test_a_spoken_address_only_reaches_the_caller(
+    client, async_session, email_mock, add_phone_number, name, address, words
+):
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    async_session.add(
+        Contact(organization_id=org, name="Sam Lee", email="sam@northgate.test")
+    )
+    await async_session.commit()
+    data = await _send_email_me(client, call, address, name=name)
+    assert data["ok"] is False and words in data["spoken"]
+    assert await _sent_to(async_session) == []
+
+
+async def test_an_address_on_file_wins_over_a_spoken_one(
+    client, async_session, email_mock, add_phone_number
+):
+    """Caller ID found the caller's saved address: a different spoken one is
+    refused, so a caller cannot redirect mail meant for the saved contact."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    async_session.add(
+        Contact(
+            organization_id=org,
+            name="Sam Lee",
+            email="sam@northgate.test",
+            phone_e164=call.to_e164,
+        )
+    )
+    await async_session.commit()
+    data = await _send_email_me(client, call, "alex.kim@example.net")
+    assert data["ok"] is False and "already on file" in data["spoken"]
+    assert (await _send_email_me(client, call, "SAM@northgate.test"))["ok"] is True
+    assert await _sent_to(async_session) == [["sam@northgate.test"]]
+
+
+async def _routed_agent_call(session, org, add_phone_number, *, scope="members"):
+    """A call taken by an agent that also answers the workspace's email."""
+    agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
+    session.add(agent)
+    await session.flush()
+    call = await _insert_live_call(session, org, add_phone_number, agent_id=agent.id)
+    session.add_all(
+        [
+            EmailDomain(
+                organization_id=org,
+                kind="custom",
+                domain="mail.a.test",
+                verification_status="verified",
+            ),
+            EmailDomain(
+                organization_id=org,
+                kind="hail_mail",
+                domain="amber-heron-42+northgate@mail.hail.test",
+                local_prefix_workspace="amber-heron-42",
+                local_prefix_name="northgate",
+                verification_status="verified",
+                email_agent_id=agent.id,
+                email_agent_scope=scope,
+            ),
+        ]
+    )
+    await session.commit()
+    return agent, call
+
+
+async def test_a_follow_up_goes_out_from_the_agents_own_address(
+    client, async_session, email_mock, add_phone_number
+):
+    """The caller's reply must reach the agent, so the email comes from the
+    address routed to it, not the workspace's default sender."""
+    org = uuid.uuid4()
+    _, call = await _routed_agent_call(async_session, org, add_phone_number)
+    data = await _send_email_me(client, call, "sam.lee@example.net")
+    assert data == {
+        "ok": True,
+        "spoken": "Email sent. When they reply to it, you answer.",
+    }
+    row = (await async_session.execute(select(Email))).scalar_one()
+    assert row.from_address == "amber-heron-42+northgate@mail.hail.test"
+    assert row.metadata_["caller_follow_up"] == "true"
+    # A retry of the same send makes the same promise.
+    again = await _send_email_me(
+        client,
+        call,
+        "sam.lee@example.net",
+        tool_invocation_id=row.metadata_["tool_invocation_id"],
+    )
+    assert again == data
+    assert await _sent_to(async_session) == [["sam.lee@example.net"]]
+
+
+@pytest.mark.parametrize("scope", ["members", "anyone"])
+async def test_no_address_on_file_says_what_to_do_next(
+    client, async_session, email_mock, add_phone_number, scope
+):
+    """The refusal asks for a spoken address. Only an address that answers
+    anyone is offered for the caller to write to first."""
+    org = uuid.uuid4()
+    _, call = await _routed_agent_call(
+        async_session, org, add_phone_number, scope=scope
+    )
+    spoken = (await _send_email_me(client, call))["spoken"]
+    assert "spell their email address" in spoken
+    offered = "amber-heron-42+northgate@mail.hail.test to write to" in spoken
+    assert offered is (scope == "anyone")
+
+
+async def test_send_email_me_finds_the_callers_help_desk_email(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """Not in the contact book, but the connected help desk has the caller's
+    number with an email: "me" reaches it."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    monkeypatch.setattr(
+        agent_route, "usable_connection", AsyncMock(return_value=object())
+    )
+    lookup = AsyncMock(
+        return_value=zendesk.Lookup(
+            zendesk.ZendeskUser(id=7, name="Sam Lee", email="Sam.Lee@Example.net"), 1
+        )
+    )
+    monkeypatch.setattr(agent_route.zendesk, "lookup_user", lookup)
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    assert (await _send_email_me(client, call))["ok"] is True
+    assert await _sent_to(async_session) == [["sam.lee@example.net"]]
+    assert lookup.await_args.args[1].phone == call.to_e164
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+async def test_a_failed_help_desk_lookup_asks_to_try_again(
+    client, async_session, email_mock, add_phone_number, monkeypatch, failure
+):
+    """A failed lookup is not "no address": the help desk may hold one that
+    a spelled address must not replace. Nothing is kept, so the next send
+    looks again."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    monkeypatch.setattr(
+        agent_route, "usable_connection", AsyncMock(return_value=object())
+    )
+    if failure == "timeout":
+
+        async def slow(*_args):
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(agent_route, "_HELP_DESK_EMAIL_WAIT", 0.01)
+        lookup = AsyncMock(side_effect=slow)
+    else:
+        lookup = AsyncMock(side_effect=RuntimeError("help desk down"))
+    monkeypatch.setattr(agent_route.zendesk, "lookup_user", lookup)
+    for address in (None, "sam.lee@example.net"):
+        data = await _send_email_me(client, call, address)
+        assert data["ok"] is False and "could not be checked" in data["spoken"]
+    assert lookup.await_count == 2
+    await async_session.refresh(call)
+    assert "help_desk_email" not in call.metadata_
+    assert await _sent_to(async_session) == []
+
+
+def _found(call: Call, address: str) -> str:
+    """The kept marker: HMAC-SHA256 of the call id and the mailbox, under a
+    key derived from the provider secret key."""
+    secret = settings.hail_provider_secret_key.encode()
+    key = hmac.new(secret, b"hail help desk email v1", hashlib.sha256).digest()
+    message = f"{call.id}:{address}".encode()
+    return "found:" + hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+async def test_the_help_desk_answer_is_kept_when_the_send_is_refused_later(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """Found, then refused for files that are not in this conversation: the
+    answer stays on the call, only as a hash, so the address never shows in
+    call reads or webhooks. A spelled address is checked against it without
+    looking again."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    lookup = _help_desk(monkeypatch, "Sam.Lee@Example.net")
+    data = await _send_email_me(client, call, attachment_ids=[str(uuid.uuid4())])
+    assert data["ok"] is False and "not available" in data["spoken"]
+    await async_session.refresh(call)
+    assert call.metadata_["help_desk_email"] == _found(call, "sam.lee@example.net")
+    assert "example.net" not in json.dumps(call.metadata_)
+    # Not a plain hash, which guessing reverses.
+    plain = hashlib.sha256(b"sam.lee@example.net").hexdigest()
+    assert plain not in call.metadata_["help_desk_email"]
+    assert (await _send_email_me(client, call, "sam.lee+calls@example.net."))["ok"]
+    assert lookup.await_count == 1
+    sent = (await async_session.execute(select(Email))).scalar_one()
+    # The help desk's own address: the caller footer, not the spoken one.
+    assert "spoken_address" not in sent.metadata_
+
+
+async def test_a_me_send_looks_the_help_desk_up_again_for_the_address(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """Only the hash is kept, so "me" without a spelled address asks the
+    help desk again. If it fails then, nothing is sent."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    lookup = _help_desk(monkeypatch, "sam.lee@example.net")
+    assert (await _send_email_me(client, call))["ok"] is True
+    retried = str(uuid.uuid4())
+    assert (await _send_email_me(client, call, tool_invocation_id=retried))["ok"]
+    assert lookup.await_count == 2
+    # A retry of a send that went out replays it without asking again.
+    assert (await _send_email_me(client, call, tool_invocation_id=retried))["ok"]
+    assert lookup.await_count == 2
+    lookup.side_effect = RuntimeError("help desk down")
+    data = await _send_email_me(client, call)
+    assert data["ok"] is False and "could not be checked" in data["spoken"]
+    await async_session.refresh(call)
+    assert call.metadata_["help_desk_email"] == _found(call, "sam.lee@example.net")
+    assert await _sent_to(async_session) == [["sam.lee@example.net"]] * 2
+
+
+async def test_without_the_secret_key_the_help_desk_is_not_checked(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """No key to hash with: nothing is kept and nothing is sent, as when the
+    lookup fails."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    _help_desk(monkeypatch, "sam.lee@example.net")
+    monkeypatch.setattr(settings, "hail_provider_secret_key", "")
+    data = await _send_email_me(client, call)
+    assert data["ok"] is False and "could not be checked" in data["spoken"]
+    await async_session.refresh(call)
+    assert "help_desk_email" not in call.metadata_
+    assert await _sent_to(async_session) == []
+
+
+@pytest.mark.parametrize(
+    ("dialed_agent", "sms_enabled", "answered"),
+    [("same", True, True), ("none", False, False)],
+)
+async def test_a_text_says_when_the_reply_comes_back(
+    client,
+    async_session,
+    sms_mock,
+    add_phone_number,
+    dialed_agent,
+    sms_enabled,
+    answered,
+):
+    """The number routes texts to this agent: the result tells it the
+    person's reply reaches it. Otherwise the result promises nothing. A
+    retry of the same send says the same."""
+    agent, _, _, _, call = await _inbound_call_on_sms_number(
+        async_session, add_phone_number, dialed_agent=dialed_agent
+    )
+    agent.sms_enabled = sms_enabled
+    await async_session.commit()
+    body = _sms_payload(call.id)
+    spoken = []
+    for _ in range(2):
+        resp = await client.post(
+            "/internal/agent/send-sms", content=body, headers=_signed(body)
+        )
+        spoken.append(resp.json()["spoken"])
+    assert ("you answer" in spoken[0]) is answered
+    assert spoken[1] == spoken[0]
+    assert sms_mock.send_sms.await_count == 1
+
+
+async def test_a_custom_domain_follow_up_promises_no_answer(
+    client, async_session, email_mock, add_phone_number
+):
+    """A custom domain sends from noreply@, so the result does not say the
+    reply comes back."""
+    org = uuid.uuid4()
+    agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
+    async_session.add(agent)
+    await async_session.flush()
+    call = await _insert_live_call(
+        async_session, org, add_phone_number, agent_id=agent.id
+    )
+    async_session.add(
+        EmailDomain(
+            organization_id=org,
+            kind="custom",
+            domain="mail.northgate.test",
+            verification_status="verified",
+            inbound_enabled=True,
+            email_agent_id=agent.id,
+        )
+    )
+    await async_session.commit()
+    data = await _send_email_me(client, call, "sam.lee@example.net")
+    assert data == {"ok": True, "spoken": "Email sent."}
+    row = (await async_session.execute(select(Email))).scalar_one()
+    assert row.from_address == "noreply@mail.northgate.test"
+
+
+def _help_desk(monkeypatch, email):
+    """A connected help desk whose user for the caller has ``email``."""
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    monkeypatch.setattr(
+        agent_route, "usable_connection", AsyncMock(return_value=object())
+    )
+    user = zendesk.ZendeskUser(id=7, name="Sam Lee", email=email) if email else None
+    lookup = AsyncMock(return_value=zendesk.Lookup(user, 1 if user else 0))
+    monkeypatch.setattr(agent_route.zendesk, "lookup_user", lookup)
+    return lookup
+
+
+async def test_a_spelled_address_never_replaces_the_help_desk_email(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """Spelled first, with nothing kept yet: the lookup runs, finds the
+    caller's help desk email, and the other address is refused. The answer
+    stays on the call, so the next send does not look again."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    lookup = _help_desk(monkeypatch, "sam.lee@example.net")
+    data = await _send_email_me(client, call, "alex.kim@example.net")
+    assert data["ok"] is False and "already on file" in data["spoken"]
+    assert (await _send_email_me(client, call))["ok"] is True
+    assert await _sent_to(async_session) == [["sam.lee@example.net"]]
+    # The spelled check used the kept hash; the "me" send looked again.
+    assert lookup.await_count == 2
+
+
+async def test_a_kept_empty_help_desk_answer_lets_the_caller_spell_it(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    lookup = _help_desk(monkeypatch, None)
+    first = await _send_email_me(client, call)
+    assert first["ok"] is False and "spell their email address" in first["spoken"]
+    await async_session.refresh(call)
+    assert call.metadata_["help_desk_email"] == "none"
+    assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
+    assert lookup.await_count == 1
+    # The call's one spelled address is used: no point asking for another.
+    again = (await _send_email_me(client, call))["spoken"]
+    assert "limit for one call" in again and "spell" not in again
+
+
+async def test_a_too_long_spoken_address_is_refused_whole(
+    client, async_session, email_mock, add_phone_number
+):
+    """Passed whole and refused in words the model acts on: it asks again."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    data = await _send_email_me(client, call, "a" * 250 + "@example.net")
+    assert data["ok"] is False and "not a complete email address" in data["spoken"]
+    assert await _sent_to(async_session) == []
