@@ -208,11 +208,18 @@ def number_region(*numbers: str | None) -> str | None:
 def _local_part(match: re.Match[str]) -> bool:
     """Whether the code tag ``match`` is the part of an email address before
     the at sign: letters or a dash, no plus, and an at sign after it. A
-    number before " at" (call 2015550134 at nine) is still a number."""
-    return (
-        not match.group(1)
-        and not match.group(2).replace(" ", "").isdigit()
-        and _EMAIL_AFTER.match(match.string, match.end()) is not None
+    number before " at" (call 2015550134 at nine) is still a number, and so
+    is a dashed one before a time (call 201-555-0134 at 9.30): a domain's
+    last part starts with a letter."""
+    code = match.group(2)
+    if match.group(1) or code.replace(" ", "").isdigit():
+        return False
+    after = _EMAIL_AFTER.match(match.string, match.end())
+    if after is None:
+        return False
+    return not (
+        _PARTS.sub("", code).isdigit()
+        and match.string[after.end() : after.end() + 1].isdigit()
     )
 
 

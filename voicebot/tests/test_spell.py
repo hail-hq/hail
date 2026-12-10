@@ -103,6 +103,10 @@ def test_a_dash_in_a_code_is_a_pause_not_a_word():
     for local in ("sam-lee", "12-34"):
         text = f"<spell>{local}</spell> at northgate dot com"
         assert group_spelled_codes(text) == text
+    # A dashed number before a time is still a number.
+    assert group_spelled_codes("<spell>12-34</spell> at 9.30") == (
+        "<spell>12</spell>. <spell>34</spell> at 9.30"
+    )
 
 
 @pytest.mark.parametrize(
