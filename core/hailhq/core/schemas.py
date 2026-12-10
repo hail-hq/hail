@@ -255,7 +255,9 @@ class ConsentAttestationMixin(BaseModel):
         default="informational",
         description=(
             "'marketing' additionally requires a non-empty consent_source. "
-            "Use 'informational' for transactional/service communications."
+            "Use 'informational' for transactional/service communications. "
+            "A call or text that reads like a sales message but is marked "
+            "'informational' is refused with 403."
         ),
     )
 

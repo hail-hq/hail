@@ -14,6 +14,7 @@ import httpx
 import pytest
 from hailhq.api import deps
 from hailhq.core import compliance_gate
+from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.models import Agent, ApiKey, AuditLog, Call, Sms
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -249,22 +250,93 @@ async def test_a_workspace_without_credits_never_reaches_the_model(
     model.assert_not_awaited()
 
 
-def test_only_customer_written_sends_pass_content() -> None:
-    """The content the customer wrote reaches the gates from POST /calls
-    and POST /sms. Messages Hail writes itself call the gates without
-    ``content``."""
+def test_only_customer_written_sends_ask_the_model() -> None:
+    """The content the customer wrote reaches the send intent check from
+    POST /calls and POST /sms. Messages Hail writes itself never call it."""
     root = Path(__file__).resolve().parents[1] / "hailhq"
-    passing: set[str] = set()
+    calling: set[str] = set()
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in ("check_call_allowed", "check_sms_allowed")
-                and any(k.arg == "content" for k in node.keywords)
+                and node.func.id in ("check_send_intent", "check_send_intent_released")
             ):
-                passing.add(str(path.relative_to(root)))
-    assert passing == {"api/routes/calls.py", "api/routes/sms.py"}
+                calling.add(str(path.relative_to(root)))
+    assert calling == {"api/routes/calls.py", "api/routes/sms.py"}
+
+
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        # A ``from`` the workspace does not own.
+        (
+            "/calls",
+            {"from": "+14155550199", "system_prompt": "Offer our spring discount."},
+        ),
+        ("/sms", {"from": "+14155550199", "body": "20% off this weekend!"}),
+        # No ``from``, a US recipient, no number and no trial text to send.
+        ("/sms", {"body": "20% off this weekend!"}),
+    ],
+)
+async def test_a_send_that_fails_anyway_never_reaches_the_model(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    model: AsyncMock,
+    path: str,
+    body: dict,
+) -> None:
+    """A send the sender checks refuse gets its 422 without paying for
+    the model."""
+    _, _, plain = org_and_key
+    resp = await client.post(
+        path,
+        json={"to": TO, "recipient_consent": True, **body},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    model.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "path,channel,action,body",
+    [
+        ("/calls", "voice", "call.blocked", {"system_prompt": "Remind them."}),
+        ("/sms", "sms", "sms.blocked", {"body": "Your order shipped."}),
+    ],
+)
+async def test_a_blocked_recipient_is_refused_before_funds_are_checked(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    model: AsyncMock,
+    path: str,
+    channel: str,
+    action: str,
+    body: dict,
+) -> None:
+    """A workspace without credits that sends to a suppressed number gets
+    the 403 and its audit entry, as before the send intent check."""
+    org_id, _, plain = await insert_org_and_key(
+        async_session, org_slug="no-credits-blocked", initial_credit_cents=0
+    )
+    await add_suppression(
+        async_session,
+        organization_id=org_id,
+        recipient=TO,
+        channel=channel,
+        reason="manual",
+        source="test",
+    )
+    await async_session.commit()
+    resp = await client.post(
+        path,
+        json={"to": TO, "recipient_consent": True, **body},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 403, resp.text
+    assert (await _audit(async_session, action)).payload["checks"]["suppression_hit"]
+    model.assert_not_awaited()
 
 
 @pytest.mark.parametrize("console_session", [True, False])

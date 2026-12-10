@@ -57,7 +57,12 @@ from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.carrier_routing import PBX, voice_route
-from hailhq.core.compliance_gate import SendContent, check_call_allowed
+from hailhq.core.compliance_gate import (
+    GateResult,
+    SendContent,
+    check_call_allowed,
+    check_send_intent_released,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
@@ -255,6 +260,30 @@ TOO_MANY_CALLS_RESPONSES: dict[int | str, dict[str, Any]] = {
         )
     },
 }
+
+
+async def _refuse_blocked(
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    to: str,
+    gate: GateResult,
+) -> NoReturn:
+    """403: the compliance gate or the send intent check refused the call."""
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="call.blocked",
+        resource_type="call",
+        resource_id=None,
+        payload={"to": to, "reason": gate.reason, "checks": gate.checks},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise await cache_failure(
+        idem,
+        HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=gate.reason),
+    )
 
 
 async def _refuse_too_many_calls(
@@ -585,53 +614,12 @@ async def create_call(
                 ),
             )
 
-    # Funds before the compliance gate: its send intent check calls a paid
-    # model, which a workspace without credits must not reach.
-    await require_funds(db, principal, idem, "call")
-    # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap,
-    # then the send intent check on what the caller wrote (the agent's
-    # instructions when the request left them out). Also before any Call
-    # row is created and before a pool number is locked, so a denial has
-    # no resource to clean up; the audit entry below carries
-    # resource_id=None.
-    gate = await check_call_allowed(
-        db,
-        principal.organization_id,
-        body.to,
-        # Calls a person places in the console are not checked: the
-        # check covers sends from API keys and MCP.
-        content=(
-            None
-            if principal.console_session
-            else SendContent(
-                channel="call",
-                parts={
-                    "instructions": body.system_prompt or "",
-                    "opening_line": body.first_message or "",
-                },
-                message_type=body.message_type,
-            )
-        ),
-    )
+    # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap.
+    # Also before any Call row is created, so a denial has no resource to
+    # clean up; the audit entry below carries resource_id=None.
+    gate = await check_call_allowed(db, principal.organization_id, body.to)
     if not gate.allowed:
-        actor_user_id, actor_kind = actor_of(principal)
-        await write_audit_log(
-            organization_id=principal.organization_id,
-            api_key_id=principal.api_key_id,
-            action="call.blocked",
-            resource_type="call",
-            resource_id=None,
-            payload={"to": body.to, "reason": gate.reason, "checks": gate.checks},
-            actor_user_id=actor_user_id,
-            actor_kind=actor_kind,
-        )
-        raise await cache_failure(
-            idem,
-            HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN,
-                detail=gate.reason,
-            ),
-        )
+        await _refuse_blocked(principal, idem, body.to, gate)
 
     # The voice's provider is saved with the call, so the call never looks it
     # up. Found before the pool number is locked: a voice list can be slow.
@@ -671,6 +659,7 @@ async def create_call(
             idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
         ) from exc
 
+    await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active → shared
     #    pool. Pool numbers are never explicitly addressable; naming one would
@@ -705,6 +694,35 @@ async def create_call(
         over = await call_limit_reached(db, principal.organization_id, lock=False)
         if over is not None:
             await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
+    # The send intent check reads what the caller wrote (the agent's
+    # instructions when the request left them out). It runs after every
+    # check that refuses for free, so a call that fails anyway never pays
+    # for the model, and before the pool number is locked: it commits and
+    # waits for the model. The commit keeps the agent caps' attempt log, so
+    # a call refused from here on still counts as an attempt. Calls a person
+    # places in the console are not checked: the check covers sends from
+    # API keys and MCP.
+    if not principal.console_session:
+        intent = await check_send_intent_released(
+            db,
+            SendContent(
+                channel="call",
+                parts={
+                    "instructions": body.system_prompt or "",
+                    "opening_line": body.first_message or "",
+                },
+                message_type=body.message_type,
+            ),
+            body.to,
+        )
+        gate.checks.update(intent.checks)
+        if not intent.allowed:
+            await _refuse_blocked(
+                principal,
+                idem,
+                body.to,
+                GateResult(allowed=False, reason=intent.reason, checks=gate.checks),
+            )
     if from_number is None:
         # Only a number that can call: an SMS-only pool number cannot.
         pool_number = await claim_pool_number(db, capability="voice")

@@ -18,10 +18,12 @@ from hailhq.core.compliance_gate import (
     SendContent,
     check_call_allowed,
     check_send_intent,
+    check_send_intent_released,
     check_sms_allowed,
 )
 from hailhq.core.config import settings
 from hailhq.core.providers.llm import document_reader
+from sqlalchemy import select
 
 TO = "+14155550142"
 
@@ -289,39 +291,31 @@ async def test_no_model_configured_is_skipped(
     model.assert_not_awaited()
 
 
-async def test_gates_without_content_never_ask_the_model(
-    async_session, model: AsyncMock
-) -> None:
-    """A gate called without content (a message Hail writes itself) runs
-    only the other checks."""
+async def test_the_gates_never_ask_the_model(async_session, model: AsyncMock) -> None:
+    """The gate checks are free. The routes run the send intent check
+    after them, and after every other check that refuses for free."""
     org_id = uuid.uuid4()
     assert (await check_sms_allowed(async_session, org_id, TO)).allowed
     assert (await check_call_allowed(async_session, org_id, TO)).allowed
     model.assert_not_awaited()
 
 
-async def test_the_gates_run_the_check_last(
-    async_session, model: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_the_released_check_ends_the_transaction_first(
+    async_session, model: AsyncMock
 ) -> None:
-    org_id = uuid.uuid4()
-    model.return_value = _answer(is_sales_or_promotion=True)
-    content = SendContent(
-        channel="call",
-        parts={"instructions": "Sell.", "opening_line": ""},
-        message_type="informational",
-    )
-    result = await check_call_allowed(async_session, org_id, TO, content=content)
-    assert not result.allowed
-    assert result.checks["intent"]["refused"] == "mislabeled_sales"
-    assert result.checks["suppression_hit"] is False
+    """No pooled connection or lock is held while the model reads."""
+    await async_session.execute(select(1))
+    assert async_session.in_transaction()
+    during: list[bool] = []
 
-    # A send the cheap checks already refuse never reaches the model.
-    model.reset_mock()
-    monkeypatch.setattr(settings, "hail_blocked_e164_prefixes", "+1415")
-    result = await check_sms_allowed(async_session, org_id, TO, content=_text("Sell."))
-    assert not result.allowed
-    assert "intent" not in result.checks
-    model.assert_not_awaited()
+    def answer(**_: object) -> dict:
+        during.append(async_session.in_transaction())
+        return _answer()
+
+    model.side_effect = answer
+    result = await check_send_intent_released(async_session, _text("Hi."), TO)
+    assert result.allowed
+    assert during == [False]
 
 
 async def test_the_limit_covers_all_pieces_together(model: AsyncMock) -> None:

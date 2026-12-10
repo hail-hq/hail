@@ -22,7 +22,7 @@ into its own "call.create"/"email.create" audit payload, so a scrub
 result is logged for every send, not just blocked ones.
 
 Send intent check (``SendContent``, calls and texts only): when the route
-passes the content its customer wrote (a call's instructions and opening
+passes the content its customer wrote to ``check_send_intent_released`` (a call's instructions and opening
 line, a text's body), a model reads it and returns facts: is it a sales or
 promotional message, did the recipient ask to be contacted, and a note on
 the destination's rules. The code decides (``_intent_refusal``): a sales
@@ -31,7 +31,9 @@ shows the recipient did not ask for it. The model's note on the country is
 logged, never used to refuse. The content is untrusted: it goes to the
 model as JSON data, and the instructions sit in the system prompt. The
 customer's own sends pass their content (``POST /calls``, ``POST /sms``);
-messages Hail writes itself pass none. If the model is not configured,
+messages Hail writes itself pass none. The routes run it after every check
+that refuses for free (the gate above, funds, the sender checks), so a
+send that fails anyway never pays for the model. If the model is not configured,
 slow or failing, the send goes ahead (fail open) and ``checks["intent"]``
 says why it was not checked.
 """
@@ -63,6 +65,7 @@ __all__ = [
     "check_email_allowed",
     "check_national_dnc",
     "check_send_intent",
+    "check_send_intent_released",
     "check_sms_allowed",
     "normalize_recipient",
     "remove_suppression",
@@ -472,13 +475,15 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
     )
 
 
-async def _check_send_intent_released(
+async def check_send_intent_released(
     db: AsyncSession, content: SendContent, to_e164: str
 ) -> GateResult:
-    """``check_send_intent`` after ending the gate's read-only transaction.
-    The model can take seconds, and a request must not hold one of the few
-    pooled connections while it waits. The routes that pass ``content``
-    have written nothing yet, and their sessions keep loaded rows on commit
+    """``check_send_intent`` after ending the session's transaction. The
+    model can take seconds, and a request must not hold one of the few
+    pooled connections, or a lock, while it waits. Callers hold no lock,
+    and what they wrote so far stays when the send is refused: the agent
+    send caps' attempt log counts a refused send as an attempt, as the caps
+    count attempts. Their sessions keep loaded rows on commit
     (``expire_on_commit=False``)."""
     if db.in_transaction():
         await db.commit()
@@ -486,17 +491,10 @@ async def _check_send_intent_released(
 
 
 async def check_call_allowed(
-    db: AsyncSession,
-    organization_id: UUID,
-    to_e164: str,
-    *,
-    content: SendContent | None = None,
+    db: AsyncSession, organization_id: UUID, to_e164: str
 ) -> GateResult:
     """Pre-send checks for an outbound call: suppression, national DNC,
-    premium-rate prefix block, velocity cap, then the send intent check
-    when ``content`` is given (last: it is the slow one). With ``content``,
-    the gate commits the session before the model call: pass it only
-    before the route writes anything.
+    premium-rate prefix block, then velocity cap.
 
     Note on the velocity cap: it counts ``usage_events`` rows
     (``channel='voice'``), which the voicebot writes at call *completion*
@@ -527,11 +525,6 @@ async def check_call_allowed(
     if reason is not None:
         return GateResult(allowed=False, reason=reason, checks=checks)
 
-    if content is not None:
-        intent = await _check_send_intent_released(db, content, to_e164)
-        checks.update(intent.checks)
-        if not intent.allowed:
-            return GateResult(allowed=False, reason=intent.reason, checks=checks)
     return GateResult(allowed=True, checks=checks)
 
 
@@ -551,16 +544,10 @@ async def check_handover_allowed(
 
 
 async def check_sms_allowed(
-    db: AsyncSession,
-    organization_id: UUID,
-    to_e164: str,
-    *,
-    content: SendContent | None = None,
+    db: AsyncSession, organization_id: UUID, to_e164: str
 ) -> GateResult:
     """Pre-send checks for an outbound SMS: suppression, national DNC,
-    premium-rate prefix block, velocity cap, then the send intent check
-    when ``content`` is given (it commits the session first, as in
-    ``check_call_allowed``). Mirrors
+    premium-rate prefix block, then velocity cap. Mirrors
     ``check_call_allowed``'s single-E.164 shape (not
     ``check_email_allowed``'s list shape) — Twilio's Messages API is
     single-recipient per call.
@@ -604,11 +591,6 @@ async def check_sms_allowed(
     if reason is not None:
         return GateResult(allowed=False, reason=reason, checks=checks)
 
-    if content is not None:
-        intent = await _check_send_intent_released(db, content, to_e164)
-        checks.update(intent.checks)
-        if not intent.allowed:
-            return GateResult(allowed=False, reason=intent.reason, checks=checks)
     return GateResult(allowed=True, checks=checks)
 
 
