@@ -22,20 +22,21 @@ into its own "call.create"/"email.create" audit payload, so a scrub
 result is logged for every send, not just blocked ones.
 
 Send intent check (``SendContent``, calls and texts only): when the route
-passes the content its customer wrote to ``check_send_intent_released`` (a call's instructions and opening
-line, a text's body), a model reads it and returns facts: is it a sales or
-promotional message, did the recipient ask to be contacted, and a note on
-the destination's rules. The code decides (``_intent_refusal``): a sales
-message is refused when it is not marked ``marketing``, or when the content
-shows the recipient did not ask for it. The model's note on the country is
-logged, never used to refuse. The content is untrusted: it goes to the
-model as JSON data, and the instructions sit in the system prompt. The
-customer's own sends pass their content (``POST /calls``, ``POST /sms``);
-messages Hail writes itself pass none. The routes run it after every check
-that refuses for free (the gate above, funds, the sender checks), so a
-send that fails anyway never pays for the model. If the model is not configured,
-slow or failing, the send goes ahead (fail open) and ``checks["intent"]``
-says why it was not checked.
+passes the content its customer wrote to ``check_send_intent_released`` (a
+call's instructions and opening line, a text's body), a model reads it and
+returns facts: is it a sales or promotional message, did the recipient ask
+to be contacted, and a note on the destination's rules. The code decides
+(``_intent_refusal``): a sales message is refused when it is not marked
+``marketing``, or when the content shows the recipient did not ask for it.
+The model's note on the country is logged, never used to refuse. The
+content is untrusted: it goes to the model as JSON data, and the
+instructions sit in the system prompt. The customer's own sends pass their
+content (``POST /calls``, ``POST /sms``); messages Hail writes itself pass
+none. The routes run it after every check that refuses for free (the gate
+above, funds, the sender checks), so a send that fails anyway never pays
+for the model. If the model is not configured, slow or failing, the send
+goes ahead (fail open) and ``checks["intent"]`` says why it was not
+checked.
 """
 
 from __future__ import annotations
