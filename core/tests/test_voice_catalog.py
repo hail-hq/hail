@@ -553,6 +553,8 @@ def live_lists(monkeypatch):
     monkeypatch.setattr(
         google_cloud, "_headers", lambda url: {"Authorization": "Bearer adc-token"}
     )
+    # No Google sign-in on the machine is read: the credentials load.
+    monkeypatch.setattr(google_cloud, "_credentials", object)
     monkeypatch.setattr(settings, "xai_api_key", "xai-key")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
 
