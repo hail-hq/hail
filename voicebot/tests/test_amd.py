@@ -889,6 +889,113 @@ async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
         assert order == ["on_call_end"]
 
 
+def _recording_shutdown(ctx: Any):
+    """The shutdown callback that ends with the recording steps."""
+    (cb,) = [
+        cb
+        for cb in ctx.shutdown_callbacks
+        if cb.__name__ == "_shutdown_then_finish_recording"
+    ]
+    return cb
+
+
+async def test_cancel_during_the_recording_start_wait_reaches_the_caller(
+    async_session, monkeypatch
+):
+    """A job shutdown that cancels the chain while it waits for a slow
+    recording start stops it: the start is cancelled first, and the
+    CancelledError reaches the caller instead of being swallowed."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+    start_cancelled = asyncio.Event()
+
+    async def slow_start(*_args, **_kwargs):
+        starting.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            start_cancelled.set()
+            raise
+
+    monkeypatch.setattr(agent_mod.CallRecorder, "start", slow_start)
+    ended = asyncio.Event()
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        await real_on_call_end(*args, **kwargs)
+        ended.set()
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+    teardown = AsyncMock()
+    monkeypatch.setattr(agent_mod, "finish_room_teardown", teardown)
+
+    _call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(ended.wait(), timeout=5)
+    await asyncio.sleep(0.3)  # into the 6 s wait for the start
+    assert not shutdown.done()
+
+    shutdown.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=3)
+    assert start_cancelled.is_set()  # the cleanup ran before the re-raise
+    teardown.assert_awaited_once()  # the chain's finally blocks still ran
+
+
+async def test_a_failed_recording_start_after_a_cancel_still_stops_egress(
+    async_session, monkeypatch
+):
+    """A cancel that hit earlier in the shutdown chain does not turn a
+    failed recording start into a re-raise: the egress is still stopped."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+    fail_start = asyncio.Event()
+
+    async def failing_start(*_args, **_kwargs):
+        starting.set()
+        await fail_start.wait()
+        raise RuntimeError("egress start failed")
+
+    stop = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", failing_start)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    in_call_end = asyncio.Event()
+
+    async def blocked_on_call_end(*_args, **_kwargs):
+        in_call_end.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(agent_mod, "on_call_end", blocked_on_call_end)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(in_call_end.wait(), timeout=5)
+    shutdown.cancel()  # hits _shutdown; finish_recording runs in a finally
+    await asyncio.sleep(0.05)
+    fail_start.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=10)
+    stop.assert_awaited_once_with(call_id, ctx.api, ctx.room.name)
+
+
 async def test_worker_recorder_start_error_never_ends_the_call(
     async_session, monkeypatch
 ):

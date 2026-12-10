@@ -745,7 +745,13 @@ class CallRecorder:
             await asyncio.wait_for(
                 asyncio.shield(self._upload), timeout=UPLOAD_GRACE_SECONDS
             )
-        except BaseException:
+        except asyncio.CancelledError:
+            # This task was cancelled, not the upload: stop here, and the
+            # stale recording sweep deletes the object. cancelling() alone
+            # is not enough: finish() calls this after an earlier cancel.
+            if not self._upload.cancelled() and asyncio.current_task().cancelling():
+                raise
+        except Exception:
             pass  # A failed upload left nothing.
         if not self._upload.done():
             # Still uploading: a delete now would run before the object lands

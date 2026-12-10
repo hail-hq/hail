@@ -601,3 +601,38 @@ async def test_upload_past_the_deadline_is_deleted(async_session, storage, monke
     assert call.metadata_["recording_status"] == "failed"
     assert storage.objects == {}
     assert storage.deleted == [call.metadata_["recording_object_key"]]
+
+
+async def test_cancel_while_waiting_on_the_upload_reaches_the_caller():
+    """A cancel of the finishing task stops the wait for a late upload,
+    and is never taken for a failed upload."""
+    upload = asyncio.get_running_loop().create_future()
+    rec = SimpleNamespace(_upload=upload, call_id=UUID(int=1), key="k")
+    task = asyncio.create_task(CallRecorder._delete_upload(rec))  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not upload.cancelled()  # the shield kept the upload going
+
+
+async def test_a_failed_upload_after_an_earlier_cancel_is_still_deleted(storage):
+    """finish() cleans up after its own cancel: a failed upload then still
+    goes on to the delete instead of re-raising."""
+    upload = asyncio.get_running_loop().create_future()
+    upload.set_exception(RuntimeError("upload failed"))
+    rec = SimpleNamespace(_upload=upload, call_id=UUID(int=1), key="k")
+
+    async def after_a_cancel() -> bool:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1, as in finish()'s cleanup
+        return await CallRecorder._delete_upload(rec)  # type: ignore[arg-type]
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    assert await task is True
+    assert storage.deleted == ["k"]

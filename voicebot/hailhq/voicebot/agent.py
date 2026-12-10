@@ -922,7 +922,13 @@ def make_agent_bridge(
         try:
             await dial
         except asyncio.CancelledError:
-            if not dial.cancelled() or not bridge_state.get("cancelled"):
+            # A cancel of this task also cancels the dial it awaits: check
+            # the task itself, not only the dial.
+            if (
+                asyncio.current_task().cancelling()
+                or not dial.cancelled()
+                or not bridge_state.get("cancelled")
+            ):
                 raise  # this task itself was cancelled, not just the dial
             logger.info("call_id=%s handover dial cancelled", call_id)
             return _gone("no_answer")
@@ -2578,18 +2584,17 @@ async def soft_cap_announce_and_hangup(
     with or without a handover. Failed deletion is retried and falls back
     to removing this room's SIP participants.
     """
-    try:
-        if limit is None:
-            await asyncio.sleep(delay_seconds)
-        else:
-            await limit.wait_until_left(0)
-        # A contact who just picked up may be speaking: the bridge either
-        # connects them (and cancels this cap) or gives the caller back
-        # within HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS.
-        while bridge_state is not None and bridge_state.get("picked_up"):
-            await asyncio.sleep(0.5)
-    except asyncio.CancelledError:
-        return
+    # A cancel (hang-up, handover answer, shutdown) ends the task here; its
+    # callers gather it with return_exceptions=True.
+    if limit is None:
+        await asyncio.sleep(delay_seconds)
+    else:
+        await limit.wait_until_left(0)
+    # A contact who just picked up may be speaking: the bridge either
+    # connects them (and cancels this cap) or gives the caller back
+    # within HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS.
+    while bridge_state is not None and bridge_state.get("picked_up"):
+        await asyncio.sleep(0.5)
     if bridge_state is not None and bridge_state.get("ending"):
         # Another hang-up (end_call, the caller leaving) is already tearing
         # the room down: its end reason stands, and there is no one to
@@ -3748,7 +3753,7 @@ async def _run_call(
             return
         try:
             await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             # A failed or slow start never stops the shutdown chain.
             logger.warning("call_id=%s recording start did not finish", call_id)
             recording_task.cancel()
@@ -3756,6 +3761,14 @@ async def _run_call(
             # wait on the call's row lock. The stale recording sweep fixes a
             # row it leaves behind.
             await asyncio.wait({recording_task}, timeout=6)
+            # A cancel of this task (a job shutdown) stops it here. Only a
+            # cancel caught now: cancelling() stays set after an earlier
+            # cancel, which the chain's finally blocks already went past.
+            if (
+                isinstance(exc, asyncio.CancelledError)
+                and asyncio.current_task().cancelling()
+            ):
+                raise
         if call_recording.RECORDED_BY == "hail":
             return  # The upload runs after the room teardown (below).
         await stop_recording(call_id, ctx.api, ctx.room.name)
