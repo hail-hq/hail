@@ -2347,3 +2347,20 @@ async def test_a_too_long_spoken_address_is_refused_whole(
     data = await _send_email_me(client, call, "a" * 250 + "@example.net")
     assert data["ok"] is False and "not a complete email address" in data["spoken"]
     assert await _sent_to(async_session) == []
+
+
+@pytest.mark.parametrize(
+    "address, ok",
+    [
+        ("sam.lee@example.net", True),
+        ("sam.lee+calls@example.net", True),
+        ("Sam<sam.lee@example.net>", False),
+        ("a(note)@example.net", False),
+        ("a,b@example.net", False),
+        ("a;b@example.net", False),
+    ],
+)
+def test_spoken_address_is_one_plain_mailbox(address, ok):
+    """A display name or comment would deliver to a mailbox the caps key
+    does not name, so each variant would pass the per-address cap."""
+    assert agent_route._spoken_address_valid(address) is ok

@@ -29,6 +29,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from email.utils import parseaddr
 from math import ceil
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -567,8 +568,9 @@ async def _keep_help_desk_email(
 ) -> str | None:
     """Before the call row lock: for "me" when the contact book has no email
     for the caller, look the caller up by their number in the workspace's
-    connected help desk, and return the address found. Kept on the call
-    under ``HELP_DESK_EMAIL_META``, committed at once: ``_HELP_DESK_NONE``,
+    connected help desk, and return the address found ("" when it has
+    none, None when nothing was looked up or the lookup failed). Kept on
+    the call under ``HELP_DESK_EMAIL_META``, committed at once: ``_HELP_DESK_NONE``,
     ``_HELP_DESK_FAILED``, or ``_HELP_DESK_FOUND`` and ``_address_hash``.
 
     A send that will be refused anyway (a replay, funds, caps) does not
@@ -630,7 +632,9 @@ async def _keep_help_desk_email(
         logger.warning("help desk email kept only for this send: no secret key")
         return email
     await _keep_on_call(db, call.id, value)
-    return email or None
+    # "" when the help desk has none: known for this send even when the
+    # write above failed.
+    return email
 
 
 async def _keep_on_call(db: AsyncSession, call_id: UUID, value: str) -> None:
@@ -658,21 +662,24 @@ def _help_desk_email(
     request's lookup) or what the call keeps:
 
     - the address, when ``found`` or a spoken address matching it;
-    - None: the help desk has none, or a failed lookup and a spoken
-      address, which takes the spoken path with its caps;
+    - None: the help desk has none (``found`` is "" or kept), or a failed
+      lookup and a spoken address, which takes the spoken path with its
+      caps;
     - False: no answer for a send without a spoken address (try again);
     - a refusal: a spoken address that is not the help desk's one, or
       cannot be compared with it."""
     meta = call.metadata_ if isinstance(call.metadata_, dict) else {}
     kept = meta.get(HELP_DESK_EMAIL_META)
     if not spoken:
-        return found or (None if kept == _HELP_DESK_NONE else False)
+        if found == "" or kept == _HELP_DESK_NONE:
+            return None
+        return found or False
     said = reply_address(spoken)
-    if len(said) > MAX_ADDRESS_CHARS or not EMAIL_ADDR.match(said):
+    if not _spoken_address_valid(said):
         return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_INVALID)
     if found:
         return said if said == found else _on_file()
-    if kept in (_HELP_DESK_NONE, _HELP_DESK_FAILED):
+    if found == "" or kept in (_HELP_DESK_NONE, _HELP_DESK_FAILED):
         return None
     if not isinstance(kept, str) or not kept.startswith(_HELP_DESK_FOUND):
         return False
@@ -682,6 +689,16 @@ def _help_desk_email(
         logger.warning("help desk email check needs HAIL_PROVIDER_SECRET_KEY")
         return _on_file()
     return said if hmac.compare_digest(kept, expected) else _on_file()
+
+
+def _spoken_address_valid(address: str) -> bool:
+    """One plain mailbox: no display name, comment, group or second address
+    that a mail parser would read differently from the caps' key."""
+    return (
+        len(address) <= MAX_ADDRESS_CHARS
+        and bool(EMAIL_ADDR.match(address))
+        and parseaddr(address) == ("", address)
+    )
 
 
 def _on_file() -> AgentSendResponse:
@@ -768,8 +785,6 @@ async def _no_address(
     answers anyone. A custom domain is not offered: its sending address is
     ``noreply@``, which a caller should not write to. With neither, the
     agent offers to take a message."""
-    # Read before the sender probe below: on a unique conflict it rolls the
-    # session back, which expires every loaded row.
     org, agent_id = call.organization_id, call.agent_id
     sends = await spoken_address_sends(
         db,
@@ -835,7 +850,7 @@ async def _spoken_recipient(
     """The address the caller said, when it looks like one and is under the
     caps."""
     address = reply_address(address)
-    if len(address) > MAX_ADDRESS_CHARS or not EMAIL_ADDR.match(address):
+    if not _spoken_address_valid(address):
         return AgentSendResponse(ok=False, spoken=_SPOKEN_ADDRESS_INVALID)
     # Two calls of one workspace count and send in turn: the lock holds
     # until the send's commit writes its row. A prefixed key, so it never
