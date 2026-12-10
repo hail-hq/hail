@@ -3755,15 +3755,17 @@ async def _run_call(
         # This runs in finally blocks after an earlier cancel: only a cancel
         # sent during the wait below (cancelling() goes up) is for this task.
         cancels = asyncio.current_task().cancelling()
+        own_cancel: asyncio.CancelledError | None = None
         try:
             await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
         except (Exception, asyncio.CancelledError) as exc:
             # A job shutdown that cancels this task stops it, after the
             # cleanup below. A start that ended on its own cancel does not.
-            own_cancel = (
+            if (
                 isinstance(exc, asyncio.CancelledError)
                 and asyncio.current_task().cancelling() > cancels
-            )
+            ):
+                own_cancel = exc
             # A failed or slow start never stops the shutdown chain.
             logger.warning("call_id=%s recording start did not finish", call_id)
             recording_task.cancel()
@@ -3771,11 +3773,13 @@ async def _run_call(
             # wait on the call's row lock. The stale recording sweep fixes a
             # row it leaves behind.
             await asyncio.wait({recording_task}, timeout=6)
-            if own_cancel:
-                raise
-        if call_recording.RECORDED_BY == "hail":
-            return  # The upload runs after the room teardown (below).
-        await stop_recording(call_id, ctx.api, ctx.room.name)
+        # The hail upload runs after the room teardown (below). An Egress
+        # is stopped even on a cancel: LiveKit may have started it, and the
+        # row must not stay "starting".
+        if call_recording.RECORDED_BY != "hail":
+            await stop_recording(call_id, ctx.api, ctx.room.name)
+        if own_cancel is not None:
+            raise own_cancel
 
     room_name = ctx.room.name
 

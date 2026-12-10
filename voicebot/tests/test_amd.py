@@ -452,7 +452,6 @@ def _break_checker(monkeypatch, session, failure: str) -> None:
     if failure == "provider-error":
         session.llm.chat = Mock(side_effect=RuntimeError("classifier failed"))
     elif failure == "timeout":
-
         # The check hit its five-second total.
         monkeypatch.setattr(
             ivr_mod, "classify_speech", AsyncMock(side_effect=TimeoutError)
@@ -948,6 +947,52 @@ async def test_cancel_during_the_recording_start_wait_reaches_the_caller(
         await asyncio.wait_for(shutdown, timeout=3)
     assert start_cancelled.is_set()  # the cleanup ran before the re-raise
     teardown.assert_awaited_once()  # the chain's finally blocks still ran
+
+
+async def test_cancel_during_the_egress_start_wait_still_stops_egress(
+    async_session, monkeypatch
+):
+    """A job shutdown that cancels the chain while an Egress start is slow
+    still stops the Egress (LiveKit may have started it), then the
+    CancelledError reaches the caller."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+
+    async def slow_start(*_args, **_kwargs):
+        starting.set()
+        await asyncio.sleep(3600)
+
+    stop = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", slow_start)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    ended = asyncio.Event()
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        await real_on_call_end(*args, **kwargs)
+        ended.set()
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(ended.wait(), timeout=5)
+    await asyncio.sleep(0.3)  # into the 6 s wait for the start
+    assert not shutdown.done()
+
+    shutdown.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=3)
+    stop.assert_awaited_once_with(call_id, ctx.api, ctx.room.name)
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
