@@ -207,11 +207,11 @@ def number_region(*numbers: str | None) -> str | None:
 
 def _local_part(match: re.Match[str]) -> bool:
     """Whether the code tag ``match`` is the part of an email address before
-    the at sign: letters, no plus, and an at sign after it. A number before
-    " at" (call 2015550134 at nine) is still a number."""
+    the at sign: letters or a dash, no plus, and an at sign after it. A
+    number before " at" (call 2015550134 at nine) is still a number."""
     return (
         not match.group(1)
-        and not _PARTS.sub("", match.group(2)).isdigit()
+        and not match.group(2).replace(" ", "").isdigit()
         and _EMAIL_AFTER.match(match.string, match.end()) is not None
     )
 
@@ -352,7 +352,7 @@ def _ready(buf: str) -> int:
         if (
             code is not None
             and not code.group(1)
-            and not _PARTS.sub("", code.group(2)).isdigit()
+            and not code.group(2).replace(" ", "").isdigit()
             and _may_become_email_after(buf[closed + len(CLOSE) :])
         ):
             return opened

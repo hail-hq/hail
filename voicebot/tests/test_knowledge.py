@@ -709,13 +709,14 @@ async def test_search_tool_finds_with_variations(async_session) -> None:
     assert "search_knowledge" in (section or "")
 
 
-# A data sheet split over three pieces: the question's words are in the
-# back-up table, the grid figure in a piece two places before it.
+# A data sheet split over four pieces: the question's words are in the
+# back-up table, the grid figure in a piece three places before it, with
+# none of the question's words (neither search finds it on its own).
 DATA_SHEET = [
-    "Grid output | NG-H8000 | max output current | 12.9 A",
-    "Battery | voltage range | 180 to 800 V | charge current | 30 A",
+    "Grid side | rated AC figure | 21.7 A",
+    "Battery | voltage range | 180 to 800 V | charge limit | 30 A",
     "Battery | cells | lithium | warranty | 10 years",
-    "Back-up output NG-H8000 continuous current 11.6 A",
+    "Back-up output NG-H8000 continuous current 18.3 A",
 ]
 
 
@@ -758,9 +759,9 @@ async def test_a_split_data_sheet_is_read_around_the_best_piece(
     call_answer = await knowledge.search(question)
     reply_answer = await ReplySearch(org)(question)
     for answer in (call_answer, reply_answer):
-        assert "11.6 A" in answer and "12.9 A" in answer
+        assert "18.3 A" in answer and "21.7 A" in answer
         # The best piece leads, then the rest in document order.
-        assert answer.index("11.6 A") < answer.index("12.9 A")
+        assert answer.index("18.3 A") < answer.index("21.7 A")
 
 
 async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> None:
@@ -779,6 +780,34 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
     _, hits = await knowledge._arrange("AB12", [Hit(sheet[1], 1.0)], 5)
     ids = [h.piece.id for h in hits]
     assert len(ids) == len(set(ids)) == 3
+
+
+async def test_the_window_stays_on_a_best_hit_the_code_search_found(
+    monkeypatch,
+) -> None:
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    elsewhere = [
+        Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i * 10)
+        for i in range(5)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
+    )
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[3], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(sheet[3], 1.0), *(Hit(p, 0.5) for p in elsewhere)]
+    _, got = await knowledge._arrange("AB12", hits, 5)
+    # The code's piece first, then the text around it, then the 4 other
+    # hits that fit: nothing is read twice.
+    assert [h.piece for h in got] == [sheet[3], *sheet[:3], *elsewhere[:4]]
 
 
 async def test_search_tool_limits(async_session, monkeypatch) -> None:

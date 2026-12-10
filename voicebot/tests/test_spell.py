@@ -98,9 +98,11 @@ def test_a_dash_in_a_code_is_a_pause_not_a_word():
     assert group_spelled_codes("<spell>AB\u20111234\u2013XY</spell>") == (
         "<spell>AB</spell>. <spell>1234</spell>. <spell>XY</spell>"
     )
-    # The part of an email address before the at sign keeps its dash.
-    text = "<spell>sam-lee</spell> at northgate dot com"
-    assert group_spelled_codes(text) == text
+    # The part of an email address before the at sign keeps its dash,
+    # digits only too.
+    for local in ("sam-lee", "12-34"):
+        text = f"<spell>{local}</spell> at northgate dot com"
+        assert group_spelled_codes(text) == text
 
 
 @pytest.mark.parametrize(

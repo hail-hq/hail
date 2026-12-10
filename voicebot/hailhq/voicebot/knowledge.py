@@ -178,6 +178,20 @@ def _without(first: list[Hit], rest: list[Hit]) -> list[Hit]:
     return [h for h in rest if h.piece.id not in seen]
 
 
+def _around_best(
+    found: list[Hit], hits: list[Hit], limit: int
+) -> tuple[list[Hit], int]:
+    """The hits to read with the text around the best one, after the
+    closest code's pieces ``found``, and how many of them to keep. The
+    window stays on the best hit even when it is one of ``found`` (the code
+    search found the same piece): it is read once, at the front, and takes
+    no place of the other hits."""
+    rest = _without(found, hits)
+    if hits and (not rest or rest[0].piece.id != hits[0].piece.id):
+        return [hits[0], *rest], limit - len(found) + 1
+    return rest, limit - len(found)
+
+
 # The most of a message used as the search question.
 _QUERY_CHARS = 1000
 # Longest a call turn waits for its question's vector before it searches
@@ -612,7 +626,7 @@ class CallKnowledge:
         with the text around it, in the places left (see ``_with_window``:
         nothing cuts the window afterwards)."""
         codes, found = await self._closest(text)
-        rest = await self._with_window(_without(found, hits), limit - len(found))
+        rest = await self._with_window(*_around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.
         return codes, [*found, *_without(found, rest)]
 
@@ -864,9 +878,7 @@ async def _reply_arrange(
     """As ``CallKnowledge._arrange``, in SQL. The closest codes come from
     ``search`` (the reply has the search_knowledge tool)."""
     codes, found = await search.closest(text) if search else ([], [])
-    rest = await _reply_window(
-        organization_id, _without(found, hits), limit - len(found)
-    )
+    rest = await _reply_window(organization_id, *_around_best(found, hits, limit))
     # A code piece can sit next to the best hit: it is read once.
     return codes, [*found, *_without(found, rest)]
 
