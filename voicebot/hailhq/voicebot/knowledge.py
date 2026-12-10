@@ -69,8 +69,14 @@ from hailhq.core.knowledge.embed import (
     EmbeddingUnavailable,
     get_embedder,
 )
-from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece, fuse
-from hailhq.core.knowledge.search import search_pieces
+from hailhq.core.knowledge.index import (
+    Hit,
+    MemoryIndex,
+    Piece,
+    fuse,
+    with_window,
+)
+from hailhq.core.knowledge.search import nearby_pieces, search_pieces
 from hailhq.core.knowledge.text import query_terms, terms
 from hailhq.core.models import KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
@@ -445,6 +451,7 @@ class CallKnowledge:
                                 KnowledgePiece.text,
                                 KnowledgePiece.page,
                                 KnowledgePiece.csv_row,
+                                KnowledgePiece.ordinal,
                                 # Text: parsed in a thread, not on the loop.
                                 # Only vectors of the configured model.
                                 case(
@@ -551,6 +558,7 @@ class CallKnowledge:
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
+            hits = await self._with_window(hits, CALL_PIECES)
             codes, hits = await self._with_closest(text, hits, CALL_PIECES)
             section = pieces_section(hits, codes, can_search=can_search)
         except Exception as exc:
@@ -577,6 +585,25 @@ class CallKnowledge:
                 limit,
                 model=self._embedder.model if self._embedder else None,
             )
+
+    async def _with_window(self, hits: list[Hit], limit: int) -> list[Hit]:
+        """``hits`` with the best one read together with the pieces around
+        it (``index.with_window``). Fails open: on an error, ``hits``
+        alone (logged)."""
+        if not hits:
+            return hits
+        try:
+            if self._index is not None:
+                nearby = self._index.nearby(hits[0].piece)
+            else:
+                async with session_scope() as db:
+                    nearby = await nearby_pieces(
+                        db, self.organization_id, hits[0].piece
+                    )
+        except Exception as exc:
+            logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
+            return hits
+        return with_window(hits, nearby, limit)
 
     async def _with_closest(
         self, text: str, hits: list[Hit], limit: int
@@ -643,6 +670,7 @@ class CallKnowledge:
             while len(self._answers) > _CACHED_ANSWERS:
                 self._answers.pop(next(iter(self._answers)))
             hits = _merge(lists, TOOL_PIECES)
+            hits = await self._with_window(hits, TOOL_PIECES)
             codes, hits = await self._with_closest(
                 "\n".join(queries), hits, TOOL_PIECES
             )
@@ -724,6 +752,7 @@ def _build_index(rows) -> MemoryIndex:
             text=r.text,
             page=r.page,
             csv_row=r.csv_row,
+            ordinal=r.ordinal,
         )
         for r in rows
     ]
@@ -785,6 +814,7 @@ class ReplySearch:
                 ],
                 TOOL_PIECES,
             )
+            hits = await _reply_window(self.organization_id, hits, TOOL_PIECES)
             codes, hits = await self.with_closest("\n".join(queries), hits, TOOL_PIECES)
         except Exception as exc:
             # As on calls: a failed query does not use up the budget.
@@ -818,6 +848,22 @@ class ReplySearch:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], hits
         return codes, _lead(found, hits, limit)
+
+
+async def _reply_window(
+    organization_id: UUID, hits: list[Hit], limit: int
+) -> list[Hit]:
+    """As ``CallKnowledge._with_window``, in SQL. Fails open: on an
+    error, ``hits`` alone (logged)."""
+    if not hits:
+        return hits
+    try:
+        async with session_scope() as db:
+            nearby = await nearby_pieces(db, organization_id, hits[0].piece)
+    except Exception as exc:
+        logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
+        return hits
+    return with_window(hits, nearby, limit)
 
 
 async def _reply_vector(embedder: Embedder | None, query: str) -> np.ndarray | None:
@@ -879,6 +925,7 @@ async def reply_knowledge(
                 REPLY_PIECES,
                 model=embedder.model if embedder else None,
             )
+        hits = await _reply_window(organization_id, hits, REPLY_PIECES)
         codes: list[str] = []
         if search is not None:
             codes, hits = await search.with_closest(query, hits, REPLY_PIECES)

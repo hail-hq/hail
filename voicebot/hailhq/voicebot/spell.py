@@ -5,16 +5,18 @@ A run of characters in one tag is read as one fast stream, so callers ask to
 hear it again. A run of letters and digits longer than ``MAX_GROUP`` becomes
 groups of three, the last group two to four characters, one tag each, with a
 full stop between them for a clear pause: 2015550134 is read as 201. 555.
-0134, and SLEE42 as SLE. E42. Spaces in a code split it the same way. An
-international number keeps its country code apart: +12015550134 is read as
-+1. 201. 555. 0134. A run of digits that is a valid phone number, in the
-call's region or as a North American number with its leading 1, is read in
-the groups of that number's own format (12015550134 as 1. 201. 555. 0134),
-each part whole up to five digits; so is a valid international number
+0134, and SLEE42 as SLE. E42. Spaces and dashes in a code split it the
+same way, so AB-1234-XY is read as AB. 1234. XY, with no "dash": the dash is
+only said when the caller asks to hear the code again (core prompts, Output
+rules). An international number keeps its country code apart: +12015550134
+is read as +1. 201. 555. 0134. A run of digits that is a valid phone number,
+in the call's region or as a North American number with its leading 1, is
+read in the groups of that number's own format (12015550134 as 1. 201. 555.
+0134), each part whole up to five digits; so is a valid international number
 (+44 20 7946 0958). Other digits are read in threes. The part of an email
-address before the at sign is read whole: it is one name. Codes with other
-characters (a dash, a dot, an at sign) are left as written, since those
-characters are part of what is said.
+address before the at sign is read whole: it is one name, dashes included.
+Codes with other characters (a dot, an at sign) are left as written, since
+those characters are part of what is said.
 
 Only Cartesia reads the tags: every other voice gets the text without them
 (:class:`WithoutSpellTags`), each letter-and-digit code written one character
@@ -51,7 +53,9 @@ MAX_PHONE_PART = 5
 # An open tag held longer than this is not waited for: speech goes on.
 MAX_HELD = 64
 # Letters and digits in any script, optionally split by single spaces.
-_CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?: [^\W_]+)*)</spell>")
+_CODE_TAG = re.compile(r"<spell>(\+?)([^\W_]+(?:[ -][^\W_]+)*)</spell>")
+# Spaces and dashes split a code into the parts it is said in.
+_PARTS = re.compile(r"[ -]")
 # A code followed by this is the part of an email address before the at
 # sign (``<spell>slee42</spell> at northgate dot com``): read it whole, as
 # grouping it would split one name (sle, e42).
@@ -269,19 +273,19 @@ def group_spelled_codes(text: str, region: str | None = None) -> str:
 
     def grouped(match: re.Match[str]) -> str:
         plus, code_text = match.group(1), match.group(2)
-        if plus and not code_text.replace(" ", "").isdigit():
+        if plus and not _PARTS.sub("", code_text).isdigit():
             return match.group(0)
         if _local_part(match):
             return match.group(0)
         if not plus:
-            joined = code_text.replace(" ", "")
+            joined = _PARTS.sub("", code_text)
             groups = (_phone_groups(joined, region) if joined.isdigit() else None) or [
-                g for part in code_text.split(" ") for g in digit_groups(part)
+                g for part in _PARTS.split(code_text) for g in digit_groups(part)
             ]
             if len(groups) == 1:
                 return match.group(0)
             return GROUP_SEPARATOR.join(f"{OPEN}{g}{CLOSE}" for g in groups)
-        digits = code_text.replace(" ", "")
+        digits = _PARTS.sub("", code_text)
         if len(digits) <= MAX_GROUP:
             return match.group(0)
         if (phone := _international_groups(digits)) is not None:
@@ -410,8 +414,9 @@ def group_pause(tts: agents_tts.TTS) -> str:
 def without_tags(text: str, pause: str = PLAIN_PAUSE) -> str:
     """``text`` for a voice that does not read the tags: a code of letters
     and digits is written one character at a time, so the voice says 201 as
-    two, zero, one, and ``pause`` goes between its groups. A code with other
-    characters (a dot, a dash) and unpaired markers lose only the markers."""
+    two, zero, one, and ``pause`` goes between its groups; a dash left in
+    the part of an email address before the at sign is kept. A code with
+    other characters (a dot) and unpaired markers lose only the markers."""
     text = _BETWEEN_GROUPS.sub(CLOSE + pause, text)
     return _TAG.sub("", _CODE_TAG.sub(_one_by_one, text))
 

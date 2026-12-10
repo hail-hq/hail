@@ -79,10 +79,23 @@ def test_letters_and_spaced_codes_are_grouped_too():
 
 @pytest.mark.parametrize(
     "code",
-    ["SLEE", "AB-1234-XY", "sam.lee", "s_lee", "+1 AB", "+12"],
+    ["SLEE", "sam.lee", "s_lee", "+1 AB", "+12"],
 )
 def test_short_codes_and_codes_with_other_characters_stay(code):
     text = f"<spell>{code}</spell>"
+    assert group_spelled_codes(text) == text
+
+
+def test_a_dash_in_a_code_is_a_pause_not_a_word():
+    assert group_spelled_codes("<spell>AB-1234-XY</spell>") == (
+        "<spell>AB</spell>. <spell>1234</spell>. <spell>XY</spell>"
+    )
+    # A dashed phone number is read in its own groups.
+    assert group_spelled_codes("<spell>201-555-0134</spell>", "US") == (
+        "<spell>201</spell>. <spell>555</spell>. <spell>0134</spell>"
+    )
+    # The part of an email address before the at sign keeps its dash.
+    text = "<spell>sam-lee</spell> at northgate dot com"
     assert group_spelled_codes(text) == text
 
 
@@ -370,7 +383,11 @@ def _voice(stream=None):
         # A country code keeps its plus.
         ("<spell>+44</spell>. <spell>207</spell>", "+4 4, 2 0 7"),
         # Other characters are part of what is said: only the markers go.
-        ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and AB-12"),
+        ("<spell>sam.lee</spell> and <spell>AB-12</spell>", "sam.lee and A B. 1 2"),
+        (
+            "<spell>sam-lee</spell> at northgate dot com",
+            "s a m - l e e at northgate dot com",
+        ),
         ("Done <spell>X", "Done X"),
     ],
 )

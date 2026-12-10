@@ -707,6 +707,60 @@ async def test_search_tool_finds_with_variations(async_session) -> None:
     assert "search_knowledge" in (section or "")
 
 
+# A data sheet split over three pieces: the question's words are in the
+# back-up table, the grid figure in a piece two places before it.
+DATA_SHEET = [
+    "Grid output | NG-H8000 | max output current | 12.9 A",
+    "Battery | voltage range | 180 to 800 V | charge current | 30 A",
+    "Battery | cells | lithium | warranty | 10 years",
+    "Back-up output NG-H8000 continuous current 11.6 A",
+]
+
+
+async def seed_data_sheet(session) -> tuple[uuid.UUID, uuid.UUID]:
+    org, agent_id = await seed(session, body="Opening hours: 9 to 17.")
+    doc_id = (
+        await session.execute(
+            text("SELECT id FROM knowledge_documents WHERE organization_id = :o"),
+            {"o": org},
+        )
+    ).scalar_one()
+    for ordinal, body in enumerate(DATA_SHEET, start=1):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, text, embedding, embedding_model, terms) VALUES (:d, "
+                ":o, :n, :t, CAST(:e AS halfvec), 'fake-embedding', "
+                "array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc_id,
+                "o": org,
+                "n": ordinal,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    await session.commit()
+    return org, agent_id
+
+
+async def test_a_split_data_sheet_is_read_around_the_best_piece(
+    async_session,
+) -> None:
+    org, agent_id = await seed_data_sheet(async_session)
+    question = ["back-up continuous current NG-H8000"]
+    # On a call (in memory) and in a text or email reply (SQL).
+    knowledge = await loaded(org, agent_id)
+    call_answer = await knowledge.search(question)
+    reply_answer = await ReplySearch(org)(question)
+    for answer in (call_answer, reply_answer):
+        assert "11.6 A" in answer and "12.9 A" in answer
+        # In document order, the way the sheet reads.
+        assert answer.index("12.9 A") < answer.index("11.6 A")
+
+
 async def test_search_tool_limits(async_session, monkeypatch) -> None:
     org, agent_id = await seed_catalogue(async_session)
     knowledge = await loaded(org, agent_id)
