@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.browser_messaging import lease_browser_sms
+from hailhq.api.routes.internal.agent import _SPOKEN_SALES_TEXT
+from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_BYTES
 from hailhq.core.hmac_signing import sign
@@ -21,6 +24,8 @@ from hailhq.core.models import (
     User,
 )
 from sqlalchemy import select
+
+from .test_send_intent_api import _answer
 
 SECRET = "browser-messaging-test"
 
@@ -1167,3 +1172,34 @@ async def test_browser_sms_never_sends_from_a_trial_texting_number(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
+    client, async_session, add_phone_number, sms_mock, monkeypatch
+):
+    """A browser test text goes through the send intent check too. A refused
+    text uses none of the three test texts."""
+    call, _ = await seed(async_session)
+    await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
+    await lease_browser_sms(async_session, call)
+    await async_session.commit()
+    model = AsyncMock(return_value=_answer(is_sales_or_promotion=True))
+    monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: True)
+    monkeypatch.setattr(compliance_gate, "read_text", model)
+
+    def payload(text):
+        return {
+            "call_id": str(call.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "body": text,
+        }
+
+    path = "/internal/agent/send-sms"
+    refused = (await post(client, path, payload("20% off today only"))).json()
+    assert refused == {"ok": False, "spoken": _SPOKEN_SALES_TEXT}
+    sms_mock.send_sms.assert_not_called()
+    model.return_value = _answer()
+    for _ in range(3):
+        assert (await post(client, path, payload("A short text"))).json()["ok"]
+    assert sms_mock.send_sms.call_count == 3

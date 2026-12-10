@@ -484,6 +484,7 @@ A text that gets no reply names why in `metadata.skipped_reason`:
 | `send_blocked`       | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
 | `sms_registration`   | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
 | `agent_caps`         | The agent reached its sending limit.                                                                          |
+| `sales_message`      | The reply reads like a sales or promotional message, and agent texts cannot carry those.                      |
 | `active_call`        | A call with this person was in progress. The text is answered after the call.                                 |
 
 A failed reply can also carry a `skipped_reason` from the send step:
