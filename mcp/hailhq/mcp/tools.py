@@ -33,6 +33,13 @@ Exposes the following tools to the calling agent:
 * ``delete_agent`` — delete an agent (destructive; needs ``confirm_name``)
 * ``route_number`` — choose which agent answers a number
 * ``route_email_domain`` — choose which agent answers an email address
+* ``check_email_domain`` — does a domain already receive email (before adding it)
+* ``add_email_domain`` — add a custom domain; returns the DNS records to publish
+* ``get_email_domain`` — fetch one email domain
+* ``check_email_domain_dns`` — the domain's DNS host and each record's state
+* ``verify_email_domain`` — re-check a custom domain's DNS records
+* ``set_email_domain_sending`` — turn sending from a custom domain on or off
+* ``delete_email_domain`` — delete a custom domain (destructive; needs ``confirm_domain``)
 * ``quote_numbers`` — compare live carrier offers for a new number
 * ``acquire_number`` — buy a quoted number (spends money; needs ``confirm_total_cents``)
 * ``list_numbers`` — page through the workspace's numbers
@@ -720,6 +727,72 @@ async def set_email_domain_sending(
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
+
+
+async def _domain_call(coro_fn, domain_id: str) -> dict[str, Any]:
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    try:
+        return await coro_fn(domain_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def check_email_domain(*, client: HailClient, domain: str) -> dict[str, Any]:
+    try:
+        return await client.check_email_domain(domain)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def add_email_domain(*, client: HailClient, domain: str) -> dict[str, Any]:
+    try:
+        return await client.add_email_domain(domain)
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def get_email_domain(*, client: HailClient, domain_id: str) -> dict[str, Any]:
+    return await _domain_call(client.get_email_domain, domain_id)
+
+
+async def verify_email_domain(*, client: HailClient, domain_id: str) -> dict[str, Any]:
+    return await _domain_call(client.verify_email_domain, domain_id)
+
+
+async def check_email_domain_dns(
+    *, client: HailClient, domain_id: str
+) -> dict[str, Any]:
+    return await _domain_call(client.check_email_domain_dns, domain_id)
+
+
+async def delete_email_domain(
+    *, client: HailClient, domain_id: str, confirm_domain: str
+) -> dict[str, Any]:
+    # Destructive: delete only a custom domain whose name the caller typed back.
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    try:
+        row = await client.get_email_domain(domain_id_)
+        name = str(row["domain"])
+        if row.get("kind") != "custom":
+            return {
+                "error": "Only a custom domain can be deleted here. "
+                "Nothing was deleted."
+            }
+        if confirm_domain.strip().lower() != name.lower():
+            return {
+                "error": "confirm_domain does not match this domain. "
+                f'Send "{name}" to delete it. Nothing was deleted.'
+            }
+        await client.delete_email_domain(domain_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    return {"deleted": True, "domain_id": domain_id, "domain": name}
 
 
 async def quote_numbers(
@@ -3607,6 +3680,192 @@ def register_tools(
             return _format_api_error(exc)
 
     @mcp_app.tool(
+        name="check_email_domain",
+        title="Check a domain before adding it",
+        annotations=ToolAnnotations(
+            title="Check a domain before adding it",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def check_email_domain_tool(
+        ctx: Context,
+        domain: Annotated[
+            str,
+            _d(
+                "Domain or subdomain, for example ``example.com`` or ``mail.example.com``."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Check whether a domain already receives email, before adding it.
+
+        Returns ``in_use`` (the domain has MX records), ``existing_mx``, and
+        ``suggested_domain``: the domain itself when it has no email yet, or an
+        ``inbox.`` subdomain when it does, so the email it already gets keeps
+        arriving. Looks up public DNS only; nothing is saved.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await check_email_domain(client=client, domain=domain)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="add_email_domain",
+        title="Add a custom email domain",
+        annotations=ToolAnnotations(
+            title="Add a custom email domain",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        ),
+    )
+    async def add_email_domain_tool(
+        ctx: Context,
+        domain: Annotated[
+            str,
+            _d(
+                "Domain or subdomain, for example ``example.com`` or ``mail.example.com``."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Add a custom domain to send and receive email on.
+
+        Returns the new domain with ``dns_records``: the records to publish at
+        the domain's DNS host. It sends once those records are found;
+        ``verify_email_domain`` re-checks them and ``check_email_domain_dns``
+        names the DNS host. Adding the same domain twice returns an error.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await add_email_domain(client=client, domain=domain)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="get_email_domain",
+        title="Get an email domain",
+        annotations=ToolAnnotations(
+            title="Get an email domain",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def get_email_domain_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+    ) -> dict[str, Any]:
+        """Fetch one email domain: its status, DNS records, agent and switches."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await get_email_domain(client=client, domain_id=domain_id)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="check_email_domain_dns",
+        title="Check a domain's DNS records",
+        annotations=ToolAnnotations(
+            title="Check a domain's DNS records",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def check_email_domain_dns_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+    ) -> dict[str, Any]:
+        """Find the domain's DNS host and compare each published record with what Hail needs.
+
+        Returns ``dns_provider`` (its name and DNS settings page when known),
+        each record with its found and expected values, and the DMARC record.
+        Nothing is saved.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await check_email_domain_dns(client=client, domain_id=domain_id)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="verify_email_domain",
+        title="Verify a custom email domain",
+        annotations=ToolAnnotations(
+            title="Verify a custom email domain",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def verify_email_domain_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+    ) -> dict[str, Any]:
+        """Re-check a custom domain's DNS records and update its status.
+
+        Returns the domain. ``verification_status`` becomes ``verified`` once
+        the records are found. New DNS records can take from minutes to a few
+        hours to show up.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await verify_email_domain(client=client, domain_id=domain_id)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="delete_email_domain",
+        title="Delete a custom email domain",
+        annotations=ToolAnnotations(
+            title="Delete a custom email domain",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def delete_email_domain_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+        confirm_domain: Annotated[
+            str,
+            _d("The domain's name, typed back exactly, for example ``example.com``."),
+        ],
+    ) -> dict[str, Any]:
+        """Delete a custom email domain. Cannot be undone.
+
+        The domain stops sending and receiving at once. A domain that has sent
+        email cannot be deleted and returns an error; ``set_email_domain_sending``
+        turns it off instead. A mismatched ``confirm_domain`` returns an error
+        without deleting anything. The Hail-mail address cannot be deleted.
+
+        Returns ``{"deleted": true, "domain_id": ..., "domain": ...}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await delete_email_domain(
+                    client=client, domain_id=domain_id, confirm_domain=confirm_domain
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
         name="quote_numbers",
         title="Quote phone numbers",
         annotations=ToolAnnotations(
@@ -5151,7 +5410,7 @@ def register_tools(
         One verified custom domain takes priority over the Hail mail address.
         With several verified custom domains, ``default_from`` is null and email sending requires an explicit sender.
         A custom domain with ``sends_enabled`` false cannot send: it is skipped for picks and refuses an explicit ``from_``.
-        Toggle it with PATCH ``/v1/email-domains/{id}`` (custom domains only).
+        ``set_email_domain_sending`` turns it on or off (custom domains only).
         """
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

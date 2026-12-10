@@ -45,6 +45,9 @@ _READ_ONLY = {
     "list_knowledge_documents",
     "get_knowledge_document",
     "search_knowledge",
+    "check_email_domain",
+    "get_email_domain",
+    "check_email_domain_dns",
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
@@ -57,6 +60,9 @@ _READ_ONLY_OPEN_WORLD = {
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
+    # Look up the domain's public DNS.
+    "check_email_domain",
+    "check_email_domain_dns",
 }
 
 # Destructive tools. acquire_number spends money, so clients ask a human.
@@ -67,6 +73,8 @@ _DESTRUCTIVE = {
     "route_email_domain",
     # Stops a domain sending and its agent replying.
     "set_email_domain_sending",
+    # Removes the domain and its sending identity.
+    "delete_email_domain",
     "update_agent",
     "release_number",
     "delete_knowledge_document",
@@ -84,6 +92,10 @@ _DESTRUCTIVE = {
 
 # Tools that reach people or carriers outside Hail.
 _OPEN_WORLD_WRITES = {
+    # Register, re-check or remove the domain with the email provider.
+    "add_email_domain",
+    "verify_email_domain",
+    "delete_email_domain",
     # Registers or unregisters inbound routing with the carrier and LiveKit.
     "route_number",
     "place_call",
@@ -102,7 +114,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 55
+_EXPECTED_COUNT = 61
 
 
 async def test_tool_count(tools_by_name) -> None:

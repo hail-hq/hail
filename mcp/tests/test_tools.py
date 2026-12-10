@@ -2711,3 +2711,120 @@ async def test_tools_argument_names_every_tool_each_call_keeps(tools_by_name, to
     for spec in call_tools():
         if spec.on_every_call and spec.name != hail_help.SPEC.name:
             assert spec.name in schema["description"], (tool, spec.name)
+
+
+def _custom_domain(did: str, domain: str = "mail.example.com", kind: str = "custom"):
+    now = "2026-12-10T00:00:00+00:00"
+    return {
+        "id": did,
+        "organization_id": str(uuid4()),
+        "kind": kind,
+        "domain": domain,
+        "local_prefix_workspace": None,
+        "local_prefix_name": None,
+        "verification_status": "pending",
+        "dns_records": [
+            {
+                "type": "CNAME",
+                "name": "a._domainkey.mail.example.com",
+                "value": "a.dkim.example.net",
+            }
+        ],
+        "mail_from_domain": None,
+        "provider": "ses",
+        "verified_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+@respx.mock
+async def test_add_email_domain_posts_a_custom_domain(client: HailClient) -> None:
+    did = str(uuid4())
+    post = respx.post(f"{_BASE_URL}/email-domains").mock(
+        return_value=httpx.Response(201, json=_custom_domain(did))
+    )
+    result = await tools.add_email_domain(client=client, domain="mail.example.com")
+    assert json.loads(post.calls.last.request.content) == {
+        "kind": "custom",
+        "domain": "mail.example.com",
+    }
+    assert result["id"] == did
+    assert result["dns_records"][0]["type"] == "CNAME"
+
+
+@respx.mock
+async def test_check_email_domain_sends_the_domain(client: HailClient) -> None:
+    route = respx.get(f"{_BASE_URL}/email-domains/check-domain").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "domain": "example.com",
+                "in_use": True,
+                "existing_mx": ["mx.example.net"],
+                "suggested_domain": "inbox.example.com",
+            },
+        )
+    )
+    result = await tools.check_email_domain(client=client, domain="example.com")
+    assert route.calls.last.request.url.params["domain"] == "example.com"
+    assert result["suggested_domain"] == "inbox.example.com"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("kind", "confirm", "needle"),
+    [
+        ("custom", "other.example.com", "mail.example.com"),
+        ("hail_mail", "mail.example.com", "Only a custom domain"),
+    ],
+    ids=["mismatch", "hail_mail"],
+)
+async def test_delete_email_domain_refuses_without_a_match(
+    client: HailClient, kind: str, confirm: str, needle: str
+) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did, kind=kind))
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain=confirm
+    )
+    assert needle in result["error"]
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_delete_email_domain_match_deletes(client: HailClient) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did))
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain="Mail.Example.com "
+    )
+    assert result == {"deleted": True, "domain_id": did, "domain": "mail.example.com"}
+    assert delete.call_count == 1
+
+
+@respx.mock
+async def test_delete_email_domain_reports_a_domain_that_has_sent(
+    client: HailClient,
+) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did))
+    )
+    respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(409, json={"detail": "domain has linked emails"})
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain="mail.example.com"
+    )
+    assert result == {"error": "domain has linked emails"}
