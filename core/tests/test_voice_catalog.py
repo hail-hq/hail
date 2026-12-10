@@ -66,7 +66,9 @@ async def test_unsupported_vertex_location_makes_gemini_unavailable(monkeypatch)
 async def test_vertex_credentials_are_looked_up_once(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
-    monkeypatch.setattr(google_cloud, "_auth", {"credentials": None, "failed_at": None})
+    monkeypatch.setattr(
+        google_cloud, "_auth", {"credentials": None, "failed_at": None, "slow": False}
+    )
     lookups = []
 
     def missing(**kwargs):
@@ -79,7 +81,9 @@ async def test_vertex_credentials_are_looked_up_once(monkeypatch):
     assert len(lookups) == 1
 
     found = object()
-    monkeypatch.setattr(google_cloud, "_auth", {"credentials": None, "failed_at": 0})
+    monkeypatch.setattr(
+        google_cloud, "_auth", {"credentials": None, "failed_at": 0, "slow": False}
+    )
     monkeypatch.setattr(google_cloud.time, "monotonic", lambda: 1000.0)
 
     def available(**kwargs):
@@ -97,7 +101,7 @@ async def test_slow_vertex_lookup_is_not_repeated_on_each_load(monkeypatch):
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
     monkeypatch.setattr(google_cloud, "AUTH_TIMEOUT", 0.05)
-    auth = {"credentials": None, "failed_at": None}
+    auth = {"credentials": None, "failed_at": None, "slow": False}
     monkeypatch.setattr(google_cloud, "_auth", auth)
     lookups = []
     release = threading.Event()
@@ -127,7 +131,7 @@ async def test_slow_vertex_lookup_in_a_preview_starts_the_retry_wait(monkeypatch
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
     monkeypatch.setattr(google_cloud, "AUTH_TIMEOUT", 0.05)
-    auth = {"credentials": None, "failed_at": None}
+    auth = {"credentials": None, "failed_at": None, "slow": False}
     monkeypatch.setattr(google_cloud, "_auth", auth)
     lookups = []
     release = threading.Event()
@@ -1262,3 +1266,31 @@ def test_voice_url_segment_rejects_anything_but_a_plain_id(voice_id):
 
 def test_voice_url_segment_keeps_a_plain_id():
     assert catalog.voice_url_segment("a1-B_2") == "a1-B_2"
+
+
+async def test_the_wait_after_a_slow_lookup_still_counts_as_slow(monkeypatch):
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
+    monkeypatch.setattr(google_cloud, "AUTH_TIMEOUT", 0.05)
+    auth = {"credentials": None, "failed_at": None, "slow": False}
+    monkeypatch.setattr(google_cloud, "_auth", auth)
+    release = threading.Event()
+
+    def slow(**kwargs):
+        release.wait(5)
+        raise google_cloud.GoogleAuthError("no credentials")
+
+    monkeypatch.setattr(google_cloud.google.auth, "default", slow)
+    for _ in range(2):
+        with pytest.raises(google_cloud.GoogleCloudUnavailable) as caught:
+            await google_cloud.auth_headers("https://example.test")
+        # Place search retries a slow lookup; only a refused one turns it off.
+        assert isinstance(caught.value.__cause__, TimeoutError)
+    release.set()
+    for _ in range(200):
+        if not auth["slow"]:
+            break
+        await asyncio.sleep(0.01)
+    # The lookup thread ended with a refusal: now it is missing, not slow.
+    with pytest.raises(google_cloud.GoogleCloudUnavailable) as caught:
+        await google_cloud.auth_headers("https://example.test")
+    assert not isinstance(caught.value.__cause__, TimeoutError)

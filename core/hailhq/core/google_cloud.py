@@ -42,7 +42,8 @@ SCOPES = (
 AUTH_TIMEOUT = 4.0
 # After a failed credential lookup, wait this long before trying again.
 _RETRY_SECONDS = 60.0
-_auth: dict[str, object] = {"credentials": None, "failed_at": None}
+# ``slow``: the last failed lookup timed out, not refused (no key file).
+_auth: dict[str, object] = {"credentials": None, "failed_at": None, "slow": False}
 
 
 class GoogleCloudUnavailable(RuntimeError):
@@ -91,9 +92,9 @@ def _credentials():
     try:
         credentials, _ = google.auth.default(scopes=list(SCOPES))
     except (GoogleAuthError, OSError):
-        _auth["failed_at"] = time.monotonic()
+        _auth.update(failed_at=time.monotonic(), slow=False)
         raise
-    _auth.update(credentials=credentials, failed_at=None)
+    _auth.update(credentials=credentials, failed_at=None, slow=False)
     return credentials
 
 
@@ -116,7 +117,10 @@ async def auth_headers(url: str) -> dict[str, str]:
     except (GoogleAuthError, OSError, TimeoutError) as exc:
         if isinstance(exc, TimeoutError) and _auth["credentials"] is None:
             # The lookup thread keeps running; do not start one per request.
-            _auth["failed_at"] = time.monotonic()
+            _auth.update(failed_at=time.monotonic(), slow=True)
+        if _auth["slow"] and not isinstance(exc, TimeoutError):
+            # The wait after a slow lookup: still slow, not missing.
+            exc = TimeoutError()
         raise GoogleCloudUnavailable(
             "Google Cloud credentials are unavailable."
         ) from exc
@@ -132,7 +136,7 @@ async def available() -> bool:
             await asyncio.to_thread(_credentials)
     except TimeoutError:
         if _auth["credentials"] is None:
-            _auth["failed_at"] = time.monotonic()
+            _auth.update(failed_at=time.monotonic(), slow=True)
         return False
     except (GoogleAuthError, OSError, ValueError):
         return False
@@ -141,4 +145,4 @@ async def available() -> bool:
 
 def reset() -> None:
     """Forget loaded credentials (tests)."""
-    _auth.update(credentials=None, failed_at=None)
+    _auth.update(credentials=None, failed_at=None, slow=False)
