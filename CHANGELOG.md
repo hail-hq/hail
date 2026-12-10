@@ -4,6 +4,15 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.54.0] (2026-12-10)
+
+Your agent finds the right answer in your documents even when a product code is misheard, and offers the closest codes when none match.
+On a call, it can send the answer by text or email and keeps the conversation going when the caller replies.
+
+Component versions cut alongside this release:
+**`cli-v0.47.0`** (Homebrew + GitHub Releases).
+No database migration.
+
 ### Added
 
 - Knowledge base: your agent searches your documents again with other spellings when the first passages do not answer, and tells the caller it is checking.
