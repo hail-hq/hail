@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api.routes.calls import InvalidAgentVoice, apply_agent_defaults
 from hailhq.core import voice_catalog
+from hailhq.core.approved_voices import ACCENTS
 from hailhq.core.models import Agent
 from hailhq.core.schemas import CallCreate
 
@@ -97,6 +98,17 @@ async def test_a_multilingual_preset_voice_is_kept(monkeypatch) -> None:
     )
     saved = {"voice_id": "Kore", "voice_provider": "gemini"}
     assert await _new_language(saved) == ("Kore", "gemini", "fr")
+
+
+async def test_an_accent_voice_takes_the_default_voice(monkeypatch) -> None:
+    """An accent voice is made for its own language, though its provider is
+    multilingual."""
+    _voice_list(
+        monkeypatch, [{"provider": "gemini", "id": "Charon", "multilingual": True}]
+    )
+    voice = next(a for a in ACCENTS if a.language == "en").voices[0]
+    saved = {"voice_id": voice.voice_id, "voice_provider": voice.provider}
+    assert await _new_language(saved) == (None, None, "fr")
 
 
 async def test_a_voice_of_one_language_takes_the_default_voice(monkeypatch) -> None:
