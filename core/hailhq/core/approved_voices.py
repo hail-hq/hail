@@ -376,6 +376,110 @@ ACCENTS: tuple[Accent, ...] = (
         ),
     ),
     Accent(
+        locale="fr-CA",
+        name="French (Canada)",
+        voices=(
+            _gemini(
+                "fr-ca-csagent-1",
+                "female",
+                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-2",
+                "male",
+                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-3",
+                "female",
+                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-5",
+                "male",
+                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="fr-FR",
+        name="French (France)",
+        voices=(
+            _gemini(
+                "fr-fr-csagent-1",
+                "female",
+                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-2",
+                "male",
+                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-11",
+                "female",
+                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-4",
+                "male",
+                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="pt-BR",
+        name="Portuguese (Brazil)",
+        voices=(
+            _gemini(
+                "pt-br-csagent-1",
+                "female",
+                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-10",
+                "male",
+                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-11",
+                "female",
+                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-2",
+                "male",
+                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="pt-PT",
+        name="Portuguese (Portugal)",
+        voices=(
+            _gemini(
+                "pt-pt-csagent-1",
+                "female",
+                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-assistant-2",
+                "male",
+                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-csagent-2",
+                "female",
+                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-assistant-3",
+                "male",
+                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
         locale="es-AR",
         name="Spanish (Argentina)",
         gemini_locale="es-419",
@@ -452,110 +556,6 @@ ACCENTS: tuple[Accent, ...] = (
                 "es-es-concierge-12",
                 "male",
                 "Male es-ES, Castilian Spanish. Concierge. Read a test line word for word at phone quality.",
-            ),
-        ),
-    ),
-    Accent(
-        locale="pt-BR",
-        name="Portuguese (Brazil)",
-        voices=(
-            _gemini(
-                "pt-br-csagent-1",
-                "female",
-                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-br-csagent-10",
-                "male",
-                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-br-csagent-11",
-                "female",
-                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-br-csagent-2",
-                "male",
-                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-        ),
-    ),
-    Accent(
-        locale="pt-PT",
-        name="Portuguese (Portugal)",
-        voices=(
-            _gemini(
-                "pt-pt-csagent-1",
-                "female",
-                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-pt-assistant-2",
-                "male",
-                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-pt-csagent-2",
-                "female",
-                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "pt-pt-assistant-3",
-                "male",
-                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
-            ),
-        ),
-    ),
-    Accent(
-        locale="fr-CA",
-        name="French (Canada)",
-        voices=(
-            _gemini(
-                "fr-ca-csagent-1",
-                "female",
-                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-ca-csagent-2",
-                "male",
-                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-ca-csagent-3",
-                "female",
-                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-ca-csagent-5",
-                "male",
-                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-        ),
-    ),
-    Accent(
-        locale="fr-FR",
-        name="French (France)",
-        voices=(
-            _gemini(
-                "fr-fr-csagent-1",
-                "female",
-                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-fr-csagent-2",
-                "male",
-                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-fr-csagent-11",
-                "female",
-                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
-            ),
-            _gemini(
-                "fr-fr-csagent-4",
-                "male",
-                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
             ),
         ),
     ),

@@ -119,8 +119,8 @@ region code, name and voice IDs. The console shows each accent as its own
 language entry, and finds a saved voice's entry by its voice ID.
 
 `GET /internal/voices?language=en&accent=GB&include_direct=true` returns only
-that accent's voices, the first one the default. The call keeps
-`language: en`; the saved voice carries the accent.
+that accent's voices, the first one the default. The call keeps the base
+language (`en`, `es`, `pt`, `fr`); the saved voice carries the accent.
 
 Each accent's voices are Gemini voices whose `language_code` in Gemini's
 voice list is that locale (`en-GB`), on the same model as Charon. Gemini
