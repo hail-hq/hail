@@ -119,12 +119,31 @@ def texting_number_sold(to_e164: str) -> bool:
     return False
 
 
+def _only_foreign_numbers_text(to_e164: str) -> bool:
+    """True when a carrier's table blocks local numbers from texting
+    ``to_e164`` but lets numbers of another calling code text it."""
+    dest = _destination(to_e164)
+    if dest is None:
+        return False
+    region = dest[0]
+    return any(
+        region in blocked["domestic"] and region not in blocked["international"]
+        for blocked in BLOCKED.values()
+    )
+
+
 def unreachable_message(to_e164: str) -> str:
     """The refusal when the workspace has text numbers but none can text
     ``to_e164``. Names the next step that exists: a local number with
-    texting when Hail sells one, else support."""
+    texting when Hail sells one, a number of another country when local
+    numbers cannot text there but foreign ones can, else support."""
     label = destination_label(to_e164)
     msg = f"No number in this workspace can text {label}."
     if texting_number_sold(to_e164):
         return f"{msg} Get a local number with texting there, then send again."
+    if _only_foreign_numbers_text(to_e164):
+        return (
+            f"{msg} Send from a number with texting in another country, "
+            "or get one, then send again."
+        )
     return f"{msg} Contact support to text {label}."

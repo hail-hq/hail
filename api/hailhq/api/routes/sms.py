@@ -585,6 +585,14 @@ async def create_sms(
                 )
             ) is not None:
                 msg = f"{msg} Send from {other.e164}, or leave from out."
+            elif (
+                resolve_sender(
+                    body.to, None, carrier=settings.sender_id_sms_carrier
+                ).kind
+                == "alphanumeric"
+            ):
+                # Without ``from`` this destination gets the sender ID.
+                msg = f"{msg} Leave from out to send from your sender ID."
             else:
                 msg = f"{msg} {unreachable_message(body.to)}"
             raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
