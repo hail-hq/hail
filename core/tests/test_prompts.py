@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "1b6de6a23ae6d68b6e947d1aa5129ff0f4f59bc6955309c10d198b28041b0501",
+    (None, None): "ca0fe74e97138ad8f236fc6e5c54e47606c912c93195eec41910b9fd5ea19889",
     (None, "inbound"): (
-        "92a6986c509348d3484d49e1e4f721ee39454e7e2e50ddf8a545fca84e5915f2"
+        "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
     ),
     ("Be kind.", None): (
-        "77a710a9a93554bee97ea277f3fb85e4dc4a97de6ae1e29398f378a48067bd89"
+        "05d1348dc5d3a4a1e81f226ecb6b608368d72c52f894a3838c634488ccc574c0"
     ),
     ("Be kind.", "inbound"): (
-        "99b9274b297ef283abc2b55c8d9b4b367da5aa7b983a836d046416349b8ac799"
+        "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
     ),
 }
 
@@ -254,6 +254,19 @@ def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> Non
         assert "that does not mean saying it back" in text
         assert "repeat back" not in text
         assert "Most turns need no acknowledgement" in text
+
+
+def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
+    """Owner decision: natural fillers and a remark on the other person's
+    local time or place make calls feel human. Keep both."""
+    at = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert 'A brief filler like "um", "uh", "hmm", "well"' in text
+    clock = prompts.clock_section(
+        at, inbound=False, business_number=None, other_number="+12025550143"
+    )
+    assert "Do not mention their local time" not in clock
 
 
 def test_prompt_text_is_pinned() -> None:
