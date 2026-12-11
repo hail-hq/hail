@@ -26,7 +26,8 @@ spoken lines, such as the AI line, are said in the call's language.
 An unsupported code is refused with `422`. So is a language that the
 active speech-to-text or text-to-speech provider in your workspace
 settings cannot handle, unless fallback is on for that provider. With
-fallback on, Hail uses its own provider for that call instead.
+fallback on, Hail uses its own provider for that call instead. Saving an
+agent that answers calls runs the same check.
 
 ## Supported languages
 
@@ -101,9 +102,11 @@ speech key in your workspace settings. Any other voice is refused with
 `422`.
 
 A call with `agent_id` merges its `voice_config` over the agent's, key by
-key. While the call keeps the agent's `language` and names no voice, it
-keeps the agent's voice. A call that sets a new `language` uses that
-language's default voice, unless it also sends a `voice_id`.
+key. A call that names no voice keeps the agent's voice when Hail's voice
+list says that voice speaks the call's `language`, a new one included.
+Otherwise it uses that language's default voice. An accent voice speaks only
+its own language. A voice from the provider of your own speech key stays,
+and Hail checks it with that key.
 
 English has regional accents: British, Australian, Canadian, Irish,
 Indian, New Zealand and South African. Each accent has its own Gemini
