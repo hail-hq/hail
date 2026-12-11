@@ -3045,17 +3045,22 @@ async def agent_handover_sms(
     from_number = await db.get(PhoneNumber, number_id) if number_id else None
     org = call.organization_id
     cannot_text = from_number is None or "sms" not in from_number.capabilities
-    # A number that cannot text skips the notice, unless a trial number is
-    # ready and the contact is the workspace's verified trial phone: then
-    # the trial number may send it.
-    if cannot_text and not await _trial_may_send(db, org, to):
-        return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
-    if not cannot_text and not number_can_text(
+    # The number on the call cannot text the contact's country: the carrier
+    # would refuse it.
+    cannot_reach = not cannot_text and not number_can_text(
         from_number.provider, from_number.country_code, to
-    ):
-        # The number on the call cannot text the contact's country: the
-        # carrier would refuse it.
-        return AgentHandoverSmsResponse(sms="skipped:number_cannot_reach")
+    )
+    # A number that cannot text, or cannot text this contact, skips the
+    # notice, unless a trial number is ready and the contact is the
+    # workspace's verified trial phone: then the trial number may send it.
+    if (cannot_text or cannot_reach) and not await _trial_may_send(db, org, to):
+        return AgentHandoverSmsResponse(
+            sms=(
+                "skipped:number_cannot_text"
+                if cannot_text
+                else "skipped:number_cannot_reach"
+            )
+        )
     denial = await _shared_denial(db, call, "text", to)
     if denial is not None:
         return AgentHandoverSmsResponse(
@@ -3077,6 +3082,7 @@ async def agent_handover_sms(
         )
     blocked = (
         not cannot_text
+        and not cannot_reach
         and await us_registration_block(db, org, from_number, to) is not None
     )
     # A blocked notice to any contact but the verified trial phone answers
@@ -3089,7 +3095,7 @@ async def agent_handover_sms(
     _, words = await _notice_text(db, call, body)
     sms_body = words[:SMS_MAX_BODY_CHARS]
     meta = _notice_meta(call, body)
-    if cannot_text or blocked:
+    if cannot_text or cannot_reach or blocked:
         # The notice is cut to fit, so the footer always stays. A refused
         # claim keeps today's answer and is not rolled back: this
         # transaction may hold send-cap rows, which a refusal never commits.
@@ -3099,6 +3105,8 @@ async def agent_handover_sms(
         if trial is None:
             if cannot_text:
                 return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+            if cannot_reach:
+                return AgentHandoverSmsResponse(sms="skipped:number_cannot_reach")
             return AgentHandoverSmsResponse(
                 sms=await _notice_blocked(call, body, "sms", "us_registration")
             )

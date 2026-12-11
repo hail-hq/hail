@@ -242,3 +242,25 @@ async def test_sql_filter_matches_the_rule_for_every_country(async_session) -> N
         assert picked == expected, region
         checked += 1
     assert checked > 200
+
+
+async def test_us_refusal_keeps_the_trial_hint(
+    client, async_session, org_and_key, sms_mock
+) -> None:
+    """No workspace number can text the US, but the trial can still send:
+    the refusal names the reach problem and keeps the trial-text hint."""
+    from hailhq.core.sms_trial import TRIAL_HINT
+
+    from .conftest import seed_sms_trial
+
+    await seed_sms_trial(async_session)
+    org_id, _, key = org_and_key
+    await _number(async_session, org_id, "+43664000111", "AT")
+
+    resp = await _send(client, key, "+14155550142")
+
+    assert resp.status_code == 422
+    msg = resp.json()["detail"][0]["msg"]
+    assert msg.startswith("No number in this workspace can text +1 numbers")
+    assert msg.endswith(" " + TRIAL_HINT)
+    sms_mock.send_sms.assert_not_awaited()
