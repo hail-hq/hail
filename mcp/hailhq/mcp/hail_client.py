@@ -374,6 +374,27 @@ class HailClient:
         resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
         return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
 
+    async def set_hail_mail_address(
+        self,
+        domain_id: str,
+        *,
+        workspace_prefix: str | None = None,
+        name_prefix: str | None = None,
+        remove_name: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /email-domains/{id} — change the hail-mail address prefixes."""
+        body: dict[str, Any] = {}
+        if workspace_prefix is not None:
+            body["local_prefix_workspace"] = workspace_prefix
+        if remove_name:
+            body["local_prefix_name"] = None
+        elif name_prefix is not None:
+            body["local_prefix_name"] = name_prefix
+        EmailDomainPatch.model_validate(body)
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
     async def get_agent(self, agent_id: str) -> dict[str, Any]:
         agent_id_ = _path_id(agent_id, name="agent_id")
         resp = await self._client.get(f"/agents/{agent_id_}")

@@ -162,6 +162,7 @@ OUTPUT_SCHEMAS = {
     "route_number": _NUMBER,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
     "set_email_domain_sending": _result(_model(api.EmailDomainResponse)),
+    "set_hail_mail_address": _result(_model(api.EmailDomainResponse)),
     "check_email_domain": _result(_model(api.DomainCheckResponse)),
     "add_email_domain": _result(_model(api.EmailDomainResponse)),
     "get_email_domain": _result(_model(api.EmailDomainResponse)),

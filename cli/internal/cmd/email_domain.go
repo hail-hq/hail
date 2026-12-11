@@ -21,7 +21,8 @@ import (
 //
 // Self-hosters don't have the managed-cloud web console, so the CLI is
 // the only way for them to register a hail-mail row or a custom domain.
-// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete, route.
+// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete, route,
+// sending, address.
 func newEmailDomainCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
@@ -44,6 +45,7 @@ Two flavors of identity (POST body 'kind' field):
 	cmd.AddCommand(newEmailDomainDeleteCmd(opts))
 	cmd.AddCommand(newEmailDomainRouteCmd(opts))
 	cmd.AddCommand(newEmailDomainSendingCmd(opts))
+	cmd.AddCommand(newEmailDomainAddressCmd(opts))
 	return cmd
 }
 
@@ -493,6 +495,57 @@ this switch.`,
 			return runEmailDomainRoute(cmd.Context(), opts, id, map[string]any{"sends_enabled": on})
 		},
 	}
+}
+
+// --------------------------------------------------------------------------- //
+// address
+// --------------------------------------------------------------------------- //
+
+type emailDomainAddressFlags struct {
+	workspacePrefix string
+	namePrefix      string
+}
+
+func newEmailDomainAddressCmd(opts *Options) *cobra.Command {
+	var f emailDomainAddressFlags
+	cmd := &cobra.Command{
+		Use:   "address <id>",
+		Short: "Change the hail-mail address",
+		Long: `hail email domain address: change the workspace's hail-mail address.
+
+The address is <workspace>+<name>@<base>, or <workspace>@<base> without a
+name. --local-prefix-name "" removes the name. A flag left out keeps its part.
+Mail sent to the old address no longer arrives, so tell the people who write
+to it. Custom domains have no prefixes.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := uuid.Parse(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid email domain id %q: %w", args[0], err)
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("local-prefix-workspace") {
+				if strings.TrimSpace(f.workspacePrefix) == "" {
+					return errors.New("--local-prefix-workspace cannot be empty")
+				}
+				body["local_prefix_workspace"] = f.workspacePrefix
+			}
+			if cmd.Flags().Changed("local-prefix-name") {
+				if f.namePrefix == "" {
+					body["local_prefix_name"] = nil
+				} else {
+					body["local_prefix_name"] = f.namePrefix
+				}
+			}
+			if len(body) == 0 {
+				return errors.New("pass --local-prefix-workspace or --local-prefix-name")
+			}
+			return runEmailDomainRoute(cmd.Context(), opts, id, body)
+		},
+	}
+	cmd.Flags().StringVar(&f.workspacePrefix, "local-prefix-workspace", "", "New part before the '+'. It names the workspace, held by one workspace only")
+	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "New part after the '+', a free name inside the workspace. Pass \"\" for no name (<workspace>@<base>)")
+	return cmd
 }
 
 func runEmailDomainRoute(ctx context.Context, opts *Options, id uuid.UUID, body map[string]any) error {

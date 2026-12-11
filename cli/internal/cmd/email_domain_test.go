@@ -744,3 +744,73 @@ func TestEmailDomain_RegisterRefusesAnEmptyNameWithAnOldName(t *testing.T) {
 		t.Fatalf("expected no request, got %d", got)
 	}
 }
+
+func TestEmailDomain_AddressSendsBothPrefixes(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+	id := "11111111-1111-1111-1111-111111111111"
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "address", id,
+		"--local-prefix-workspace", "acme", "--local-prefix-name", "sales",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPatch || srv.lastReq.URL.Path != "/v1/email-domains/"+id {
+		t.Fatalf("request = %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if body["local_prefix_workspace"] != "acme" || body["local_prefix_name"] != "sales" || len(body) != 2 {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestEmailDomain_AddressEmptyNameSendsNull(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "address", "11111111-1111-1111-1111-111111111111",
+		"--local-prefix-name", "",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if value, ok := body["local_prefix_name"]; !ok || value != nil || len(body) != 1 {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestEmailDomain_AddressRefusesBadFlags(t *testing.T) {
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"no flag":         {nil, "pass --local-prefix-workspace"},
+		"empty workspace": {[]string{"--local-prefix-workspace", ""}, "cannot be empty"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+			args := append([]string{"email", "domain", "address", "11111111-1111-1111-1111-111111111111"}, tc.args...)
+			_, _, err := runRoot(t,
+				map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+				args...,
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if got := atomic.LoadInt32(&srv.hits); got != 0 {
+				t.Fatalf("expected no request, got %d", got)
+			}
+		})
+	}
+}

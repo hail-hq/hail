@@ -39,6 +39,7 @@ Exposes the following tools to the calling agent:
 * ``check_email_domain_dns`` — the domain's DNS host and each record's state
 * ``verify_email_domain`` — re-check a custom domain's DNS records
 * ``set_email_domain_sending`` — turn sending from a custom domain on or off
+* ``set_hail_mail_address`` — change the hail-mail address (workspace and name)
 * ``delete_email_domain`` — delete a custom domain (destructive; needs ``confirm_domain``)
 * ``quote_numbers`` — compare live carrier offers for a new number
 * ``acquire_number`` — buy a quoted number (spends money; needs ``confirm_total_cents``)
@@ -722,6 +723,37 @@ async def set_email_domain_sending(
     try:
         return await client.set_email_domain_sending(
             domain_id_, sends_enabled=sends_enabled
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def set_hail_mail_address(
+    *,
+    client: HailClient,
+    domain_id: str,
+    workspace_prefix: str | None = None,
+    name_prefix: str | None = None,
+    remove_name: bool = False,
+) -> dict[str, Any]:
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    if remove_name and name_prefix is not None:
+        return {"error": "use name_prefix or remove_name, not both"}
+    if workspace_prefix is None and name_prefix is None and not remove_name:
+        return {
+            "error": "nothing to change: give workspace_prefix, name_prefix "
+            "or remove_name"
+        }
+    try:
+        return await client.set_hail_mail_address(
+            domain_id_,
+            workspace_prefix=workspace_prefix,
+            name_prefix=name_prefix,
+            remove_name=remove_name,
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -3680,6 +3712,71 @@ def register_tools(
             return _format_api_error(exc)
 
     @mcp_app.tool(
+        name="set_hail_mail_address",
+        title="Change the hail-mail address",
+        annotations=ToolAnnotations(
+            title="Change the hail-mail address",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def set_hail_mail_address_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str,
+            _d(
+                "Hail-mail address ID, the ``id`` of the ``kind='hail_mail'`` "
+                "row from ``list_email_domains``."
+            ),
+        ],
+        workspace_prefix: Annotated[
+            str | None,
+            _d(
+                "New part before the ``+``. It names the workspace, and one "
+                "workspace only may hold it. Omitted: it stays."
+            ),
+        ] = None,
+        name_prefix: Annotated[
+            str | None,
+            _d(
+                "New part after the ``+``, a free name inside the workspace "
+                "such as a person or team. Omitted: it stays."
+            ),
+        ] = None,
+        remove_name: Annotated[
+            bool,
+            _d(
+                "``true`` removes the name, so the address becomes "
+                "``<workspace>@<base>``."
+            ),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Change the workspace's hail-mail address.
+
+        The address is ``<workspace>+<name>@<base>``, or ``<workspace>@<base>``
+        without a name. Mail sent to the old address no longer arrives, so
+        tell the people who write to it. A workspace prefix another workspace
+        holds returns an error. Setting ``name_prefix`` together with
+        ``remove_name=True`` is an error. Custom domains have no prefixes.
+
+        Returns the updated ``EmailDomainResponse`` as a dict (``domain`` is
+        the new address), or ``{"error": "<message>"}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await set_hail_mail_address(
+                    client=client,
+                    domain_id=domain_id,
+                    workspace_prefix=workspace_prefix,
+                    name_prefix=name_prefix,
+                    remove_name=remove_name,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
         name="check_email_domain",
         title="Check a domain before adding it",
         annotations=ToolAnnotations(
@@ -5411,6 +5508,7 @@ def register_tools(
         With several verified custom domains, ``default_from`` is null and email sending requires an explicit sender.
         A custom domain with ``sends_enabled`` false cannot send: it is skipped for picks and refuses an explicit ``from_``.
         ``set_email_domain_sending`` turns it on or off (custom domains only).
+        ``set_hail_mail_address`` changes the hail-mail address.
         """
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

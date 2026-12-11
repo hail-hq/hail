@@ -2704,6 +2704,25 @@ async def test_route_email_domain_refuses_an_agent_with_a_clear(
     assert result == {"error": "use email_agent_id or clear_agent, not both"}
 
 
+@pytest.mark.parametrize(
+    "kwargs,error",
+    [
+        (
+            {"name_prefix": "sales", "remove_name": True},
+            "use name_prefix or remove_name, not both",
+        ),
+        ({}, "nothing to change: give workspace_prefix, name_prefix or remove_name"),
+    ],
+)
+async def test_set_hail_mail_address_refuses_bad_arguments(
+    client: HailClient, kwargs: dict, error: str
+) -> None:
+    result = await tools.set_hail_mail_address(
+        client=client, domain_id="11111111-1111-1111-1111-111111111111", **kwargs
+    )
+    assert result == {"error": error}
+
+
 @pytest.mark.parametrize("tool", ["create_agent", "update_agent", "place_call"])
 async def test_tools_argument_names_every_tool_each_call_keeps(tools_by_name, tool):
 
