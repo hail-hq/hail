@@ -35,6 +35,7 @@ from hailhq.core.db import session_scope
 from hailhq.core.flow_runtime import FlowSnapshot, next_step
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
 from hailhq.core.inbound_calls import start_agent_step
+from hailhq.voicebot.call_time import call_limit_seconds
 from hailhq.voicebot.forward_ring import RingResult, run_forward_ring
 from hailhq.voicebot.spoken_lines import spoken_lines
 
@@ -178,7 +179,8 @@ async def walk_until_agent(
     arm_flow_cap(
         ctx,
         call_id,
-        float(metadata.get("max_duration_seconds") or 0),
+        # Every call has a time limit: the call's own, else the default.
+        call_limit_seconds(metadata),
         captured=captured,
         state=state,
         language=language,

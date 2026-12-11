@@ -207,7 +207,10 @@ after a `detect` verdict, before they join. The recording takes nothing of
 that person until they are joined with the caller: not their greeting or a
 voicemail box, not their key press, not the prompt played to them
 (`RingPrivacy` in `hailhq.voicebot.recording`). A person who never joins
-leaves nothing in the file. The caller's ringback may be in it. With the switch off, a call that
+leaves nothing in the file. The caller's ringback may be in it. Only the
+legs a ring dialed or saw are left out, so a ring that ends early never
+mutes a later leg. When an agent takes over after a ring, the recording
+the walk started goes on, and the agent's shutdown stops and saves it. With the switch off, a call that
 starts with a ring records nothing until an agent that records takes over.
 
 ## Loop guards

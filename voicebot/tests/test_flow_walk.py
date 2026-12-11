@@ -8,12 +8,14 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import answer_check, flow_walk, forward_ring
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.agent import (
+    finish_recorders,
     finish_walk_recording,
     handle_sip_disconnect,
     recording_role,
@@ -203,7 +205,22 @@ async def test_bridged_forward_cut_at_route_max_seconds():
     assert ctx.shutdown_calls == ["soft_cap_reached"]
 
 
-async def test_no_agent_call_cut_at_max_duration():
+@pytest.mark.parametrize("limit", [None, 0, -5])
+async def test_walk_always_has_a_time_limit(monkeypatch, limit):
+    """A call with no limit of its own still ends: the walk arms the
+    default limit, as every other call does."""
+    armed = []
+    monkeypatch.setattr(
+        flow_walk, "arm_flow_cap", lambda _c, _i, seconds, **_k: armed.append(seconds)
+    )
+    md = _metadata(_snapshot(no_answer="desk"), max_duration_seconds=limit)
+    await _walk(FakeJobContext(), md, Walk([RingResult("no_answer")]))
+    assert armed[0] == default_call_limit_seconds() > 0
+
+
+async def test_no_agent_call_cut_at_max_duration(monkeypatch):
+    # A limit far below a second, to keep the test quick.
+    monkeypatch.setattr(flow_walk, "call_limit_seconds", lambda _md: 0.05)
     ctx = FakeJobContext()
 
     class Slow(Walk):
@@ -772,3 +789,19 @@ async def test_walk_recording_on_egress_stops_the_egress(monkeypatch):
     task = asyncio.ensure_future(asyncio.sleep(0, result=None))
     await finish_walk_recording(FakeJobContext(), CALL_ID, task)
     assert stopped == [CALL_ID]
+
+
+async def test_agent_shutdown_saves_the_walk_recording(monkeypatch):
+    """An agent took over after a ring: its shutdown stops and saves the
+    recording the walk started, even when the agent never started one."""
+    monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
+    walk_recorder, own = FakeRecorder(), FakeRecorder()
+    task = asyncio.ensure_future(asyncio.sleep(0, result=walk_recorder))
+    await task
+    await finish_recorders(FakeJobContext(), CALL_ID, [], task)
+    assert walk_recorder.events == ["stop_capture", "finish"]
+    # With a recording of its own too, both are saved.
+    walk_recorder.events.clear()
+    await finish_recorders(FakeJobContext(), CALL_ID, [own], task)
+    assert own.events == ["finish"]
+    assert walk_recorder.events == ["stop_capture", "finish"]

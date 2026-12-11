@@ -263,6 +263,8 @@ async def run_forward_ring(
         # returns, and the leg tracker reads its row id at join.
         live[identity] = route.live_leg_id
         fw["open"].add(identity)
+        # The recording leaves it out until it is joined.
+        audio.expect(identity)
     hold_failed: set[str] = set()
     ended: set[str] = set()
     leg_tasks: dict[str, asyncio.Task] = {}

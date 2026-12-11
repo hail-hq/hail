@@ -3950,6 +3950,40 @@ async def test_walk_shutdown_saves_the_recording_it_started(
     assert walk_job.seen["stopped"] == []
 
 
+async def test_walk_shutdown_stops_the_capture_before_its_cleanup(
+    walk_job, monkeypatch
+) -> None:
+    """The recording ends with the call: its capture stops before the walk
+    is cancelled and waited on."""
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "hail")
+    events: list[str] = []
+
+    class Recorder:
+        def stop_capture(self) -> None:
+            events.append("stop_capture")
+
+        async def finish(self) -> None:
+            events.append("finish")
+
+    walk_job.result["recording"] = True
+    walk_job.result["recorder"] = Recorder()
+    await walk_job.run()
+
+    async def ringing() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)  # the ring hangs up its legs
+            events.append("walk_ended")
+            raise
+
+    walk_job.state["walk_task"] = asyncio.ensure_future(ringing())
+    await asyncio.sleep(0)
+    await walk_job.callbacks[0]()
+    assert events.index("stop_capture") < events.index("walk_ended")
+    assert events[-1] == "finish"
+
+
 async def test_walk_shutdown_does_nothing_once_the_agent_started(walk_job) -> None:
     walk_job.result["metadata"] = {"agent_id": "x"}
     assert await walk_job.run() == {"agent_id": "x"}

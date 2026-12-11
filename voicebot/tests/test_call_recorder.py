@@ -283,7 +283,8 @@ async def test_a_ring_leg_is_recorded_only_after_it_joins(
     room.remote_participants["caller"] = SimpleNamespace(
         identity="caller-1", track_publications={"caller": caller.pub}
     )
-    privacy = recording.ring_privacy(room, _ring_leg)
+    privacy = recording.ring_privacy(room)
+    privacy.seen.add("fwd-c-1")  # dialed
     rec = await CallRecorder.start(call_id, room, role_of=_ring_role)
     assert rec is not None
     room.emit("local_track_published", ringback.pub, ringback.track)
@@ -328,16 +329,15 @@ async def test_a_ring_leg_that_never_joins_leaves_nothing(
     room = FakeRoom()
     agent, leg = Source("agent", 24_000), Source("leg")
     room.local_participant.track_publications["agent"] = agent.pub
-    privacy = recording.ring_privacy(room, _ring_leg)
+    privacy = recording.ring_privacy(room)
+    privacy.seen.add("fwd-c-1")  # dialed
     rec = await CallRecorder.start(call_id, room, role_of=_ring_role)
     assert rec is not None
     participant = SimpleNamespace(identity="fwd-c-1")
     room.emit("track_subscribed", leg.track, leg.pub, participant)
-    privacy.seen.add("fwd-c-1")
     await asyncio.gather(agent.play(1.0, None), leg.play(1.0, 1100))
     # Hung up without being joined; the ring ends.
     room.emit("track_unsubscribed", leg.track, leg.pub, participant)
-    privacy.closed = True
     await agent.play(0.5, None)
     rec.stop_capture()
     await rec.finish()
@@ -349,19 +349,40 @@ async def test_a_ring_leg_that_never_joins_leaves_nothing(
     assert speakers == {"agent"}
 
 
-def test_a_closed_ring_keeps_only_the_legs_it_saw():
-    """After the ring ends, a later leg of the same call (another ring, an
-    agent's own handover) is recorded; the legs it saw stay out unless
-    joined."""
-    privacy = recording.RingPrivacy(_ring_leg)
+def test_a_ring_leaves_out_only_its_own_legs():
+    """Only the legs a ring dialed or saw stay out, and only until joined:
+    a ring that ended early (an error, a cancel) never mutes a later leg of
+    the call (another ring, an agent's own handover)."""
+    privacy = recording.RingPrivacy()
     privacy.seen.update({"fwd-c-1", "fwd-c-2"})
     privacy.joined.add("fwd-c-2")
-    assert privacy.left_out("fwd-c-1") and privacy.left_out("fwd-c-9")
-    privacy.closed = True
     assert privacy.left_out("fwd-c-1")
     assert not privacy.left_out("fwd-c-2")
     assert not privacy.left_out("fwd-c-9")
+    assert not privacy.left_out("human-c-1")
     assert not privacy.left_out("caller-1")
+
+
+async def test_a_silent_person_still_has_a_timeline_entry(
+    async_session, storage, tmp_path
+):
+    """Everyone but a ring leg is named on the timeline from the start,
+    even when their line never sends a sound."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent, caller = Source("agent", 24_000), Source("caller")
+    room.local_participant.track_publications["agent"] = agent.pub
+    room.remote_participants["caller"] = SimpleNamespace(
+        identity="caller-1", track_publications={"caller": caller.pub}
+    )
+    rec = await CallRecorder.start(call_id, room, role_of=_role)
+    assert rec is not None
+    await agent.play(0.5, 700)  # the caller's line sends nothing
+    rec.stop_capture()
+    await rec.finish()
+    call = await _call(async_session, call_id)
+    speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
+    assert speakers == {"agent", "caller"}
 
 
 @pytest.mark.parametrize(

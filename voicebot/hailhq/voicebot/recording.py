@@ -204,25 +204,24 @@ class RingPrivacy:
     with the caller. Until then nothing of their leg is recorded: not their
     audio (a greeting, a voicemail box), not their keypad presses, not the
     prompt played to them. A leg that is never joined leaves nothing in the
-    file. Registered by :class:`hailhq.voicebot.answer_check.LegAudio`.
+    file. Only the legs the ring dialed or saw join the room stay out, so a
+    ring that ends early (an error, a cancel) never mutes anyone else.
+    Registered by :class:`hailhq.voicebot.answer_check.LegAudio`.
     """
 
-    def __init__(self, is_leg: Callable[[str], bool]) -> None:
-        self.is_leg = is_leg
-        # Legs this ring saw: after it closes, only these stay out.
+    def __init__(self) -> None:
+        # Legs this ring dialed or saw join.
         self.seen: set[str] = set()
         self.joined: set[str] = set()
         # The voicebot's own tracks played to one leg only (its prompt).
         self.leg_tracks: set[str] = set()
-        self.closed = False
+
+    def covers(self, identity: str) -> bool:
+        return identity in self.seen
 
     def left_out(self, identity: str) -> bool:
-        """``identity`` is a ring leg not joined with the caller."""
-        if identity in self.joined:
-            return False
-        if self.closed:
-            return identity in self.seen
-        return self.is_leg(identity)
+        """``identity`` is a leg of this ring not joined with the caller."""
+        return identity in self.seen and identity not in self.joined
 
 
 class _LazyActivity:
@@ -241,15 +240,25 @@ class _LazyActivity:
 _ring_privacy: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-def ring_privacy(room: rtc.Room, is_leg: Callable[[str], bool]) -> RingPrivacy:
-    """Keep the ring legs ``is_leg`` names out of ``room``'s recording until
-    each is joined (``RingPrivacy.joined``)."""
-    privacy = RingPrivacy(is_leg)
+def ring_privacy(room: rtc.Room) -> RingPrivacy:
+    """Keep a ring's legs out of ``room``'s recording until each is joined
+    (``RingPrivacy.joined``)."""
+    privacy = RingPrivacy()
     try:
         _ring_privacy.setdefault(room, []).append(privacy)
     except TypeError:  # a room that cannot be weakly referenced (a test stub)
         logger.warning("recording cannot see the ring legs of this room")
     return privacy
+
+
+def _covered(room: rtc.Room, identity: str | None) -> bool:
+    """``identity`` is a leg some ring dialed or saw."""
+    if not identity:
+        return False
+    try:
+        return any(p.covers(identity) for p in _ring_privacy.get(room, ()))
+    except TypeError:
+        return False
 
 
 def _left_out(room: rtc.Room, identity: str | None) -> bool:
@@ -626,12 +635,17 @@ class CallRecorder:
         except Exception:
             identity, role = track.sid, "participant"
         room = self._room
+        # A ring leg is named on the timeline at its first recorded sound, so
+        # one never joined has no entry; everyone else has one from the start.
+        activity = (
+            _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL))
+            if _covered(room, identity)
+            else self._speaker(identity, role, OTHERS_CHANNEL)
+        )
         self._add_track(
             track,
             OTHERS_CHANNEL,
-            # Named on the timeline at its first recorded sound: a ring leg
-            # that is never joined has no entry.
-            _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL)),
+            activity,
             # A ring leg is recorded only once it is joined with the caller,
             # after it heard the recording notice.
             silent=lambda: _left_out(room, identity),

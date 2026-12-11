@@ -132,7 +132,7 @@ class LegAudio:
         # The legs a failed background hold must drop; set by the ring.
         self.on_hold_failed: Callable[[str], None] | None = None
         # The call's recording leaves each leg out until it is joined.
-        self.privacy = ring_privacy(ctx.room, is_leg)
+        self.privacy = ring_privacy(ctx.room)
 
     # -- subscriptions ----------------------------------------------------
 
@@ -167,6 +167,11 @@ class LegAudio:
 
     def _local_sids(self) -> list[str]:
         return list(self.ctx.room.local_participant.track_publications)
+
+    def expect(self, leg: str) -> None:
+        """``leg`` is dialed now: the recording leaves it out from its first
+        frame until :meth:`join`."""
+        self.privacy.seen.add(leg)
 
     async def hold_apart(self, leg: str) -> None:
         """``leg`` hears only the voicebot's tracks meant for it; nobody else
@@ -231,9 +236,6 @@ class LegAudio:
         self.ctx.room.on("track_published", self._on_track)
 
     async def aclose(self) -> None:
-        # Legs that join later are another ring's (or a late pickup this
-        # ring hangs up): only the legs it saw stay out of the recording.
-        self.privacy.closed = True
         for event, handler in (
             ("participant_connected", self._on_joined),
             ("track_published", self._on_track),

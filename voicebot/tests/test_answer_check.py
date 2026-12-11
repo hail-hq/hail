@@ -298,21 +298,22 @@ async def test_held_leg_does_not_hear_shared_local_track():
 
 
 async def test_recording_leaves_a_leg_out_until_it_is_joined():
-    """The ring tells the call's recording which legs to leave out: every
-    leg until it is joined, after the notice; after the ring, only the legs
-    it saw."""
+    """The ring tells the call's recording which legs to leave out: each leg
+    it dialed or saw, from its first frame until it is joined (after the
+    notice). Nobody else, also while the ring is still open."""
     ctx = FakeJobContext()
     audio = _audio(ctx)
+    audio.expect(LEG)
+    assert recording._left_out(ctx.room, LEG)  # dialed, not in the room yet
     ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
     await audio.hold_apart(LEG)
     assert recording._left_out(ctx.room, LEG)
     assert not recording._left_out(ctx.room, CALLER)
+    # A leg this ring never dialed nor saw: not its to leave out.
+    assert not recording._left_out(ctx.room, OTHER)
     await audio.join(LEG)
     assert not recording._left_out(ctx.room, LEG)
-    assert recording._left_out(ctx.room, OTHER)
     await audio.aclose()
-    # Closed: a leg it never saw belongs to someone else now.
-    assert not recording._left_out(ctx.room, OTHER)
 
 
 async def test_a_prompt_to_a_leg_is_left_out_of_the_recording():

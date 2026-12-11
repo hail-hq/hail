@@ -953,6 +953,10 @@ def make_agent_bridge(
         bridge_state["attempt"] = bridge_state.get("attempt", 0) + 1
         identity = human_identity(call_id, bridge_state["attempt"])
         bridge_state["human"] = identity
+        if audio is not None:
+            # A held-apart leg: the recording leaves it out until it is
+            # joined, after the notice.
+            audio.expect(identity)
         bridge_state.pop("cancelled", None)
         started = time.monotonic()
 
@@ -3481,6 +3485,21 @@ async def finish_walk_recording(
         raise own_cancel
 
 
+async def finish_recorders(
+    ctx: JobContext,
+    call_id: UUID,
+    recorder: list[CallRecorder],
+    walk_recording: asyncio.Future | None,
+) -> None:
+    """Last in an agent's shutdown chain: save this agent's recording, and a
+    recording the call flow walk started before the agent took the call."""
+    try:
+        if recorder:
+            await recorder[0].finish()
+    finally:
+        await finish_walk_recording(ctx, call_id, walk_recording)
+
+
 def flow_records(metadata: dict[str, Any]) -> bool:
     """True when the call's flow switch records the whole call."""
     flow = metadata.get("flow")
@@ -3566,6 +3585,8 @@ async def _walk_flow(
 
     async def _walk_shutdown_body() -> None:
         recorded = False
+        # The recording ends with the call, before the walk's cleanup.
+        stop_walk_capture(bridge_state.get("recording_task"))
         try:
             walk = bridge_state.get("walk_task")
             if walk is not None and not walk.done():
@@ -3573,7 +3594,7 @@ async def _walk_flow(
                 await asyncio.wait({walk}, timeout=WALK_CLEANUP_SECONDS)
             await cancel_flow_cap(bridge_state)
             recording = bridge_state.pop("recording_task", None)
-            # The recording ends with the call, not after the slow steps.
+            # A start that finished meanwhile: stop its capture too.
             stop_walk_capture(recording)
             # Worker shutdown while a leg rings or is connected: drop both.
             await drop_handover_leg(ctx, bridge_state, call_id)
@@ -4146,19 +4167,18 @@ async def _run_call(
     # Set when shutdown begins: a recorder that starts later adds no audio.
     capture_over = {"done": False}
 
-    # The call flow walk's recording, read now: this agent's shutdown ends it.
+    # The call flow walk's recording, read now: the same recording goes on
+    # through this agent, and this agent's shutdown stops and saves it
+    # (finish_recorders), whatever happens to record_answered_call.
     walk_recording = bridge_state.get("recording_task")
 
     async def record_answered_call() -> None:
+        if walk_recording is not None:
+            return
         # Record nothing during ringing or on unanswered calls.
         await answer_event.wait()
-        if walk_recording is not None:
-            # The call flow walk started it (the flow records the call): the
-            # same recording goes on through this agent.
-            started = await walk_recording
-        else:
-            await notice_done.wait()
-            started = await start_call_recording(ctx, call_id)
+        await notice_done.wait()
+        started = await start_call_recording(ctx, call_id)
         if started is not None:
             recorder.append(started)
             if capture_over["done"]:
@@ -4372,6 +4392,7 @@ async def _run_call(
         capture_over["done"] = True
         if recorder:
             recorder[0].stop_capture()
+        stop_walk_capture(walk_recording)
         try:
             await _shutdown()
         finally:
@@ -4384,11 +4405,10 @@ async def _run_call(
                     await finish_room_teardown(bridge_state, call_id)
                 finally:
                     # Last: the upload needs no room, and can take seconds.
-                    if recorder:
-                        await recorder[0].finish()
+                    await finish_recorders(ctx, call_id, recorder, walk_recording)
 
     # From here this shutdown ends the call; a call flow walk's no longer.
-    # It also ends a recording the walk started (record_answered_call).
+    # It also ends a recording the walk started (finish_recorders).
     bridge_state["agent_started"] = True
     bridge_state.pop("recording_task", None)
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
