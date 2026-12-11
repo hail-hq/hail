@@ -380,6 +380,46 @@ async def test_agent_line_beats_workspace_line_and_workspace_cap_applies(
     assert outcome.metadata["max_duration_seconds"] == 120
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_agent_line_falls_back_to_workspace_line(
+    async_session, blank
+) -> None:
+    org, agent, _number = await _seed(async_session)
+    agent.ai_disclosure_line = blank
+    async_session.add(
+        OrganizationCallSettings(organization_id=org, ai_disclosure_line="WS.")
+    )
+    await async_session.commit()
+    outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, inbound_calls.Accepted)
+    assert outcome.metadata["ai_disclosure_line"] == "WS."
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_workspace_line_counts_as_not_set(async_session, blank) -> None:
+    org, agent, _number = await _seed(async_session)
+    agent.ai_disclosure_line = "  "
+    async_session.add(
+        OrganizationCallSettings(organization_id=org, ai_disclosure_line=blank)
+    )
+    await async_session.commit()
+    outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, inbound_calls.Accepted)
+    assert outcome.metadata["ai_disclosure_line"] is None
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_agent_greeting_reaches_the_call_as_none(
+    async_session, blank
+) -> None:
+    _org, agent, _number = await _seed(async_session)
+    agent.first_message = blank
+    await async_session.commit()
+    outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, inbound_calls.Accepted)
+    assert outcome.metadata["first_message"] is None
+
+
 async def test_service_default_cap_when_nothing_is_set(async_session) -> None:
     _org, agent, _number = await _seed(async_session)
     agent.max_duration_seconds = None

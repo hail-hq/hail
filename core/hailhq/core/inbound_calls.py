@@ -104,6 +104,7 @@ from hailhq.core.schemas import (
     CALLER_HIDDEN_META,
     CALLER_HIDDEN_OWN_NUMBER,
     TERMINAL_CALL_STATUSES,
+    blank_to_none,
 )
 from hailhq.core.sip_connections import (
     CHECK_CODE_META,
@@ -721,10 +722,12 @@ def _agent_metadata(
         "voice_config": dict(agent.voice_config),
         "system_prompt": agent.system_prompt,
         "llm": None,
-        "first_message": agent.first_message,
+        "first_message": blank_to_none(agent.first_message),
         "ai_disclosure": agent.ai_disclosure,
-        "ai_disclosure_line": agent.ai_disclosure_line
-        or (workspace.ai_disclosure_line if workspace else None),
+        # A blank line (agent or workspace) counts as not set, so a blank
+        # agent line never hides the workspace line.
+        "ai_disclosure_line": blank_to_none(agent.ai_disclosure_line)
+        or blank_to_none(workspace.ai_disclosure_line if workspace else None),
         "tools": agent.tools,
         "handover_targets": targets,
         "handover_max_duration_seconds": handover_limit(agent),
@@ -998,7 +1001,9 @@ async def _answer_or_refuse(
         "llm": None,
         "first_message": None,
         "ai_disclosure": False,
-        "ai_disclosure_line": workspace.ai_disclosure_line if workspace else None,
+        "ai_disclosure_line": blank_to_none(
+            workspace.ai_disclosure_line if workspace else None
+        ),
         "tools": [],
         "handover_targets": [],
         "handover_max_duration_seconds": handover_limit(None),

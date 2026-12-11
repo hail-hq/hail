@@ -164,6 +164,6 @@ A voice provider (STT, TTS, LLM) goes through its LiveKit Agents plugin when one
 - Commit `.env` or `.env.local`.
 - Introduce a dashboard / web UI in v1.
 - Add a dependency without checking license compatibility with AGPLv3.
-- Add env vars without updating `.env.example` in the same commit. Exception: a setting with a working code default stays out of `.env` files; document it next to the code and in the ops doc.
+- Add env vars without updating `.env.example` in the same commit. Exception: a setting with a working code default stays out of `.env` files; document it next to the code and in the ops doc. A value that depends on where the server runs (such as a cloud location) still goes in `.env.example`, even with a code default.
 - Duplicate schemas across services (use `core/`).
 - Run destructive git operations unprompted.

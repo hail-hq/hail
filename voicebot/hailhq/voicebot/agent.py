@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection
@@ -36,7 +37,7 @@ from uuid import UUID
 
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
-from hailhq.core import threads
+from hailhq.core import google_cloud, threads
 from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
@@ -85,7 +86,7 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES, blank_to_none
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
     CHECK_ARRIVAL_WAIT_SECONDS,
@@ -1592,6 +1593,13 @@ def _heard_so_far(session: Any) -> str | None:
     return text.strip() or None if isinstance(text, str) else None
 
 
+def _first_message(metadata: dict[str, Any]) -> str | None:
+    """The call's ``first_message``, or None when it is unset or only
+    spaces. An agent saved before the API turned blank greetings into null
+    can still hold one, and speaking it would open the call with a stray "."."""
+    return blank_to_none(metadata.get("first_message"))
+
+
 def _opening_lines(
     metadata: dict[str, Any], language: str | None
 ) -> tuple[str | None, bool]:
@@ -1623,7 +1631,7 @@ def blends_greeting(
     inbound = metadata.get("direction") == "inbound"
     return bool(
         house_model
-        and metadata.get("first_message")
+        and _first_message(metadata)
         and disclosure
         and not (inbound and built_in)
     )
@@ -1639,7 +1647,7 @@ def opening_line(
     and no disclosure). ``fitted`` as in :func:`speak_greeting`; it is
     called only when the line uses it."""
     disclosure, built_in_line = _opening_lines(metadata, language)
-    first_message = metadata.get("first_message")
+    first_message = _first_message(metadata)
     if not first_message:
         return disclosure, True
     if not disclosure:
@@ -1721,7 +1729,7 @@ async def speak_greeting(
     that hook and gets its own reply after the opening.
     """
     disclosure, _ = _opening_lines(metadata, language)
-    first_message = metadata.get("first_message")
+    first_message = _first_message(metadata)
     inbound = metadata.get("direction") == "inbound"
     if clear_pickup_turn and not inbound:
         # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
@@ -2274,10 +2282,16 @@ def prewarm(proc: JobProcess) -> None:
 
     The SDK runs this hook during job-process initialization. VAD is cached
     in ``proc.userdata`` for the session; the filter's native library is loaded
-    before the event loop starts handling live audio.
+    before the event loop starts handling live audio. Hail's Google Cloud
+    token loads in a background thread, for the first knowledge search of a
+    call: finding credentials can wait on network lookups, and the SDK limits
+    how long this hook may take.
     """
     prewarm_audio()
     proc.userdata["vad"] = silero.VAD.load()
+    threading.Thread(
+        target=google_cloud.warm, name="google-cloud-warm", daemon=True
+    ).start()
 
 
 def parse_metadata(raw: str | None) -> dict[str, Any]:
@@ -3962,7 +3976,7 @@ async def _run_call(
     if blends_greeting(metadata, language, not own_model):
         notice, built_in = _opening_lines(metadata, language)
         fit_task = asyncio.create_task(
-            fit_first_message(metadata["first_message"], notice, built_in, call_id)
+            fit_first_message(_first_message(metadata), notice, built_in, call_id)
         )
 
     def fitted_line() -> str | None:

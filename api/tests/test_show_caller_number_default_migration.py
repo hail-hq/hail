@@ -12,7 +12,7 @@ pytestmark = pytest.mark.recreate_schema
 spec = importlib.util.spec_from_file_location(
     "show_caller_number_default_migration",
     Path(__file__).parents[1]
-    / "migrations/versions/0105_show_caller_number_default.py",
+    / "migrations/versions/0106_show_caller_number_default.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
