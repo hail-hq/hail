@@ -108,7 +108,7 @@ async def _accent_voices(language: str, accent: Accent) -> list[dict]:
         return []
     rows = {row["id"].casefold(): row for row in await preset_voices("gemini")}
     choices = []
-    for voice in accent.voices:
+    for number, voice in enumerate(accent.voices, start=1):
         row = rows.get(voice.voice_id.casefold())
         if row is None and rows:
             # Gemini no longer lists it: a save would be refused.
@@ -119,7 +119,10 @@ async def _accent_voices(language: str, accent: Accent) -> list[dict]:
                 "provider": voice.provider,
                 "model": TTS_PRESET_MODELS[voice.provider],
                 "id": voice.voice_id,
-                "name": row.get("name") or _voice_label(voice.voice_id),
+                # Never the provider's own name ("Call Center Agent 3"): it
+                # names the provider. People pick by accent and gender, so a
+                # plain number, fixed by the voice's place in ACCENTS, will do.
+                "name": f"Voice {number}",
                 "gender": voice.gender,
                 "language": language,
                 # Gemini's regional accent of the voice (Manchester English).

@@ -76,7 +76,8 @@ async def test_an_accent_offers_only_its_voices_first_one_default(gemini_speaks)
     assert result["default_voice"] == {"provider": "gemini", "id": "en-gb-csagent-10"}
     assert result["partial"] is False
     first = result["voices"][0]
-    assert first["name"] == "Customer Support Agent 10"
+    # Never the provider's own name, which would name the provider.
+    assert first["name"] == "Voice 1"
     assert first["description"] == "Winchester English"
     assert first["accent"] == {"label": "Winchester English", "country_code": "GB"}
     assert first["model"] == TTS_PRESET_MODELS["gemini"]
@@ -92,8 +93,10 @@ async def test_an_accent_offers_its_whole_table_when_the_list_is_empty(
     uk = next(a for a in ACCENTS if a.locale == "en-GB")
     result = await catalog.voice_catalogue("en", include_direct=True, accent="GB")
     assert [v["id"] for v in result["voices"]] == [v.voice_id for v in uk.voices]
-    # Named from the id, labelled with the accent, while the list cannot load.
-    assert all(v["name"] for v in result["voices"])
+    # Numbered in table order, labelled with the accent, while the list cannot load.
+    assert [v["name"] for v in result["voices"]] == [
+        f"Voice {n}" for n in range(1, len(uk.voices) + 1)
+    ]
     assert {v["accent"]["label"] for v in result["voices"]} == {"English (UK)"}
 
 
@@ -114,3 +117,16 @@ async def test_an_unknown_accent_is_refused():
         await catalog.voice_catalogue("en", accent="XX")
     with pytest.raises(ValueError, match="accent"):
         await catalog.voice_catalogue("fr", accent="GB")
+
+
+async def test_a_voice_keeps_its_number_when_another_is_gone(
+    gemini_speaks, monkeypatch
+):
+    uk = next(a for a in ACCENTS if a.locale == "en-GB")
+    third = uk.voices[2]
+    rows = [{"id": third.voice_id, "name": "Provider Name 3", "accent": "x"}]
+    monkeypatch.setattr(catalog, "preset_voices", AsyncMock(return_value=rows))
+    result = await catalog.voice_catalogue("en", include_direct=True, accent="GB")
+    assert [(v["id"], v["name"]) for v in result["voices"]] == [
+        (third.voice_id, "Voice 3")
+    ]

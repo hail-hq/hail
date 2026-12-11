@@ -175,6 +175,9 @@ def _gemini(
 
 
 # In the order the language list shows them, each after its language.
+# A voice's place in its accent sets its console name ("Voice 3"). Add new
+# voices at the end and never reorder or remove one: that renames voices
+# workspaces have saved. To change the default (the first voice), ask first.
 ACCENTS: tuple[Accent, ...] = (
     Accent(
         locale="en-AU",
