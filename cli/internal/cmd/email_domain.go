@@ -121,6 +121,10 @@ func runEmailDomainRegister(
 	if err := checkPrefixFlags(f.namePrefix, f.oldNamePrefix, "--local-prefix-name", "--local-prefix-org"); err != nil {
 		return helpAndFail(cmd, err.Error())
 	}
+	// An empty --local-prefix-name asks for no name; a name under the old flag contradicts it.
+	if f.namePrefix == "" && cmd.Flags().Changed("local-prefix-name") && strings.TrimSpace(f.oldNamePrefix) != "" {
+		return helpAndFail(cmd, "--local-prefix-org is the deprecated name of --local-prefix-name; pass only --local-prefix-name")
+	}
 	if f.kind == "custom" {
 		var set []string
 		for _, p := range []struct{ flag, value string }{

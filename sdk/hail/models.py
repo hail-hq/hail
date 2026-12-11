@@ -840,6 +840,7 @@ class EmailDomainPatch(BaseModel):
     * Inbound action — ``inbound_enabled``, ``forward_to``,
       ``webhook_url`` (empty string clears it; the server returns the new
       plaintext secret once when set), ``forward_rate_per_hour``.
+    * Send switch — ``sends_enabled`` (``kind='custom'`` rows only).
     * Agent route — ``email_agent_id`` (null stops replies) and
       ``email_agent_scope`` (``members`` or ``anyone``). A new agent starts
       at ``members`` unless the call names a scope.
@@ -853,6 +854,7 @@ class EmailDomainPatch(BaseModel):
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    sends_enabled: bool | None = None
     email_agent_id: UUID | None = None
     email_agent_scope: EmailAgentScope | None = None
 
@@ -934,6 +936,8 @@ class EmailDomainResponse(BaseModel):
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    # False: a custom domain turned off for sending. Always True for hail_mail.
+    sends_enabled: bool = True
     # Populated only by PATCH responses that minted or rotated a webhook
     # secret. The plaintext is returned once and never echoed on subsequent
     # GETs — the server stores only the encrypted form.

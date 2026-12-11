@@ -725,3 +725,22 @@ func TestEmailDomain_SendingRefusesAnotherWord(t *testing.T) {
 		t.Fatalf("expected no request, got %d", got)
 	}
 }
+
+func TestEmailDomain_RegisterRefusesAnEmptyNameWithAnOldName(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, sampleEmailDomainResponse("hail_mail"))
+
+	_, stderr, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "register",
+		"--kind", "hail_mail",
+		"--local-prefix-workspace", "alice",
+		"--local-prefix-name", "",
+		"--local-prefix-org", "amber",
+	)
+	if err == nil || !strings.Contains(stderr, "pass only --local-prefix-name") {
+		t.Fatalf("err = %v; stderr = %q", err, stderr)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("expected no request, got %d", got)
+	}
+}

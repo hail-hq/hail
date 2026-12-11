@@ -256,12 +256,15 @@ async def test_email_domains_patch_turns_sending_off(
     base_url: str, api_key: str
 ) -> None:
     payload = make_email_domain_response(kind="custom", domain="mail.example.com")
+    payload["sends_enabled"] = False
     route = respx.patch(f"{base_url}/email-domains/{payload['id']}").mock(
         return_value=httpx.Response(200, json=payload)
     )
     async with Client(api_key=api_key, base_url=base_url) as c:
-        await c.email_domains.patch(payload["id"], sends_enabled=False)
+        dom = await c.email_domains.patch(payload["id"], sends_enabled=False)
     assert json.loads(route.calls.last.request.content) == {"sends_enabled": False}
+    assert dom.sends_enabled is False
+    assert EmailDomainPatch(sends_enabled=False).sends_enabled is False
 
 
 @respx.mock
