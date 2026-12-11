@@ -575,3 +575,18 @@ async def test_preview_looks_the_voice_up_under_its_accent(voice_app, monkeypatc
     voices.voice_catalogue.assert_awaited_once_with(
         "en", include_direct=True, accent="GB"
     )
+
+
+async def test_preview_with_an_accent_refuses_another_provider(voice_app):
+    body = (
+        b'{"voice_id":"en-gb-csagent-10","provider":"cartesia",'
+        b'"language":"en","accent":"GB"}'
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=voice_app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/internal/voices/preview", content=body, headers=_signed(body)
+        )
+    assert response.status_code == 422
+    voices.voice_catalogue.assert_not_awaited()

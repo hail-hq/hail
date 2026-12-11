@@ -109,7 +109,11 @@ async def _accent_voices(language: str, accent: Accent) -> list[dict]:
     rows = {row["id"].casefold(): row for row in await preset_voices("gemini")}
     choices = []
     for voice in accent.voices:
-        row = rows.get(voice.voice_id.casefold(), {})
+        row = rows.get(voice.voice_id.casefold())
+        if row is None and rows:
+            # Gemini no longer lists it: a save would be refused.
+            continue
+        row = row or {}
         choices.append(
             {
                 "provider": voice.provider,
@@ -394,7 +398,8 @@ async def voice_catalogue(
     """The voices the picker offers for ``language``.
 
     With ``accent`` (a region code), only that accent's voices, its first
-    voice the default.
+    voice the default. They are Gemini voices, so ``include_direct`` does not
+    apply: only consoles that send ``accent`` get them.
     """
     if language not in SUPPORTED_LANGUAGES:
         raise ValueError("Choose a supported language")

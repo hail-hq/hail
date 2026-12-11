@@ -7,6 +7,7 @@ from hailhq.core import voice_catalog as catalog
 from hailhq.core.approved_voices import ACCENTS
 from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES
+from hailhq.core.provider_config import TTS_PRESET_MODELS
 from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, voice_gender
 
 
@@ -71,19 +72,28 @@ def gemini_speaks(monkeypatch):
 
 
 async def test_an_accent_offers_only_its_voices_first_one_default(gemini_speaks):
-    uk = next(a for a in ACCENTS if a.locale == "en-GB")
     result = await catalog.voice_catalogue("en", include_direct=True, accent="GB")
-    assert [v["id"] for v in result["voices"]] == [v.voice_id for v in uk.voices]
     assert result["default_voice"] == {"provider": "gemini", "id": "en-gb-csagent-10"}
     assert result["partial"] is False
     first = result["voices"][0]
     assert first["name"] == "Customer Support Agent 10"
     assert first["description"] == "Winchester English"
     assert first["accent"] == {"label": "English (UK)", "country_code": "GB"}
-    assert first["model"] == "gemini-3.8-flash-tts"
+    assert first["model"] == TTS_PRESET_MODELS["gemini"]
     assert first["multilingual"] is False
-    # A voice missing from the loaded list still shows, named from its id.
-    assert result["voices"][1]["name"]
+    # Gemini's loaded list has only the first voice: the others are left out.
+    assert len(result["voices"]) == 1
+
+
+async def test_an_accent_offers_its_whole_table_when_the_list_is_empty(
+    gemini_speaks, monkeypatch
+):
+    monkeypatch.setattr(catalog, "preset_voices", AsyncMock(return_value=[]))
+    uk = next(a for a in ACCENTS if a.locale == "en-GB")
+    result = await catalog.voice_catalogue("en", include_direct=True, accent="GB")
+    assert [v["id"] for v in result["voices"]] == [v.voice_id for v in uk.voices]
+    # Named from the id while the list cannot load.
+    assert all(v["name"] for v in result["voices"])
 
 
 async def test_an_accent_without_gemini_asks_for_a_retry(monkeypatch):
