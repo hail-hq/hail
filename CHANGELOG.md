@@ -16,6 +16,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
 - Calls, texts and email: your agent mentions the other person's local time or where they are only when the task needs it.
 
+### Fixed
+
+- A call with `agent_id` that sends the language the agent already speaks (its own, or the workspace's when it has none) keeps the agent's voice.
+
 ## [0.55.0] (2026-12-11)
 
 Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.

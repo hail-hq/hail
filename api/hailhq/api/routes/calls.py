@@ -144,13 +144,23 @@ def _invalid_agent_voice(agent_id: UUID, fields: list[str]) -> str:
     )
 
 
-def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
+def _workspace_language(rows: dict) -> str | None:
+    """The language saved on the workspace's voice settings (its TTS row)."""
+    tts = rows.get("tts")
+    return (tts.params or {}).get("language") if tts is not None else None
+
+
+def apply_agent_defaults(
+    body: CallCreate, agent: Agent, workspace_language: str | None = None
+) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
     ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
     its ``voice_provider``) stays only while the request names neither and
     keeps the agent's language: a voice is chosen for its language, and the
-    two halves of a voice never come from different sources."""
+    two halves of a voice never come from different sources. A language
+    left unset is the one the call speaks: ``workspace_language`` (the
+    workspace's voice settings), then English."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
@@ -168,9 +178,9 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
             if "voice_config" in sent:
                 request = body.voice_config
                 keys = request.model_fields_set
-                new_language = "language" in keys and (request.language or "en") != (
-                    saved.get("language") or "en"
-                )
+                new_language = "language" in keys and (
+                    request.language or workspace_language or "en"
+                ) != (saved.get("language") or workspace_language or "en")
                 if keys & {"voice_id", "voice_provider"} or new_language:
                     saved.pop("voice_id", None)
                     saved.pop("voice_provider", None)
@@ -503,6 +513,9 @@ async def create_call(
     # Saved agent: fills every field the request left out (explicit fields
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
+    # The workspace's speech settings: its language is the call's when
+    # neither the request nor the agent sets one.
+    org_rows = await load_org_provider_configs(db, principal.organization_id)
     voice_id_explicit = bool(body.voice_config.voice_id)
     # Read before the agent fills it in: that marks voice_config as sent.
     voice_config_sent = "voice_config" in body.model_fields_set
@@ -540,7 +553,9 @@ async def create_call(
                 ),
             )
         try:
-            body = apply_agent_defaults(body, agent)
+            body = apply_agent_defaults(
+                body, agent, workspace_language=_workspace_language(org_rows)
+            )
         except InvalidAgentVoice as exc:
             raise await cache_failure(
                 idem,
@@ -609,8 +624,6 @@ async def create_call(
     # own speech providers must serve the language unless their fallback is
     # on (hailhq.core.voice_check). Deterministic on request + org config, so
     # failures are cached for idempotent replay like the other 422 gates.
-    org_rows = await load_org_provider_configs(db, principal.organization_id)
-    default_tts = org_rows.get("tts")
     # The workspace's own voice key is asked about the voice (below) only
     # when the call changes its agent's saved voice or language, or a call
     # with no agent sends either. The agent save asks when an agent that
@@ -624,9 +637,7 @@ async def create_call(
         agent_voice.get("voice_id"),
         agent_voice.get("language"),
     )
-    lang = body.voice_config.language or (
-        default_tts.params.get("language") if default_tts else None
-    )
+    lang = body.voice_config.language or _workspace_language(org_rows)
     if lang is not None:
         body = body.model_copy(
             update={

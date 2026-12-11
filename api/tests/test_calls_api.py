@@ -2125,6 +2125,84 @@ def test_agent_voice_config_merges_key_by_key() -> None:
     assert merged({"language": "de"}, None) == (None, None, "de")
 
 
+def test_agent_voice_stays_when_the_call_names_the_language_it_already_speaks() -> None:
+    """An agent with no language speaks the workspace's. A call that sends
+    that language is not a new language, so the agent's voice stays."""
+    agent = SimpleNamespace(
+        system_prompt="Hi.",
+        first_message=None,
+        ai_disclosure=True,
+        recording_enabled=None,
+        voice_config={"voice_id": "v9", "voice_provider": "cartesia"},
+        tools=None,
+    )
+    call = CallCreate(
+        to="+14155559999",
+        recipient_consent=True,
+        agent_id=uuid.uuid4(),
+        voice_config={"language": "de"},
+    )
+    out = apply_agent_defaults(call, agent, workspace_language="de").voice_config
+    assert (out.voice_id, out.voice_provider, out.language) == ("v9", "cartesia", "de")
+    # Another language is still a new one.
+    out = apply_agent_defaults(call, agent, workspace_language="fr").voice_config
+    assert (out.voice_id, out.language) == (None, "de")
+    # A call that clears the language speaks the workspace's: same language.
+    cleared = CallCreate(
+        to="+14155559999",
+        recipient_consent=True,
+        agent_id=uuid.uuid4(),
+        voice_config={"language": None},
+    )
+    out = apply_agent_defaults(cleared, agent, workspace_language="de").voice_config
+    assert out.voice_id == "v9"
+
+
+async def test_post_calls_agent_without_language_keeps_its_voice_in_the_workspace_language(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="cartesia",
+            params={"language": "de"},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "v9", "voice_provider": "cartesia"},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {"language": "de"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    vc = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
+    assert (vc["voice_id"], vc["language"]) == ("v9", "de")
+
+
 async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
