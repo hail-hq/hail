@@ -43,8 +43,10 @@ request leaves out. `voice_config` merges key by key: a request that keeps
 the agent's `language` and names no voice keeps the agent's voice. A new
 `language` uses that language's default voice.
 
-For a regional English accent (British, Australian, Canadian, Irish, Indian,
-New Zealand, South African), keep `language` as `en` and pick one of that
+For a regional accent (British, Australian, Canadian, Irish, Indian, New
+Zealand or South African English; Spanish from Spain, Mexico or Argentina;
+Portuguese from Brazil or Portugal; French from France or Canada), keep
+`language` as the base code (`en`, `es`, `pt`, `fr`) and pick one of that
 accent's voices from `ACCENTS` in
 [`approved_voices.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/approved_voices.py):
 
