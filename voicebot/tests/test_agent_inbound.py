@@ -24,9 +24,12 @@ from hailhq.voicebot.agent import (
     collect_check_digits,
     open_inbound_from_room,
     parse_metadata,
+    speak_greeting,
 )
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
+
+from ._fakes import FakeAnnouncingSession
 
 
 def test_parse_metadata_accepts_inbound_without_call_id() -> None:
@@ -427,10 +430,6 @@ async def test_inbound_without_first_message_waits_for_the_caller() -> None:
 async def test_inbound_blank_first_message_is_no_first_message(blank) -> None:
     """A greeting saved as only spaces is no greeting: the AI line alone,
     with no stray "." before it, then the agent waits."""
-    from hailhq.voicebot.agent import speak_greeting
-
-    from ._fakes import FakeAnnouncingSession
-
     session = FakeAnnouncingSession()
     await speak_greeting(
         session, {"direction": "inbound", "org_name": "Acme", "first_message": blank}
