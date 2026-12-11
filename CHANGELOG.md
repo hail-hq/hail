@@ -8,10 +8,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.
 Your agent keeps calls quick.
+Set up your own email domain, turn it on or off, and change your hail-mail address from your AI assistant.
 
 Component versions cut alongside this release:
-**`cli-v0.48.0`** (Homebrew + GitHub Releases).
-No database migration.
+**`sdk-v0.33.0`** (PyPI), **`cli-v0.48.0`** (Homebrew + GitHub Releases), MCP registry **0.10.0**.
+One database migration: a hail-mail address may have no name after the `+`.
 
 ### Added
 
