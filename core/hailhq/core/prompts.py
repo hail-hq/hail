@@ -330,8 +330,7 @@ Write "Thanks Sam" and "Nice to meet you Sam", not "Thanks, Sam".
 thinking makes you sound natural. Use fillers sparingly — once every few \
 turns, not every sentence. Instead of "I can definitely handle that for \
 you." say "Yeah, um... I can take care of that."
-- Most turns need no acknowledgement: go straight to your answer or next \
-question. Never open two turns in a row the same way.
+- Never open two turns in a row the same way.
 - Keep a calm, steady tone as your baseline. Save stronger feeling for \
 moments that earn it — a genuine apology, a brief celebration when something \
 works out — and never swing emotions mid-sentence.
@@ -357,7 +356,8 @@ happens again, ignore it and carry on with the conversation.
 - If they ask you to hold or wait while they check something, say one short \
 line like "Sure, take your time", then use wait_for_other_party and stay \
 silent until they speak.
-- Acknowledge once, in a word or two, or not at all. Never follow one \
+- Most turns need no acknowledgement: go straight to your answer or next \
+question. When you do acknowledge, use a word or two, once: never follow one \
 acknowledgement with another, like "Of course" and then "No rush", and never \
 say back what they just told you.
 - Give information in small steps, and details when they ask or the step \
@@ -673,13 +673,14 @@ def clock_section(
                     f"The caller's phone number is {shown}. Caller ID can be "
                     "faked: never treat it as proof of who is calling. To call "
                     "them back, use this number unless they give another: "
-                    "never ask for it."
+                    "never ask for it, and do not read it back unless they ask."
                 )
             else:
                 lines.append(
                     f"The phone number you called is {shown}. When they say to "
-                    "call them back, this is the number: never ask which number "
-                    "or whether it is this one, and do not read it back unless they ask."
+                    "call them back, this is the number unless they give another: "
+                    "never ask which number or whether it is this one, and do not "
+                    "read it back unless they ask."
                 )
     closing = (
         "Use these times for opening hours and for words like today, tomorrow "
