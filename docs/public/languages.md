@@ -14,7 +14,7 @@ Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 `place_call` tool. Hail uses the first language it finds:
 
 1. The call's `voice_config.language`.
-2. The agent's language, when the call sends no `voice_config`.
+2. The agent's language, when a call with `agent_id` sends no `language`.
 3. The default language in the workspace's active text-to-speech settings.
 4. English.
 
@@ -23,57 +23,54 @@ language. An active speech-to-text provider in your workspace settings wins
 when it supports the language (see Auto STT below). The agent's built-in
 spoken lines, such as the AI line, are said in the call's language.
 
-A call's `voice_config` replaces the agent's as one object. So a call that
-sets its own language does not use the agent's saved voice. To keep that
-voice, set the language on the agent. Or send the agent's `voice_id` with
-the language on `POST /v1/calls`.
-
 An unsupported code is refused with `422`. So is a language that the
 active speech-to-text or text-to-speech provider in your workspace
 settings cannot handle, unless fallback is on for that provider. With
 fallback on, Hail uses its own provider for that call instead.
 
-| Code | Language   | Auto STT     | Turn detection | TTS fallback |
-| ---- | ---------- | ------------ | -------------- | ------------ |
-| ar   | Arabic     | deepgram     | semantic       | yes          |
-| bg   | Bulgarian  | speechmatics | STT-adaptive   | yes          |
-| bn   | Bengali    | speechmatics | STT-adaptive   | no           |
-| cs   | Czech      | speechmatics | STT-adaptive   | yes          |
-| da   | Danish     | speechmatics | STT-adaptive   | yes          |
-| de   | German     | deepgram     | semantic       | yes          |
-| el   | Greek      | speechmatics | STT-adaptive   | yes          |
-| en   | English    | deepgram     | semantic       | yes          |
-| es   | Spanish    | deepgram     | semantic       | yes          |
-| fi   | Finnish    | speechmatics | STT-adaptive   | yes          |
-| fr   | French     | deepgram     | semantic       | yes          |
-| gu   | Gujarati   | deepgram     | VAD            | no           |
-| he   | Hebrew     | speechmatics | STT-adaptive   | no           |
-| hi   | Hindi      | deepgram     | semantic       | yes          |
-| hr   | Croatian   | speechmatics | STT-adaptive   | yes          |
-| hu   | Hungarian  | speechmatics | STT-adaptive   | yes          |
-| id   | Indonesian | deepgram     | semantic       | yes          |
-| it   | Italian    | deepgram     | semantic       | yes          |
-| ja   | Japanese   | deepgram     | semantic       | yes          |
-| kn   | Kannada    | deepgram     | VAD            | no           |
-| ko   | Korean     | deepgram     | semantic       | yes          |
-| mr   | Marathi    | speechmatics | STT-adaptive   | no           |
-| ms   | Malay      | speechmatics | STT-adaptive   | yes          |
-| nl   | Dutch      | deepgram     | semantic       | yes          |
-| no   | Norwegian  | speechmatics | STT-adaptive   | yes          |
-| pl   | Polish     | speechmatics | STT-adaptive   | yes          |
-| pt   | Portuguese | deepgram     | semantic       | yes          |
-| ro   | Romanian   | speechmatics | STT-adaptive   | yes          |
-| ru   | Russian    | speechmatics | STT-adaptive   | yes          |
-| sk   | Slovak     | speechmatics | STT-adaptive   | yes          |
-| sv   | Swedish    | speechmatics | STT-adaptive   | yes          |
-| ta   | Tamil      | speechmatics | STT-adaptive   | yes          |
-| te   | Telugu     | deepgram     | VAD            | no           |
-| th   | Thai       | speechmatics | STT-adaptive   | no           |
-| tl   | Tagalog    | speechmatics | STT-adaptive   | yes          |
-| tr   | Turkish    | deepgram     | semantic       | yes          |
-| uk   | Ukrainian  | speechmatics | STT-adaptive   | yes          |
-| vi   | Vietnamese | speechmatics | STT-adaptive   | yes          |
-| zh   | Chinese    | deepgram     | semantic       | yes          |
+## Supported languages
+
+| Code | Language   | Auto STT     | Turn detection | Voices                                        |
+| ---- | ---------- | ------------ | -------------- | --------------------------------------------- |
+| ar   | Arabic     | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| bg   | Bulgarian  | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| bn   | Bengali    | speechmatics | STT-adaptive   | Gemini, Cartesia, xAI                         |
+| cs   | Czech      | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| da   | Danish     | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| de   | German     | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| el   | Greek      | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| en   | English    | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| es   | Spanish    | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| fi   | Finnish    | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| fr   | French     | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| gu   | Gujarati   | deepgram     | VAD            | Gemini, Cartesia                              |
+| he   | Hebrew     | speechmatics | STT-adaptive   | Gemini, Cartesia                              |
+| hi   | Hindi      | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| hr   | Croatian   | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| hu   | Hungarian  | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| id   | Indonesian | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| it   | Italian    | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| ja   | Japanese   | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| kn   | Kannada    | deepgram     | VAD            | Gemini, Cartesia                              |
+| ko   | Korean     | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| mr   | Marathi    | speechmatics | STT-adaptive   | Gemini, Cartesia                              |
+| ms   | Malay      | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| nl   | Dutch      | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs                  |
+| no   | Norwegian  | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| pl   | Polish     | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| pt   | Portuguese | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI, AssemblyAI |
+| ro   | Romanian   | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| ru   | Russian    | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs, xAI             |
+| sk   | Slovak     | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| sv   | Swedish    | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| ta   | Tamil      | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs                  |
+| te   | Telugu     | deepgram     | VAD            | Gemini, Cartesia                              |
+| th   | Thai       | speechmatics | STT-adaptive   | Gemini, Cartesia                              |
+| tl   | Tagalog    | speechmatics | STT-adaptive   | Cartesia, ElevenLabs                          |
+| tr   | Turkish    | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
+| uk   | Ukrainian  | speechmatics | STT-adaptive   | Cartesia, ElevenLabs                          |
+| vi   | Vietnamese | speechmatics | STT-adaptive   | Gemini, Cartesia, ElevenLabs, xAI             |
+| zh   | Chinese    | deepgram     | semantic       | Gemini, Cartesia, ElevenLabs, xAI             |
 
 What the columns mean:
 
@@ -87,10 +84,34 @@ What the columns mean:
 - **Turn detection**: how the agent knows the other person finished
   speaking. `semantic` is LiveKit's audio turn detector. `STT-adaptive` is
   Speechmatics' end-of-speech detection. `VAD` waits for a gap of silence.
-- **TTS fallback**: `no` means only Cartesia speaks this language, so there
-  is no ElevenLabs backup voice. A call in this language is refused when
-  ElevenLabs is the active text-to-speech provider in your workspace
-  settings, unless fallback is on for that provider.
+- **Voices**: the providers with voices in this language. Any of them can
+  be the active text-to-speech provider in your workspace settings for a
+  call in this language.
+
+## Voices
+
+Hail's default voice is Charon, a Gemini voice, in every language with
+Gemini in the Voices column. The other languages start with a Cartesia
+voice. To pick a voice, send `voice_config.voice_id`. `voice_provider`
+names the provider of that voice, and Hail fills it in when you save a
+voice. Use one of Hail's voices, or a voice from the provider of your own
+speech key in your workspace settings. Any other voice is refused with
+`422`.
+
+A call with `agent_id` merges its `voice_config` over the agent's, key by
+key. While the call keeps the agent's `language` and names no voice, it
+keeps the agent's voice. A call that sets a new `language` uses that
+language's default voice, unless it also sends a `voice_id`.
+
+If a voice stops working during a call, the agent goes on in another voice
+from the Voices column, of the same gender when Hail knows it.
+
+## One language per call
+
+The agent speaks the call's language from start to end. Asked to switch,
+it says in one sentence that it keeps to this language on this call, then
+goes on in it. To use another language, set it on the next call or on the
+agent.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).

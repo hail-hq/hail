@@ -25,19 +25,26 @@ Schema: `CallCreate` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 Every field on `POST /v1/calls` applies to that call only.
 
 - `system_prompt`: the task and the rules for this call.
-- `first_message`: the opening line. Omitted on an outbound call, the agent's
-  model (Hail's, or yours with `llm`) writes a short opening after pickup. Omitted on an agent that
-  answers inbound calls, the agent waits for the caller to speak.
+- `first_message`: the opening line, said right after the AI line. On
+  Hail's model, a hello the AI line already said is usually left out, so
+  the call opens with one greeting. Omitted on an outbound call, the agent's model
+  (Hail's, or yours with `llm`) writes a short opening that says why it is
+  calling. When the person answers but says nothing, the agent says the AI
+  line, then waits a few seconds for an answer before it says why it is
+  calling. Omitted on an agent that answers inbound calls, the agent waits
+  for the caller to speak.
 - `llm`: your own model for this call. See [below](#who-runs-the-conversation).
 - `tools`: the built-in tools the agent may use on this call, such as
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
   tool your workspace supports. A tool left out of the list is off for the
-  call. `[]` keeps only the tools every call has: `end_call`, `send_dtmf`
-  and Hail's settings guide. These stay on whatever the list says. The
-  agent's [HTTP tools](agents.md#call-your-api-http-tools) and
+  call. `[]` keeps only the tools every call has: `end_call`,
+  `extend_call`, `send_dtmf` and `wait_for_other_party`. These stay on
+  whatever the list says. Hail's settings guide is added when a workspace
+  member is on the line, and `search_knowledge` when the agent answers from
+  your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [help desk tools](agents.md#use-your-help-desk-zendesk) stay on too.
-- `voice_config`: `voice_id` and `language` (one of the
-  [39 languages](languages.md)).
+- `voice_config`: `language` (one of the [39 languages](languages.md)),
+  `voice_id`, and `voice_provider`. See [Voices](languages.md#voices).
 - `recording_enabled`: `true` or `false` for this call. Omitted, the agent
   and then the workspace setting decide.
 - `ai_disclosure`: speak the AI line first (default `true`).
@@ -45,24 +52,37 @@ Every field on `POST /v1/calls` applies to that call only.
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in
   `system_prompt`.
-  Keys that start with `recording_` or `pbx_check_`, and the keys
-  `failure_code` and `caller_hidden_reason`, are reserved and refused with
-  `422`.
-- `agent_id`: start from a saved [agent](agents.md). Any field you send on
-  the call replaces the agent's value. `voice_config` is replaced as one
-  object: to change only the language, send the agent's `voice_id` too.
+  Keys that start with `recording_`, `pbx_check_` or `phone_check_`, and
+  the keys `failure_code`, `caller_hidden_reason` and `help_desk_email`, are
+  reserved and refused with `422`.
+- `message_type`: send `"marketing"` for a sales or promotional call, with
+  `consent_source` (where the person agreed to hear from you). A call that
+  reads like one and is not marked `"marketing"` is refused with `403`, and
+  the answer says what to change. So is a marketing call whose content shows
+  the person did not agree to hear from you. Default: `"informational"`.
+- `agent_id`: start from a saved [agent](agents.md). A field you send on
+  the call wins over the agent's value. `voice_config` merges key by key:
+  the call keeps the agent's voice while it keeps the agent's `language` and
+  names no voice. See [Voices](languages.md#voices).
 
 These are set on the [agent](agents.md), not per call:
 
-- `max_duration_seconds` (60 to 3600): the call length limit. The workspace
-  call settings hold a default for agents without one. Hail can also
-  shorten it to what the workspace balance covers.
+- `max_duration_seconds` (60 to 3600): the call time limit. The workspace
+  call settings hold a default for agents without one, so every call has a
+  limit. Hail can also shorten it to what the workspace balance covers.
+  When the task needs more time, the agent adds it with `extend_call`. See
+  [Call time limit](agents.md#call-time-limit).
 - `handover_max_duration_seconds` (60 to 3600, default 1800): the limit once
   a person takes the call.
 - `handover_contacts`: the people the agent can pass the call to.
 
 A live call keeps the settings it started with. Changing the agent changes
 the next call, not the one in progress.
+
+Your plan sets how many calls your workspace can have at the same time.
+When all of them are in use, `POST /v1/calls` returns `429` without a
+`Retry-After` header: place the call again when one ends. An inbound call
+then fails with `end_reason` `too_many_calls`.
 
 ## Who runs the conversation
 
@@ -90,8 +110,10 @@ speech, and turn taking in all three.
   stop. On outbound task calls it can also end once the task is done.
   `end_reason` is `normal_hangup`.
 - **The other person hangs up.** `end_reason` is `normal_hangup`.
-- **The time limit is reached.** At `max_duration_seconds` the agent says a
-  short closing line and stops. `end_reason` is `soft_cap_reached`.
+- **The time limit is reached.** Shortly before the limit, the agent is
+  reminded to finish the task, and it can add time with `extend_call`. At
+  the limit the agent says goodbye and the call hangs up. `end_reason` is
+  `soft_cap_reached`.
 - **A machine answers an outbound call.** Hail hangs up without leaving a
   message. `status` is `no_answer` and `end_reason` is `voicemail_reached`
   or `machine_unavailable`.
@@ -131,4 +153,7 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   point in the call. See [answering machine detection and DTMF](architecture.md#answering-machine-detection-and-dtmf).
 - **Handover.** With `handover_contacts` set, the agent passes a live call to
   a person with `transfer_call`, when the call's `tools` allow it. See [Hand over to a person](agents.md#hand-over-to-a-person).
+- **Holds.** Asked to wait, the agent stays quiet with
+  `wait_for_other_party` until the other person speaks again. See
+  [Holds](architecture.md#holds).
 - **Voicemail.** Outbound calls detect voicemail and hang up without a message.
