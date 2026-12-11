@@ -2357,6 +2357,7 @@ async def test_a_kept_empty_help_desk_answer_lets_the_caller_spell_it(
     # A spelled address is sent again without asking the caller twice.
     again = (await _send_email_me(client, call))["spoken"]
     assert "that email_address. Do not ask them again" in again
+    assert "spell their email address" not in again
 
 
 async def test_a_too_long_spoken_address_is_refused_whole(

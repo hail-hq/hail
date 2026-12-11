@@ -481,8 +481,8 @@ _SPOKEN_WRITE_FIRST = (
 )
 _SPOKEN_TAKE_MESSAGE = " Offer to take a message."
 _SPOKEN_ADDRESS_SPELLED = (
-    " If they already spelled one on this call, call send_email again with"
-    ' recipient_name "me" and that email_address. Do not ask them again.'
+    " They already spelled their address on this call: call send_email again"
+    ' with recipient_name "me" and that email_address. Do not ask them again.'
 )
 _SPOKEN_ADDRESS_CAPPED = (
     " Emails to addresses said on calls reached this account's daily limit."
@@ -889,9 +889,7 @@ async def _no_address(
         if capped:
             spoken += _SPOKEN_ADDRESS_CAPPED
         elif sends_from:
-            spoken += _SPOKEN_ASK_ADDRESS
-            if sends.on_call:
-                spoken += _SPOKEN_ADDRESS_SPELLED
+            spoken += _SPOKEN_ADDRESS_SPELLED if sends.on_call else _SPOKEN_ASK_ADDRESS
         if write_to is not None:
             spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
         elif capped or not sends_from:
