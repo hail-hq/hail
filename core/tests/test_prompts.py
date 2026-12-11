@@ -247,7 +247,7 @@ def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> Non
         at, inbound=True, business_number=None, other_number="+12025550143"
     )
     assert "never ask which number" in outbound
-    assert "do not read it back unless they ask" in outbound
+    assert "Do not read it back unless they ask" in outbound
     assert "use this number unless they give another" in inbound
     for direction in (None, "inbound"):
         text = prompts.build_voice_instructions(None, direction)

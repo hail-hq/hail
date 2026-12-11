@@ -678,9 +678,10 @@ def clock_section(
             else:
                 lines.append(
                     f"The phone number you called is {shown}. When they say to "
-                    "call them back, this is the number unless they give another: "
-                    "never ask which number or whether it is this one, and do not "
-                    "read it back unless they ask."
+                    "call them back, this is the number: never ask which number, "
+                    "whether it is this one, or whether there is another. Use a "
+                    "different number only when they give one. Do not read it "
+                    "back unless they ask."
                 )
     closing = (
         "Use these times for opening hours and for words like today, tomorrow "
