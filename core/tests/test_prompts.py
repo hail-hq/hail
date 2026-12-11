@@ -512,6 +512,17 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
     assert 'source="a&lt;b&gt;.pdf" page="3"' in section
 
 
+def test_every_knowledge_block_says_to_confirm_the_model() -> None:
+    """Passages on calls, texts and email, with or without the search tool,
+    carry the rule: similar models are named and confirmed before a figure,
+    and every figure names its full model code."""
+    for can_search in (False, True):
+        section = prompts.knowledge_section(
+            [("sheet.md", None, None, "x")], can_search=can_search
+        )
+        assert prompts.KNOWLEDGE_MODELS_RULE in section
+
+
 _TICKET_TOOLS = (
     "zendesk_find_tickets",
     "zendesk_create_ticket",
