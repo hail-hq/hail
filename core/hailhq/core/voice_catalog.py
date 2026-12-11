@@ -124,7 +124,12 @@ async def _accent_voices(language: str, accent: Accent) -> list[dict]:
                 "language": language,
                 # Gemini's regional accent of the voice (Manchester English).
                 "description": row.get("accent") or "",
-                "accent": {"label": accent.name, "country_code": accent.region},
+                # The console shows the label on each voice: its regional
+                # accent tells the accent's voices apart.
+                "accent": {
+                    "label": row.get("accent") or accent.name,
+                    "country_code": accent.region,
+                },
                 # Offered for its accent: the console shows its flag, no globe.
                 "multilingual": False,
             }

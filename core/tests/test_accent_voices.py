@@ -78,7 +78,7 @@ async def test_an_accent_offers_only_its_voices_first_one_default(gemini_speaks)
     first = result["voices"][0]
     assert first["name"] == "Customer Support Agent 10"
     assert first["description"] == "Winchester English"
-    assert first["accent"] == {"label": "English (UK)", "country_code": "GB"}
+    assert first["accent"] == {"label": "Winchester English", "country_code": "GB"}
     assert first["model"] == TTS_PRESET_MODELS["gemini"]
     assert first["multilingual"] is False
     # Gemini's loaded list has only the first voice: the others are left out.
@@ -92,8 +92,9 @@ async def test_an_accent_offers_its_whole_table_when_the_list_is_empty(
     uk = next(a for a in ACCENTS if a.locale == "en-GB")
     result = await catalog.voice_catalogue("en", include_direct=True, accent="GB")
     assert [v["id"] for v in result["voices"]] == [v.voice_id for v in uk.voices]
-    # Named from the id while the list cannot load.
+    # Named from the id, labelled with the accent, while the list cannot load.
     assert all(v["name"] for v in result["voices"])
+    assert {v["accent"]["label"] for v in result["voices"]} == {"English (UK)"}
 
 
 async def test_an_accent_without_gemini_asks_for_a_retry(monkeypatch):
