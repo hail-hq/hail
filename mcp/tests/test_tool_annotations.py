@@ -144,7 +144,7 @@ async def test_tool_list_docs_name_every_tool(tools_by_name, doc: Path) -> None:
 
 async def test_muse_class_counts_match_their_lists() -> None:
     text = (_DOCS / "submissions" / "muse-connector-platform.md").read_text()
-    classes = re.findall(r"^- \*\*([^*]+)\*\* \((\d+)\): (.+)$", text, re.M)
+    classes = re.findall(r"^- \*\*([^*]+)\*\* \((\d+)\): (.+)$", text, re.MULTILINE)
     assert classes
     for name, count, tools in classes:
         assert len(re.findall(r"`([a-z_]+)`", tools)) == int(count), name
