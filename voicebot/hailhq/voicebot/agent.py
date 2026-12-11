@@ -136,6 +136,7 @@ from hailhq.voicebot.forward_ring import (
     finish_forward,
     forward_leg_open,
     is_forward_leg,
+    wait_notices,
 )
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
@@ -3468,6 +3469,12 @@ def _caller_identity(
 WALK_CLEANUP_SECONDS = 10.0
 
 
+async def _close_after_notices(api: Any, bridge_state: dict[str, Any]) -> None:
+    """Close the walk's API client once the ring's notice posts end."""
+    await wait_notices(bridge_state)
+    await api.aclose()
+
+
 async def _walk_flow(
     ctx: JobContext,
     metadata: dict[str, Any],
@@ -3577,7 +3584,12 @@ async def _walk_flow(
             return None  # the shutdown stopped the walk
         raise
     if walked is not None and api is not None:
-        await api.aclose()
+        # An agent takes the call: the forward ring's text and email posts
+        # may still run on this client. Close it once they end, without
+        # holding up the agent.
+        bridge_state["walk_api_close"] = asyncio.ensure_future(
+            _close_after_notices(api, bridge_state)
+        )
     return walked
 
 

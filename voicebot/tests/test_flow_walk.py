@@ -840,3 +840,25 @@ def test_the_egress_is_stopped_once(
     monkeypatch.setattr(call_recording, "RECORDED_BY", recorded_by)
     walk = object() if walk_started else None  # the walk's start task
     assert agent_stops_egress(walk) is agent_stops
+
+
+async def test_agent_takeover_closes_api_after_ring_notices():
+    # A ring with no answer hands the call to an agent while its text and
+    # email posts still run on the walk's API client: the client closes
+    # only once they end.
+    release = asyncio.Event()
+    notice = asyncio.ensure_future(release.wait())
+    api = SimpleNamespace(aclosed=False)
+
+    async def aclose() -> None:
+        api.aclosed = True
+
+    api.aclose = aclose
+    closing = asyncio.ensure_future(
+        agent_mod._close_after_notices(api, {"forward": {"tasks": {notice}}})
+    )
+    await asyncio.sleep(0)
+    assert not api.aclosed
+    release.set()
+    await asyncio.wait_for(closing, 1.0)
+    assert api.aclosed

@@ -507,15 +507,21 @@ async def run_forward_ring(
     return RingResult(outcome, ring_ms=_ms())
 
 
+async def wait_notices(state: dict[str, Any]) -> None:
+    """Give the ring's text and email posts up to ``NOTICE_WAIT_SECONDS``
+    to finish, before the API client they run on closes."""
+    tasks = set((state.get("forward") or {}).get("tasks", ()))
+    if tasks:
+        await asyncio.wait(tasks, timeout=NOTICE_WAIT_SECONDS)
+
+
 async def finish_forward(state: dict[str, Any], call_id: UUID) -> None:
     """At job shutdown: stop the late-leg watches, give the notice posts a
     moment before the API client closes."""
     fw = state.get("forward") or {}
     for task in list(fw.get("late", ())):
         task.cancel()
-    tasks = set(fw.get("tasks", ()))
-    if tasks:
-        await asyncio.wait(tasks, timeout=NOTICE_WAIT_SECONDS)
+    await wait_notices(state)
 
 
 __all__ = [
@@ -526,4 +532,5 @@ __all__ = [
     "forward_state",
     "is_forward_leg",
     "run_forward_ring",
+    "wait_notices",
 ]
