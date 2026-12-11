@@ -65,8 +65,9 @@ Every field on `POST /v1/calls` applies to that call only.
   the person did not agree to hear from you. Default: `"informational"`.
 - `agent_id`: start from a saved [agent](agents.md). A field you send on
   the call wins over the agent's value. `voice_config` merges key by key:
-  a call that names no voice keeps the agent's voice when Hail's voice list
-  says that voice speaks the call's `language`. See
+  a call that names no voice keeps the agent's voice in the agent's
+  `language`, and in a new `language` when Hail's voice list says that
+  voice speaks it. See
   [Voices](languages.md#voices).
 
 These are set on the [agent](agents.md), not per call:

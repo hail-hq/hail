@@ -102,8 +102,9 @@ speech key in your workspace settings. Any other voice is refused with
 `422`.
 
 A call with `agent_id` merges its `voice_config` over the agent's, key by
-key. A call that names no voice keeps the agent's voice when Hail's voice
-list says that voice speaks the call's `language`, a new one included.
+key. A call that names no voice keeps the agent's voice in the agent's
+`language`, and in a new `language` when Hail's voice list says that voice
+speaks it.
 Otherwise it uses that language's default voice. An accent voice speaks only
 its own language. A voice from the provider of your own speech key stays,
 and Hail checks it with that key.
