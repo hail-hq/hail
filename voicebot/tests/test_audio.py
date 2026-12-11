@@ -21,6 +21,8 @@ def test_worker_prewarms_cloud_filter_before_calls(monkeypatch, url, expected):
     monkeypatch.setattr(audio, "import_module", load_filter)
     vad = object()
     monkeypatch.setattr(agent.silero.VAD, "load", lambda: vad)
+    # No real Google Cloud token lookup from a test, even with a project set.
+    monkeypatch.setattr(agent.google_cloud, "warm", lambda: None)
     proc = SimpleNamespace(userdata={})
     agent.prewarm(proc)
     assert proc.userdata["vad"] is vad

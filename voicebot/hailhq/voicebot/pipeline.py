@@ -624,8 +624,10 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             house = _house_gemini(model)
         except ValueError as exc:
             # A bad GOOGLE_CLOUD_CHAT_LOCATION: the same clean failure as a
-            # missing key, for calls, texts and email alike.
-            raise ProviderKeyError(f"house google model unavailable: {exc}") from exc
+            # missing key, for calls, texts and email alike. The setting name
+            # stays in the log: the error text reaches the workspace's events.
+            logger.warning("workspace Gemini unavailable: %s", exc)
+            raise ProviderKeyError("house google model unavailable") from exc
         return google_plugin.LLM(**house)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 

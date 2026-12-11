@@ -203,7 +203,7 @@ def test_bad_chat_location_fails_a_workspace_gemini_cleanly(
         params={"model": "gemini-3-flash"},
         fallback_enabled=False,
     )
-    with pytest.raises(ProviderKeyError, match="GOOGLE_CLOUD_CHAT_LOCATION"):
+    with pytest.raises(ProviderKeyError, match="house google model unavailable"):
         build_llm(None, org)
     assert not captured_plugins.get("google")
 
