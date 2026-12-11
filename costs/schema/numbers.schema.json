@@ -168,6 +168,10 @@
         "verification_required",
         "available"
       ],
+      "dependentRequired": {
+        "in_stock": ["stock_checked_at"],
+        "stock_checked_at": ["in_stock"]
+      },
       "properties": {
         "country_code": {
           "type": "string",
@@ -231,6 +235,14 @@
         "available": {
           "type": "boolean",
           "description": "The carrier offers this number type today. false keeps a row (held numbers stay billable) but hides it from the picker."
+        },
+        "in_stock": {
+          "type": "boolean",
+          "description": "At the last check (stock_checked_at) the carrier had at least one number of this type for sale. false: it lists the type but had none. Absent: not checked yet. Stock never changes available or the price."
+        },
+        "stock_checked_at": {
+          "$ref": "#/$defs/date",
+          "description": "Date of the last stock check (the weekly sync). Present only together with in_stock."
         },
         "receive_only": {
           "type": "boolean",

@@ -32,11 +32,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AR",
@@ -67,11 +69,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AT",
@@ -109,11 +113,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AT",
@@ -151,11 +157,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AT",
@@ -188,11 +196,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AU",
@@ -235,11 +245,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AU",
@@ -271,11 +283,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "AU",
@@ -306,11 +320,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BA",
@@ -323,7 +339,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -363,11 +379,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BE",
@@ -400,11 +418,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BE",
@@ -437,11 +457,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BG",
@@ -454,7 +476,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -472,7 +494,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -506,11 +528,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BR",
@@ -538,11 +562,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "BR",
@@ -555,7 +581,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -573,7 +599,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -591,7 +617,7 @@
       "mms": false,
       "verification_required": false,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -610,11 +636,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-07-17",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CA",
@@ -628,11 +656,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CH",
@@ -665,11 +695,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CH",
@@ -702,11 +734,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CL",
@@ -737,11 +771,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CL",
@@ -754,7 +790,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-09",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -790,11 +826,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CO",
@@ -825,11 +863,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CZ",
@@ -908,11 +948,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "CZ",
@@ -962,11 +1004,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "DE",
@@ -995,11 +1039,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "DE",
@@ -1028,11 +1074,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "DK",
@@ -1059,11 +1107,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "DK",
@@ -1076,7 +1126,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1109,7 +1159,9 @@
           "accepted": true,
           "items": []
         }
-      }
+      },
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "EC",
@@ -1140,11 +1192,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "EE",
@@ -1173,11 +1227,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "EE",
@@ -1206,11 +1262,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "EE",
@@ -1239,11 +1297,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "ES",
@@ -1256,7 +1316,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-26",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
@@ -1297,11 +1357,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "FI",
@@ -1337,11 +1399,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "FR",
@@ -1350,7 +1414,7 @@
       "dial_code": "33",
       "usd_per_month": "1.35",
       "voice": true,
-      "sms": true,
+      "sms": false,
       "mms": false,
       "verification_required": true,
       "available": true,
@@ -1374,11 +1438,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
-      "last_changed_at": "2026-11-23",
+      "last_verified": "2026-12-07",
+      "last_changed_at": "2026-12-07",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GB",
@@ -1415,7 +1481,9 @@
             "company_name"
           ]
         }
-      }
+      },
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GB",
@@ -1452,7 +1520,9 @@
             "company_name"
           ]
         }
-      }
+      },
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GB",
@@ -1489,7 +1559,9 @@
             "company_name"
           ]
         }
-      }
+      },
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GD",
@@ -1529,7 +1601,9 @@
             }
           ]
         }
-      }
+      },
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GH",
@@ -1542,7 +1616,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1565,7 +1639,9 @@
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
       "source_url": "https://assets.cdn.prod.twilio.com/pricing-csv/SiteNumbersPricing.csv",
-      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row."
+      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row.",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "GR",
@@ -1606,7 +1682,9 @@
             "company_name"
           ]
         }
-      }
+      },
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "HK",
@@ -1619,7 +1697,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-09",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
@@ -1656,11 +1734,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "HR",
@@ -1673,7 +1753,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1712,11 +1792,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "HU",
@@ -1729,7 +1811,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1770,11 +1852,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "ID",
@@ -1787,7 +1871,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-09",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1828,11 +1912,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IE",
@@ -1864,11 +1950,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IE",
@@ -1881,7 +1969,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -1900,11 +1988,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IL",
@@ -1918,11 +2008,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-07-17",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IL",
@@ -1945,11 +2037,13 @@
           "items": []
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IT",
@@ -1988,11 +2082,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "IT",
@@ -2005,11 +2101,6 @@
       "mms": false,
       "verification_required": true,
       "available": true,
-      "last_verified": "2026-11-02",
-      "last_changed_at": "2026-11-04",
-      "verification_method": "carrier-sync",
-      "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
       "requirements": {
         "person": {
           "accepted": false,
@@ -2029,7 +2120,14 @@
             }
           ]
         }
-      }
+      },
+      "last_verified": "2026-11-30",
+      "last_changed_at": "2026-11-04",
+      "verification_method": "carrier-sync",
+      "verified_by": "twilio-api-sync",
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "JM",
@@ -2042,7 +2140,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2085,11 +2183,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "JP",
@@ -2145,11 +2245,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "KE",
@@ -2162,7 +2264,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2196,11 +2298,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "LU",
@@ -2233,11 +2337,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "LU",
@@ -2270,11 +2376,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "ML",
@@ -2287,7 +2395,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2305,7 +2413,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2323,7 +2431,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2359,11 +2467,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "MX",
@@ -2403,11 +2513,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "MX",
@@ -2438,11 +2550,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "MY",
@@ -2473,11 +2587,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "MY",
@@ -2505,11 +2621,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "NA",
@@ -2527,7 +2645,9 @@
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
       "source_url": "https://assets.cdn.prod.twilio.com/pricing-csv/SiteNumbersPricing.csv",
-      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row."
+      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row.",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "NL",
@@ -2554,11 +2674,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "NZ",
@@ -2589,11 +2711,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "NZ",
@@ -2620,11 +2744,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PA",
@@ -2664,11 +2790,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PE",
@@ -2691,11 +2819,13 @@
           "items": []
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PH",
@@ -2731,11 +2861,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PH",
@@ -2749,11 +2881,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-19",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PH",
@@ -2784,11 +2918,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PL",
@@ -2801,7 +2937,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-06",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2839,7 +2975,9 @@
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PR",
@@ -2853,11 +2991,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-09-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "PT",
@@ -2870,7 +3010,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2888,7 +3028,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -2955,11 +3095,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "RO",
@@ -3021,11 +3163,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "SD",
@@ -3038,7 +3182,7 @@
       "mms": false,
       "verification_required": false,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -3076,11 +3220,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "SI",
@@ -3093,7 +3239,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -3142,11 +3288,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "SV",
@@ -3159,7 +3307,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -3202,11 +3350,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "TH",
@@ -3251,11 +3401,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "TH",
@@ -3289,11 +3441,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "TN",
@@ -3307,11 +3461,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-09-25",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "UG",
@@ -3361,11 +3517,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-07-15",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "US",
@@ -3379,11 +3537,13 @@
       "verification_required": false,
       "available": true,
       "requirements": null,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-07-15",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "VE",
@@ -3396,7 +3556,7 @@
       "mms": false,
       "verification_required": true,
       "available": false,
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-10-13",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
@@ -3419,7 +3579,9 @@
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
       "source_url": "https://assets.cdn.prod.twilio.com/pricing-csv/SiteNumbersPricing.csv",
-      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row."
+      "notes": "Re-verified 2026-11-02: price read on Twilio's public price list, because the sync has no stock to observe for this row.",
+      "in_stock": false,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "ZA",
@@ -3462,7 +3624,9 @@
             }
           ]
         }
-      }
+      },
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     },
     {
       "country_code": "ZA",
@@ -3500,11 +3664,13 @@
           ]
         }
       },
-      "last_verified": "2026-11-23",
+      "last_verified": "2026-12-07",
       "last_changed_at": "2026-11-04",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
-      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing"
+      "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
+      "in_stock": true,
+      "stock_checked_at": "2026-12-07"
     }
   ],
   "a2p_10dlc": [

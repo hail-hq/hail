@@ -21,7 +21,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-import logfire
 from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
     call_transcript,
@@ -30,6 +29,7 @@ from hailhq.core.call_analysis import (
 )
 from hailhq.core.db import session_scope
 from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
+from hailhq.core.telemetry_identity import db_queue_poll
 from hailhq.voicebot.chat_loop import LLM_TIMEOUT_SECONDS, run_chat
 from hailhq.voicebot.pipeline import build_llm, resolve_org_configs
 from livekit.agents.llm import FunctionToolCall
@@ -132,7 +132,7 @@ async def analyze_once(_api: Any = None) -> bool:
     Any error after a call is picked counts against that call, so one bad
     call cannot hold the queue: after ``MAX_SEND_ATTEMPTS`` this process
     skips it."""
-    with logfire.suppress_instrumentation():
+    with db_queue_poll():
         async with session_scope() as db:
             call = await claim_call_to_analyze(db, exclude=_given_up())
             if call is None:

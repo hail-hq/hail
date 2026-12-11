@@ -16,17 +16,24 @@ import dataclasses
 import logging
 import math
 import time
+import weakref
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.agent_tools import transfer_call
+from hailhq.core.agent_tools import transfer_call, zendesk
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools
-from hailhq.core.agent_tools.spec import SPOKEN_FALLBACK, ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import (
+    SPOKEN_FALLBACK,
+    Refusal,
+    ToolContext,
+    ToolSpec,
+    fit_descriptions,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
-from hailhq.core.prompts import fit_to_tools
+from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
@@ -74,8 +81,107 @@ class SpeechTracker:
         return self._long_ended >= since
 
 
+# How each wrapped tool run went, per session, until the session's
+# ``tool_call`` event reads it (``pop_tool_outcome``). A run is keyed by
+# the FunctionCall's item id (LiveKit's own, kept on the copy the event
+# gets: livekit-agents 1.8.10 ``voice/generation.py`` hands the tool and
+# the event the same call, the event's by ``model_copy()``), its call id,
+# tool name and raw arguments. The item id tells apart calls a custom LLM
+# sends under one call id ("call_1"), even when they finish out of order.
+# Only calls equal in all four share a queue, read in finish order: pairing
+# those is best effort. An event takes only the runs its calls name: tool
+# batches run in the background, so another batch's runs may still wait
+# for their own event. Runs no event read within ``_MAX_AGE_SECONDS`` are
+# dropped (``drop_stale_tool_outcomes``). Weak keys: a session's runs go
+# away with it. The cap guards a session that never gets an event.
+_MAX_OUTCOMES = 64
+_MAX_AGE_SECONDS = 300.0
+OutcomeKey = tuple[str, str, str, str]
+_OUTCOMES: weakref.WeakKeyDictionary[Any, dict[OutcomeKey, list[dict[str, Any]]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _outcome_key(call: Any) -> OutcomeKey | None:
+    """``(item id, call id, tool name, raw arguments)`` of a LiveKit
+    FunctionCall."""
+    call_id = getattr(call, "call_id", None)
+    if not call_id:
+        return None
+    return (
+        str(getattr(call, "id", "") or ""),
+        str(call_id),
+        str(getattr(call, "name", "") or ""),
+        str(getattr(call, "arguments", "") or ""),
+    )
+
+
+def _runs(session: Any) -> dict[OutcomeKey, list[dict[str, Any]]] | None:
+    try:
+        return _OUTCOMES.get(session)
+    except TypeError:
+        return None
+
+
+def _record_outcome(context: Any, outcome: dict[str, Any]) -> None:
+    session = getattr(context, "session", None)
+    key = _outcome_key(getattr(context, "function_call", None))
+    if session is None or key is None:
+        return
+    try:
+        runs = _OUTCOMES.setdefault(session, {})
+    except TypeError:
+        # A session that cannot be weakly referenced: no outcome, no harm.
+        return
+    # Popped first so the key moves to the end: the cap drops the oldest
+    # runs, never the one just stored.
+    queue = runs.pop(key, [])
+    queue.append(outcome)
+    runs[key] = queue
+    while len(runs) > _MAX_OUTCOMES:
+        runs.pop(next(iter(runs)))
+
+
+def pop_tool_outcome(session: Any, call: Any) -> dict[str, Any] | None:
+    """How a wrapped tool run went, for one FunctionCall of the session's
+    ``tool_call`` event, removed from the store: ``ok`` (False when the
+    tool refused, left out when it raised: a send may have gone out before
+    the error), and ``started_at`` / ``ended_at``, the wall times
+    (time.time()) when the tool began acting and when the agent got its
+    answer (after any file reading). A run stopped before the tool acted
+    (end_call while the caller still talks) starts at handler entry. A tool
+    that goes on after it returns (a transfer rings on) has ``ok`` for what
+    it did before returning (it started the dial). None when Hail did not
+    wrap that tool (a framework tool) or the run left no record."""
+    key = _outcome_key(call)
+    runs = _runs(session)
+    if key is None or not runs or not runs.get(key):
+        return None
+    queue = runs[key]
+    outcome = queue.pop(0)
+    if not queue:
+        del runs[key]
+    return outcome
+
+
+def drop_stale_tool_outcomes(session: Any) -> None:
+    """Drop runs no event read within ``_MAX_AGE_SECONDS`` (an event that
+    never came), so a later call never reads them."""
+    runs = _runs(session)
+    if not runs:
+        return
+    oldest = time.time() - _MAX_AGE_SECONDS
+    for key in list(runs):
+        runs[key] = [o for o in runs[key] if o.get("ended_at", 0) >= oldest]
+        if not runs[key]:
+            del runs[key]
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
+        # Every record carries the run's times; a run that reached the tool
+        # restarts the clock there (see below).
+        started_at = time.time()
         try:
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
@@ -97,6 +203,14 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     logger.info(
                         "call_id=%s end_call skipped: still talking", tctx.call_id
                     )
+                    _record_outcome(
+                        context,
+                        {
+                            "ok": False,
+                            "started_at": started_at,
+                            "ended_at": time.time(),
+                        },
+                    )
                     return STILL_TALKING
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
@@ -110,13 +224,27 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         spec.name,
                     )
             # None means no reply turn (a transfer that started ringing).
+            # Timed after the speech wait: the time the tool acts (the first
+            # key a send_dtmf presses).
+            started_at = time.time()
             result = await spec.execute(tctx, raw_arguments)
+            ok = not isinstance(result, Refusal)
             if spec.name in ("read_email", "read_browser_inbox"):
+                # A file that could not be read at all is a failed read too.
                 result = await inspect_tool_file(result, context.session.llm)
-            return result
+                ok = ok and not isinstance(result, Refusal)
+            _record_outcome(
+                context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
+            )
+            return None if result is None else str(result)
         except Exception:
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
+            )
+            # No ``ok``: the run's result is unknown (a send that raised
+            # after its retry may still have gone out).
+            _record_outcome(
+                context, {"started_at": started_at, "ended_at": time.time()}
             )
             return SPOKEN_TOOL_FAILURE
 
@@ -158,6 +286,29 @@ async def _http_tools(
     )
 
 
+async def _integration_tools(
+    metadata: dict[str, Any], call_id: UUID, organization_id: UUID
+) -> list[ToolSpec]:
+    """The saved agent's integration tools. None for a call without a saved
+    agent; a failure loses only these."""
+    try:
+        agent_id = UUID(str(metadata.get("agent_id")))
+    except ValueError:
+        return []
+    return await zendesk.load_agent_integration_tool_specs(
+        zendesk.Where(organization_id, "call", call_id), agent_id
+    )
+
+
+def for_other_party(tools: list, *, member: bool) -> list:
+    """``tools`` without the members-only ones (``ToolSpec.members_only``)
+    when the person on the line is not a workspace member."""
+    if member:
+        return tools
+    hidden = {s.name for s in call_tools() if s.members_only}
+    return [t for t in tools if t.info.name not in hidden]
+
+
 def every_call_tools(
     metadata: dict[str, Any],
     *,
@@ -165,10 +316,13 @@ def every_call_tools(
     hangup,
     send_dtmf=None,
     spoke_since=None,
+    hold=None,
+    search_knowledge=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
-    whose other tools could not be built. They need no database, API or
-    organization, so a call can still hang up when those fail."""
+    whose other tools could not be built. Those that need no API or
+    database (``ToolSpec.needs``) stay, so a call can still hang up when
+    those fail."""
     try:
         organization_id: UUID | None = UUID(str(metadata.get("organization_id")))
     except ValueError:
@@ -180,28 +334,25 @@ def every_call_tools(
         hangup=hangup,
         send_dtmf=send_dtmf,
         spoke_since=spoke_since,
+        hold=hold,
+        search_knowledge=search_knowledge,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
 
 def _wrap_fitted(specs: list[ToolSpec], tctx: ToolContext) -> list:
-    """Wrap ``specs`` with each built-in description fitted to this call's
-    tools: a description that names a tool the call lacks (see ToolLine)
-    would make the model write that name as text. A saved agent's HTTP tool
-    descriptions are the customer's words and stay as written."""
-    names = [s.name for s in specs]
-    hail_written = {s.name for s in call_tools()} | {transfer_call.CANCEL_SPEC.name}
-    return [
-        wrap_tool(
-            (
-                dataclasses.replace(s, description=fit_to_tools(s.description, names))
-                if s.name in hail_written
-                else s
-            ),
-            tctx,
-        )
-        for s in specs
-    ]
+    """Wrap the ``specs`` this call's context can run (``ToolSpec.needs``),
+    with each Hail-written description fitted to those tools (see
+    :func:`fit_descriptions`)."""
+    ready = [s for s in specs if _ready(s, tctx)]
+    return [wrap_tool(s, tctx) for s in fit_descriptions(ready)]
+
+
+def _ready(
+    spec: ToolSpec, tctx: ToolContext, ignore: frozenset[str] | set[str] = frozenset()
+) -> bool:
+    """Whether ``tctx`` has everything ``spec`` needs (``ToolSpec.needs``)."""
+    return all(getattr(tctx, need) is not None for need in spec.needs - ignore)
 
 
 async def build_agent_tools(
@@ -214,8 +365,14 @@ async def build_agent_tools(
     spoke_since=None,
     cancel_bridge=None,
     prompt=None,
+    hold=None,
+    time_limit=None,
+    search_knowledge=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
+    ``search_knowledge`` is the call's knowledge search
+    (``CallKnowledge.searcher``), None when the agent does not use the
+    knowledge base.
 
     The caller must ``aclose()`` the client at shutdown. Returns only the
     every-call tools when the dispatch has no valid ``organization_id``
@@ -229,6 +386,8 @@ async def build_agent_tools(
             hangup=hangup,
             send_dtmf=send_dtmf,
             spoke_since=spoke_since,
+            hold=hold,
+            search_knowledge=search_knowledge,
         )
         return tools, None
 
@@ -276,25 +435,48 @@ async def build_agent_tools(
             specs.append(transfer_call.CANCEL_SPEC)
     # The agent's own HTTP tools are not built-ins: a `tools` list does not
     # name them, and they stay on with `tools: []`.
-    specs.extend(await _http_tools(metadata, call_id, organization_id))
-    # Every-call tools need no database or API: a call with only those
-    # (`tools: []`) opens neither.
+    taken = {s.name for s in specs} | RESERVED_TOOL_NAMES
+    for http in await _http_tools(metadata, call_id, organization_id):
+        if http.name in taken:
+            # Saved before Hail took the name (or twice): two tools with one
+            # name would break the call, so the first one wins.
+            logger.warning(
+                "call_id=%s http tool %s skipped: the call has a tool with that name",
+                call_id,
+                http.name,
+            )
+            continue
+        taken.add(http.name)
+        specs.append(http)
+    # Tools of the workspace's connected tools (Zendesk): the saved agent's
+    # `integration_tools`, read from the database.
+    specs.extend(await _integration_tools(metadata, call_id, organization_id))
+    # Every-call tools skip the availability check; only those that need
+    # the API (`ToolSpec.needs`) open the client.
     checked = [s for s in specs if not s.on_every_call]
     api: AgentApiClient | None = None
-    if checked and settings.hail_internal_secret:
-        api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
-
+    # The call's context; the API client is added below when a tool will
+    # use it. One source for both checks (`_ready`).
     tctx = ToolContext(
         call_id=call_id,
         organization_id=organization_id,
-        api=api,
+        api=None,
         hangup=hangup,
         send_dtmf=send_dtmf,
         bridge=bridge,
         spoke_since=spoke_since,
         cancel_bridge=cancel_bridge,
         prompt=prompt,
+        hold=hold,
+        time_limit=time_limit,
+        search_knowledge=search_knowledge,
     )
+    wants_api = bool(checked) or any(
+        "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs
+    )
+    if wants_api and settings.hail_internal_secret:
+        api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+        tctx = dataclasses.replace(tctx, api=api)
 
     passed: set[str] = set()
     try:
@@ -328,4 +510,11 @@ async def _check_availability(
                     await session.rollback()
 
 
-__all__ = ["SPOKEN_TOOL_FAILURE", "build_agent_tools", "every_call_tools", "wrap_tool"]
+__all__ = [
+    "SPOKEN_TOOL_FAILURE",
+    "build_agent_tools",
+    "drop_stale_tool_outcomes",
+    "every_call_tools",
+    "pop_tool_outcome",
+    "wrap_tool",
+]

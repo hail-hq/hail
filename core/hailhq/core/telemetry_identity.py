@@ -45,6 +45,8 @@ _identity: ContextVar[dict[str, str] | None] = ContextVar(
 )
 _tags: ContextVar[dict[str, str] | None] = ContextVar("hail_trace_tags", default=None)
 _root: ContextVar[Any] = ContextVar("hail_trace_root", default=None)
+DB_QUEUE_POLL = "hail.db.queue_poll"
+_db_queue_poll = ContextVar("hail_db_queue_poll", default=False)
 
 
 _CACHE_TTL_SECONDS = 300
@@ -233,9 +235,21 @@ async def resolve_identity(
     return identity
 
 
+@contextmanager
+def db_queue_poll():
+    """Mark queue checks for filtering at the Logfire exporter."""
+    token = _db_queue_poll.set(True)
+    try:
+        yield
+    finally:
+        _db_queue_poll.reset(token)
+
+
 class IdentitySpanProcessor(SpanProcessor):
     def on_start(self, span, parent_context=None) -> None:
         span.set_attributes(get_telemetry_attributes())
+        if _db_queue_poll.get():
+            span.set_attribute(DB_QUEUE_POLL, True)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         # This processor has no buffer; allow subsequent exporters to flush.

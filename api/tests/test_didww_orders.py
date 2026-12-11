@@ -15,7 +15,7 @@ from hailhq.api.number_orders import (
 )
 from hailhq.core import telephony_catalog
 from hailhq.core.billing import get_balance_cents
-from hailhq.core.carrier_offer import Approval
+from hailhq.core.carrier_offer import SEARCH_OFFERS_PER_CARRIER, Approval
 from hailhq.core.models import (
     AccountCredit,
     AuditLog,
@@ -623,23 +623,73 @@ async def _mark_checked(db, number, *, ago: timedelta):
     await db.commit()
 
 
-async def test_reconcile_asks_didww_every_fifteen_minutes(
-    async_session, org_and_key, monkeypatch
-):
-    """A registration waits days at DIDWW. Every 15 s would be thousands of
-    calls per number that all answer "pending"."""
-    org, _, _ = org_and_key
-    row, offer = await seed_quote(async_session, org)
+async def _pending_didww(db, org, monkeypatch, state):
+    row, offer = await seed_quote(db, org)
     monkeypatch.setattr(
         "hailhq.core.providers.voice.didww.place_didww_order",
         AsyncMock(return_value=ORDER),
     )
-    outcome = AsyncMock(return_value=("pending", DID, ORDER))
+    outcome = AsyncMock(return_value=state)
     monkeypatch.setattr(
         "hailhq.core.providers.voice.didww.didww_order_outcome", outcome
     )
-    number = await buy(async_session, org, row, monkeypatch, offer)
+    number = await buy(db, org, row, monkeypatch, offer)
     outcome.reset_mock()
+    return number, outcome
+
+
+async def test_reconcile_asks_didww_every_minute_in_the_first_hour(
+    async_session, org_and_key, monkeypatch
+):
+    """DIDWW finishes most orders a minute after the purchase. In the first
+    hour the next check comes a minute later, so a finished order shows
+    active within about a minute instead of 15 minutes later."""
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", None, ORDER)
+    )
+    await _mark_checked(async_session, number, ago=timedelta(seconds=59))
+    await reconcile_order(async_session, number)
+    outcome.assert_not_awaited()
+    outcome.return_value = ("active", DID, ORDER)
+    await _mark_checked(async_session, number, ago=timedelta(seconds=61))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+    await async_session.refresh(number)
+    assert number.provisioning_state == "active"
+    assert number.provider_resource_id == DID
+
+
+async def test_reconcile_still_asks_didww_soon_just_before_the_hour(
+    async_session, org_and_key, monkeypatch
+):
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", None, ORDER)
+    )
+    await _age(async_session, number, timedelta(minutes=59))
+    await _mark_checked(async_session, number, ago=timedelta(seconds=61))
+    await reconcile_order(async_session, number)
+    outcome.assert_awaited_once()
+
+
+@pytest.mark.parametrize("did", [DID, None])
+async def test_reconcile_asks_didww_every_fifteen_minutes_once_it_holds_the_did_or_after_an_hour(
+    async_session, org_and_key, monkeypatch, did
+):
+    """A registration waits days at DIDWW, and an order DIDWW never
+    finishes waits for the 7-day timeout. Every minute would be thousands of
+    calls per number that all answer "pending"."""
+    org, _, _ = org_and_key
+    number, outcome = await _pending_didww(
+        async_session, org, monkeypatch, ("pending", did, ORDER)
+    )
+    if did is None:
+        # No DID yet: the slow interval starts after the first hour.
+        await _age(async_session, number, timedelta(hours=1, minutes=1))
+    else:
+        # The DID is known: the slow interval starts at once.
+        assert number.provisioning_metadata["carrier_holds_number"] is True
     await _mark_checked(async_session, number, ago=timedelta(minutes=14))
     await reconcile_order(async_session, number)
     outcome.assert_not_awaited()
@@ -1027,6 +1077,183 @@ async def test_quotes_take_a_us_city_without_a_state(client, org_and_key, monkey
 
 
 @pytest.mark.parametrize(
+    ("search", "count"),
+    [
+        # A search shows a longer list; a plain look and one exact number keep
+        # each carrier's usual few.
+        ({"contains": "777"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"ends_with": "2026", "area_code": "480"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"city": "Phoenix"}, SEARCH_OFFERS_PER_CARRIER),
+        ({"number_type": "local"}, SEARCH_OFFERS_PER_CARRIER),
+        ({}, None),
+        ({"e164": "+14805550123"}, None),
+        ({"e164": "+14805550123", "number_type": "local"}, None),
+    ],
+)
+async def test_quotes_pass_the_digit_search_and_count_to_every_carrier(
+    client, org_and_key, monkeypatch, search, count
+):
+    _, _, key = org_and_key
+    discover = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "US", "capabilities": ["voice"], **search},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    for call in discover.await_args_list:
+        assert call.kwargs["count"] == count
+        for field in ("contains", "ends_with", "e164", "area_code", "city"):
+            assert call.kwargs[field] == search.get(field)
+
+
+async def test_quotes_take_a_shared_range_number_for_its_quoted_country(
+    client, org_and_key, monkeypatch
+):
+    """A toll-free number sold in Canada shares its +1 range with the US. A
+    quote for it again under CA must go through, not 422."""
+    _, _, key = org_and_key
+    discover = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={
+            "country_code": "CA",
+            "number_type": "toll_free",
+            "capabilities": ["voice"],
+            "e164": "+18335550123",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert discover.await_args.kwargs["e164"] == "+18335550123"
+
+
+async def test_quotes_with_no_matching_number_are_an_empty_list(
+    client, org_and_key, monkeypatch
+):
+    """No number has those digits (or the exact number was taken): 200 with
+    no offers, never an error."""
+    _, _, key = org_and_key
+    monkeypatch.setattr(
+        "hailhq.api.routes.numbers.discover_offers",
+        AsyncMock(return_value=([], [])),
+    )
+    monkeypatch.setattr(
+        telephony_catalog, "capabilities", lambda *a: {"voice": True, "sms": False}
+    )
+    for search in ({"ends_with": "2026"}, {"e164": "+14805550123"}):
+        resp = await client.post(
+            "/numbers/quotes",
+            json={
+                "country_code": "US",
+                "number_type": "local",
+                "capabilities": ["voice"],
+                **search,
+            },
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["offers"] == []
+        assert body["recommended_quote_id"] is None
+        assert body["incomplete"] is False
+
+
+@pytest.mark.parametrize(
+    ("body", "loc", "msg"),
+    [
+        ({"contains": "7"}, ["body", "contains"], "use 2 to 10 digits for contains"),
+        (
+            {"ends_with": "20-26"},
+            ["body", "ends_with"],
+            "use 2 to 10 digits for ends_with",
+        ),
+        (
+            {"ends_with": "12345678901"},
+            ["body", "ends_with"],
+            "use 2 to 10 digits for ends_with",
+        ),
+        ({"contains": 777}, ["body", "contains"], "use 2 to 10 digits for contains"),
+        (
+            {"contains": "77", "ends_with": "26"},
+            ["body"],
+            "send contains or ends_with, not both",
+        ),
+        ({"e164": "4805550123"}, ["body", "e164"], "E.164 format"),
+        (
+            {"e164": "+447911123456"},
+            ["body", "e164"],
+            "e164 is not a phone number in US",
+        ),
+        # A well-formed number no country uses: a 422, never a crash.
+        (
+            {"e164": "+999123456"},
+            ["body", "e164"],
+            "e164 is not a phone number. Check the digits",
+        ),
+        # A Canadian place number under US: core/tests/test_schemas.py, with the
+        # real catalog (this file's catalog sells one country).
+        (
+            {"area_code": "41", "ends_with": "2026"},
+            ["body"],
+            "only for US and CA numbers, with a 3-digit area code",
+        ),
+        (
+            {"e164": "+14805550123", "area_code": "480"},
+            ["body"],
+            "send e164 alone",
+        ),
+        (
+            {"e164": "+14805550123", "ends_with": "0123"},
+            ["body"],
+            "send e164 alone",
+        ),
+    ],
+)
+async def test_quotes_reject_a_bad_digit_search(client, org_and_key, body, loc, msg):
+    _, _, key = org_and_key
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "US", "capabilities": ["voice"], **body},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 422, resp.text
+    error = resp.json()["detail"][0]
+    assert error["loc"] == loc
+    assert msg in error["msg"]
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"area_code": "20", "contains": "777"},
+        {"area_code": "0161", "ends_with": "2026"},
+    ],
+)
+async def test_quotes_reject_area_code_and_digits_outside_us_and_ca(
+    client, org_and_key, search
+):
+    """Carriers there cannot search both at once; a real match would look
+    like no stock."""
+    _, _, key = org_and_key
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "GB", "capabilities": ["voice"], **search},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "only for US and CA numbers" in resp.json()["detail"][0]["msg"]
+
+
+@pytest.mark.parametrize(
     "body",
     [
         {"country_code": "US", "area_code": "4-80"},
@@ -1327,13 +1554,17 @@ def de_by_request_catalog(tmp_path):
     [
         {"area_code": "30", "capabilities": ["voice"]},
         {"city": "Berlin", "capabilities": ["voice"]},
+        {"contains": "777", "capabilities": ["voice"]},
+        {"ends_with": "2026", "capabilities": ["voice"]},
+        {"e164": "+4930555010", "capabilities": ["voice"]},
         {"capabilities": ["voice", "sms"]},
     ],
 )
 async def test_quotes_refuse_a_by_request_kind_when_no_offer_comes_back(
     client, org_and_key, monkeypatch, didww_verification, extra
 ):
-    """A place search or SMS leaves the by-request offer out. No carrier
+    """A place or digit search, one exact number, or SMS leaves the
+    by-request offer out. No carrier
     sells DE local, so the answer is the old 422, not an empty list."""
     _, _, key = org_and_key
     discover = AsyncMock(return_value=([], []))

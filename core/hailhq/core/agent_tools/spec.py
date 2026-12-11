@@ -9,16 +9,26 @@ sentences, not exceptions; the voicebot wrapper catches anything else.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, replace
+from typing import Any, Literal, Protocol
 
 from hailhq.core.agent_tools.client import AgentApiClient
+from hailhq.core.prompts import fit_to_tools
 from hailhq.core.threads import ThreadScope
 from sqlalchemy.ext.asyncio import AsyncSession
 
 RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
+
+
+class Refusal(str):
+    """A tool's spoken answer when it did not do what was asked (nothing was
+    pressed, sent or changed). It is still a plain sentence for the agent;
+    the voicebot records the run as ``ok: false`` in its ``tool_call`` event.
+    Any tool may return one."""
+
 
 # Shared spoken fallback when the internal route's response carries no
 # ``spoken`` text (defensive: the route always sets one today). Both send
@@ -26,7 +36,27 @@ RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_ap
 # the callee hears one consistent apology regardless of where it originates.
 SPOKEN_FALLBACK = "Sorry, that didn't work."
 # A call-scoped tool run with no call (the text agent).
-NO_CALL = "I can do that only during a call."
+NO_CALL = Refusal("I can do that only during a call.")
+
+
+def api_answer(resp: dict[str, Any]) -> str:
+    """The sentence an internal agent route answered (``{ok, spoken}``): a
+    Refusal unless the route says it did it (``ok`` true), the same rule as
+    transfer_call's handover answer."""
+    spoken = str(resp.get("spoken") or SPOKEN_FALLBACK)
+    return spoken if resp.get("ok") is True else Refusal(spoken)
+
+
+def json_answer(resp: dict[str, Any]) -> str:
+    """A route's JSON answer passed to the agent as is: a Refusal when the
+    route said no (``ok`` false) or answered only a sentence without saying
+    it worked (nothing was read)."""
+    text = json.dumps(resp)
+    if resp.get("ok") is False or (
+        resp.get("ok") is not True and set(resp) <= {"ok", "spoken"}
+    ):
+        return Refusal(text)
+    return text
 
 
 @dataclass(frozen=True)
@@ -43,6 +73,22 @@ class BridgeRoute:
     # that records the answer; the bridge runs it in the background so a slow
     # API never delays the connect.
     on_answered: Callable[[int], Awaitable[None]] | None = None
+
+
+class TimeLimit(Protocol):
+    """The call's time limit, as the voicebot keeps it (extend_call)."""
+
+    # The limit now, in seconds from when the call's timer started.
+    limit_seconds: int
+
+    def seconds_left(self) -> float: ...
+
+    # Why time cannot be added now ("ending", "handover", "transferred"),
+    # or None.
+    def blocked(self) -> str | None: ...
+
+    # Move the deadline to ``seconds``; never earlier.
+    def set_limit(self, seconds: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -90,6 +136,16 @@ class ToolContext:
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
     inbound_email_id: uuid.UUID | None = None
+    # Hold: stay quiet until the other party speaks again. Returns whether
+    # the hold started (not during a phone menu). None outside a live
+    # session.
+    hold: Callable[[], Awaitable[bool]] | None = None
+    # The call's time limit; None outside a call or on a call without one.
+    time_limit: TimeLimit | None = None
+    # Search the business's documents with the given queries; the answer is
+    # text for the model. None when the agent or workspace does not use the
+    # knowledge base (search_knowledge).
+    search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +155,7 @@ class ToolSpec:
     parameters: dict[str, Any]  # JSON schema, type: object
     risk_tier: RiskTier
     is_available: Callable[[uuid.UUID, AsyncSession], Awaitable[bool]]
+    # A Refusal (a str) marks a run that did nothing.
     execute: Callable[[ToolContext, dict[str, Any]], Awaitable[str | None]]
     # Per-call shaping from dispatch metadata (names in the description,
     # enum of choices). None result hides the tool for this call.
@@ -113,10 +170,35 @@ class ToolSpec:
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
     # True for a tool every call keeps, whatever its `tools` list says (a
-    # call must always be able to hang up). Such a tool needs no database
-    # or API: the voicebot skips its availability check and still adds it
-    # when building the other tools fails.
+    # call must always be able to hang up). The voicebot skips its
+    # availability check and still adds it when building the other tools
+    # fails, unless it names something in ``needs`` that the call lacks.
     on_every_call: bool = False
+    # ToolContext fields the tool cannot run without ("api", "time_limit").
+    # A call whose context leaves one of them None does not get the tool.
+    needs: frozenset[str] = frozenset()
+    # True for a tool only a workspace member on the line gets (the person's
+    # number matches a member's). Everyone else is the business's customer:
+    # the voicebot leaves the tool out, and the prompt's sentence about it
+    # falls back to its ToolLine ``without`` text.
+    members_only: bool = False
+
+
+def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
+    """``specs`` with each Hail-written description fitted to the tools in
+    ``specs`` (see :func:`hailhq.core.prompts.fit_to_tools`): a description
+    that names a tool the run lacks makes the model write that name as text.
+    A customer's HTTP tool (``customer_api``) keeps its description as
+    written."""
+    names = [s.name for s in specs]
+    return [
+        (
+            s
+            if s.risk_tier == "customer_api"
+            else replace(s, description=fit_to_tools(s.description, names))
+        )
+        for s in specs
+    ]
 
 
 __all__ = [
@@ -124,7 +206,12 @@ __all__ = [
     "SPOKEN_FALLBACK",
     "BridgeOutcome",
     "BridgeRoute",
+    "Refusal",
     "RiskTier",
+    "TimeLimit",
     "ToolContext",
     "ToolSpec",
+    "api_answer",
+    "fit_descriptions",
+    "json_answer",
 ]

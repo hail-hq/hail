@@ -14,9 +14,11 @@ Billing rounds carrier minutes up, so the cap is whole minutes less
 
 A workspace's plan pays too (hailhq.core.plans). The quote says how many
 plan minutes a call minute uses and what part of its price they pay
-(``CallQuote``). A call first runs on the plan minutes left (the month's
-less what it used less every live call's plan hold), paying only the rest
-of the price from the balance, then on the balance alone. The hold keeps
+(``CallQuote``), and how many pay its per-call fee. The fee comes first:
+from the plan when its minutes cover it. A call then runs on the plan
+minutes left (the month's less what it used less every live call's plan
+hold), paying only the rest of the price from the balance, then on the
+balance alone. The hold keeps
 both parts: ``cents`` from the balance and ``plan_minutes`` from the plan.
 With no plan, or a quote without the plan fields, it is the balance alone.
 """
@@ -28,6 +30,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import CallBalanceHold
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
@@ -113,6 +116,24 @@ def plan_split(
     return on_plan + after, on_plan
 
 
+def fees_from_plan(
+    plan_minutes: Decimal, fees: list[tuple[Decimal, Decimal]]
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Pay per-call fees from the plan, in order, while the plan minutes left
+    cover each one. ``fees`` holds ``(cents, plan minutes)`` per fee (a
+    quote's ``cents_per_call`` and ``plan_minutes_per_call``). Returns the
+    cents the plan pays, the plan minutes left, and the plan minutes the fees
+    use. A fee the plan cannot cover stays with the balance. hail-website's
+    rater charges the fee to the plan the same way, from the month's minutes
+    left."""
+    paid = used = Decimal(0)
+    for cents, need in fees:
+        if cents > 0 and need > 0 and plan_minutes - used >= need:
+            paid += cents
+            used += need
+    return paid, plan_minutes - used, used
+
+
 def hold_parts(
     quote: CallQuote, fee: Decimal, billed: int, on_plan: int
 ) -> tuple[Decimal, Decimal]:
@@ -125,8 +146,11 @@ def hold_parts(
 
 
 def shorter_limit(a: int, b: int) -> int:
-    """The shorter of two call limits, where 0 means no limit."""
-    return min(a, b) if a > 0 and b > 0 else max(a, b)
+    """The shorter of two call limits. A limit of 0 or less is not given:
+    the other one applies. Never 0: every call has a time limit, so with
+    neither given, the default one."""
+    given = [limit for limit in (a, b) if limit > 0]
+    return min(given) if given else default_call_limit_seconds()
 
 
 def cap_seconds(minutes: int, extra: int = 0) -> int:

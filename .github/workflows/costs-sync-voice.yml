@@ -1,9 +1,10 @@
 name: costs-sync-voice
 
 # Weekly pull of the carriers' call rates (USD per minute) into
-# costs/voice.json. Twilio comes from its Pricing API. Telnyx and DIDWW have
-# no rate API yet: the summary lists them as not synced and their rows stay
-# as they are. The same script runs by hand:
+# costs/voice.json. Twilio comes from its Pricing API. Telnyx and DIDWW rows
+# are added by hand (docs/operations/voice-rate-sync.md): the summary lists
+# them as not synced and their rows stay as they are. The same script runs
+# by hand:
 # uv run python scripts/costs/sync_voice.py --env-file .env
 on:
   schedule:
@@ -19,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
           enable-cache: false
@@ -33,7 +34,7 @@ jobs:
       - name: Validate
         run: pipx run check-jsonschema==0.29.4 --schemafile costs/schema/voice.schema.json costs/voice.json
       - name: Open PR on change
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
         with:
           branch: costs/voice-sync
           title: "chore(costs): call rate sync"

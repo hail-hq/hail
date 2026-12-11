@@ -19,6 +19,7 @@ from hailhq.core.agent_tools.http_tool import (
     call_http_tool,
     tool_spec,
 )
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.webhooks import sign_payload
 
 SECRET = "hts_test_secret"
@@ -137,12 +138,30 @@ async def test_error_status_and_empty_body(server, allow_loopback) -> None:
     handlers["/redirect"] = redirect
     out = await call_http_tool(_tool(f"{base}/missing"), _conv(), {})
     assert out == 'That tool failed with HTTP 404: {"error":"no such order"}'
+    # The server turned the request down: nothing was done.
+    assert isinstance(out, Refusal)
     assert await call_http_tool(_tool(f"{base}/empty"), _conv(), {}) == (
         http_tool.NO_CONTENT
     )
     # Redirects are not followed: a public URL cannot bounce to a private one.
     out = await call_http_tool(_tool(f"{base}/redirect"), _conv(), {})
     assert out.startswith("That tool failed with HTTP 302")
+    # A redirect after a POST often means the server acted.
+    assert not isinstance(out, Refusal)
+
+
+async def test_a_server_error_is_not_a_refusal(server, allow_loopback) -> None:
+    """A 5xx can come after the server already acted, so the run is not
+    marked as one that did nothing."""
+    base, _seen, handlers = server
+
+    async def broken(_req):
+        return web.Response(text="upstream down", status=502)
+
+    handlers["/broken"] = broken
+    out = await call_http_tool(_tool(f"{base}/broken"), _conv(), {})
+    assert out == "That tool failed with HTTP 502: upstream down"
+    assert not isinstance(out, Refusal)
 
 
 async def test_timeout_returns_a_sentence(server, allow_loopback) -> None:
@@ -155,11 +174,89 @@ async def test_timeout_returns_a_sentence(server, allow_loopback) -> None:
     handlers["/slow"] = slow
     out = await call_http_tool(_tool(f"{base}/slow", timeout_seconds=1), _conv(), {})
     assert out == "That tool did not answer within 1 seconds."
+    # The request reached the server, which may have acted: not a Refusal.
+    assert not isinstance(out, Refusal)
+
+
+async def test_timeout_before_the_request_is_sent_is_a_refusal(
+    monkeypatch, allow_loopback
+) -> None:
+    async def slow_lookup(self, host, port=0, family=0):
+        await asyncio.sleep(2)
+        return []
+
+    monkeypatch.setattr(PublicOnlyResolver, "resolve", slow_lookup)
+    out = await call_http_tool(
+        _tool("http://slow-dns.example/x", timeout_seconds=1), _conv(), {}
+    )
+    assert out == "That tool did not answer within 1 seconds."
+    assert isinstance(out, Refusal)
+
+
+async def test_a_failure_after_the_request_was_sent_is_not_a_refusal(
+    server, allow_loopback
+) -> None:
+    """The server got the request (and may have acted) but the answer broke:
+    after a status (a body cut short) or before one (the connection closed)."""
+    base, seen, handlers = server
+
+    async def cut_short(req):
+        resp = web.StreamResponse()
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        req.transport.close()
+        return resp
+
+    async def hang_up(req):
+        req.transport.close()
+        return web.Response(text="never sent")
+
+    handlers["/cut"] = cut_short
+    handlers["/hangup"] = hang_up
+    for path in ("/cut", "/hangup"):
+        out = await call_http_tool(_tool(f"{base}{path}"), _conv(), {})
+        assert out == http_tool.UNREAD
+        assert not isinstance(out, Refusal)
+    assert len(seen) == 2
+
+
+async def test_a_4xx_whose_body_breaks_is_still_a_refusal(
+    server, allow_loopback
+) -> None:
+    """The server turned the request down (4xx) before its body broke off
+    or stalled: it did nothing, whatever happened to the body."""
+    base, _seen, handlers = server
+
+    async def cut_short(req):
+        resp = web.StreamResponse(status=422)
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        req.transport.close()
+        return resp
+
+    async def stall(req):
+        resp = web.StreamResponse(status=404)
+        resp.content_length = 1000
+        await resp.prepare(req)
+        await resp.write(b"abc")
+        await asyncio.sleep(3)
+        return resp
+
+    handlers["/cut"] = cut_short
+    handlers["/stall"] = stall
+    out = await call_http_tool(_tool(f"{base}/cut"), _conv(), {})
+    assert out == "That tool failed with HTTP 422." and isinstance(out, Refusal)
+    out = await call_http_tool(_tool(f"{base}/stall", timeout_seconds=1), _conv(), {})
+    assert out == "That tool failed with HTTP 404." and isinstance(out, Refusal)
 
 
 async def test_unreachable_returns_a_sentence(allow_loopback) -> None:
     out = await call_http_tool(_tool("http://127.0.0.1:1/x"), _conv(), {})
     assert out == http_tool.UNREACHABLE
+    # Never connected, so nothing was sent.
+    assert isinstance(out, Refusal)
 
 
 @pytest.mark.parametrize(

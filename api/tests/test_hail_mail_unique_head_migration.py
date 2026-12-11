@@ -37,6 +37,12 @@ drop_spec = importlib.util.spec_from_file_location(
 )
 drop_migration = importlib.util.module_from_spec(drop_spec)
 drop_spec.loader.exec_module(drop_migration)
+optional_name_spec = importlib.util.spec_from_file_location(
+    "optional_hail_mail_name",
+    Path(__file__).parents[1] / "migrations/versions/0104_optional_hail_mail_name.py",
+)
+optional_name_migration = importlib.util.module_from_spec(optional_name_spec)
+optional_name_spec.loader.exec_module(optional_name_migration)
 rename_spec = importlib.util.spec_from_file_location(
     "hail_mail_prefix_names",
     Path(__file__).parents[1] / "migrations/versions/0088_hail_mail_prefix_names.py",
@@ -280,12 +286,19 @@ async def test_no_merge_leaves_those_tables_unlocked(db) -> None:
 
 
 def test_function_text_matches_the_code() -> None:
-    # The functions now read the new columns: the drop migration holds their text.
-    assert _squash(drop_migration.GUARD_FUNCTION) == _squash(
+    # The optional-name migration holds the current text.
+    assert _squash(optional_name_migration.GUARD_FUNCTION) == _squash(
         EMAIL_DOMAINS_GUARD_FUNCTION
     )
-    assert _squash(drop_migration.RETIRE_FUNCTION) == _squash(
+    assert _squash(optional_name_migration.RETIRE_FUNCTION) == _squash(
         EMAIL_DOMAINS_RETIRE_FUNCTION
+    )
+    # Its downgrade restores the drop migration's text exactly.
+    assert _squash(optional_name_migration.OLD_GUARD_FUNCTION) == _squash(
+        drop_migration.GUARD_FUNCTION
+    )
+    assert _squash(optional_name_migration.OLD_RETIRE_FUNCTION) == _squash(
+        drop_migration.RETIRE_FUNCTION
     )
     # Its downgrade restores the step A text exactly.
     assert _squash(drop_migration.OLD_GUARD_FUNCTION) == _squash(

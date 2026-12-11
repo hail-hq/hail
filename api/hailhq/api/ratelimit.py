@@ -117,7 +117,7 @@ _DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/re
 # these routes would share buckets with unrelated anonymous traffic. Listed
 # unprefixed; dual-mounted at both /v1/... and the legacy path (main.py), so
 # matching strips a leading /v1 before comparing.
-_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types"}
+_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types", "/oauth/callback"}
 
 
 # Unprefixed path prefixes, for public GET routes with an id in the path.
@@ -209,13 +209,28 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def enforce_route_limit(request: Request, name: str, per_minute: int) -> None:
-    """Stricter per-caller limit for one expensive route, on top of the general one.
+_ROUTE_LIMIT_DETAIL = (
+    "Rate limit exceeded. Retry after the Retry-After header (seconds)."
+)
 
-    Same caller key and in-memory storage as the middleware. Raises 429.
+
+def enforce_route_limit(
+    request: Request,
+    name: str,
+    per_minute: int,
+    *,
+    key: str | None = None,
+    detail: str = _ROUTE_LIMIT_DETAIL,
+) -> None:
+    """Stricter limit for one expensive route, on top of the general one.
+
+    Same in-memory storage as the middleware. The bucket is per caller (the
+    middleware's key) unless ``key`` names a wider one, such as the
+    workspace, so a workspace's many keys share it. Raises 429 with
+    ``detail``.
     """
     item: RateLimitItem = parse(f"{per_minute}/minute")
-    storage_key = item.key_for(name, _rate_limit_key(request))
+    storage_key = item.key_for(name, key or _rate_limit_key(request))
     count = limiter.limiter.storage.incr(storage_key, item.get_expiry())
     if count > item.amount:
         reset_in = max(
@@ -223,7 +238,7 @@ def enforce_route_limit(request: Request, name: str, per_minute: int) -> None:
         )
         raise HTTPException(
             status_code=429,
-            detail="Rate limit exceeded. Retry after the Retry-After header (seconds).",
+            detail=detail,
             headers={
                 "Retry-After": str(reset_in),
                 "RateLimit-Limit": str(item.amount),

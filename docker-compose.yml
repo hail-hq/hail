@@ -14,12 +14,27 @@ name: hail
 # and don't need ingress). See docs/public/self-host/operations.md → "Switching the database"
 # and docs/public/self-host/vm-deploy.md.
 
+# Hail's Google Cloud key file (GOOGLE_APPLICATION_CREDENTIALS in .env, a
+# path on this host) goes into the API and the voicebot at one fixed path.
+# Unset: an empty file, and no Google API is called. Set to a missing file:
+# the containers do not start (no empty folder is made in its place).
+x-google-cloud-volumes: &google-cloud-volumes
+  - type: bind
+    source: ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}
+    target: /run/secrets/google-credentials.json
+    read_only: true
+    bind:
+      create_host_path: false
+
 services:
   api:
     build:
       context: .
       dockerfile: api/Dockerfile
     env_file: .env
+    volumes: *google-cloud-volumes
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google-credentials.json
     ports:
       - "8080:8080"
     healthcheck:
@@ -38,8 +53,10 @@ services:
       context: .
       dockerfile: voicebot/Dockerfile
     env_file: .env
+    volumes: *google-cloud-volumes
     environment:
       HAIL_API_URL: http://api:8080
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google-credentials.json
     depends_on:
       api:
         condition: service_healthy

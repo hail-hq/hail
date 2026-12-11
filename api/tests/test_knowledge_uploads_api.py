@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,12 +16,14 @@ from hailhq.api.routes import knowledge_uploads
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
 from hailhq.core.file_uploads import MAX_PENDING_LINKS
 from hailhq.core.models import FileUpload, KnowledgeDocument, OrganizationKnowledge
+from hailhq.core.testing.knowledge import make_knowledge_xlsx, make_test_zip
 from sqlalchemy import select, text, update
 
 from .conftest import insert_org_and_key
 
 _MD = b"# Warranty\n\nThe NS-5000 inverter has a ten year warranty.\n"
 _PDF = "application/pdf"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class FakeS3:
@@ -44,6 +47,13 @@ class FakeS3:
 
     async def fetch_head(self, key: str, length: int) -> bytes:
         return self.objects[key][0][:length]
+
+    async def inspect_file(self, key: str, *, size: int, inspect):
+        data = self.objects[key][0]
+        if len(data) != size:
+            raise ValueError("Object does not match the expected storage size")
+        with BytesIO(data) as file:
+            return inspect(file)
 
     async def copy(self, source: str, target: str, content_type: str) -> None:
         self.objects[target] = (self.objects[source][0], content_type)
@@ -143,6 +153,30 @@ async def test_reserve_picks_the_key_under_the_org_folder(
     row = await async_session.get(FileUpload, UUID(body["id"]))
     assert row.uploaded_at is None and row.token_hash is None
     assert row.link_expires_at is not None and row.size_bytes == len(_MD)
+
+
+async def test_xlsx_direct_upload_keeps_the_original_and_queues_ingest(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    raw = make_knowledge_xlsx()
+    reservation = await client.post(
+        "/v1/knowledge/uploads",
+        json={"filename": "parts.xlsx", "content_type": _XLSX, "size_bytes": len(raw)},
+        headers=_auth(plain),
+    )
+    assert reservation.status_code == 201, reservation.text
+    up = reservation.json()
+    signed = await _sign(client, plain, up["id"], method="PUT")
+    assert signed.json()["headers"] == {"content-type": _XLSX}
+    s3.put(up["key"], raw, _XLSX)
+    completed = await _complete(client, plain, up["id"])
+    assert completed.status_code == 201, completed.text
+    doc = completed.json()
+    assert (doc["name"], doc["content_type"]) == ("parts.xlsx", _XLSX)
+    assert (doc["status"], doc["piece_count"], doc["error"]) == ("pending", 0, None)
+    assert list(s3.objects.values()) == [(raw, _XLSX)]
 
 
 async def test_reserve_checks_access_type_and_limits(
@@ -339,6 +373,18 @@ async def test_complete_before_the_file_arrives_keeps_the_upload(
         ("text/markdown", _MD, "text/markdown", 1, 422),  # size differs
         (_PDF, b"not a pdf at all", _PDF, 0, 422),  # first bytes differ
         ("text/csv", b"a,b\x00c", "text/csv", 0, 422),  # not text
+        (_XLSX, b"not a spreadsheet", _XLSX, 0, 422),  # not a ZIP archive
+        pytest.param(
+            _XLSX,
+            make_test_zip({"notes.txt": "Not a workbook"}),
+            _XLSX,
+            0,
+            422,
+            id="unrelated-xlsx-zip",
+        ),
+        pytest.param(
+            _XLSX, make_knowledge_xlsx()[:-22], _XLSX, 0, 422, id="truncated-xlsx"
+        ),
         ("text/markdown", _MD, "text/html", 0, 422),  # stored type differs
     ],
 )

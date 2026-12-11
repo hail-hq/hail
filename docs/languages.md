@@ -71,6 +71,11 @@ Column meanings:
   no ElevenLabs failover is attached (and a BYO ElevenLabs TTS config is
   rejected for it).
 
+## One language per call
+
+A call speaks one language. Asked to switch, the agent says it can't on this
+call and continues in the call's language.
+
 Canonical data: [`core/hailhq/core/languages.py`](../core/hailhq/core/languages.py)
 (provider doc sources in its docstring). Voice routing:
 [`voicebot/hailhq/voicebot/pipeline.py`](../voicebot/hailhq/voicebot/pipeline.py).

@@ -6,6 +6,8 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+# Hail's Google Cloud service account key (GOOGLE_APPLICATION_CREDENTIALS).
+google-credentials.json
 !.env.example
 
 # ─── Editor ────────────────────────────

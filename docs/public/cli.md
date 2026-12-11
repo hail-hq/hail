@@ -81,6 +81,9 @@ Dedicated phone numbers for voice and SMS.
 hail numbers acquire --country US --type local          # buys the cheapest ready live offer
 hail numbers acquire --country US --quote-id <quote-id>  # buys one exact offer from POST /numbers/quotes
 hail numbers quotes --country GB --type mobile           # lists live offers and the verifications that can buy each one
+hail numbers quotes --country US --area-code 415 --ends-with 2026  # numbers in 415 that end with 2026
+hail numbers places nyc --country US                     # places with local numbers in stock: city, region, place
+hail numbers acquire --country US --e164 +14155550123   # buys one exact number again after its quote expired
 hail numbers acquire --country GB --quote-id <quote-id> --verification-id <id>  # buys with one approved verification
 hail numbers list
 hail numbers get <id>
@@ -88,9 +91,11 @@ hail numbers enable-sms <id>   # repair SMS setup; Hail does this itself when a 
 hail numbers register-sms --subject-type business --field legal_name="Acme Inc" ...  # US SMS registration
 ```
 
-`acquire` requests live quotes ([`POST /numbers/quotes`](../../openapi/openapi.yaml)), then buys the cheapest ready offer (monthly plus setup) with its `quote_id`. Flags: `--country` (required), `--type` (`local|mobile|toll_free|national`), `--area-code` (area code or first digits as dialed in the country, e.g. `020`, `480`), `--city` (e.g. `London`), `--region` (optional with `--city`: US/CA state code, e.g. `AZ`), `--quote-id` (skip the quote and buy that offer), `--voice-only`, `--sms-only` (default: voice and SMS), `--expected-total-cents` (refuse with 409 if the quoted monthly plus setup differs), `--subject-type` (`person` or `business`: which approved verification buys a number that needs one; needed only when you are verified as both), `--verification-id` (which approved verification buys the number; needed only when more than one is approved), `--idempotency-key`.
+`acquire` requests live quotes ([`POST /numbers/quotes`](../../openapi/openapi.yaml)), then buys the cheapest ready offer (monthly plus setup) with its `quote_id`. Flags: `--country` (required), `--type` (`local|mobile|toll_free|national`), `--area-code` (area code or first digits as dialed in the country, e.g. `020`, `480`), `--city` (e.g. `London`), `--region` (optional with `--city`: US/CA state code, e.g. `AZ`), `--contains` or `--ends-with` (2 to 10 digits the number has after the country code, or ends with, e.g. `777`, `2026`; one of the two, alone, with `--city`, or in the US and Canada with a 3-digit `--area-code`), `--e164` (one exact number to quote again, e.g. `+14155550123`, with the same `--type` and capability flags as before; use it alone), `--quote-id` (skip the quote and buy that offer), `--voice-only`, `--sms-only` (default: voice and SMS), `--expected-total-cents` (refuse with 409 if the quoted monthly plus setup differs), `--subject-type` (`person` or `business`: which approved verification buys a number that needs one; needed only when you are verified as both), `--verification-id` (which approved verification buys the number; needed only when more than one is approved), `--idempotency-key`.
 
-`quotes` takes the same `--country`, `--type`, `--area-code`, `--city`, `--region`, `--voice-only` and `--sms-only` flags and buys nothing. Each offer prints its number, type, monthly and setup price, readiness and `quote_id`. Under it are the verifications that can buy it: id, name (or `(no name)`), person or company, and state. Pass an approved one's id as `--verification-id`. `--json` prints the raw [`POST /numbers/quotes`](../../openapi/openapi.yaml) response.
+`quotes` takes the same `--country`, `--type`, `--area-code`, `--city`, `--region`, `--contains`, `--ends-with`, `--e164`, `--voice-only` and `--sms-only` flags and buys nothing. A digit search returns a longer list; `(no offers)` means no free number has those digits now, or that the `--e164` number is no longer available. Each offer prints its number, type, monthly and setup price, readiness and `quote_id`. Under it are the verifications that can buy it: id, name (or `(no name)`), person or company, and state. Pass an approved one's id as `--verification-id`. `--json` prints the raw [`POST /numbers/quotes`](../../openapi/openapi.yaml) response.
+
+`places <query>` turns what you typed (2 to 64 characters: a city, a nickname like `nyc`, a borough) into up to 5 places with local numbers in stock, best match first ([`GET /numbers/places`](../../openapi/openapi.yaml)). Each line shows the city, the region (a US state or Canadian province, or empty) and the place in words. Send them to `quotes` or `acquire` as `--type local --city <city> --region <region>`, and leave out `--region` when it is empty. Ask `quotes` for the same channels: both by default, `--voice-only` for `--capability voice`, `--sms-only` for `--capability sms`. When the place lookup names the city a borough belongs to, the line shows that city (New York for Brooklyn) and names the borough in the place column. A last line says when the place lookup or a carrier did not answer and the list may be short: search again in a moment. Flags: `--country` (required), `--capability` (`voice` or `sms`, repeat for both; default both), `--json`.
 
 `register-sms` files a US SMS registration (`purpose=sms` on [`POST /verifications`](../../openapi/openapi.yaml)). `--subject-type` (`person` or `business`) is required. Hail picks the carrier from your US numbers. Pass `--number-id <id>` when your US numbers are with more than one carrier.
 
@@ -163,13 +168,15 @@ hail email domain delete <id>      # also drops the SES identity for custom rows
 hail email domain route <id> --agent <agent-id>   # the agent answers mail to this address
 hail email domain route <id> --scope anyone       # answer every sender, not only members
 hail email domain route <id> --clear              # stop agent replies
+hail email domain sending <id> off                # stop sending from a custom domain; on turns it back
+hail email domain address <id> --local-prefix-name ""   # change the hail-mail address; "" removes the name
 ```
 
-`register` flags: `--kind` (`hail_mail|custom`, required), `--domain` (required for `custom`), `--local-prefix-workspace`, `--local-prefix-name` (for `hail_mail`; the old `--local-prefix-user` and `--local-prefix-org` still work), `--idempotency-key`. `list` takes `--limit` / `--cursor`. Aliases: `list`→`ls`, `delete`→`rm`.
+`register` flags: `--kind` (`hail_mail|custom`, required), `--domain` (required for `custom`), `--local-prefix-workspace`, `--local-prefix-name` (for `hail_mail`; `--local-prefix-name ""` gives an address with no name, `<workspace>@<base>`; the old `--local-prefix-user` and `--local-prefix-org` still work), `--idempotency-key`. `address` takes `--local-prefix-workspace` and `--local-prefix-name` (`""` removes the name); a flag left out keeps its part. `list` takes `--limit` / `--cursor`. Aliases: `list`→`ls`, `delete`→`rm`.
 
 `dns-check <id>` is read-only: it detects the tenant's DNS host and checks whether DKIM/MX/SPF and DMARC are live in public DNS. It never changes `verification_status` (run `verify` for that). `kind='hail_mail'` rows do no lookups, so the host line reads `not recognised`, and there's no table or DMARC line — that zone is Hail's, not the customer's. Otherwise, output is a `DNS host: <name> — <url>` line, a TYPE/NAME/VALUE/SEEN table (`SEEN` = seen in public DNS, not verified; `?` = that record's lookup failed, so it could not be checked), and a `DMARC: found` or `DMARC: not found — add TXT <name> "<value>"` line. If the zone or DMARC lookup fails, or the check times out, it prints one line — `DNS check could not be completed. Try again in a minute.` — instead of guessing at missing records.
 
-`hail email domain list` closes with the address a send without `--from` goes out as. A verified custom domain wins over the hail-mail address. Own two or more verified custom domains and there is no default: the line reads `No default sender — a send without --from is rejected.`, and a `--from`-less `hail email send` fails with a 422 listing them. A custom domain blocked from sending (`sends_enabled: false`, see `hail email domain list --json`) is skipped for that pick and refuses an explicit `--from`.
+`hail email domain list` closes with the address a send without `--from` goes out as. A verified custom domain wins over the hail-mail address. Own two or more verified custom domains and there is no default: the line reads `No default sender — a send without --from is rejected.`, and a `--from`-less `hail email send` fails with a 422 listing them. A custom domain turned off with `hail email domain sending <id> off` (`sends_enabled: false`) is skipped for that pick and refuses an explicit `--from`.
 
 > Renamed: `hail sender-domain ...` is now `hail email domain ...`. The old name no longer exists.
 
@@ -203,13 +210,17 @@ hail contacts clear-phone me
 
 ## Knowledge base
 
-Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Off until Hail support turns it on for the workspace (list, get and delete still work).
+Documents agents answer calls, texts and email from ([agents](agents.md#answer-from-your-documents-knowledge-base)). Comes with the Pro, Business and Enterprise plans on Hail's cloud; on a self-hosted Hail, the operator turns it on (existing documents can always be listed, opened, tagged and deleted).
 
 ```bash
-hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv
+hail knowledge add manual.pdf --name "NS-5000 manual"   # upload + add; .pdf .docx .txt .md .csv .xlsx
 hail knowledge list
 hail knowledge get <id>                                  # pending, processing, ready or failed
 hail knowledge search "error E-204" --limit 3
+hail knowledge tag <id> --brand "Northgate Solar" --serial-id NX-3600   # replaces the brands and the serial IDs; each type is saved separately
+hail knowledge tag <id> --clear-serial-ids
+hail knowledge list --serial-id "nx 3600"                # documents with one tag, any spelling
+hail knowledge find-tags <id>                            # read the whole file for tags
 hail knowledge delete <id>
 hail agents update <agent_id> --knowledge                # --knowledge=false turns it off
 ```

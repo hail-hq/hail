@@ -2,55 +2,98 @@
 
 Add a file with an upload link (``POST /uploads`` with purpose
 ``knowledge_document``, then the PUT), then ``POST /knowledge/documents``
-with its id. The ingest worker (``hailhq.core.knowledge.ingest``) reads it
-in the background: the document goes ``pending``, ``processing``, then
-``ready`` or ``failed``. ``DELETE`` removes the file and its pieces.
+with its id. The ingest worker (``hailhq.core.knowledge.ingest``) reads
+every file in the background: ``pending``, ``processing``, then ``ready``
+or ``failed``. ``DELETE`` removes the file and its pieces.
 ``POST /knowledge/search`` runs the same hybrid search the text and email
 agents use.
 
-Off until Hail turns it on for the workspace: every route answers 403 with
-``KNOWLEDGE_OFF`` until then (``hailhq.core.knowledge.access``). The
-workspace's document limit and Hail's global storage cap are checked under
-the workspace's knowledge lock, so two requests never both take the last
-slot. Every query filters on the caller's organization.
+Adding and searching need the workspace's knowledge base (a plan on Hail's
+cloud; on a self-hosted Hail, the operator turns it on): until then they
+answer 403 (``knowledge_off_detail``). Existing documents can still be
+opened, tagged and removed while it is off. A document has tags of two
+types, ``brand`` and ``serial_id``, with any number of values of each
+(``hailhq.core.knowledge.tags``). The workspace's document limit
+and Hail's global storage cap are checked under the workspace's knowledge
+lock, so two requests never both take the last slot. Every query filters
+on the caller's organization.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import RedirectResponse
 from hailhq.api.audit import actor_of, write_audit_log
-from hailhq.api.deps import Principal, get_current_principal, get_s3_mail_optional
+from hailhq.api.deps import (
+    Principal,
+    get_current_principal,
+    get_s3_mail_optional,
+    organization_member_role,
+)
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
-from hailhq.core.db import get_session
-from hailhq.core.file_uploads import KNOWLEDGE_MAX_FILE_BYTES, delete_upload_objects
+from hailhq.core.db import background_context, get_session, session_scope
+from hailhq.core.file_uploads import (
+    KNOWLEDGE_FILE_TYPES,
+    KNOWLEDGE_MAX_FILE_BYTES,
+    delete_upload_objects,
+    matches_declared_type,
+)
 from hailhq.core.knowledge.access import (
-    KNOWLEDGE_OFF,
     STORAGE_FULL,
     WORKSPACE_FULL,
+    documents_full_detail,
     knowledge_limits,
     knowledge_lock,
+    knowledge_off_detail,
+    prune_unused_tag_values,
     storage_full,
     workspace_full,
 )
 from hailhq.core.knowledge.embed import EmbeddingUnavailable, get_embedder
+from hailhq.core.knowledge.ingest import FileRefused, decode_file
 from hailhq.core.knowledge.search import search_pieces
-from hailhq.core.models import FileUpload, KnowledgeDocument, OrganizationKnowledge
+from hailhq.core.knowledge.tagger import (
+    DAILY_TAG_CALLS,
+    WORKER_RESERVE,
+    find_and_write_tags,
+    reserve_tag_calls,
+    tag_calls_left,
+    tag_parts,
+    tagging_configured,
+)
+from hailhq.core.knowledge.tags import TagType, check_tag_value, tag_key
+from hailhq.core.models import (
+    FileUpload,
+    KnowledgeDocument,
+    KnowledgeDocumentTag,
+    KnowledgeTagValue,
+    OrganizationKnowledge,
+)
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
+    KnowledgeDocumentTagResponse,
+    KnowledgeDocumentTagUpdate,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
     KnowledgeSearchResult,
+    KnowledgeTagFindResponse,
 )
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,15 +110,51 @@ router = APIRouter(
 _OFF = {
     403: {
         "description": (
-            "The knowledge base is not turned on for this workspace. Contact "
-            "Hail support."
+            "The knowledge base is not turned on for this workspace. On Hail's "
+            "cloud it comes with the Pro, Business and Enterprise plans; on a "
+            "self-hosted Hail, the operator turns it on."
         )
     }
 }
 
 _NOT_FOUND = "knowledge document not found"
+_TAG_EDITORS = {
+    403: {
+        "description": "User credentials need workspace owner or admin access to edit tags."
+    }
+}
+# Whole-file tag searches running in this process, by document, and their
+# tasks (kept so they are not garbage collected while they run).
+_finding: set[UUID] = set()
+_find_tasks: set[asyncio.Task] = set()
+
+
+class _Busy(Exception):
+    """Another file is being read again for too long."""
+
+
+# A request waits at most this long for its turn to read the file again.
+_DECODE_WAIT_S = 30.0
+# One file read again at a time per event loop (tests run several loops).
+_decode_slots: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+def _tags_today() -> HTTPException:
+    """A new error each time: a shared one would keep every request's frame
+    in its traceback."""
+    return HTTPException(
+        status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Hail has searched as many files as it can today; try again tomorrow",
+    )
+
+
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 100
+# Rows per INSERT: far under Postgres' 32,767 query parameters at a few
+# columns per row.
+_INSERT_ROWS = 1000
 
 
 async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
@@ -83,25 +162,80 @@ async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
     limits = await knowledge_limits(db, org)
     if limits is None:
         raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=KNOWLEDGE_OFF
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
         )
     return limits
 
 
-async def _owned(db: AsyncSession, document_id: UUID, org: UUID) -> KnowledgeDocument:
-    doc = (
-        await db.execute(
-            select(KnowledgeDocument).where(
-                KnowledgeDocument.id == document_id,
-                KnowledgeDocument.organization_id == org,
-            )
+async def _require_tag_editor(db: AsyncSession, principal: Principal) -> None:
+    """403 unless the caller may edit tags: a workspace owner or admin, the
+    self-hosted shared key, or Hail staff in the console."""
+    is_staff = (
+        principal.auth_kind == "jwt"
+        and principal.console_session
+        and principal.superadmin
+    )
+    if principal.auth_kind != "shared" and not is_staff:
+        role = await organization_member_role(
+            db, principal.organization_id, principal.user_id
         )
-    ).scalar_one_or_none()
+        if role not in ("owner", "admin"):
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="only workspace owners and admins can edit document tags",
+            )
+
+
+async def _owned(
+    db: AsyncSession, document_id: UUID, org: UUID, *, lock: bool = False
+) -> KnowledgeDocument:
+    stmt = select(KnowledgeDocument).where(
+        KnowledgeDocument.id == document_id,
+        KnowledgeDocument.organization_id == org,
+    )
+    if lock:
+        # Keep the document alive until the assignment commits.
+        stmt = stmt.with_for_update(read=True, key_share=True)
+    doc = (await db.execute(stmt)).scalar_one_or_none()
     if doc is None:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
         )
     return doc
+
+
+async def _document_responses(
+    db: AsyncSession, org: UUID, documents: list[KnowledgeDocument]
+) -> list[KnowledgeDocumentResponse]:
+    items = {doc.id: KnowledgeDocumentResponse.model_validate(doc) for doc in documents}
+    if items:
+        tags = await db.execute(
+            select(
+                KnowledgeDocumentTag.document_id,
+                KnowledgeDocumentTag.type,
+                KnowledgeTagValue.value,
+                KnowledgeDocumentTag.is_manual,
+            )
+            .join(KnowledgeTagValue)
+            .where(
+                KnowledgeDocumentTag.organization_id == org,
+                KnowledgeDocumentTag.document_id.in_(items),
+            )
+            .order_by(
+                KnowledgeDocumentTag.type,
+                KnowledgeTagValue.value,
+                KnowledgeDocumentTag.value_key,
+            )
+        )
+        for document_id, tag_type, value, is_manual in tags:
+            items[document_id].tags.append(
+                KnowledgeDocumentTagResponse(
+                    type=tag_type,
+                    value=value,
+                    source="manual" if is_manual else "auto",
+                )
+            )
+    return list(items.values())
 
 
 async def lock_upload(db: AsyncSession, *where) -> FileUpload | None:
@@ -152,10 +286,7 @@ async def ensure_room(
     if held >= limits.max_documents:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail=(
-                f"the workspace holds its limit of {limits.max_documents} "
-                "documents; delete one or ask Hail support for more"
-            ),
+            detail=documents_full_detail(limits),
         )
     if await storage_full(db):
         raise HTTPException(
@@ -175,9 +306,10 @@ async def add_document(
     limits: OrganizationKnowledge,
     name: str | None,
 ) -> KnowledgeDocumentResponse:
-    """Turn a stored upload into a pending document (the ingest worker reads
-    it) and commit. The caller holds the workspace's knowledge lock and the
-    upload's row lock. 409 when the upload is already a document, the
+    """Turn a stored upload into a document and commit. Every format
+    starts pending for the ingest worker to read.
+    The caller holds the workspace's knowledge lock and the upload's row
+    lock. 409 when the upload is already a document, the
     workspace holds its limit of documents, or storage is full; 413 over
     the file limit. Used by ``POST /knowledge/documents`` and by a direct
     upload's ``/complete`` (``knowledge_uploads``)."""
@@ -194,6 +326,7 @@ async def add_document(
         name=name or upload.filename,
         content_type=upload.content_type,
         size_bytes=upload.size_bytes or 0,
+        status="pending",
     )
     upload.first_used_at = func.now()
     db.add(doc)
@@ -243,11 +376,12 @@ async def create_knowledge_document(
 ) -> KnowledgeDocumentResponse:
     """Add an uploaded file to the knowledge base.
 
-    The file must be a `knowledge_document` upload (`POST /v1/uploads`)
-    whose bytes were sent. Hail reads it in the background: poll
-    `GET /v1/knowledge/documents/{id}` until `status` is `ready` (agents
-    answer from it) or `failed` (`error` says why). PDF (text only, no
-    scans), DOCX, TXT, Markdown and CSV (one piece per row) are read.
+    Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
+    before calling this endpoint. Hail reads PDFs with text, DOCX, TXT,
+    Markdown, CSV and XLSX in the background (a table is cut into pieces
+    of up to 25 rows, each with its column names). Poll
+    `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+    `failed` (`error` says why).
     """
     org = principal.organization_id
     await knowledge_lock(db, org)
@@ -277,15 +411,53 @@ async def list_knowledge_documents(
     db: Annotated[AsyncSession, Depends(get_session)],
     cursor: str | None = Query(default=None),
     limit: int = Query(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT),
+    tag_type: TagType | None = Query(
+        default=None,
+        description="Only documents with this tag. Send it with `tag_value`.",
+    ),
+    tag_value: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "The tag's value, for example `Northgate Solar` or `NX-3600`. "
+            "Matches any spelling of it: a brand regardless of case, a "
+            "serial ID regardless of case, spaces and separators."
+        ),
+    ),
 ) -> KnowledgeDocumentListResponse:
     """List the workspace's knowledge documents, newest first. Works while
     the knowledge base is off too, so a workspace can see and remove its
-    files."""
+    files. Send `tag_type` and `tag_value` to list only the documents with
+    that tag."""
+    org = principal.organization_id
+    query = select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+    if (tag_type is None) != (tag_value is None):
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="send tag_type and tag_value together",
+        )
+    if tag_type is not None and tag_value is not None:
+        try:
+            key = tag_key(tag_type, check_tag_value(tag_type, tag_value))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        query = query.where(
+            select(KnowledgeDocumentTag.id)
+            .where(
+                KnowledgeDocumentTag.organization_id == org,
+                KnowledgeDocumentTag.document_id == KnowledgeDocument.id,
+                KnowledgeDocumentTag.type == tag_type,
+                KnowledgeDocumentTag.value_key == key,
+            )
+            .exists()
+        )
     rows, next_cursor = await fetch_cursor_page(
         db,
-        select(KnowledgeDocument).where(
-            KnowledgeDocument.organization_id == principal.organization_id
-        ),
+        query,
         KnowledgeDocument.created_at,
         KnowledgeDocument.id,
         cursor=cursor,
@@ -293,7 +465,7 @@ async def list_knowledge_documents(
         newest_first=True,
     )
     return KnowledgeDocumentListResponse(
-        items=[KnowledgeDocumentResponse.model_validate(r) for r in rows],
+        items=await _document_responses(db, org, rows),
         next_cursor=next_cursor,
     )
 
@@ -311,8 +483,409 @@ async def get_knowledge_document(
 ) -> KnowledgeDocumentResponse:
     """One knowledge document and its reading status. Works while the
     knowledge base is off too."""
-    doc = await _owned(db, document_id, principal.organization_id)
-    return KnowledgeDocumentResponse.model_validate(doc)
+    org = principal.organization_id
+    doc = await _owned(db, document_id, org)
+    (response,) = await _document_responses(db, org, [doc])
+    return response
+
+
+@router.get(
+    "/documents/{document_id}/file",
+    operation_id="get_knowledge_document_file",
+    response_class=RedirectResponse,
+    status_code=http_status.HTTP_302_FOUND,
+    responses={
+        302: {
+            "description": "Redirect to the original file. The URL expires in 5 minutes.",
+            "headers": {
+                "Location": {"schema": {"type": "string", "format": "uri"}},
+                "Cache-Control": {"schema": {"type": "string", "example": "no-store"}},
+            },
+        },
+        404: {"description": "No stored file for this document in this workspace."},
+        503: {"description": "Original file storage is unavailable."},
+    },
+)
+async def get_knowledge_document_file(
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    """Open a document's original file. PDFs open inline. Other files download."""
+    org = principal.organization_id
+    stored = (
+        await db.execute(
+            select(FileUpload.s3_key, FileUpload.filename, FileUpload.content_type)
+            .select_from(KnowledgeDocument)
+            .join(FileUpload, FileUpload.id == KnowledgeDocument.file_upload_id)
+            .where(
+                KnowledgeDocument.id == document_id,
+                KnowledgeDocument.organization_id == org,
+                FileUpload.organization_id == org,
+                FileUpload.purpose == "knowledge_document",
+                FileUpload.uploaded_at.is_not(None),
+            )
+        )
+    ).one_or_none()
+    if stored is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
+        )
+    key, filename, content_type = stored
+    await db.rollback()
+    if content_type not in KNOWLEDGE_FILE_TYPES:
+        content_type = "application/octet-stream"
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    basename = "".join(c for c in basename if c.isprintable()).strip()
+    filename = basename if basename not in {"", ".", ".."} else "document"
+    disposition = "inline" if content_type == "application/pdf" else "attachment"
+    url = None
+    try:
+        s3 = await run_in_threadpool(get_s3_mail_optional)
+        if s3 is not None:
+            url = await s3.presign_get(
+                key,
+                ttl_seconds=300,
+                response_content_type=content_type,
+                response_content_disposition=(
+                    f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"
+                ),
+                response_cache_control="no-store",
+            )
+    except Exception as exc:
+        logger.warning(
+            "knowledge: could not sign original file (%s)", type(exc).__name__
+        )
+    if url is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="the original file is unavailable; try again",
+        )
+    return RedirectResponse(
+        url=url,
+        status_code=http_status.HTTP_302_FOUND,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.patch(
+    "/documents/{document_id}/tags",
+    response_model=KnowledgeDocumentResponse,
+    operation_id="update_knowledge_document_tag",
+    responses={
+        **_TAG_EDITORS,
+        404: {"description": "No such document in this workspace."},
+    },
+)
+async def update_knowledge_document_tag(
+    document_id: UUID,
+    body: KnowledgeDocumentTagUpdate,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> KnowledgeDocumentResponse:
+    """Set every value of one tag type on a document, without changing its
+    other types. An empty list clears the type. From then on Hail never
+    changes that type on this document by itself."""
+    org = principal.organization_id
+    await _require_tag_editor(db, principal)
+    values = body.tag_values()
+    await knowledge_lock(db, org)
+    doc = await _owned(db, document_id, org, lock=True)
+    for start in range(0, len(values), _INSERT_ROWS):
+        await db.execute(
+            insert(KnowledgeTagValue)
+            .values(
+                [
+                    {
+                        "organization_id": org,
+                        "type": body.type,
+                        "value_key": key,
+                        "value": value,
+                    }
+                    for key, value in values[start : start + _INSERT_ROWS]
+                ]
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    KnowledgeTagValue.organization_id,
+                    KnowledgeTagValue.type,
+                    KnowledgeTagValue.value_key,
+                ]
+            )
+        )
+    # A person's list replaces every row of this type, automatic or not.
+    await db.execute(
+        delete(KnowledgeDocumentTag).where(
+            KnowledgeDocumentTag.organization_id == org,
+            KnowledgeDocumentTag.document_id == doc.id,
+            KnowledgeDocumentTag.type == body.type,
+        )
+    )
+    # No values: one cleared row, so the type stays empty.
+    rows = [
+        {
+            "organization_id": org,
+            "document_id": doc.id,
+            "type": body.type,
+            "value_key": key,
+            "is_manual": True,
+        }
+        for key in ([key for key, _ in values] or [None])
+    ]
+    for start in range(0, len(rows), _INSERT_ROWS):
+        await db.execute(
+            insert(KnowledgeDocumentTag).values(rows[start : start + _INSERT_ROWS])
+        )
+    await prune_unused_tag_values(db, org)
+    (response,) = await _document_responses(db, org, [doc])
+    await db.commit()
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=org,
+        api_key_id=principal.api_key_id,
+        action="knowledge_document.tag.update",
+        resource_type="knowledge_document",
+        resource_id=document_id,
+        payload={"type": body.type, "cleared": not values, "count": len(values)},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    return response
+
+
+async def _find_in_background(
+    org: UUID, document_id: UUID, parts: list[str], reserved: list[UUID]
+) -> None:
+    try:
+        await find_and_write_tags(
+            session_scope, org, document_id, parts, reserved, keep=WORKER_RESERVE
+        )
+    except asyncio.CancelledError:
+        # A restart while it reads: the calls already sent stay counted,
+        # the others are given back, and no tags change.
+        logger.warning(
+            "knowledge: whole-file tags for document %s stopped by a restart",
+            document_id,
+        )
+        raise
+    except Exception as exc:
+        logger.warning(
+            "knowledge: whole-file tags for document %s failed (%s)",
+            document_id,
+            type(exc).__name__,
+        )
+    finally:
+        _finding.discard(document_id)
+
+
+@router.post(
+    "/documents/{document_id}/tags/find",
+    response_model=KnowledgeTagFindResponse,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    operation_id="find_knowledge_document_tags",
+    responses={
+        403: {
+            "description": (
+                "User credentials need workspace owner or admin access, or the "
+                "knowledge base is not turned on for this workspace."
+            )
+        },
+        404: {"description": "No such document in this workspace."},
+        409: {
+            "description": (
+                "The file is not ready yet, has no text, is too large to read "
+                "in full, its stored file is gone, both tag types were set by "
+                "hand, or Hail is already reading it."
+            )
+        },
+        429: {"description": "Hail has searched as many files as it can today."},
+        503: {"description": "Finding tags is not available right now; try again."},
+    },
+)
+async def find_knowledge_document_tags(
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
+) -> KnowledgeTagFindResponse:
+    """Find tags in the whole file: Hail reads every part of the document,
+    not only its start, and replaces its automatic tags with what it finds.
+    For very large files, such as spreadsheets with codes all the way to
+    the end. Types a person set on the document stay as they are. A column
+    with a different value on almost every row (such as unit serial
+    numbers) still gives no tags. Hail reads in the background: poll
+    `GET /v1/knowledge/documents/{id}`."""
+    org = principal.organization_id
+    await _require_tag_editor(db, principal)
+    await knowledge_on(db, org)
+    unavailable = HTTPException(
+        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="finding tags is not available right now; try again later",
+    )
+    if not tagging_configured() or s3 is None:
+        raise unavailable
+    stored = (
+        await db.execute(
+            select(
+                KnowledgeDocument.name,
+                KnowledgeDocument.status,
+                FileUpload.s3_key,
+                FileUpload.size_bytes,
+                FileUpload.content_type,
+            )
+            .join(FileUpload, FileUpload.id == KnowledgeDocument.file_upload_id)
+            .where(
+                KnowledgeDocument.id == document_id,
+                KnowledgeDocument.organization_id == org,
+            )
+        )
+    ).one_or_none()
+    await db.rollback()
+    if stored is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
+        )
+    if stored.status != "ready":
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="the file is not ready; wait until Hail has read it",
+        )
+    manual = set(
+        (
+            await db.execute(
+                select(KnowledgeDocumentTag.type)
+                .distinct()
+                .where(
+                    KnowledgeDocumentTag.organization_id == org,
+                    KnowledgeDocumentTag.document_id == document_id,
+                    KnowledgeDocumentTag.is_manual,
+                )
+            )
+        ).scalars()
+    )
+    room = await tag_calls_left(db, org)
+    await db.rollback()
+    if manual >= {"brand", "serial_id"}:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=(
+                "this file's brands and serial IDs were set by hand, so there "
+                "is nothing to find; change them with PATCH .../tags"
+            ),
+        )
+    if room <= WORKER_RESERVE:
+        raise _tags_today()
+    if document_id in _finding:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="Hail is already reading this file; check its tags in a few minutes",
+        )
+    # Marked at once: a second request for the file is refused while this
+    # one reads it.
+    _finding.add(document_id)
+    started = False
+    try:
+        try:
+            # One file read again at a time per process: the server has
+            # little memory, and live calls run beside it.
+            loop = asyncio.get_running_loop()
+            slot = _decode_slots.setdefault(loop, asyncio.Semaphore(1))
+            try:
+                await asyncio.wait_for(slot.acquire(), timeout=_DECODE_WAIT_S)
+            except TimeoutError as exc:
+                raise _Busy from exc
+            try:
+                try:
+                    data = await s3.fetch_raw(
+                        stored.s3_key, max_bytes=stored.size_bytes
+                    )
+                except ClientError as exc:
+                    code = str(exc.response.get("Error", {}).get("Code", ""))
+                    if code in {"NoSuchKey", "404", "NotFound"}:
+                        raise FileRefused("gone") from exc
+                    raise
+                except ValueError as exc:
+                    raise FileRefused("size") from exc
+                if len(data) != stored.size_bytes or not matches_declared_type(
+                    data, stored.content_type
+                ):
+                    raise FileRefused("not the file")
+                decoded = await decode_file(stored.content_type, data)
+                del data
+                # Still under the slot: the decoded file is the large part.
+                parts = await asyncio.to_thread(
+                    tag_parts, stored.name, decoded, full=True
+                )
+                del decoded
+            finally:
+                slot.release()
+        except _Busy as exc:
+            raise unavailable from exc
+        except FileRefused as exc:
+            if str(exc).startswith("reading the file took too long"):
+                # Read once already at upload: a slow read now is load.
+                raise unavailable from exc
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="the stored file could not be read; delete it and upload it again",
+            ) from exc
+        except Exception as exc:
+            logger.warning(
+                "knowledge: whole-file tags for document %s: file not read (%s)",
+                document_id,
+                type(exc).__name__,
+            )
+            raise unavailable from exc
+        if not parts:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="the file has no text; upload a file with text in it",
+            )
+        if len(parts) > DAILY_TAG_CALLS - WORKER_RESERVE:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=(
+                    "this file is too large to read in full; split it into "
+                    "smaller files and upload those"
+                ),
+            )
+        async with session_scope() as counter:
+            reserved = await reserve_tag_calls(
+                counter, org, document_id, len(parts), keep=WORKER_RESERVE
+            )
+        if reserved is None:
+            raise _tags_today()
+        task = asyncio.create_task(
+            _find_in_background(org, document_id, parts, reserved),
+            name=f"knowledge-tags-{document_id}",
+            context=background_context(),
+        )
+        started = True
+    finally:
+        if not started:
+            _finding.discard(document_id)
+    _find_tasks.add(task)
+    task.add_done_callback(_find_tasks.discard)
+    actor_user_id, actor_kind = actor_of(principal)
+    try:
+        await write_audit_log(
+            organization_id=org,
+            api_key_id=principal.api_key_id,
+            action="knowledge_document.tag.find",
+            resource_type="knowledge_document",
+            resource_id=document_id,
+            payload={"parts": len(parts)},
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
+    except Exception as exc:
+        # The search already runs: the answer stays 202.
+        logger.warning(
+            "knowledge: audit log for whole-file tags of %s failed (%s)",
+            document_id,
+            type(exc).__name__,
+        )
+    return KnowledgeTagFindResponse(document_id=document_id, parts=len(parts))
 
 
 @router.delete(
@@ -348,12 +921,14 @@ async def delete_knowledge_document(
                 status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="the file could not be deleted from storage; try again",
             ) from exc
-    # The upload row cascades to the document and its pieces.
+    # The upload row cascades to the document, its pieces and its tag assignments.
+    await knowledge_lock(db, org)
     await db.execute(
         delete(FileUpload).where(
             FileUpload.id == upload_id, FileUpload.organization_id == org
         )
     )
+    await prune_unused_tag_values(db, org)
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
@@ -380,10 +955,10 @@ async def search_knowledge(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> KnowledgeSearchResponse:
-    """Search the workspace's ready documents, the way its agents do: by
-    meaning (a multilingual model, so a question in one language finds a
-    document in another) and by words (IDs and part numbers match however
-    they are spaced or dashed), merged by rank. Returns the best pieces."""
+    """Search the workspace's indexed content by meaning and by words,
+    the same way its agents do. A multilingual model matches across
+    languages. Keyword search matches IDs and part numbers across spacing
+    and dashes. Returns the best pieces after merging the ranks."""
     org = principal.organization_id
     await knowledge_on(db, org)
     vector = None

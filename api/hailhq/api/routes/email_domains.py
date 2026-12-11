@@ -20,8 +20,9 @@ Two flavors of row land here:
   ``local_prefix_name``; otherwise the workspace prefix falls back to
   ``HAIL_MAIL_DEFAULT_USER_PREFIX`` (or ``HAIL_MAIL_FROM``) and the name
   prefix is derived per-org from the organization id, so two orgs can never
-  share an address. The server composes
-  ``<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>``,
+  share an address. A null or empty name prefix means no name. The server
+  composes ``<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>``, or
+  ``<workspace>@<HAIL_MAIL_BASE_DOMAIN>`` without a name,
   lands the row ``verified`` immediately (the parent is pre-verified at
   SES out-of-band), and never calls SES. Org admins can later rename
   through ``PATCH``.
@@ -69,7 +70,11 @@ from hailhq.core.forward_targets import (
     PendingLimitExceeded,
     sync_targets,
 )
-from hailhq.core.hail_mail import default_workspace_prefix, org_prefix_from_id
+from hailhq.core.hail_mail import (
+    ROLE_MAILBOXES,
+    default_workspace_prefix,
+    org_prefix_from_id,
+)
 from hailhq.core.models import Agent, Email, EmailDomain
 from hailhq.core.providers.email import EmailProvider, SesEmailProvider
 from hailhq.core.schemas import (
@@ -138,8 +143,10 @@ async def get_email_provider() -> EmailProvider:
     return _email_provider_singleton
 
 
-def _parse_hail_mail_from(addr: str) -> tuple[str, str]:
+def _parse_hail_mail_from(addr: str) -> tuple[str, str | None]:
     """Split ``HAIL_MAIL_FROM`` into ``(workspace_prefix, name_prefix)``.
+
+    ``<workspace>@<base>`` (no ``+``) gives no name prefix: a bare address.
 
     Raises HTTPException 503 with a specific message on malformed input
     — wrong shape, prefix charset violations, or domain mismatch against
@@ -153,7 +160,7 @@ def _parse_hail_mail_from(addr: str) -> tuple[str, str]:
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
                 f"HAIL_MAIL_FROM={addr!r} is not a valid email "
-                "(expected <workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>)"
+                "(expected <workspace>[+<name>]@<HAIL_MAIL_BASE_DOMAIN>)"
             ),
         )
     base = settings.hail_mail_base_domain
@@ -166,15 +173,15 @@ def _parse_hail_mail_from(addr: str) -> tuple[str, str]:
             ),
         )
     workspace, sep, name = local.partition("+")
-    if not sep or not workspace or not name:
+    if not workspace or (sep and not name):
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
                 f"HAIL_MAIL_FROM local-part {local!r} must be "
-                "<workspace>+<name> (e.g. hi+selfhost)"
+                "<workspace> or <workspace>+<name> (e.g. hi or hi+selfhost)"
             ),
         )
-    if not LOCAL_PREFIX.match(workspace) or not LOCAL_PREFIX.match(name):
+    if not LOCAL_PREFIX.match(workspace) or (sep and not LOCAL_PREFIX.match(name)):
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -182,14 +189,16 @@ def _parse_hail_mail_from(addr: str) -> tuple[str, str]:
                 "match ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$"
             ),
         )
-    return workspace, name
+    return workspace, name or None
 
 
 def resolve_hail_mail_prefixes(
     body_workspace: str | None,
     body_name: str | None,
     organization_id: UUID,
-) -> tuple[str, str]:
+    *,
+    name_sent: bool = False,
+) -> tuple[str, str | None]:
     """Pick the workspace/name prefixes for a hail-mail address.
 
     Workspace-prefix precedence (highest wins):
@@ -202,19 +211,22 @@ def resolve_hail_mail_prefixes(
 
     Name-prefix precedence:
 
-    1. Explicit ``body_name``.
+    1. Explicit ``body_name``. With ``name_sent`` a ``None`` here is the
+       caller's choice: no name, a bare ``<workspace>@<base>``.
     2. ``HAIL_MAIL_FROM`` name part — the single-tenant self-host opt-in.
+       A bare ``HAIL_MAIL_FROM`` gives no name.
     3. ``org_prefix_from_id(organization_id)`` — derived per-org so a
        multi-tenant deployment never mints one shared address. (This
        replaced ``HAIL_MAIL_DEFAULT_ORG_PREFIX``, a deploy-wide constant
        that every org collided on: the first org claimed it and the global
        unique index 409'd the rest.)
 
-    Returns ``(workspace_prefix, name_prefix)``. Raises HTTPException 503
-    only if the workspace prefix has no source — the name prefix is always
-    derivable.
+    Returns ``(workspace_prefix, name_prefix)``; ``name_prefix`` is ``None``
+    for a bare address. Raises HTTPException 503 only if the workspace prefix
+    has no source — the name prefix is always derivable.
     """
-    env_workspace, env_name = ("", "")
+    env_workspace: str = ""
+    env_name: str | None = None
     if settings.hail_mail_from:
         env_workspace, env_name = _parse_hail_mail_from(settings.hail_mail_from)
 
@@ -224,7 +236,12 @@ def resolve_hail_mail_prefixes(
         or env_workspace
         or (default and default_workspace_prefix(default, organization_id))
     )
-    name = body_name or env_name or org_prefix_from_id(organization_id)
+    if name_sent or body_name is not None:
+        name = body_name
+    elif settings.hail_mail_from:
+        name = env_name
+    else:
+        name = org_prefix_from_id(organization_id)
     if workspace in RESERVED_WORKSPACE_PREFIXES:
         raise unprocessable(
             f"workspace prefix {workspace!r} is reserved",
@@ -240,6 +257,24 @@ def resolve_hail_mail_prefixes(
             ),
         )
     return workspace, name
+
+
+def _refuse_bare_role_address(
+    workspace_prefix: str, name_prefix: str | None, field: str
+) -> None:
+    """422 for a bare address on a role-name head (``postmaster@<base>``).
+
+    New heads may not be role names at all (create refuses them as reserved
+    workspace prefixes). An older row may keep one, but only with a name: the
+    bare role address belongs to the operator of the base domain. The
+    database guard refuses it too.
+    """
+    if name_prefix is None and workspace_prefix in ROLE_MAILBOXES:
+        raise unprocessable(
+            f"hail-mail address {workspace_prefix!r} needs a name prefix: "
+            "the bare address is reserved",
+            loc=["body", field],
+        )
 
 
 HAIL_MAIL_EXISTS_DETAIL = (
@@ -261,8 +296,11 @@ def taken_workspace_prefix_detail(
     )
 
 
-def compose_hail_mail_address(workspace_prefix: str, name_prefix: str) -> str:
-    """``<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>``; fails fast if base is unset."""
+def compose_hail_mail_address(workspace_prefix: str, name_prefix: str | None) -> str:
+    """``<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>``; fails fast if base is unset.
+
+    No name prefix gives the bare ``<workspace>@<HAIL_MAIL_BASE_DOMAIN>``.
+    """
     base = settings.hail_mail_base_domain
     if not base:
         raise HTTPException(
@@ -273,7 +311,8 @@ def compose_hail_mail_address(workspace_prefix: str, name_prefix: str) -> str:
                 "with kind='custom'"
             ),
         )
-    return f"{workspace_prefix}+{name_prefix}@{base}"
+    local = f"{workspace_prefix}+{name_prefix}" if name_prefix else workspace_prefix
+    return f"{local}@{base}"
 
 
 # --------------------------------------------------------------------------- #
@@ -411,6 +450,7 @@ async def create_email_domain(
             body.local_prefix_workspace,
             body.local_prefix_name,
             principal.organization_id,
+            name_sent=body.name_prefix_sent,
         )
         address = compose_hail_mail_address(workspace_prefix, name_prefix)
         sd = EmailDomain(
@@ -825,7 +865,8 @@ async def patch_email_domain(
     * **Inbound action edit** (``inbound_enabled`` / ``forward_to`` /
       ``forward_rate_per_hour``): any row kind.
     * **Agent route** (``email_agent_id`` / ``email_agent_scope``): any row
-      kind. The agent must be in the organization, live, and answer email.
+      kind. The agent must be in the organization and live; its first
+      address turns on its Email.
     """
     stmt = select(EmailDomain).where(
         EmailDomain.id == domain_id,
@@ -841,7 +882,12 @@ async def patch_email_domain(
     updates: dict = {}
 
     # ---- prefix edits (hail_mail only) ----
-    if body.local_prefix_workspace is not None or body.local_prefix_name is not None:
+    # A null or empty name prefix removes the name (a bare address). A custom
+    # row has no name, so removing it there changes nothing.
+    name_sent = body.name_prefix_sent
+    if body.local_prefix_workspace is not None or (
+        name_sent and (sd.kind == "hail_mail" or body.local_prefix_name is not None)
+    ):
         if sd.kind != "hail_mail":
             sent = (
                 "local_prefix_workspace"
@@ -854,8 +900,11 @@ async def patch_email_domain(
             )
         new_workspace = body.local_prefix_workspace or sd.local_prefix_workspace
         head_changed = new_workspace != sd.local_prefix_workspace
-        new_name = body.local_prefix_name or sd.local_prefix_name
-        assert new_workspace is not None and new_name is not None
+        new_name = body.local_prefix_name if name_sent else sd.local_prefix_name
+        assert new_workspace is not None
+        _refuse_bare_role_address(
+            new_workspace, new_name, body.prefix_field("local_prefix_name")
+        )
         new_address = compose_hail_mail_address(new_workspace, new_name)
         updates["local_prefix_workspace"] = new_workspace
         updates["local_prefix_name"] = new_name
@@ -899,11 +948,6 @@ async def patch_email_domain(
             if agent.status != "live":
                 raise unprocessable(
                     "this agent is paused", loc=["body", "email_agent_id"]
-                )
-            if not agent.email_enabled:
-                raise unprocessable(
-                    "this agent does not answer email",
-                    loc=["body", "email_agent_id"],
                 )
             # A hail-mail address always receives: the route is its own switch.
             if sd.kind == "custom" and sd.verification_status != "verified":
@@ -984,6 +1028,29 @@ async def patch_email_domain(
                 kind=SYSTEM_KIND_FORWARD_CONFIRM,
             )
 
+    # Giving an agent an address turns its Email on: an agent that has an
+    # address but does not answer email would leave that mail unanswered.
+    # Set after every refusal above (route checks, forward caps), so a
+    # refused route changes nothing. Only the agent's first address turns it
+    # on. An agent that already answers another address (or this one) with
+    # Email off was switched off by its owner, and that switch stays.
+    email_turned_on: UUID | None = None
+    if (
+        updates.get("email_agent_id") is not None
+        and not agent.email_enabled
+        and (
+            await db.execute(
+                select(EmailDomain.id)
+                .where(EmailDomain.email_agent_id == agent.id)
+                .limit(1)
+            )
+        ).first()
+        is None
+    ):
+        agent.email_enabled = True
+        agent.updated_at = datetime.now(timezone.utc)
+        email_turned_on = agent.id
+
     try:
         await db.execute(
             update(EmailDomain).where(EmailDomain.id == sd.id).values(**updates)
@@ -1015,6 +1082,8 @@ async def patch_email_domain(
         )
     if "email_agent_scope" in updates:
         audit_payload["email_agent_scope"] = sd.email_agent_scope
+    if email_turned_on is not None:
+        audit_payload["agent_email_enabled"] = True
     await write_audit_log(
         organization_id=principal.organization_id,
         api_key_id=principal.api_key_id,
@@ -1025,6 +1094,19 @@ async def patch_email_domain(
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
+    if email_turned_on is not None:
+        # The agent's own trail shows the change too, the same row an
+        # agent edit writes.
+        await write_audit_log(
+            organization_id=principal.organization_id,
+            api_key_id=principal.api_key_id,
+            action="agent.update",
+            resource_type="agent",
+            resource_id=email_turned_on,
+            payload={"fields": ["email_enabled"]},
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
 
     return EmailDomainResponse.model_validate(sd)
 
