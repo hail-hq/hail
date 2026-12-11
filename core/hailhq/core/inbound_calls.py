@@ -50,6 +50,7 @@ from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fees_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -59,6 +60,7 @@ from hailhq.core.call_allowance import (
     shorter_limit,
 )
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
@@ -614,7 +616,6 @@ async def _plan_cap(
     org_id: UUID,
     attrs: SipAttributes,
     max_duration: int,
-    recording: bool,
 ) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
     """The time limit of a call that only the plan pays for (the balance is
     0 or below), and the hold that sets its minutes aside (cents, until,
@@ -632,7 +633,6 @@ async def _plan_cap(
                 "caller_e164": attrs.caller or "",
             }
         ],
-        recording,
     )
     if quote is None:
         logger.warning("inbound call price unknown for org %s; no credits", org_id)
@@ -642,17 +642,23 @@ async def _plan_cap(
     now = datetime.now(timezone.utc)
     plan_left = (
         await plan_minutes_left(db, org_id, now=now)
-        if quote.plan_minutes_per_minute > 0
+        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
         else Decimal(0)
     )
+    # The per-call fee first: from the plan when its minutes cover it.
+    fee_paid, plan_left, fee_plan = fees_from_plan(
+        plan_left, [(per_call, quote.plan_minutes_per_call)]
+    )
+    fee = per_call - fee_paid
     minutes, on_plan = plan_split(
-        await available_cents(db, org_id, now=now), plan_left, quote, per_call
+        await available_cents(db, org_id, now=now), plan_left, quote, fee
     )
     if minutes < 1:
         return None
     seconds = shorter_limit(max_duration, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
-    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    until = hold_until(now, seconds)
+    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
 
 
 async def _answer_or_refuse(
@@ -691,7 +697,7 @@ async def _answer_or_refuse(
     max_duration = (
         agent.max_duration_seconds
         or (workspace.max_duration_seconds if workspace else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     disclosure_line = agent.ai_disclosure_line or (
         workspace.ai_disclosure_line if workspace else None
@@ -713,7 +719,6 @@ async def _answer_or_refuse(
             org_id,
             attrs,
             max_duration,
-            bool(recording_meta.get("recording_enabled")),
         )
         if capped is None:
             return await _refuse(

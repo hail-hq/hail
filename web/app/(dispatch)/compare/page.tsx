@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import { llm, stt, tts } from "@/lib/costs";
 import { CompareModels } from "@/components/compare-picker";
 import { featuredPairs } from "@/lib/featured";
@@ -36,13 +35,11 @@ export default function ComparePage() {
       />
       <header className="costs-hero costs-hero--compact">
         <div className="wrap">
-          <h1 className="dispatch-h1">Side by side.</h1>
+          <h1 className="dispatch-h1">Compare AI model costs side by side</h1>
         </div>
       </header>
 
-      <Suspense fallback={null}>
-        <CompareModels llm={llm.models} stt={stt.models} tts={tts.models} />
-      </Suspense>
+      <CompareModels llm={llm.models} stt={stt.models} tts={tts.models} />
 
       <section className="costs-popular">
         <div className="wrap">

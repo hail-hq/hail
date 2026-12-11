@@ -78,7 +78,7 @@ Example (minimal):
 	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line, spoken after the AI disclosure line when it is on; omitted, the agent usually writes a short opening after pickup")
 	cmd.Flags().StringVar(&f.language, "language", "", "Spoken language for the call, lowercase ISO 639-1 (e.g. da); one of the 39 supported codes, see https://hail.so/docs/languages; default: the workspace TTS language, then English")
 	cmd.Flags().BoolVar(&f.aiDisclosure, "ai-disclosure", true, "Speak the AI self-disclosure line first on the call; --ai-disclosure=false skips it (your responsibility — disclosure laws may require it)")
-	cmd.Flags().BoolVar(&f.recordingEnabled, "recording", false, "Best-effort recording; requires workspace permission and selects the disclosed combined call rate")
+	cmd.Flags().BoolVar(&f.recordingEnabled, "recording", false, "Record the call with --recording, or not with --recording=false. Omit it to follow the agent, then the workspace. Recording is included in the call price.")
 	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Agent tools to allow (comma-separated or repeated); omit for all available, 'none' to keep only the tools every call needs")
 	cmd.Flags().StringVar(&f.idempotencyKey, "idempotency-key", "", "Defaults to a fresh UUID")
 	f.registerConsentFlags(cmd, "call")

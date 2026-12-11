@@ -21,7 +21,7 @@ const columns: ColumnDef<TTSRow>[] = [
         {row.original.api_endpoint ? (
           <code>{new URL(row.original.api_endpoint).pathname}</code>
         ) : (
-          <ModelIdCell modelId={row.original.model_id} />
+          <ModelIdCell model={row.original} category="tts" />
         )}
       </div>
     ),
@@ -81,13 +81,7 @@ export function TTSSection({ data }: { data: TTSRow[] }) {
       num="03"
       title="Text to speech"
       count={data.length}
-      rangeLabel={rowRange(
-        data,
-        "price_per_1m_chars_usd",
-        2,
-        2,
-        "1M chars",
-      )}
+      rangeLabel={rowRange(data, "price_per_1m_chars_usd", 2, 2, "1M chars")}
       data={data}
       columns={columns}
       defaultSort={{ id: "price", desc: false }}

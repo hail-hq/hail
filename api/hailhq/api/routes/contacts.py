@@ -7,6 +7,9 @@ PATCH  /contacts/{id}   - manual only; member:* ids are managed via membership
 DELETE /contacts/{id}   - manual only
 PUT    /members/{user_id|me}/phone - self or org owner/admin
 DELETE /members/{user_id|me}/phone
+
+A phone change or a contact delete re-checks inbound registration for every
+number whose call flow rings that person.
 """
 
 from __future__ import annotations
@@ -20,9 +23,12 @@ from hailhq.api.deps import Principal, get_current_principal, organization_membe
 from hailhq.api.errors import unprocessable
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
+from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core.call_flows import numbers_targeting, numbers_using, recheck_numbers
 from hailhq.core.contacts import MEMBER_ID_PREFIX, contact_to_entry, contacts_union_stmt
-from hailhq.core.db import get_session
-from hailhq.core.models import Contact, User
+from hailhq.core.db import get_session, org_lock
+from hailhq.core.livekit import LiveKitClient
+from hailhq.core.models import CallFlowTarget, Contact, User
 from hailhq.core.schemas import (
     ContactCreate,
     ContactEntry,
@@ -159,6 +165,7 @@ async def patch_contact(
     body: ContactPatch,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> ContactEntry:
     """Update a manual contact's fields. Only fields present in the body change.
 
@@ -167,6 +174,9 @@ async def patch_contact(
     The contact must still have at least one of phone_e164, email or
     extension after the update. Fails with 409 on a duplicate phone/email.
     """
+    # The lock flow saves take: a save in progress commits before this
+    # change, so the re-check below sees its flow.
+    await org_lock(db, principal.organization_id)
     row = await _get_manual_or_404(db, principal.organization_id, contact_id)
     data = body.model_dump(exclude_unset=True)
     next_phone = data.get("phone_e164", row.phone_e164)
@@ -176,6 +186,7 @@ async def patch_contact(
         raise unprocessable(
             "a contact needs at least one of phone_e164, email or extension"
         )
+    reach_changed = (next_phone, next_extension) != (row.phone_e164, row.extension)
     for field, value in data.items():
         setattr(row, field, value)
     try:
@@ -187,7 +198,14 @@ async def patch_contact(
             detail="a contact with that phone or email already exists",
         ) from exc
     await db.refresh(row)
-    return contact_to_entry(row)
+    entry = contact_to_entry(row)
+    if reach_changed:
+        # Last: it commits per number, which expires ``row``.
+        number_ids = await numbers_using(
+            db, organization_id=principal.organization_id, contact_id=row.id
+        )
+        await recheck_numbers(db, lk, number_ids)
+    return entry
 
 
 @router.delete(
@@ -198,15 +216,24 @@ async def delete_contact(
     contact_id: str,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> Response:
     """Permanently remove a manual contact.
 
     Manual contacts only — a member: id returns 422; org members are
     removed via the membership APIs, not this route. Irreversible.
     """
+    # The lock flow saves take: no flow starts ringing the contact between
+    # the lookup and the delete. Found before the delete, which removes the
+    # contact's targets.
+    await org_lock(db, principal.organization_id)
     row = await _get_manual_or_404(db, principal.organization_id, contact_id)
+    number_ids = await numbers_using(
+        db, organization_id=principal.organization_id, contact_id=row.id
+    )
     await db.delete(row)
     await db.commit()
+    await recheck_numbers(db, lk, number_ids)
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
 
 
@@ -251,6 +278,15 @@ async def _resolve_phone_target(
     return target
 
 
+async def _recheck_member_numbers(
+    db: AsyncSession, lk: LiveKitClient | None, user_id: UUID
+) -> None:
+    """The phone is on the user, so every workspace's flows that ring the
+    member are re-checked, not only this one's."""
+    number_ids = await numbers_targeting(db, CallFlowTarget.user_id == user_id)
+    await recheck_numbers(db, lk, number_ids)
+
+
 @router.put(
     "/members/{user_id}/phone",
 )
@@ -259,6 +295,7 @@ async def put_member_phone(
     body: MemberPhonePut,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> dict[str, str]:
     """Set an org member's phone number.
 
@@ -271,6 +308,7 @@ async def put_member_phone(
         update(User).where(User.id == target).values(phone_number=body.phone_e164)
     )
     await db.commit()
+    await _recheck_member_numbers(db, lk, target)
     return {"user_id": str(target), "phone_e164": body.phone_e164}
 
 
@@ -282,6 +320,7 @@ async def delete_member_phone(
     user_id: str,
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> Response:
     """Clear an org member's phone number.
 
@@ -292,4 +331,5 @@ async def delete_member_phone(
     target = await _resolve_phone_target(db, principal, user_id)
     await db.execute(update(User).where(User.id == target).values(phone_number=None))
     await db.commit()
+    await _recheck_member_numbers(db, lk, target)
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)

@@ -1,13 +1,19 @@
 """How each Anthropic model turns thinking off. Used by the voicebot's
 house LLM and by the document reader, so both send each model the value it
-takes."""
+takes. A live call can send a model another value (``CALL_THINKING``)."""
 
 from __future__ import annotations
 
 import logging
 import re
 
-__all__ = ["THINKING_OFF", "base_model_id", "thinking_off"]
+__all__ = [
+    "CALL_THINKING",
+    "THINKING_OFF",
+    "base_model_id",
+    "call_thinking",
+    "thinking_off",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +24,15 @@ THINKING_OFF: dict[str, dict[str, str] | None] = {
     "claude-sonnet-5-5": {"type": "between_tools"},
     "claude-haiku-5-5": {"type": "disabled"},
     "claude-opus-5-5": None,
+}
+
+# On a live call the first word matters most. A model listed here starts
+# its reply sooner with this value than with its ``THINKING_OFF`` value
+# (None: send no thinking value, low effort only). Measured on Bedrock, see
+# "First word" in docs/operations/voice-llm.md. Texts, emails and document
+# reads are not measured and keep ``THINKING_OFF``.
+CALL_THINKING: dict[str, dict[str, str] | None] = {
+    "claude-sonnet-5-5": None,
 }
 
 _warned_models: set[str] = set()
@@ -47,3 +62,12 @@ def thinking_off(model: str) -> dict[str, str] | None:
             model,
         )
     return {"type": "disabled"}
+
+
+def call_thinking(model: str) -> dict[str, str] | None:
+    """The thinking value a live call sends ``model``: its ``CALL_THINKING``
+    entry, else the same as :func:`thinking_off`."""
+    base = base_model_id(model)
+    if base in CALL_THINKING:
+        return CALL_THINKING[base]
+    return thinking_off(model)

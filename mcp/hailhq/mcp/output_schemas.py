@@ -161,12 +161,23 @@ OUTPUT_SCHEMAS = {
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
+    "set_email_domain_sending": _result(_model(api.EmailDomainResponse)),
+    "set_hail_mail_address": _result(_model(api.EmailDomainResponse)),
+    "check_email_domain": _result(_model(api.DomainCheckResponse)),
+    "add_email_domain": _result(_model(api.EmailDomainResponse)),
+    "get_email_domain": _result(_model(api.EmailDomainResponse)),
+    "check_email_domain_dns": _result(_model(api.EmailDomainDnsCheck)),
+    "verify_email_domain": _result(_model(api.EmailDomainResponse)),
+    "delete_email_domain": _result(
+        _object({"deleted": _TRUE, "domain_id": _STRING, "domain": _STRING})
+    ),
     "quote_numbers": _result(_QUOTES),
     "acquire_number": _result(
         _model(api.PhoneNumberResponse, extra=_RETRY_KEY), error_fields=_RETRY_KEY
     ),
     "list_numbers": _result(_model(api.PhoneNumberListResponse)),
     "list_number_regions": _result(_model(NumberRegionsResponse)),
+    "find_number_places": _result(_model(api.NumberPlacesResponse)),
     "get_number": _NUMBER,
     "release_number": _result(
         _object({"released": _TRUE, "number_id": _STRING, "e164": _STRING}),
@@ -201,6 +212,8 @@ OUTPUT_SCHEMAS = {
     "add_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "get_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "list_knowledge_documents": _result(_model(api.KnowledgeDocumentListResponse)),
+    "set_knowledge_document_tags": _KNOWLEDGE_DOCUMENT,
+    "find_knowledge_document_tags": _result(_model(api.KnowledgeTagFindResponse)),
     "delete_knowledge_document": _result(
         _object({"deleted": _TRUE, "document_id": _STRING, "name": _STRING})
     ),

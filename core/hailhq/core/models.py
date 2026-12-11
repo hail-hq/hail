@@ -19,6 +19,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -258,11 +259,13 @@ class UsageEvent(Base):
     analytics primitive they can query directly.
 
     ``ref`` formats (the rater's parsing contract):
-      * voice: bare call UUID, or ``{uuid}:recording-v1`` for a recorded
-               call (``billing.RECORDING_USAGE_REF_SUFFIX``)
+      * voice: bare call UUID. Rows from before recording was included
+               in the call price may end in ``:recording-v1``; the rater
+               prices them like the bare UUID.
       * sms:   ``sms:{uuid}:{tier}`` where tier is us/ca/row
                (rows written before the tiered rates shipped are bare
-               ``sms:{uuid}``; the rater must treat those as ``us``)
+               ``sms:{uuid}``; the rater must treat those as ``us``).
+               Phone check code texts and calls are free: they write no row.
       * email: ``email:{uuid}``; forwards use ``email-forward:{id}``
     """
 
@@ -319,6 +322,11 @@ class Suppression(Base):
     bounce or spam complaint on an outbound email
     (``hailhq.core.email_delivery_events``, ``source='bounce'``).
     ``'manual'`` (ops action) is reserved; nothing writes it yet.
+
+    Channel ``'shared_sms'``: a STOP to Hail's shared texting number
+    (``source='shared_stop_keyword'``), always platform-wide. Only texts
+    from that number check it (phone check and trial phone codes); a
+    workspace's own texts never match it.
     """
 
     __tablename__ = "suppressions"
@@ -339,7 +347,7 @@ class Suppression(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "channel IN ('voice','email','sms','all')",
+            "channel IN ('voice','email','sms','all','shared_sms')",
             name="suppressions_channel_check",
         ),
         Index("suppressions_recipient_channel_idx", "recipient", "channel"),
@@ -666,6 +674,237 @@ class AgentHandoverContact(Base):
             unique=True,
             postgresql_where=text("user_id IS NOT NULL"),
         ),
+    )
+
+
+class CallFlow(Base):
+    """One call flow per phone number (spec:
+    docs/superpowers/specs/2026-12-01-call-routing-design.md). The graph is
+    in :class:`CallFlowNode` and :class:`CallFlowEdge`. ``organization_id``
+    carries no FK: organizations live in the website DB.
+    """
+
+    __tablename__ = "call_flows"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    phone_number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("phone_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    # Node positions for the editor; hail does not read it.
+    layout: Mapped[dict] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    show_caller_number: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    recording_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(Text, server_default="en", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+
+
+class CallFlowNode(Base):
+    """A step of a call flow: ``start``, ``agent``, ``ring`` or ``end``."""
+
+    __tablename__ = "call_flow_nodes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The editor's node id, unique inside the flow.
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    ring_seconds: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    answer_check: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("flow_id", "key", name="call_flow_nodes_flow_key_uq"),
+        # Lets an edge point at a node of its own flow only.
+        UniqueConstraint("flow_id", "id", name="call_flow_nodes_flow_id_uq"),
+        CheckConstraint(
+            "kind IN ('start','agent','ring','end')", name="call_flow_nodes_kind_check"
+        ),
+        CheckConstraint(
+            "ring_seconds BETWEEN 10 AND 60",
+            name="call_flow_nodes_ring_seconds_check",
+        ),
+        CheckConstraint(
+            "answer_check IN ('press_1','detect')",
+            name="call_flow_nodes_answer_check_check",
+        ),
+        CheckConstraint(
+            "(agent_id IS NULL OR kind = 'agent')"
+            " AND ((ring_seconds IS NOT NULL AND answer_check IS NOT NULL)"
+            " = (kind = 'ring'))"
+            " AND ((ring_seconds IS NULL AND answer_check IS NULL)"
+            " = (kind <> 'ring'))",
+            name="call_flow_nodes_settings_check",
+        ),
+        Index(
+            "call_flow_nodes_one_start",
+            "flow_id",
+            unique=True,
+            postgresql_where=text("kind = 'start'"),
+        ),
+        Index("call_flow_nodes_agent_idx", "agent_id"),
+    )
+
+
+class CallFlowEdge(Base):
+    """A link between two nodes of one flow. One edge of each kind per node."""
+
+    __tablename__ = "call_flow_edges"
+
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    from_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    to_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        PrimaryKeyConstraint("from_id", "kind", name="call_flow_edges_pkey"),
+        ForeignKeyConstraint(
+            ["flow_id", "from_id"],
+            ["call_flow_nodes.flow_id", "call_flow_nodes.id"],
+            name="call_flow_edges_from_fk",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["flow_id", "to_id"],
+            ["call_flow_nodes.flow_id", "call_flow_nodes.id"],
+            name="call_flow_edges_to_fk",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "kind IN ('next','handover','no_answer','failed')",
+            name="call_flow_edges_kind_check",
+        ),
+        Index("call_flow_edges_to_idx", "to_id"),
+    )
+
+
+class CallFlowTarget(Base):
+    """A phone a ``ring`` node dials: a contact or an org member, exactly
+    one. ``user_id`` carries no FK, as on :class:`AgentHandoverContact`.
+    """
+
+    __tablename__ = "call_flow_targets"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("call_flow_nodes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("contacts.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(contact_id, user_id) = 1",
+            name="call_flow_targets_one_target",
+        ),
+        Index("call_flow_targets_node_idx", "node_id"),
+        Index("call_flow_targets_contact_idx", "contact_id"),
+        # A ring step rings each person once.
+        Index(
+            "call_flow_targets_node_contact_key",
+            "node_id",
+            "contact_id",
+            unique=True,
+            postgresql_where=text("contact_id IS NOT NULL"),
+        ),
+        Index(
+            "call_flow_targets_node_user_key",
+            "node_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("user_id IS NOT NULL"),
+        ),
+    )
+
+
+class PhoneCheck(Base):
+    """Proof a workspace can answer a phone it forwards or hands calls to.
+
+    Only a hash of the code is stored. No route finds a row by its code.
+    """
+
+    __tablename__ = "phone_checks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    phone_e164: Mapped[str] = mapped_column(Text, nullable=False)
+    # The last method used.
+    method: Mapped[str] = mapped_column(Text, nullable=False)
+    code_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    code_expires_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    code_attempts: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    send_log: Mapped[list] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "phone_e164", name="phone_checks_org_phone_uq"
+        ),
+        CheckConstraint(
+            "method IN ('sms','call','existing')", name="phone_checks_method_check"
+        ),
+        CheckConstraint(
+            r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="phone_checks_e164_check"
+        ),
+        # The per-phone code counts filter by phone, across workspaces.
+        Index("phone_checks_phone_idx", "phone_e164"),
     )
 
 
@@ -1245,7 +1484,9 @@ class CallLeg(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("role IN ('call','handover')", name="call_legs_role_check"),
+        CheckConstraint(
+            "role IN ('call','handover','forward')", name="call_legs_role_check"
+        ),
         CheckConstraint(
             "direction IN ('inbound','outbound')", name="call_legs_direction_check"
         ),
@@ -1581,14 +1822,16 @@ class EmailDomain(Base):
 
     * ``kind = 'hail_mail'`` — a per-org sending address of the form
       ``<local_prefix_workspace>+<local_prefix_name>@<HAIL_MAIL_BASE_DOMAIN>``
-      (e.g. ``acme+amber@mail.hail.so``). The two prefix columns are the
+      (e.g. ``acme+amber@mail.hail.so``), or the bare
+      ``<local_prefix_workspace>@<HAIL_MAIL_BASE_DOMAIN>`` when
+      ``local_prefix_name`` is NULL. The two prefix columns are the
       source of truth; ``domain`` is the computed full address kept in
       sync at write time. The parent base domain is pre-verified by the
       operator out-of-band, so these rows land at ``verified`` immediately
       and ``dns_records`` stays empty. ``local_prefix_workspace`` names the
-      workspace and is the mailbox; ``local_prefix_name`` is a free name
-      inside the workspace (an alias): inbound mail routes on the workspace
-      prefix alone.
+      workspace and is the mailbox; ``local_prefix_name`` is an optional
+      free name inside the workspace (an alias): inbound mail routes on the
+      workspace prefix alone.
     * ``kind = 'custom'`` — a tenant-controlled bare DNS name (e.g.
       ``acme.com``). The prefix columns are both NULL.
       ``verification_status`` starts at ``pending`` and ``dns_records``
@@ -1598,7 +1841,7 @@ class EmailDomain(Base):
     Dual-purpose ``domain`` column (intentional for v1):
 
     * For ``custom`` rows it's the bare DNS identity SES verifies.
-    * For ``hail_mail`` rows it's the full ``<workspace>+<name>@<base>``
+    * For ``hail_mail`` rows it's the full ``<workspace>[+<name>]@<base>``
       address used as the wire ``From:``.
 
     A future refactor could split into ``dns_domain`` (always the
@@ -1620,7 +1863,8 @@ class EmailDomain(Base):
     )
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     domain: Mapped[str] = mapped_column(Text, nullable=False)
-    # Both NULL for kind='custom'; both required for kind='hail_mail'. The
+    # Both NULL for kind='custom'. kind='hail_mail' needs the workspace
+    # prefix; a NULL name prefix means the bare address. The
     # full sending address (`domain`) is computed from these at write time
     # and kept in sync — these two are the source of truth, `domain` is the
     # convenience materialization other callers can read without re-parsing.
@@ -1699,12 +1943,13 @@ class EmailDomain(Base):
             "kind <> 'hail_mail' OR sends_enabled",
             name="email_domains_sends_enabled_check",
         ),
-        # Hail-mail rows need both prefixes; custom rows leave both NULL.
-        # Mirrors the migration so Base.metadata.create_all (tests) produces
-        # the same shape.
+        # Hail-mail rows need the workspace prefix; the name prefix is NULL
+        # (a bare address) or not empty. Custom rows leave both NULL.
+        # Mirrors the migration (0104) so Base.metadata.create_all (tests)
+        # produces the same shape.
         CheckConstraint(
             "(kind = 'hail_mail' AND local_prefix_workspace IS NOT NULL "
-            "AND local_prefix_name IS NOT NULL) "
+            "AND (local_prefix_name IS NULL OR local_prefix_name <> '')) "
             "OR (kind = 'custom' AND local_prefix_workspace IS NULL "
             "AND local_prefix_name IS NULL)",
             name="email_domains_prefix_kind_consistency",
@@ -1760,6 +2005,8 @@ class RetiredHailMailAddress(Base):
     The ``email_domains`` triggers below write these rows, so every writer is
     covered: another org must never take a head and receive the mail still
     sent to the old address. No FK to the org: the row must outlive it.
+    A bare address (no name prefix) is stored with ``local_prefix_name = ''``:
+    the column is part of the primary key, so it cannot be NULL.
     """
 
     __tablename__ = "retired_hail_mail_addresses"
@@ -1807,6 +2054,13 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '23514',
             MESSAGE = 'hail-mail workspace prefix ' || NEW.local_prefix_workspace || ' is reserved';
     END IF;
+    -- An older row with a role-name head keeps its name: the bare role address
+    -- belongs to the operator of the base domain.
+    IF NEW.local_prefix_name IS NULL
+       AND NEW.local_prefix_workspace = ANY (ARRAY[{_ROLE_MAILBOXES_SQL}]) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace || ' is reserved';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtext(head))
        FROM (SELECT DISTINCT head
                FROM unnest(ARRAY[OLD.local_prefix_workspace, NEW.local_prefix_workspace]) AS head
@@ -1825,15 +2079,16 @@ BEGIN
         END IF;
     END IF;
     -- A new tail must not claim the exact address another org gave up: ingest
-    -- would then hold mail that was meant for that org.
+    -- would then hold mail that was meant for that org. A bare address is
+    -- recorded with an empty tail.
     IF EXISTS (
            SELECT 1 FROM retired_hail_mail_addresses r
             WHERE r.local_prefix_workspace = NEW.local_prefix_workspace
-              AND r.local_prefix_name = NEW.local_prefix_name
+              AND r.local_prefix_name = COALESCE(NEW.local_prefix_name, '')
               AND r.organization_id <> NEW.organization_id) THEN
         RAISE EXCEPTION USING ERRCODE = '23505',
-            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace || '+'
-                || NEW.local_prefix_name || ' is retired';
+            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace
+                || COALESCE('+' || NEW.local_prefix_name, '') || ' is retired';
     END IF;
     RETURN NEW;
 END
@@ -1855,10 +2110,11 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtext(OLD.local_prefix_workspace));
         -- clock_timestamp, not now(): two rewrites in one transaction need an
         -- order, and the newest record decides who may take the head back.
+        -- A bare address is recorded with an empty tail (part of the key).
         INSERT INTO retired_hail_mail_addresses
             (local_prefix_workspace, local_prefix_name, organization_id, retired_at)
-        VALUES (OLD.local_prefix_workspace, OLD.local_prefix_name, OLD.organization_id,
-                clock_timestamp())
+        VALUES (OLD.local_prefix_workspace, COALESCE(OLD.local_prefix_name, ''),
+                OLD.organization_id, clock_timestamp())
         ON CONFLICT (local_prefix_workspace, local_prefix_name, organization_id)
         DO UPDATE SET retired_at = EXCLUDED.retired_at;
     END IF;
@@ -2686,7 +2942,9 @@ class AgentSendLog(Base):
 
     ``channel = 'document_read'`` rows count AI reads of verification
     documents instead (document_reads.py, the daily cap), with the slot
-    name as ``recipient``. Every query here filters by channel, so those
+    name as ``recipient``. ``channel = 'knowledge_tag'`` rows count model
+    calls of automatic document tags (knowledge/tagger.py, the daily
+    count), with the document id as ``recipient``. Every query here filters by channel, so those
     rows never count as agent sends; a new query must do the same."""
 
     __tablename__ = "agent_send_log"
@@ -2699,7 +2957,7 @@ class AgentSendLog(Base):
     )
     channel: Mapped[str] = mapped_column(
         Text, nullable=False
-    )  # 'email' | 'sms' | 'voice' | 'document_read'
+    )  # 'email' | 'sms' | 'voice' | 'document_read' | 'knowledge_tag'
     recipient: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         TS, nullable=False, server_default=text("now()")
@@ -2999,8 +3257,7 @@ class KnowledgeDocument(Base):
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
-    (``error`` says why, in words for the customer). XLSX files start
-    ``ready`` for viewing without producing pieces. ``attempts`` and
+    (``error`` says why, in words for the customer). ``attempts`` and
     ``claimed_at`` are the worker's lease: a ``processing`` row whose claim
     is old is taken again. The bytes stay in ``file_uploads``; deleting that
     row deletes this one and its pieces."""
@@ -3093,15 +3350,28 @@ class KnowledgeTagValue(Base):
 
 
 class KnowledgeDocumentTag(Base):
-    """One assignment per tag type. A manual clear keeps a row with no value."""
+    """One tag value on a document. A document can hold several values of
+    one type, each once (``knowledge_document_tags_value_uq``, which also
+    serves the lookups of one document's tags).
+
+    Two kinds of rows: a value (``value_key`` set), and a "cleared" row
+    (``value_key`` null, at most one per type: ``..._cleared_uq``) that
+    says a person removed every value of that type. ``is_manual`` is true
+    for a type a person set; the automatic tagging step never writes a
+    type that has a manual row. A cleared row and value rows of one type
+    never sit on one document together: the writers delete a type's rows
+    before they write it again."""
 
     __tablename__ = "knowledge_document_tags"
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    type: Mapped[str] = mapped_column(Text, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
     value_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
@@ -3136,6 +3406,22 @@ class KnowledgeDocumentTag(Base):
             "value_key",
             postgresql_where=text("value_key IS NOT NULL"),
         ),
+        Index(
+            "knowledge_document_tags_value_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            "value_key",
+            unique=True,
+        ),
+        Index(
+            "knowledge_document_tags_cleared_uq",
+            "organization_id",
+            "document_id",
+            "type",
+            unique=True,
+            postgresql_where=text("value_key IS NULL"),
+        ),
     )
 
 
@@ -3166,8 +3452,9 @@ class KnowledgePiece(Base):
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    # Where the piece starts: a PDF page, or a CSV data row (1 = the first
-    # row under the header). Null for other files.
+    # Where the piece starts: a PDF page, or the row number where a table
+    # piece starts in its CSV file or Excel sheet (pieces stored before
+    # table pieces count the first data row as 1). Null for other files.
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     csv_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The unit vector and the model id that made it, both set or both null.

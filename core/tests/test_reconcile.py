@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.core import recordings
 from hailhq.core.models import (
     Call,
     CallEvent,
@@ -20,8 +21,8 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.reconcile import sweep_stale_calls
-from hailhq.core.sip_connections import CHECK_CALL_META
 from sqlalchemy import select, update
 
 
@@ -382,16 +383,18 @@ async def test_sweep_closes_unanswered_handover_past_max_duration(async_session)
 
 
 @pytest.mark.asyncio
-async def test_sweep_closes_a_check_call_without_a_webhook(async_session):
-    """An ownership check call is Hail's own: closed, but no customer webhook.
-    A normal stuck call in the same pass still gets call.failed."""
+@pytest.mark.parametrize("check_key", CHECK_CALL_KEYS)
+async def test_sweep_closes_a_check_call_without_a_webhook(async_session, check_key):
+    """A check call (phone system ownership, phone code) is Hail's own:
+    closed, but no customer webhook. A normal stuck call in the same pass
+    still gets call.failed."""
     now = datetime.now(timezone.utc)
     check = await _make_call(
         async_session,
         status="ringing",
         requested_at=now - timedelta(seconds=600),
         max_duration_seconds=90,
-        metadata={CHECK_CALL_META: str(uuid.uuid4())},
+        metadata={check_key: str(uuid.uuid4())},
     )
     normal = await _make_call(
         async_session,
@@ -459,3 +462,75 @@ async def test_sweep_closes_unconfirmed_settled_browser_call(
     assert call.metadata_.get("browser_outcome_unconfirmed") is (
         True if closed else None
     )
+
+
+# --- sweep_stale_recordings ---------------------------------------------------
+
+
+async def _ended_call(session, minutes_ago: int, meta: dict) -> Call:
+    call = await _make_call(
+        session, status="completed", end_reason="normal_hangup", metadata=meta
+    )
+    ended = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    await session.execute(update(Call).where(Call.id == call.id).values(ended_at=ended))
+    await session.commit()
+    return call
+
+
+async def test_unfinished_voicebot_recordings_are_failed_and_their_files_removed(
+    async_session, monkeypatch
+) -> None:
+    deleted: list[str] = []
+
+    async def delete(key: str) -> None:
+        deleted.append(key)
+
+    monkeypatch.setattr(recordings, "_delete_object", delete)
+    key = "recordings/30d/org/call/audio.ogg"
+    stuck = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "processing", "recording_object_key": key},
+    )
+    dead = await _ended_call(async_session, 30, {"recording_status": "recording"})
+    # Still in its upload window, made by LiveKit, or already done: untouched.
+    recent = await _ended_call(async_session, 1, {"recording_status": "processing"})
+    egress = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "recording", "recording_egress_id": "EG_1"},
+    )
+    ready = await _ended_call(async_session, 30, {"recording_status": "ready"})
+
+    swept = await recordings.sweep_stale_recordings(async_session)
+    await async_session.commit()
+
+    assert set(swept) == {stuck.id, dead.id}
+    assert deleted == [key]
+    for call, status in [
+        (stuck, "failed"),
+        (dead, "failed"),
+        (recent, "processing"),
+        (egress, "recording"),
+        (ready, "ready"),
+    ]:
+        await async_session.refresh(call)
+        assert call.metadata_["recording_status"] == status
+
+
+async def test_a_storage_error_leaves_the_recording_for_the_next_sweep(
+    async_session, monkeypatch
+) -> None:
+    async def delete(key: str) -> None:
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(recordings, "_delete_object", delete)
+    call = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "processing", "recording_object_key": "k"},
+    )
+    assert await recordings.sweep_stale_recordings(async_session) == []
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.metadata_["recording_status"] == "processing"

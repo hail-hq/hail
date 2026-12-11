@@ -180,6 +180,33 @@ def number_prefix(country: str, area_code: str) -> str:
     return f"+{phonenumbers.country_code_for_region(country)}{area_code}"
 
 
+# Offers each carrier returns for one number type in a search (digits, area
+# code, city or one number type), so people get a list to pick from. Every
+# offer is stored as a NumberOffer row for 10 minutes: one search writes up to
+# 4 types x 3 carriers x 10 = 120 rows, or 3 x 10 = 30 for one type. A plain
+# look (none of these) passes no count: each carrier keeps its usual few
+# (3, 1 and 1 today), so it stays as cheap as before. Telnyx checks rules
+# once per number, so a bigger count also makes its answer slower.
+SEARCH_OFFERS_PER_CARRIER = 10
+# Numbers asked of a carrier when Hail must drop some itself (a carrier
+# pattern can match more than asked, for example across the country code).
+FILTERED_FETCH = 30
+
+
+def has_digits(
+    e164: str, contains: str | None = None, ends_with: str | None = None
+) -> bool:
+    """True when the number's national digits (after the country code) hold
+    ``contains`` and end with ``ends_with``. Every carrier checks its results
+    with this, so an offer always really matches the digit search."""
+    if not contains and not ends_with:
+        return True
+    national = phonenumbers.national_significant_number(phonenumbers.parse(e164, None))
+    return (not contains or contains in national) and (
+        not ends_with or national.endswith(ends_with)
+    )
+
+
 def cents(value) -> int:
     price = Decimal(str(value))
     if not price.is_finite() or price < 0:

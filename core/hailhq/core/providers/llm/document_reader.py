@@ -33,6 +33,14 @@ API with ``ANTHROPIC_API_KEY``. With neither, or with no model id, nothing
 is read. Every model is Anthropic's: the documents never go to another
 provider.
 
+``read_text`` sends text only (the knowledge base's automatic tags,
+``hailhq.core.knowledge.tagger``, and the send intent check in
+``hailhq.core.compliance_gate``) to ``ANTHROPIC_BACKUP_MODEL`` alone, with
+the same client, thinking off, effort "low" and a JSON schema. Probed on
+2026-12-04 on Bedrock eu-central-1 with ``eu.anthropic.claude-haiku-5-5``:
+an invented guide of 415 input tokens gave its brand and serial IDs in
+45 output tokens, in under 2 s.
+
 The document goes to the model provider and nowhere else. Nothing here logs
 the file, the prompt or the answer: only the exception type on a failure,
 and which try it was.
@@ -54,7 +62,13 @@ from hailhq.core.isolated_process import run_isolated
 from hailhq.core.providers.llm.bedrock import bedrock_client
 from hailhq.core.providers.llm.thinking import thinking_off
 
-__all__ = ["READABLE_TYPES", "document_reader_configured", "read_document"]
+__all__ = [
+    "READABLE_TYPES",
+    "document_reader_configured",
+    "read_document",
+    "read_text",
+    "text_reader_configured",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -311,3 +325,76 @@ async def read_document(
         logger.warning("document read returned no JSON")
         return None
     return answer if isinstance(answer, dict) else None
+
+
+def text_reader_configured() -> bool:
+    """True when ``ANTHROPIC_BACKUP_MODEL`` and a way to reach it are set."""
+    return bool(settings.anthropic_backup_model) and bool(
+        settings.anthropic_bedrock_region or settings.anthropic_api_key
+    )
+
+
+async def read_text(
+    *,
+    prompt: str,
+    schema: dict[str, Any],
+    timeout_s: float,
+    max_tokens: int = _MAX_TOKENS,
+    failures: list[str] | None = None,
+    system: str | None = None,
+) -> dict[str, Any] | None:
+    """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
+    JSON that matches ``schema``. One try. ``system`` (when given) holds
+    the instructions, so ``prompt`` can be untrusted data alone. None when
+    it is not configured, or the call fails, times out, stops early or gives
+    no JSON: the caller goes on without it. On a failure, ``failures``
+    (when given) gets why:
+    ``error`` (the call failed or timed out: a try again may help),
+    ``stopped`` (the answer stopped early, such as at ``max_tokens``) or
+    ``json``. Logs only the exception type, never the prompt or the
+    answer."""
+
+    def failed(why: str) -> None:
+        if failures is not None:
+            failures.append(why)
+
+    if not text_reader_configured():
+        return None
+    model = settings.anthropic_backup_model
+    thinking = thinking_off(model)
+    try:
+        response = await _get_client().messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            output_config={
+                "effort": "low",
+                "format": {"type": "json_schema", "schema": schema},
+            },
+            messages=[{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+            timeout=timeout_s,
+            **({"thinking": thinking} if thinking is not None else {}),
+            **({"system": system} if system is not None else {}),
+        )
+    except anthropic.APIStatusError as exc:
+        logger.warning("text read failed (%s %d)", type(exc).__name__, exc.status_code)
+        failed("error")
+        return None
+    except Exception as exc:
+        logger.warning("text read failed (%s)", type(exc).__name__)
+        failed("error")
+        return None
+    if response.stop_reason != "end_turn":
+        logger.warning("text read stopped early (%s)", response.stop_reason)
+        failed("stopped")
+        return None
+    text = next((b.text for b in response.content if b.type == "text"), "")
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        logger.warning("text read returned no JSON")
+        failed("json")
+        return None
+    if not isinstance(answer, dict):
+        failed("json")
+        return None
+    return answer

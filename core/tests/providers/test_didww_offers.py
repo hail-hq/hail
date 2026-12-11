@@ -9,7 +9,7 @@ import responses
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.config import settings
 from hailhq.core.providers.voice import didww as mod
-from hailhq.core.providers.voice.didww import didww_offers
+from hailhq.core.providers.voice.didww import didww_offers, didww_stock
 
 BASE = "https://sandbox-api.didww.com/v3"
 ORG = uuid4()
@@ -396,3 +396,130 @@ async def test_errors_propagate(status):
     )
     with pytest.raises(Exception):
         await didww_offers(ORG, "PT", "national", ["voice"])
+
+
+@responses.activate
+async def test_digit_search_keeps_only_real_matches_up_to_count(monkeypatch):
+    monkeypatch.setattr(
+        mod, "lookup_ids", lambda country: (COUNTRY_ID, {"local": "t-local"})
+    )
+    # "contains" also matches across the country code (1415 in +1 415...)
+    # and mid-number; only national digits that hold 415 at the end count.
+    _inventory(numbers=("14155550100", "12125550415", "13105550415", "16465550415"))
+    _no_address()
+    offers = await didww_offers(
+        ORG, "US", "local", ["voice"], ends_with="0415", count=2
+    )
+    assert [o.e164 for o in offers] == ["+12125550415", "+13105550415"]
+    assert "filter%5Bnumber_contains%5D=0415" in responses.calls[0].request.url
+    assert "page%5Bsize%5D=50" in responses.calls[0].request.url
+
+
+@responses.activate
+async def test_digit_search_with_area_code_checks_both(monkeypatch):
+    monkeypatch.setattr(
+        mod, "lookup_ids", lambda country: (COUNTRY_ID, {"local": "t-local"})
+    )
+    _inventory(numbers=("12125557770", "14805557771", "14805550001"))
+    _no_address()
+    offers = await didww_offers(
+        ORG, "US", "local", ["voice"], area_code="480", contains="777"
+    )
+    assert [o.e164 for o in offers] == ["+14805557771"]
+    # The digits use the one filter; the area code is checked on the results.
+    assert "filter%5Bnumber_contains%5D=777" in responses.calls[0].request.url
+
+
+@responses.activate
+@pytest.mark.parametrize(("count", "found", "page"), [(None, 1, 3), (2, 2, 2)])
+async def test_count_sets_how_many_offers(count, found, page):
+    """A plain look keeps one offer; a search asks for ``count``."""
+    _static()
+    _inventory(numbers=("351300000001", "351300000002", "351300000003"))
+    _no_address()
+    offers = await didww_offers(ORG, "PT", "national", ["voice"], count=count)
+    assert len(offers) == found
+    assert f"page%5Bsize%5D={page}" in responses.calls[2].request.url
+
+
+@responses.activate
+async def test_stock_asks_no_registration_lookup():
+    """Stock is the inventory search alone: no addresses lookup. Numbers
+    DIDWW cannot sell are still dropped from the search answer."""
+    _static()
+    _inventory(numbers=("351300000001", "351300000002"))
+    regions = await didww_stock("PT", "national", ["voice"], count=5)
+    assert regions == [None, None]
+    assert not any("/addresses" in c.request.url for c in responses.calls)
+
+
+@responses.activate
+async def test_stock_drops_a_group_without_a_metered_price():
+    _static()
+    _inventory(skus=[])
+    assert await didww_stock("PT", "national", ["voice"], count=5) == []
+
+
+@responses.activate
+async def test_stock_gives_the_state_code(monkeypatch):
+    monkeypatch.setattr(
+        mod, "lookup_ids", lambda country: (COUNTRY_ID, {"local": "t-local"})
+    )
+    _cities(("city-az", "region-az"))
+    responses.add(
+        responses.GET,
+        f"{BASE}/regions",
+        json={"data": [{"id": "region-az", "type": "regions"}]},
+    )
+    responses.add(
+        responses.GET,
+        f"{BASE}/available_dids",
+        json={
+            "data": [
+                {
+                    "id": "a-1",
+                    "type": "available_dids",
+                    "attributes": {"number": "16235550100"},
+                    "relationships": {
+                        "did_group": {"data": {"id": GROUP_ID, "type": "did_groups"}}
+                    },
+                }
+            ],
+            "included": [
+                {
+                    "id": GROUP_ID,
+                    "type": "did_groups",
+                    "attributes": {"features": ["voice_in", "voice_out"]},
+                    "relationships": {
+                        "stock_keeping_units": {
+                            "data": [{"id": SKU_ID, "type": "stock_keeping_units"}]
+                        },
+                        "region": {"data": {"id": "region-az", "type": "regions"}},
+                    },
+                },
+                {
+                    "id": SKU_ID,
+                    "type": "stock_keeping_units",
+                    "attributes": {
+                        "monthly_price": "1.0",
+                        "channels_included_count": 0,
+                    },
+                },
+                {
+                    "id": "region-az",
+                    "type": "regions",
+                    "attributes": {"name": "Arizona", "iso": "US-AZ"},
+                },
+            ],
+        },
+    )
+    regions = await didww_stock(
+        "US", "local", ["voice"], city="Phoenix", region="AZ", count=5
+    )
+    assert regions == ["AZ"]
+
+
+async def test_stock_for_sms_or_without_a_trunk_is_empty(monkeypatch):
+    assert await didww_stock("PT", "national", ["voice", "sms"]) == []
+    monkeypatch.setattr(settings, "livekit_didww_sip_outbound_trunk_id", "")
+    assert await didww_stock("PT", "national", ["voice"]) == []

@@ -26,6 +26,9 @@ from hailhq.core.config import settings
 from hailhq.core.telemetry import telemetry_enabled
 from hailhq.core.telemetry_identity import get_identity
 from livekit import api
+
+# Also for callers: a SIP answer to a dial (busy, no answer, rejected).
+from livekit.api import SipCallError
 from livekit.protocol.models import ListUpdate
 from livekit.protocol.webhook import WebhookEvent
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -47,6 +50,29 @@ _PBX_TRANSPORTS = {
 def pbx_placeholder(connection_id: UUID) -> str:
     """The only number on a connection's inbound trunk: ``pbx-<connection id>``."""
     return f"{PBX_TRUNK_PREFIX}{connection_id}"
+
+
+# Server codes that refuse a dial request itself: no call went out.
+_DIAL_REFUSED = frozenset(
+    {
+        api.ServerErrorCode.NOT_FOUND,
+        api.ServerErrorCode.INVALID_ARGUMENT,
+        api.ServerErrorCode.PERMISSION_DENIED,
+        api.ServerErrorCode.UNAUTHENTICATED,
+        api.ServerErrorCode.FAILED_PRECONDITION,
+    }
+)
+
+
+def dial_never_started(exc: BaseException) -> bool:
+    """True when ``exc`` from :meth:`LiveKitClient.create_sip_participant`
+    proves no call went out: the server refused the request itself. A SIP
+    answer (:class:`SipCallError`) or a timeout is not such proof."""
+    return (
+        isinstance(exc, api.ServerError)
+        and not isinstance(exc, SipCallError)
+        and exc.code in _DIAL_REFUSED
+    )
 
 
 class WorkerGaveUp(Exception):
@@ -153,6 +179,14 @@ class LiveKitClient:
         """Delete a previously-created explicit agent dispatch."""
         await self._lkapi.agent_dispatch.delete_dispatch(dispatch_id, room_name)
 
+    async def room_exists(self, room_name: str) -> bool:
+        """True while LiveKit still has the room (a room is gone once every
+        participant left or it was deleted)."""
+        result = await self._lkapi.room.list_rooms(
+            api.ListRoomsRequest(names=[room_name])
+        )
+        return any(r.name == room_name for r in result.rooms)
+
     async def delete_room(self, room_name: str) -> None:
         """Delete a room and disconnect any participants still inside it."""
         await self._lkapi.room.delete_room(api.DeleteRoomRequest(room=room_name))
@@ -168,6 +202,7 @@ class LiveKitClient:
         wait_until_answered: bool = False,
         ringing_timeout_seconds: int | None = None,
         failover: bool = True,
+        max_call_duration_seconds: int | None = None,
     ) -> api.SIPParticipantInfo:
         """Place an outbound SIP call into ``room_name`` via LiveKit.
 
@@ -183,6 +218,9 @@ class LiveKitClient:
         ``failover=False`` sends the request once, never to another region:
         an error then belongs to that one attempt (the SDK otherwise replays
         a request after a timeout or a 5xx and raises only the last error).
+
+        ``max_call_duration_seconds`` is a native backstop including ringing;
+        None omits the field and keeps LiveKit's existing defaults.
         """
         request = api.CreateSIPParticipantRequest(
             sip_trunk_id=sip_trunk_id,
@@ -196,6 +234,8 @@ class LiveKitClient:
         )
         if ringing_timeout_seconds is not None:
             request.ringing_timeout.seconds = ringing_timeout_seconds
+        if max_call_duration_seconds is not None:
+            request.max_call_duration.seconds = max_call_duration_seconds
         lkapi = self._lkapi
         if not failover:
             if self._lkapi_once is None:

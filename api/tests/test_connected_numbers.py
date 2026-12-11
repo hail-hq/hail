@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import aiohttp
 import pytest
-from hailhq.api import connected_numbers
+from hailhq.api import check_calls, connected_numbers
 from hailhq.api.connected_numbers import (
     CHECK_LINE_SECONDS,
     CHECK_MAX_DURATION_SECONDS,
@@ -1053,7 +1053,7 @@ def sleeps(monkeypatch):
 def activates_then_releases(number):
     """A ``release_pool_reservation`` stand-in: the inbound side's pass lands
     after the poll gave up, just before the finalize commits."""
-    real = connected_numbers.release_pool_reservation
+    real = check_calls.release_pool_reservation
     number_id = number.id
 
     async def _release(db, *, call_id):
@@ -1222,7 +1222,7 @@ async def test_check_notifies_the_rater_after_the_commit(
     async_session, check_lk, pbx_number, pool_number, monkeypatch
 ):
     seen = []
-    monkeypatch.setattr(connected_numbers, "notify_usage_event_recorded", seen.append)
+    monkeypatch.setattr(check_calls, "notify_usage_event_recorded", seen.append)
     result = await check_connected_number(async_session, check_lk, pbx_number)
     usage = await usage_rows(result.call_id)
     assert seen == [str(usage[0].id)]
@@ -1652,7 +1652,7 @@ async def test_late_pass_still_counts(
 ):
     check_lk.create_sip_participant.side_effect = inbound_says("arrived")
     monkeypatch.setattr(
-        connected_numbers,
+        check_calls,
         "release_pool_reservation",
         activates_then_releases(pbx_number),
     )

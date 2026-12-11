@@ -12,7 +12,12 @@ import pytest
 from hailhq.api.number_orders import finish_order
 from hailhq.core import inbound_calls
 from hailhq.core.billing import get_balance_cents, has_funds, monthly_fee_ref
-from hailhq.core.call_allowance import hold_parts, plan_minutes_left, plan_split
+from hailhq.core.call_allowance import (
+    fees_from_plan,
+    hold_parts,
+    plan_minutes_left,
+    plan_split,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.internal_webhook import CallQuote
@@ -38,7 +43,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .conftest import insert_org_and_key
-from .test_call_balance_cap import _handover
+from .test_call_balance_cap import _handover, _hold
 from .test_verifications_api import pinned_catalog  # noqa: F401 (autouse fixture)
 
 SECRET = "test-internal-secret"
@@ -241,6 +246,27 @@ def test_plan_split():
     assert hold_parts(recorded, Decimal(0), 6, 5) == (Decimal(16), Decimal(5))
 
 
+def test_fees_from_plan():
+    # A 300¢ per-call fee the plan pays with 40 plan minutes.
+    fee = [(Decimal(300), Decimal(40))]
+    # Enough plan minutes: the plan pays the fee and 60 minutes are left.
+    assert fees_from_plan(Decimal(100), fee) == (Decimal(300), Decimal(60), Decimal(40))
+    # Too few plan minutes: the balance pays the fee, as before.
+    assert fees_from_plan(Decimal(30), fee) == (Decimal(0), Decimal(30), Decimal(0))
+    # No plan share for the fee: the balance pays it.
+    assert fees_from_plan(Decimal(100), [(Decimal(300), Decimal(0))]) == (
+        Decimal(0),
+        Decimal(100),
+        Decimal(0),
+    )
+    # A handover: the call's fee, then each earlier dial's, while minutes last.
+    fees = fee + [(Decimal(150), Decimal(20))] * 2
+    assert fees_from_plan(Decimal(70), fees) == (Decimal(450), Decimal(10), Decimal(60))
+    # The rest of the minutes then run on the plan with an empty wallet.
+    quote = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
+    assert plan_split(Decimal(0), Decimal(60), quote, Decimal(0)) == (60, 60)
+
+
 @pytest.fixture()
 def quote(monkeypatch):
     class Quote:
@@ -248,7 +274,7 @@ def quote(monkeypatch):
             Decimal(10), Decimal(0), Decimal(1), Decimal(10)
         )
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         return Quote.price
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -289,6 +315,32 @@ async def test_call_runs_on_plan_minutes(
     # The live call holds every plan minute: the next call is refused.
     assert await plan_minutes_left(async_session, org) == 0
     assert (await _call(client, key)).status_code == 402
+
+
+async def test_plan_pays_a_per_call_fee_with_an_empty_wallet(
+    client, async_session, livekit_mock, add_phone_number, quote
+):
+    # A premium number: 300¢ a call, which 40 plan minutes pay.
+    quote.price = CallQuote(
+        Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40)
+    )
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org, max_duration_seconds=3600)
+    )
+    await async_session.commit()
+    await add_phone_number(async_session, org)
+    await _plan(async_session, org, minutes=52)
+    r = await _call(client, key)
+    assert r.status_code == 201, r.text
+    call_id = uuid.UUID(r.json()["id"])
+    async_session.expire_all()
+    call = await async_session.get(Call, call_id)
+    # 40 plan minutes pay the fee, 12 pay the call minutes.
+    assert call.max_duration_seconds == 12 * 60 - 10
+    hold = await async_session.get(CallBalanceHold, call_id)
+    assert hold.cents == 0
+    assert hold.plan_minutes == 52
 
 
 async def test_quote_without_plan_fields_is_todays_cap(
@@ -357,6 +409,34 @@ async def test_unpriced_handover_needs_credits(
     assert data["ok"] is False
 
 
+async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
+    client, async_session, add_phone_number, monkeypatch
+):
+    # Each line: 10¢ a minute (1 plan minute) and a 300¢ fee (40 plan minutes).
+    alone = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
+    both = CallQuote(Decimal(20), Decimal(600), Decimal(2), Decimal(20), Decimal(80))
+
+    async def fake(org, legs):
+        return both if len(legs) == 2 else alone
+
+    monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
+    monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    # The pinned test catalog does not sell the contact's country.
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.sells_in", lambda c: True)
+    monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    await _plan(async_session, org, minutes=600)
+    data, call = await _handover(
+        client, async_session, add_phone_number, 0, timedelta(seconds=90), org=org
+    )
+    assert data["ok"] is True, data
+    hold = await _hold(async_session, call.id)
+    # No credits: the plan pays both fees (80 plan minutes) and the minutes.
+    assert hold.cents == 0
+    assert hold.plan_minutes >= 80
+
+
 # ---------------------------------------------------------------------------
 # Inbound calls the plan pays for
 
@@ -371,7 +451,7 @@ def inbound(monkeypatch):
         )
         quotes = 0
 
-    async def fake(org, legs, recording):
+    async def fake(org, legs):
         Inbound.quotes += 1
         return Inbound.price
 
