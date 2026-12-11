@@ -386,8 +386,9 @@ class CallCreate(ConsentAttestationMixin):
             "TTS voice, VAD, turn-detection, and spoken-language settings "
             "for this call. With agent_id, each key you send replaces the "
             "agent's and the other keys come from the agent. The agent's "
-            "voice stays while you name no voice and keep the agent's "
-            "language; a new language uses that language's default voice."
+            "voice stays while you send neither voice_id nor voice_provider "
+            "and keep the agent's language; a new language uses that "
+            "language's default voice."
         ),
     )
     metadata: dict = Field(
@@ -1964,9 +1965,9 @@ class AgentCreate(BaseModel):
             "Opening line. The AI line, when it is on, comes first. It is said "
             "as written, except that a hello the AI line already said is "
             "usually left out (not on your own model). On a call the agent "
-            "answers with no AI line set on the agent or workspace, a short "
-            "built-in AI line, in the call's language, goes after the "
-            "greeting's first sentence (or first, when the greeting is one "
+            "answers with Hail's built-in AI line, a short form of that "
+            "line, in the call's language, goes after the greeting's first "
+            "sentence (or first, when the greeting is one "
             "question). Omitted: on a call the agent answers, it speaks the AI "
             "line when it is on, then waits for the caller; on a call it "
             "places, its model usually writes a short opening after pickup."

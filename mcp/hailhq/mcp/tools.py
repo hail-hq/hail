@@ -2514,7 +2514,7 @@ _AGENT_PROMPT = _d(
 )
 _AGENT_FIRST_MESSAGE = _d(
     "Greeting. The AI disclosure comes first, except on calls the agent answers "
-    "with no custom AI line: a short built-in AI line, in the call's language, goes "
+    "with Hail's built-in AI line: a short form of it, in the call's language, goes "
     "after the greeting's first sentence, or first when the greeting is one question. "
     "The greeting is said as written, except that a hello the disclosure already "
     "said is usually left out (not on a customer's own model, workspace or per call). "
