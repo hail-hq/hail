@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "03ce89253849d4000ae38dcc2e43f35e0b748fa9222399c4d7e442da0cadb424",
+    (None, None): "c014ce1b4991c04a55020e86493b5d4517054d06ae64b71935b87aa641e21f21",
     (None, "inbound"): (
-        "38ba1285ceec855fa777c1c25c73a3a3e198f82a9a797f39d42a6c0371a0b226"
+        "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
     ),
     ("Be kind.", None): (
-        "9ef0bb5b9aae747f5509178d249fdd4e859edaa61652253fcbd9abed108066f7"
+        "c1437f39469909ee26a5d0aaafda4db27cb8a095d3bba92bede513cc209486ed"
     ),
     ("Be kind.", "inbound"): (
-        "c88593b1d4236a3fbc4776fcc20215f0dd64d98680dd8e8fe7dac125b1c52e4e"
+        "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
     ),
 }
 
@@ -270,12 +270,14 @@ def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
 
 
 def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
-    """A mailbox reached after the greeting gets one short message and the
-    call ends, instead of a silent wait for a person who never comes."""
-    for direction in (None, "inbound"):
-        text = prompts.build_voice_instructions(None, direction)
-        assert "is a voicemail box: no person will answer" in text
-        assert "then say goodbye and use end_call." in text
+    """On a call Hail places, a mailbox reached after the greeting gets one
+    short message and the call ends, instead of a silent wait for a person
+    who never comes. Call screening is answered, not taken for a mailbox."""
+    text = prompts.build_voice_instructions(None, None)
+    assert "is a voicemail box: no person will answer" in text
+    assert "Call screening asks only who is calling and why" in text
+    assert "never the number you called" in text
+    assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
     no_end = prompts.build_voice_instructions(None, None, tool_names=[])
     assert "then say goodbye and hang up." in no_end
 

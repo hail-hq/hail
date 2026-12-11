@@ -268,6 +268,20 @@ Hail console under Calls, Call settings, then Language and voice.\""""
 # punctuation instead. The no-emoji
 # rule is the real fix for emoji reaching TTS: the LLM hands its raw text to
 # the TTS engine, so we stop emission at the source.
+# Calls Hail places only: a voicemail box reached after the greeting (through
+# a phone menu, or a menu that ends in a message box). At pickup, answering
+# machine detection hangs up on a mailbox instead (see the voicebot's
+# hangup_no_answer): a greeting cut by the beep is worse than silence, but here
+# the whole message is said. Owner decision, 2026-12-11.
+_MAILBOX_RULES = """\
+- Call screening asks only who is calling and why, so the person can choose \
+to pick up: answer it in one sentence and wait.
+- A recording that asks you to leave a message, speak after a tone, or leave \
+your phone number is a voicemail box: no person will answer. Do not wait. \
+Leave one short message (who you are, who you call for, and why, plus a \
+callback number only when your instructions give one, never the number you \
+called), then say goodbye and use end_call."""
+
 VOICE_PREAMBLE = (
     """\
 You are an AI voice assistant on a live telephone call, placing the call on \
@@ -340,10 +354,7 @@ rarely, and keep the name they first gave unless they correct it.
 speaking — a menu cannot hear you. Choose the option that advances the call, \
 or the one for a human operator when none fits. Press a key only after the \
 menu has said that option, even when your instructions name the key.
-- A recording that asks callers to state their name, number, or reason, or \
-to leave a message, is a voicemail box: no person will answer. Do not wait. \
-Leave one short message (who you are, who you call for, why, and how to \
-reach them), then say goodbye and use end_call.
+{mailbox}
 - Speech that does not fit the conversation may be other voices in the \
 background, like a TV: do not treat it as a request. Ask once whether they said something to \
 you, and after that ignore it.
@@ -370,7 +381,9 @@ extend_call to add minutes.
 decline the rest.
 - For medical, legal, or financial matters, give general information only and \
 suggest a qualified professional.
-- Share only what the call requires.""".replace("{closing}", _OUTBOUND_CLOSING)
+- Share only what the call requires.""".replace("{closing}", _OUTBOUND_CLOSING).replace(
+        "{mailbox}", _MAILBOX_RULES
+    )
     + f"\n\n{PLATFORM_PRIVACY}\n\n{SETTINGS_HELP_STUB}"
 )
 
@@ -386,6 +399,7 @@ PRIVACY_REMINDER = (
 # when asked. (Without this the model is told it placed the call.)
 VOICE_PREAMBLE_INBOUND = (
     VOICE_PREAMBLE.replace(_OUTBOUND_CLOSING, _INBOUND_CLOSING)
+    .replace(_MAILBOX_RULES + "\n", "")
     .replace(
         "placing the call on behalf of the person who set it up",
         "answering the call on behalf of the business or person who owns the number",
