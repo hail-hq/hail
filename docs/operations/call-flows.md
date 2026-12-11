@@ -203,7 +203,11 @@ before the recording starts:
   greeting; the recording waits for it.
 
 Each person a ring connects hears it too: inside the `press_1` prompt, or
-after a `detect` verdict, before they join. With the switch off, a call that
+after a `detect` verdict, before they join. The recording takes nothing of
+that person until they are joined with the caller: not their greeting or a
+voicemail box, not their key press, not the prompt played to them
+(`RingPrivacy` in `hailhq.voicebot.recording`). A person who never joins
+leaves nothing in the file. The caller's ringback may be in it. With the switch off, a call that
 starts with a ring records nothing until an agent that records takes over.
 
 ## Loop guards

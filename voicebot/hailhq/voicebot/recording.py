@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from uuid import UUID
 
@@ -194,6 +195,79 @@ DTMF_MS = 100
 
 # The recorder of each room in this process, for note_dtmf.
 _recorders: dict[int, CallRecorder] = {}
+
+
+class RingPrivacy:
+    """What the recording leaves out while a call flow ring rings.
+
+    A person who picks up hears the recording notice before they are joined
+    with the caller. Until then nothing of their leg is recorded: not their
+    audio (a greeting, a voicemail box), not their keypad presses, not the
+    prompt played to them. A leg that is never joined leaves nothing in the
+    file. Registered by :class:`hailhq.voicebot.answer_check.LegAudio`.
+    """
+
+    def __init__(self, is_leg: Callable[[str], bool]) -> None:
+        self.is_leg = is_leg
+        # Legs this ring saw: after it closes, only these stay out.
+        self.seen: set[str] = set()
+        self.joined: set[str] = set()
+        # The voicebot's own tracks played to one leg only (its prompt).
+        self.leg_tracks: set[str] = set()
+        self.closed = False
+
+    def left_out(self, identity: str) -> bool:
+        """``identity`` is a ring leg not joined with the caller."""
+        if identity in self.joined:
+            return False
+        if self.closed:
+            return identity in self.seen
+        return self.is_leg(identity)
+
+
+class _LazyActivity:
+    """A timeline entry made at the first sound it records."""
+
+    def __init__(self, make: Callable[[], _Activity]) -> None:
+        self._make = make
+        self._activity: _Activity | None = None
+
+    def feed(self, mono, at_ms: int) -> None:
+        if self._activity is None:
+            self._activity = self._make()
+        self._activity.feed(mono, at_ms)
+
+
+_ring_privacy: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def ring_privacy(room: rtc.Room, is_leg: Callable[[str], bool]) -> RingPrivacy:
+    """Keep the ring legs ``is_leg`` names out of ``room``'s recording until
+    each is joined (``RingPrivacy.joined``)."""
+    privacy = RingPrivacy(is_leg)
+    try:
+        _ring_privacy.setdefault(room, []).append(privacy)
+    except TypeError:  # a room that cannot be weakly referenced (a test stub)
+        logger.warning("recording cannot see the ring legs of this room")
+    return privacy
+
+
+def _left_out(room: rtc.Room, identity: str | None) -> bool:
+    if not identity:
+        return False
+    try:
+        return any(p.left_out(identity) for p in _ring_privacy.get(room, ()))
+    except TypeError:  # a room that cannot be weakly referenced
+        return False
+
+
+def _leg_track(room: rtc.Room, sid: str | None) -> bool:
+    if not sid:
+        return False
+    try:
+        return any(sid in p.leg_tracks for p in _ring_privacy.get(room, ()))
+    except TypeError:
+        return False
 
 
 async def _claim_recording(call_id: UUID, status: str, **values) -> str | None:
@@ -534,11 +608,13 @@ class CallRecorder:
         # The handover pickup mutes the agent's track while a sentence still
         # drains from its source: nobody hears it, so the file does not either.
         if track is not None:
+            room = self._room
             self._add_track(
                 track,
                 AGENT_CHANNEL,
                 self._speaker("", "agent", AGENT_CHANNEL),
-                silent=lambda: track.muted,
+                # A prompt played to a ring leg only is not in the file.
+                silent=lambda: track.muted or _leg_track(room, track.sid),
             )
 
     def _on_subscribed(self, track, pub, participant) -> None:
@@ -549,8 +625,16 @@ class CallRecorder:
             role = self._role_of(identity)
         except Exception:
             identity, role = track.sid, "participant"
+        room = self._room
         self._add_track(
-            track, OTHERS_CHANNEL, self._speaker(identity, role, OTHERS_CHANNEL)
+            track,
+            OTHERS_CHANNEL,
+            # Named on the timeline at its first recorded sound: a ring leg
+            # that is never joined has no entry.
+            _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL)),
+            # A ring leg is recorded only once it is joined with the caller,
+            # after it heard the recording notice.
+            silent=lambda: _left_out(room, identity),
         )
 
     def _on_unsubscribed(self, track, pub, participant) -> None:
@@ -567,6 +651,9 @@ class CallRecorder:
             )
 
     def _on_dtmf(self, event: rtc.SipDTMF) -> None:
+        who = getattr(getattr(event, "participant", None), "identity", None)
+        if _left_out(self._room, who):
+            return  # a ring leg's key press before it is joined
         self._add_tone(event.digit, OTHERS_CHANNEL)
 
     def _add_tone(self, digit: str, channel: int) -> None:

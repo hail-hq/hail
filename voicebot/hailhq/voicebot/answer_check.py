@@ -35,6 +35,7 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.pickup import PickupAudio, transcribe_and_classify
 from hailhq.voicebot.pipeline import build_tts
+from hailhq.voicebot.recording import ring_privacy
 from hailhq.voicebot.spoken_lines import say_caller, spoken_lines
 from livekit import rtc
 from livekit.api import UpdateSubscriptionsRequest
@@ -130,6 +131,8 @@ class LegAudio:
         self._ringback_sid: str | None = None
         # The legs a failed background hold must drop; set by the ring.
         self.on_hold_failed: Callable[[str], None] | None = None
+        # The call's recording leaves each leg out until it is joined.
+        self.privacy = ring_privacy(ctx.room, is_leg)
 
     # -- subscriptions ----------------------------------------------------
 
@@ -169,6 +172,7 @@ class LegAudio:
         """``leg`` hears only the voicebot's tracks meant for it; nobody else
         hears ``leg``. Safe to repeat."""
         self.held.add(leg)
+        self.privacy.seen.add(leg)
         hear_off = [s for other in self._others(leg) for s in self._sids(other)]
         hear_off += [sid for sid in self._local_sids() if self.private.get(sid) != leg]
         await self._subscribe(leg, hear_off, False)
@@ -184,6 +188,8 @@ class LegAudio:
         shared = [sid for sid in self._local_sids() if sid not in self.private]
         await self._subscribe(leg, self._sids(self.caller) + shared, True)
         await self._subscribe(self.caller, self._sids(leg), True)
+        # Joined, after the recording notice: the recording takes it now.
+        self.privacy.joined.add(leg)
 
     # -- room events --------------------------------------------------------
 
@@ -202,6 +208,7 @@ class LegAudio:
     def _on_joined(self, participant: Any) -> None:
         identity = participant.identity
         if self.is_leg(identity):
+            self.privacy.seen.add(identity)
             self._spawn(identity, self.hold_apart(identity))
             return
         # Anyone else never hears a held leg or a track meant for another.
@@ -224,6 +231,9 @@ class LegAudio:
         self.ctx.room.on("track_published", self._on_track)
 
     async def aclose(self) -> None:
+        # Legs that join later are another ring's (or a late pickup this
+        # ring hangs up): only the legs it saw stay out of the recording.
+        self.privacy.closed = True
         for event, handler in (
             ("participant_connected", self._on_joined),
             ("track_published", self._on_track),
@@ -254,6 +264,9 @@ class LegAudio:
         sid = publication.sid
         self.private[sid] = owner
         self._sources[sid] = source
+        if self.is_leg(owner):
+            # Played to that leg only: not in the call's recording.
+            self.privacy.leg_tracks.update(s for s in (sid, track.sid) if s)
         for other in self._others(owner):
             await self._subscribe(other, [sid], False)
         return sid

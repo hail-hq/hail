@@ -258,6 +258,112 @@ async def test_key_presses_are_written_as_tones(async_session, storage, tmp_path
     assert max(_level(left, s / 10, s / 10 + 0.1, 1336) for s in range(14)) < 0.005
 
 
+# --- a call flow ring: a person is recorded only once joined ----------------
+
+
+def _ring_leg(identity: str) -> bool:
+    return identity.startswith("fwd-")
+
+
+def _ring_role(identity: str) -> str:
+    return "handover_contact" if _ring_leg(identity) else "caller"
+
+
+async def test_a_ring_leg_is_recorded_only_after_it_joins(
+    async_session, storage, tmp_path
+):
+    """Before the person is joined with the caller (they have not heard the
+    recording notice yet), their audio, their key press and the prompt
+    played to them are not in the file. The caller's ringback may be."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent, caller = Source("agent", 24_000), Source("caller")
+    ringback, prompt, leg = Source("ringback"), Source("prompt"), Source("leg")
+    room.local_participant.track_publications["agent"] = agent.pub
+    room.remote_participants["caller"] = SimpleNamespace(
+        identity="caller-1", track_publications={"caller": caller.pub}
+    )
+    privacy = recording.ring_privacy(room, _ring_leg)
+    rec = await CallRecorder.start(call_id, room, role_of=_ring_role)
+    assert rec is not None
+    room.emit("local_track_published", ringback.pub, ringback.track)
+    privacy.leg_tracks.add(prompt.track.sid)
+    room.emit("local_track_published", prompt.pub, prompt.track)
+    room.emit(
+        "track_subscribed", leg.track, leg.pub, SimpleNamespace(identity="fwd-c-1")
+    )
+    # Held apart: the leg greets, hears its prompt, presses 1.
+    await asyncio.gather(
+        agent.play(1.0, None),
+        ringback.play(1.0, 440),
+        prompt.play(1.0, 900),
+        leg.play(1.0, 1100),
+    )
+    room.emit(
+        "sip_dtmf_received",
+        rtc.SipDTMF(code=1, digit="1", participant=SimpleNamespace(identity="fwd-c-1")),
+    )
+    # Joined with the caller: now it is recorded.
+    privacy.joined.add("fwd-c-1")
+    await asyncio.gather(agent.play(1.0, None), leg.play(1.0, 1500))
+    rec.stop_capture()
+    await rec.finish()
+
+    call = await _call(async_session, call_id)
+    left, right = _decode(storage.objects[call.recording_s3_key], tmp_path / "r.ogg")
+    assert _heard(left, 440)  # the caller's ringback
+    assert not _heard(left, 900)  # the prompt to the leg
+    assert not _heard(right, 1100)  # the leg before it joined
+    assert _heard(right, 1500)  # the leg after it joined
+    # "1" is 697 + 1209 Hz: the leg's key press is not written.
+    assert max(_level(right, t / 10, t / 10 + 0.1, 1209) for t in range(25)) < 0.005
+    speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
+    assert "handover_contact" in speakers
+
+
+async def test_a_ring_leg_that_never_joins_leaves_nothing(
+    async_session, storage, tmp_path
+):
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent, leg = Source("agent", 24_000), Source("leg")
+    room.local_participant.track_publications["agent"] = agent.pub
+    privacy = recording.ring_privacy(room, _ring_leg)
+    rec = await CallRecorder.start(call_id, room, role_of=_ring_role)
+    assert rec is not None
+    participant = SimpleNamespace(identity="fwd-c-1")
+    room.emit("track_subscribed", leg.track, leg.pub, participant)
+    privacy.seen.add("fwd-c-1")
+    await asyncio.gather(agent.play(1.0, None), leg.play(1.0, 1100))
+    # Hung up without being joined; the ring ends.
+    room.emit("track_unsubscribed", leg.track, leg.pub, participant)
+    privacy.closed = True
+    await agent.play(0.5, None)
+    rec.stop_capture()
+    await rec.finish()
+
+    call = await _call(async_session, call_id)
+    left, right = _decode(storage.objects[call.recording_s3_key], tmp_path / "n.ogg")
+    assert not _heard(right, 1100) and not _heard(left, 1100)
+    speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
+    assert speakers == {"agent"}
+
+
+def test_a_closed_ring_keeps_only_the_legs_it_saw():
+    """After the ring ends, a later leg of the same call (another ring, an
+    agent's own handover) is recorded; the legs it saw stay out unless
+    joined."""
+    privacy = recording.RingPrivacy(_ring_leg)
+    privacy.seen.update({"fwd-c-1", "fwd-c-2"})
+    privacy.joined.add("fwd-c-2")
+    assert privacy.left_out("fwd-c-1") and privacy.left_out("fwd-c-9")
+    privacy.closed = True
+    assert privacy.left_out("fwd-c-1")
+    assert not privacy.left_out("fwd-c-2")
+    assert not privacy.left_out("fwd-c-9")
+    assert not privacy.left_out("caller-1")
+
+
 @pytest.mark.parametrize(
     "limit,value",
     [

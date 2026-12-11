@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from hailhq.voicebot import answer_check
+from hailhq.voicebot import answer_check, recording
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit.agents.voice.amd import AMDCategory
 
@@ -294,6 +295,42 @@ async def test_held_leg_does_not_hear_shared_local_track():
     # FakeLocalParticipant publishes TR_audio (the agent's voice).
     [leg_off] = [s for i, s, on in _subs(ctx) if i == LEG and not on]
     assert "TR_audio" in leg_off
+
+
+async def test_recording_leaves_a_leg_out_until_it_is_joined():
+    """The ring tells the call's recording which legs to leave out: every
+    leg until it is joined, after the notice; after the ring, only the legs
+    it saw."""
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    await audio.hold_apart(LEG)
+    assert recording._left_out(ctx.room, LEG)
+    assert not recording._left_out(ctx.room, CALLER)
+    await audio.join(LEG)
+    assert not recording._left_out(ctx.room, LEG)
+    assert recording._left_out(ctx.room, OTHER)
+    await audio.aclose()
+    # Closed: a leg it never saw belongs to someone else now.
+    assert not recording._left_out(ctx.room, OTHER)
+
+
+async def test_a_prompt_to_a_leg_is_left_out_of_the_recording():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    published = iter(["TR_prompt", "TR_ringback"])
+
+    async def publish_track(_track, _options):
+        return SimpleNamespace(sid=next(published))
+
+    ctx.room.local_participant.publish_track = publish_track
+    ctx.room.local_participant.unpublish_track = AsyncMock()
+    prompt = await audio._publish_private(LEG, "prompt", 24_000)
+    ringback = await audio._publish_private(CALLER, "ringback", 24_000)
+    assert recording._leg_track(ctx.room, prompt)
+    assert not recording._leg_track(ctx.room, ringback)
+    await audio.aclose()
 
 
 def test_ringback_has_tone_and_silence():
