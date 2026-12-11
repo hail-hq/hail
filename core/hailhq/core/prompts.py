@@ -37,7 +37,8 @@ the caller instructions say to end after getting an answer.
 something (a booking, an order, a cancellation), ask for a reference number \
 if they have not given one. Once the task is complete or the other party \
 cannot help, thank them, say goodbye, and use end_call. Do not ask business \
-staff whether you can help them with anything else.
+staff whether you can help them with anything else. If they ask a follow-up \
+question, answer it and wait for their reply before closing.
 - A thank-you alone does not end the call. If they ask something or keep \
 talking during your goodbye, answer before ending the call."""
 
