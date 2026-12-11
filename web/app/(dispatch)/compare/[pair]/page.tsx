@@ -9,6 +9,7 @@ import {
   TTSCompareTable,
 } from "@/components/compare-table";
 import { DeprecationNotice } from "@/components/deprecation-notice";
+import { AsOfDay } from "@/components/render-time";
 import { SITE_ORIGIN } from "@/lib/url";
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import { modelComparisonSchema } from "@/lib/model-schema";
@@ -74,8 +75,6 @@ export default async function PairPage({
 
   const [a, b] = entry.models;
   const currentIds = [a.model_id, b.model_id];
-  const today = new Date().toISOString().slice(0, 10);
-
   return (
     <>
       <JsonLd
@@ -89,7 +88,7 @@ export default async function PairPage({
       <div className="dispatch-tape">
         <div className="wrap row">
           <div className="left">
-            <span className="dot">●</span> hail.so / dispatch · {today} ·
+            <span className="dot">●</span> hail.so / dispatch · <AsOfDay /> ·
             compare
           </div>
           <div className="right">

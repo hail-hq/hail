@@ -39,11 +39,12 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.route_prefixes import request_mount_prefix
-from hailhq.core.agent_tools.registry import known_tool_names
+from hailhq.core.agent_tools.registry import known_tool_names, unlisted_tool_names
 from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
+    fees_from_plan,
     hold,
     hold_parts,
     hold_until,
@@ -54,9 +55,14 @@ from hailhq.core.call_allowance import (
 )
 from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.carrier_routing import PBX, voice_route
-from hailhq.core.compliance_gate import check_call_allowed
-from hailhq.core.config import settings
+from hailhq.core.compliance_gate import (
+    GateResult,
+    SendContent,
+    check_call_allowed,
+    check_send_intent_released,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
@@ -78,7 +84,11 @@ from hailhq.core.pool import (
     claim_pool_number,
     release_pool_reservation,
 )
-from hailhq.core.provider_config import load_org_provider_configs, provider_cipher
+from hailhq.core.provider_config import (
+    load_org_provider_configs,
+    own_tts_key_provider,
+    provider_cipher,
+)
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     TERMINAL_CALL_STATUSES,
@@ -92,7 +102,8 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_check import check_voice_settings
+from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
+from hailhq.core.voice_check import language_problem, own_voice_problem
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -136,10 +147,10 @@ def _invalid_agent_voice(agent_id: UUID, fields: list[str]) -> str:
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
-
-    ``voice_config`` merges one level deeper, field by field: a call that
-    sends only ``language`` keeps the agent's ``voice_id``, and a call that
-    sends only ``voice_id`` keeps the agent's language."""
+    ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
+    its ``voice_provider``) stays only while the request names neither and
+    keeps the agent's language: a voice is chosen for its language, and the
+    two halves of a voice never come from different sources."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
@@ -150,28 +161,32 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
             saved = {
                 k: v for k, v in (value or {}).items() if k in VoiceConfig.model_fields
             }
-            dropped = sorted(set(value or {}) - set(saved))
-            if dropped:
+            if dropped := sorted(set(value or {}) - set(saved)):
                 logger.warning(
                     "agent %s voice_config: ignored keys %s", agent.id, dropped
                 )
+            if "voice_config" in sent:
+                request = body.voice_config
+                keys = request.model_fields_set
+                new_language = "language" in keys and (request.language or "en") != (
+                    saved.get("language") or "en"
+                )
+                if keys & {"voice_id", "voice_provider"} or new_language:
+                    saved.pop("voice_id", None)
+                    saved.pop("voice_provider", None)
+                saved.update(request.model_dump(include=keys))
             try:
-                update[field] = VoiceConfig.model_validate(
-                    {
-                        **saved,
-                        **body.voice_config.model_dump(mode="json", exclude_unset=True),
-                    }
-                )
+                value = VoiceConfig.model_validate(saved)
             except ValidationError as exc:
-                fields = sorted(
-                    {".".join(str(p) for p in e["loc"]) for e in exc.errors()}
-                )
                 logger.warning(
                     "agent %s voice_config not valid: %s", agent.id, exc.errors()
                 )
-                raise InvalidAgentVoice(fields) from exc
-        elif field not in sent:
-            update[field] = value
+                raise InvalidAgentVoice(
+                    sorted({".".join(map(str, e["loc"])) for e in exc.errors()})
+                ) from exc
+        elif field in sent:
+            continue
+        update[field] = value
     return body.model_copy(update=update)
 
 
@@ -282,6 +297,30 @@ TOO_MANY_CALLS_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
+async def _refuse_blocked(
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    to: str,
+    gate: GateResult,
+) -> NoReturn:
+    """403: the compliance gate or the send intent check refused the call."""
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="call.blocked",
+        resource_type="call",
+        resource_id=None,
+        payload={"to": to, "reason": gate.reason, "checks": gate.checks},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise await cache_failure(
+        idem,
+        HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=gate.reason),
+    )
+
+
 async def _refuse_too_many_calls(
     db: AsyncSession,
     principal: Principal,
@@ -320,7 +359,6 @@ async def _cap_to_balance(
     db: AsyncSession,
     principal: Principal,
     idem: IdempotencyContext | None,
-    call_metadata: dict,
     max_duration_seconds: int,
     *,
     legs: list[dict[str, str]],
@@ -334,18 +372,13 @@ async def _cap_to_balance(
     402 when the balance is 0 or below: plan minutes cannot be set aside
     without a price."""
     org = principal.organization_id
-    quote = await quote_call_price(
-        str(org), legs, bool(call_metadata.get("recording_enabled"))
-    )
+    quote = await quote_call_price(str(org), legs)
     if quote is None:
         if await get_balance_cents(db, org) <= 0:
             await _refuse_unfunded(db, principal, idem, legs)
         logger.warning("call price unknown for org %s; default limit", org)
-        # A limit of 0 means none (HAIL_VOICE_MAX_DURATION_SECONDS=0).
         return (
-            shorter_limit(
-                max_duration_seconds, settings.hail_voice_max_duration_seconds
-            ),
+            shorter_limit(max_duration_seconds, default_call_limit_seconds()),
             None,
         )
     per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
@@ -353,17 +386,23 @@ async def _cap_to_balance(
     now = datetime.now(timezone.utc)
     on_plan_left = (
         await plan_minutes_left(db, org, now=now)
-        if quote.plan_minutes_per_minute > 0
+        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
         else Decimal(0)
     )
+    # The per-call fee first: from the plan when its minutes cover it.
+    fee_paid, on_plan_left, fee_plan = fees_from_plan(
+        on_plan_left, [(per_call, quote.plan_minutes_per_call)]
+    )
+    fee = per_call - fee_paid
     minutes, on_plan = plan_split(
-        await available_cents(db, org, now=now), on_plan_left, quote, per_call
+        await available_cents(db, org, now=now), on_plan_left, quote, fee
     )
     if minutes < 1:
         await _refuse_unfunded(db, principal, idem, legs)
     seconds = shorter_limit(max_duration_seconds, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, per_call, paid_minutes(seconds), on_plan)
-    return seconds, (cents, hold_until(now, seconds), per_minute, per_call, plan)
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    until = hold_until(now, seconds)
+    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
 
 
 async def _cleanup_partial_livekit(
@@ -438,7 +477,10 @@ async def create_call(
     the other call.* events) for the status, call.summarized for the transcript
     and a short summary. Requires recipient_consent=true on the request body;
     Hail does not verify lawful basis to contact the recipient, the caller
-    warrants it.
+    warrants it. If a call's instructions read like a sales or promotional
+    pitch, set message_type to marketing; otherwise Hail refuses the call
+    with 403. Hail also refuses a marketing call whose instructions show the
+    recipient did not agree to hear from you.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:
@@ -461,6 +503,9 @@ async def create_call(
     # Saved agent: fills every field the request left out (explicit fields
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
+    voice_id_explicit = bool(body.voice_config.voice_id)
+    # Read before the agent fills it in: that marks voice_config as sent.
+    voice_config_sent = "voice_config" in body.model_fields_set
     if body.agent_id is not None:
         agent = (
             await db.execute(
@@ -553,29 +598,28 @@ async def create_call(
                     f"unknown tools: {', '.join(unknown)}", loc=["body", "tools"]
                 ),
             )
+        # The hold tool and the settings guide may be named: every call
+        # keeps them whatever the list says, so they are dropped here.
+        unlisted = unlisted_tool_names()
+        body = body.model_copy(
+            update={"tools": [t for t in body.tools if t not in unlisted]}
+        )
 
-    # Voice and language gate, reject before any Call row is created
-    # (hailhq.core.voice_check). The workspace's own speech providers must
-    # serve the language unless their fallback is on. The voice providers are
-    # asked (does the model speak the language, does the voice exist) when
-    # the call changes its agent's saved voice or language, or a call with no
-    # agent sends either; a provider that does not answer lets it through.
-    # A call that keeps its agent's saved pair asks no provider: the agent
-    # save asks when an agent that takes calls gets a new voice or language,
-    # or starts taking calls. Agents saved before this check, or while a
-    # provider did not answer, are not asked again. Failures are cached for
-    # idempotent replay like the other 422 gates.
+    # Language gate, reject before any Call row is created: the workspace's
+    # own speech providers must serve the language unless their fallback is
+    # on (hailhq.core.voice_check). Deterministic on request + org config, so
+    # failures are cached for idempotent replay like the other 422 gates.
     org_rows = await load_org_provider_configs(db, principal.organization_id)
     default_tts = org_rows.get("tts")
-    pair = (body.voice_config.voice_id, body.voice_config.language)
-    if agent is None:
-        ask_provider = pair != (None, None)
-    else:
-        saved_voice = agent.voice_config or {}
-        ask_provider = pair != (
-            saved_voice.get("voice_id"),
-            saved_voice.get("language"),
-        )
+    # The workspace's own voice key is asked about the voice (below) only
+    # when the call changes its agent's saved voice or language, or a call
+    # with no agent sends either. The agent save asks when an agent that
+    # takes calls gets a new voice or language.
+    agent_voice = (agent.voice_config or {}) if agent else {}
+    ask_own_key = (body.voice_config.voice_id, body.voice_config.language) != (
+        agent_voice.get("voice_id"),
+        agent_voice.get("language"),
+    )
     lang = body.voice_config.language or (
         default_tts.params.get("language") if default_tts else None
     )
@@ -585,9 +629,7 @@ async def create_call(
                 "voice_config": body.voice_config.model_copy(update={"language": lang})
             }
         )
-    problem = await check_voice_settings(
-        org_rows, lang, body.voice_config.voice_id, ask_provider=ask_provider
-    )
+    problem = language_problem(org_rows, lang)
     if problem is not None:
         raise await cache_failure(
             idem,
@@ -599,24 +641,50 @@ async def create_call(
     # clean up; the audit entry below carries resource_id=None.
     gate = await check_call_allowed(db, principal.organization_id, body.to)
     if not gate.allowed:
-        actor_user_id, actor_kind = actor_of(principal)
-        await write_audit_log(
-            organization_id=principal.organization_id,
-            api_key_id=principal.api_key_id,
-            action="call.blocked",
-            resource_type="call",
-            resource_id=None,
-            payload={"to": body.to, "reason": gate.reason, "checks": gate.checks},
-            actor_user_id=actor_user_id,
-            actor_kind=actor_kind,
+        await _refuse_blocked(principal, idem, body.to, gate)
+
+    # The voice's provider is saved with the call, so the call never looks it
+    # up. Found before the pool number is locked: a voice list can be slow.
+    # The agent's own voice is not new, so its saved provider is kept. A call
+    # that sends that same voice again is not choosing a new one either,
+    # unless it names another provider for it: that one is checked.
+    sent_voice = body.voice_config
+    same_voice = voice_config_sent and sent_voice.voice_id == agent_voice.get(
+        "voice_id"
+    )
+    if same_voice and agent_voice.get("voice_provider") is None:
+        # An older agent saved no provider. The call keeps the voice as the
+        # agent saved it: a provider named here is not trusted unchecked.
+        sent_voice = sent_voice.model_copy(update={"voice_provider": None})
+    saved_voice = (
+        agent_voice
+        if not voice_config_sent
+        or (
+            same_voice
+            and sent_voice.voice_provider in (None, agent_voice.get("voice_provider"))
         )
+        else None
+    )
+    try:
+        voice = await with_voice_provider(
+            sent_voice,
+            saved_voice,
+            own_key_provider=await own_tts_key_provider(db, principal.organization_id),
+        )
+    except VoiceNeedsOwnKey as exc:
         raise await cache_failure(
-            idem,
-            HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN,
-                detail=gate.reason,
-            ),
-        )
+            idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+        ) from exc
+    voice_config = voice.model_dump()
+    if ask_own_key:
+        problem = await own_voice_problem(org_rows, voice)
+        if problem is not None:
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    problem.message, loc=["body", "voice_config", problem.field]
+                ),
+            )
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
@@ -653,6 +721,35 @@ async def create_call(
         over = await call_limit_reached(db, principal.organization_id, lock=False)
         if over is not None:
             await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
+    # The send intent check reads what the caller wrote (the agent's
+    # instructions when the request left them out). It runs after every
+    # check that refuses for free, so a call that fails anyway never pays
+    # for the model, and before the pool number is locked: it commits and
+    # waits for the model. The commit keeps the agent caps' attempt log, so
+    # a call refused from here on still counts as an attempt. Calls a person
+    # places in the console are not checked: the check covers sends from
+    # API keys and MCP.
+    if not principal.console_session:
+        intent = await check_send_intent_released(
+            db,
+            SendContent(
+                channel="call",
+                parts={
+                    "instructions": body.system_prompt or "",
+                    "opening_line": body.first_message or "",
+                },
+                message_type=body.message_type,
+            ),
+            body.to,
+        )
+        gate.checks.update(intent.checks)
+        if not intent.allowed:
+            await _refuse_blocked(
+                principal,
+                idem,
+                body.to,
+                GateResult(allowed=False, reason=intent.reason, checks=gate.checks),
+            )
     if from_number is None:
         # Only a number that can call: an SMS-only pool number cannot.
         pool_number = await claim_pool_number(db, capability="voice")
@@ -669,8 +766,6 @@ async def create_call(
                 detail="shared call line pool exhausted; try again shortly",
             )
         from_number = pool_number
-
-    voice_config = body.voice_config.model_dump()
 
     # 2. Insert the Call row. Pool path needs flush-then-bind: see
     #    claim_pool_number docstring for the FK dance.
@@ -696,7 +791,7 @@ async def create_call(
     max_duration_seconds = (
         (agent.max_duration_seconds if agent else None)
         or (org_call_settings.max_duration_seconds if org_call_settings else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     ai_disclosure_line = (agent.ai_disclosure_line if agent else None) or (
         org_call_settings.ai_disclosure_line if org_call_settings else None
@@ -707,7 +802,6 @@ async def create_call(
             db,
             principal,
             idem,
-            call_metadata,
             max_duration_seconds,
             legs=[
                 {
@@ -835,6 +929,16 @@ async def create_call(
                     call.id,
                 )
 
+        targets = await handover_targets(
+            db,
+            agent.id if agent else None,
+            call.to_e164,
+            via_pbx=from_number.provider == PBX,
+        )
+        handover_seconds = handover_limit(agent)
+        transfer_enabled = body.tools is None or "transfer_call" in body.tools
+        can_handover = transfer_enabled and any(not t.get("on_call") for t in targets)
+
         dispatch_id = await lk.dispatch_agent(
             room_name=room_name,
             agent_name="hail-voicebot",
@@ -850,19 +954,15 @@ async def create_call(
                 "max_duration_seconds": call.max_duration_seconds,
                 "organization_id": str(call.organization_id),
                 "voice_config": voice_config,
+                "voice_id_explicit": voice_id_explicit,
                 "system_prompt": body.system_prompt,
                 "llm": llm_meta,
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
                 "ai_disclosure_line": ai_disclosure_line,
                 "tools": body.tools,
-                "handover_targets": await handover_targets(
-                    db,
-                    agent.id if agent else None,
-                    call.to_e164,
-                    via_pbx=from_number.provider == PBX,
-                ),
-                "handover_max_duration_seconds": handover_limit(agent),
+                "handover_targets": targets,
+                "handover_max_duration_seconds": handover_seconds,
                 "org_name": await org_name_task,
             },
         )
@@ -882,6 +982,10 @@ async def create_call(
             from_e164=call.from_e164,
             sip_trunk_id=trunk_id,
             participant_identity=f"caller-{call.id}",
+            max_call_duration_seconds=outbound_call_backstop(
+                call.max_duration_seconds,
+                handover_seconds if can_handover else 0,
+            ),
             **({"headers": sip_headers} if sip_headers else {}),
         )
     except WorkerGaveUp:

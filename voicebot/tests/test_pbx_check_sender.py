@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS
 from hailhq.core.models import Call, CallEvent, PhoneNumber
-from hailhq.core.sip_connections import CHECK_EVENT_KIND
+from hailhq.core.sip_connections import (
+    CHECK_EVENT_KIND,
+    CHECK_RING_SECONDS,
+    CHECK_SETUP_SECONDS,
+)
 from hailhq.voicebot import agent
 from hailhq.voicebot.agent import (
     CHECK_SEND_DELAY_SECONDS,
@@ -269,3 +273,9 @@ async def test_check_arrival_ignores_other_calls(async_session):
     other = await _check_call(async_session, "+14155550198")
     await _event(async_session, other, "arrived")
     assert await check_arrival(call_id, seconds=0.05) is False
+
+
+def test_answer_wait_covers_setup_and_ring() -> None:
+    """The wait starts when the voicebot joins, before the API dials: it
+    must cover the call set-up as well as the ring time."""
+    assert agent.CHECK_ANSWER_WAIT_SECONDS >= CHECK_SETUP_SECONDS + CHECK_RING_SECONDS

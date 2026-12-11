@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.config import settings
 from hailhq.core.models import (
     ApiKey,
@@ -28,6 +30,7 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.schemas import CallCreate
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -302,6 +305,8 @@ async def test_post_calls_happy_path_201(
     assert sip_kwargs["to_e164"] == "+14155559999"
     assert sip_kwargs["from_e164"] == pn.e164
     assert sip_kwargs["participant_identity"] == f"caller-{body['id']}"
+    # 300 s limit + 80 s ringing + 30 s grace + 600 s extend_call can add.
+    assert sip_kwargs["max_call_duration_seconds"] == 1010
 
     # Audit log row written.
     audit = (
@@ -1168,6 +1173,7 @@ async def test_per_call_voice_id_rides_in_voice_config(
     assert resp.status_code == 201, resp.text
     metadata = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
     assert metadata["voice_config"]["voice_id"] == "v-custom-1"
+    assert metadata["voice_id_explicit"] is True
 
 
 async def test_post_calls_rejects_unsafe_llm_base_url(
@@ -1237,6 +1243,30 @@ async def test_post_calls_rejects_unknown_tool(
     )
     assert resp.status_code == 422
     assert "launch_rocket" in resp.text
+
+
+async def test_post_calls_accepts_tools_every_call_keeps(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "tools": ["end_call", "wait_for_other_party", "hail_settings_help"],
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    metadata = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert metadata["tools"] == ["end_call"]
 
 
 async def test_post_calls_forwards_tools_in_dispatch_metadata(
@@ -1384,12 +1414,17 @@ async def test_post_calls_dispatch_metadata_org_name_none_on_lookup_failure(
     assert dispatch_kwargs["metadata"]["org_name"] is None
 
 
+@pytest.mark.parametrize(
+    "handover_seconds,expected_native", [(None, 2835), (900, 1935)]
+)
 async def test_post_calls_dispatch_metadata_carries_handover_targets(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
     org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
+    handover_seconds,
+    expected_native,
 ) -> None:
     import json
 
@@ -1409,6 +1444,7 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
             "name": "Helper",
             "system_prompt": "Help.",
             "handover_contacts": [{"contact_id": cid, "note": "Billing"}],
+            "handover_max_duration_seconds": handover_seconds,
         },
         headers=headers,
     )
@@ -1428,6 +1464,69 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
         {"contact_id": cid, "label": "Sam", "note": "Billing"}
     ]
     assert "+14155550111" not in json.dumps(meta)
+    assert (
+        livekit_mock.create_sip_participant.await_args.kwargs[
+            "max_call_duration_seconds"
+        ]
+        == expected_native
+    )
+
+
+@pytest.mark.parametrize(
+    "tools,targets,agent_limit,expected",
+    [
+        (None, [], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        # extend_call is on every call: a `tools` list cannot drop it.
+        ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
+        (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
+        (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
+        # Every call has a limit: a default of 0 means 300 seconds, not none.
+        (None, [{"contact_id": "test", "label": "Sam"}], 0, 2835),
+    ],
+)
+async def test_outbound_native_limit_reserves_only_available_handover(
+    client,
+    async_session,
+    org_and_key,
+    livekit_mock,
+    add_phone_number,
+    monkeypatch,
+    tools,
+    targets,
+    agent_limit,
+    expected,
+):
+    from hailhq.api.routes import calls as calls_mod
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", agent_limit)
+    resolve_targets = AsyncMock(return_value=targets)
+    monkeypatch.setattr(calls_mod, "handover_targets", resolve_targets)
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "Help.",
+            "recipient_consent": True,
+            "tools": tools,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert (
+        livekit_mock.create_sip_participant.await_args.kwargs[
+            "max_call_duration_seconds"
+        ]
+        == expected
+    )
+    assert (
+        livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["handover_targets"]
+        == targets
+    )
+    resolve_targets.assert_awaited_once()
 
 
 async def test_voice_config_stt_rejected_422(
@@ -1940,6 +2039,29 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert md["ai_disclosure"] is True
     assert md["system_prompt"] == "Screen the candidate."
 
+    # voice_config merges key by key: a request that keeps the agent's
+    # language keeps its voice; a new language or a voice_id on the request
+    # does not.
+    for voice_config, voice_id, language in (
+        ({"language": "en"}, "v9", "en"),
+        ({"language": "de"}, None, "de"),
+        ({"language": "de", "voice_id": "v-request"}, "v-request", "de"),
+    ):
+        resp = await client.post(
+            "/calls",
+            json={
+                "to": "+14155559999",
+                "recipient_consent": True,
+                "agent_id": agent_id,
+                "voice_config": voice_config,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 201, resp.text
+        md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+        assert md["voice_config"]["voice_id"] == voice_id
+        assert md["voice_config"]["language"] == language
+
     # Another org's agent (or a random id) is not found.
     resp = await client.post(
         "/calls",
@@ -1951,50 +2073,56 @@ async def test_post_calls_with_agent_id_fills_defaults(
         headers=headers,
     )
     assert resp.status_code == 404
-    assert livekit_mock.create_room.await_count == 2
+    assert livekit_mock.create_room.await_count == 5
 
 
-async def test_post_calls_with_agent_merges_voice_config_field_by_field(
-    client: httpx.AsyncClient,
-    async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
-    livekit_mock: AsyncMock,
-    add_phone_number,
-) -> None:
-    from hailhq.core.models import Agent
+def test_agent_voice_config_merges_key_by_key() -> None:
+    """A request voice_config sets only the keys it sends. The agent's voice
+    stays only while the request names no voice and keeps the language."""
 
-    org_id, _, plain = org_and_key
-    await add_phone_number(async_session, org_id)
-    agent = Agent(
-        organization_id=org_id,
-        name="Front desk",
-        system_prompt="Answer questions about opening hours.",
-        voice_config={"voice_id": "agent-voice", "language": "fr"},
-    )
-    async_session.add(agent)
-    await async_session.commit()
-    headers = {"Authorization": f"Bearer {plain}"}
-
-    async def dispatched(voice_config: dict) -> dict:
-        resp = await client.post(
-            "/calls",
-            json={
-                "to": "+14155559999",
-                "recipient_consent": True,
-                "agent_id": str(agent.id),
-                "voice_config": voice_config,
-            },
-            headers=headers,
+    def agent(voice_config):
+        return SimpleNamespace(
+            system_prompt="Hi.",
+            first_message=None,
+            ai_disclosure=True,
+            recording_enabled=None,
+            voice_config=voice_config,
+            tools=None,
         )
-        assert resp.status_code == 201, resp.text
-        return livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
 
-    # A per-call language keeps the agent's voice.
-    vc = await dispatched({"language": "de"})
-    assert (vc["voice_id"], vc["language"]) == ("agent-voice", "de")
-    # A per-call voice wins and keeps the agent's language.
-    vc = await dispatched({"voice_id": "call-voice"})
-    assert (vc["voice_id"], vc["language"]) == ("call-voice", "fr")
+    def call(**extra):
+        return CallCreate(
+            to="+14155559999", recipient_consent=True, agent_id=uuid.uuid4(), **extra
+        )
+
+    def merged(voice_config, saved):
+        out = apply_agent_defaults(call(voice_config=voice_config), agent(saved))
+        vc = out.voice_config
+        return vc.voice_id, vc.voice_provider, vc.language
+
+    saved = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
+    # Same language: the agent's voice stays, with its provider.
+    assert merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
+    assert merged({}, saved) == ("v9", "cartesia", "fr")
+    # A new language: the voice was chosen for the old one, so it goes.
+    assert merged({"language": "de"}, saved) == (None, None, "de")
+    # A new voice without a provider drops the agent's provider.
+    assert merged({"voice_id": "other"}, saved) == ("other", None, "fr")
+    assert merged({"voice_id": "other", "voice_provider": "elevenlabs"}, saved) == (
+        "other",
+        "elevenlabs",
+        "fr",
+    )
+    # A provider alone never pairs with the agent's voice.
+    assert merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
+    assert merged({"voice_id": None}, saved) == (None, None, "fr")
+    # No saved language means English.
+    english = {"voice_id": "v9", "voice_provider": "cartesia"}
+    assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    # No request voice_config: the agent's whole voice_config.
+    out = apply_agent_defaults(call(), agent(saved))
+    assert out.voice_config.voice_id == "v9"
+    assert merged({"language": "de"}, None) == (None, None, "de")
 
 
 async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
@@ -2030,76 +2158,6 @@ async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
     assert resp.json()["detail"][0]["loc"] == ["body", "agent_id"]
     assert "(language)" in resp.json()["detail"][0]["msg"]
     assert f"PATCH /v1/agents/{agent.id}" in resp.json()["detail"][0]["msg"]
-    livekit_mock.dispatch_agent.assert_not_awaited()
-
-
-async def test_post_calls_without_agent_keeps_only_the_sent_voice(
-    client: httpx.AsyncClient,
-    async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
-    livekit_mock: AsyncMock,
-    add_phone_number,
-) -> None:
-    org_id, _, plain = org_and_key
-    await add_phone_number(async_session, org_id)
-    resp = await client.post(
-        "/calls",
-        json={
-            "to": "+14155559999",
-            "system_prompt": "hi",
-            "recipient_consent": True,
-            "voice_config": {"language": "de"},
-        },
-        headers={"Authorization": f"Bearer {plain}"},
-    )
-    assert resp.status_code == 201, resp.text
-    vc = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
-    assert (vc["voice_id"], vc["language"]) == (None, "de")
-
-
-async def test_post_calls_checks_the_agent_language_kept_by_the_merge(
-    client: httpx.AsyncClient,
-    async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
-    livekit_mock: AsyncMock,
-    add_phone_number,
-) -> None:
-    """A call that sends only a voice keeps the agent's language, so the
-    workspace provider check runs on that language."""
-    from hailhq.core.models import Agent
-
-    org_id, _, plain = org_and_key
-    await add_phone_number(async_session, org_id)
-    async_session.add(
-        OrgProviderConfig(
-            organization_id=org_id,
-            layer="tts",
-            provider="elevenlabs",
-            params={},
-            fallback_enabled=False,
-            is_active=True,
-        )
-    )
-    agent = Agent(
-        organization_id=org_id,
-        name="Front desk",
-        system_prompt="Answer questions about opening hours.",
-        voice_config={"language": "th"},  # cartesia-only language
-    )
-    async_session.add(agent)
-    await async_session.commit()
-
-    resp = await client.post(
-        "/calls",
-        json={
-            "to": "+14155559999",
-            "recipient_consent": True,
-            "agent_id": str(agent.id),
-            "voice_config": {"voice_id": "call-voice"},
-        },
-        headers={"Authorization": f"Bearer {plain}"},
-    )
-    assert resp.status_code == 422, resp.text
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 
@@ -2229,7 +2287,13 @@ async def test_post_calls_rejects_reserved_recording_metadata(
 
 
 @pytest.mark.parametrize(
-    "key", ["pbx_check_number_id", "pbx_check_code_sha256", "caller_hidden_reason"]
+    "key",
+    [
+        "pbx_check_number_id",
+        "pbx_check_code_sha256",
+        "caller_hidden_reason",
+        "help_desk_email",
+    ],
 )
 async def test_post_calls_rejects_reserved_pbx_check_metadata(
     client, async_session, org_and_key, livekit_mock, add_phone_number, key
@@ -2287,7 +2351,7 @@ async def test_outbound_call_from_pbx_number_dials_connection_trunk(
     await async_session.commit()
     legs_seen: list = []
 
-    async def fake_quote(_org, legs, _recording):
+    async def fake_quote(_org, legs):
         legs_seen.append(legs)
 
     monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
@@ -2367,3 +2431,70 @@ async def test_outbound_call_from_answer_only_pbx_number_is_refused(
     quote.assert_not_awaited()
     livekit_mock.create_room.assert_not_awaited()
     assert await async_session.scalar(select(func.count()).select_from(Call)) == 0
+
+
+@pytest.mark.parametrize(
+    ("saved_provider", "sent_provider", "status", "kept"),
+    [
+        # An older agent saved no provider: a provider the call names is dropped.
+        (None, "elevenlabs", 201, None),
+        # The agent's own provider is kept as saved.
+        ("cartesia", "cartesia", 201, "cartesia"),
+        # Another provider for the agent's voice is a new choice: it is checked.
+        ("cartesia", "elevenlabs", 422, None),
+    ],
+)
+async def test_a_call_resending_its_agents_voice(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_provider,
+    sent_provider,
+    status,
+    kept,
+) -> None:
+    from hailhq.core import voice_catalog
+    from hailhq.core.models import Agent
+
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": False}),
+    )
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    voice = {"voice_id": "cloned-voice"}
+    if saved_provider:
+        voice["voice_provider"] = saved_provider
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions.",
+        voice_config=voice,
+        tools=["end_call"],
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {
+                "voice_id": "cloned-voice",
+                "voice_provider": sent_provider,
+            },
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert resp.status_code == status, resp.text
+    if status == 201:
+        md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+        assert md["voice_config"].get("voice_provider") == kept

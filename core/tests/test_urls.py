@@ -1,7 +1,7 @@
 """Unit tests for :mod:`hailhq.core.urls`.
 
 These are critical-path now: every URL crossing the JS↔Python boundary
-flows through these helpers. The doc invariant in ``CLAUDE.md`` forbids
+flows through these helpers. The doc invariant in ``AGENTS.md`` forbids
 ad-hoc ``rstrip("/")`` and f-string concatenation, so the helpers
 themselves need to be airtight.
 """

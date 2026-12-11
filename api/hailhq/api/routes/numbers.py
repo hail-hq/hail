@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -36,7 +36,7 @@ from hailhq.api.number_orders import (
     purchase_number,
 )
 from hailhq.api.pagination import fetch_cursor_page
-from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
+from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES, enforce_route_limit
 from hailhq.api.route_prefixes import request_mount_prefix
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.verifications import (
@@ -45,9 +45,23 @@ from hailhq.api.routes.verifications import (
 )
 from hailhq.core import (
     inbound_routing,
+    number_places,
     sms_setup,
     telephony_catalog,
     verification_hold,
+)
+from hailhq.core.call_flows import (
+    FlowSaveError,
+    InboundNotConfigured,
+    agent_flow,
+    delete_flow,
+    is_plain_agent_flow,
+    load_flow,
+    refresh_registration,
+    replace_flow,
+    start_agent,
+    undo_registration_on_error,
+    with_agent,
 )
 from hailhq.core.carrier_offer import (
     SEARCH_OFFERS_PER_CARRIER,
@@ -83,11 +97,13 @@ from hailhq.core.regions import REGIONS_RESPONSE, NumberRegionsResponse
 from hailhq.core.schemas import (
     Capability,
     NumberAcquireRequest,
+    NumberPlacesResponse,
     NumberQuoteRequest,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
 )
+from pydantic import BeforeValidator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,6 +115,14 @@ router = APIRouter(
 
 _DEFAULT_LIST_LIMIT = 50
 _MAX_LIST_LIMIT = 200
+
+FLOW_NOT_PLAIN = "This number has a call flow. Change it with the call flow settings."
+NOT_CONFIGURED = (
+    "Incoming calls are not set up on this server. Contact the server's operator."
+)
+REGISTRATION_FAILED = (
+    "Could not update incoming calls for this number. Try again in a few minutes."
+)
 
 
 async def _get_org_number_or_404(
@@ -295,10 +319,7 @@ async def release_org_number(
         )
     if number.provider == "pbx":
         if lk is None:
-            raise HTTPException(
-                status_code=503,
-                detail="inbound calls are not configured on this server",
-            )
+            raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
         try:
             return await remove_connected_number(db, lk, number)
         except ConnectedNumberError as exc:
@@ -337,17 +358,19 @@ async def release_org_number(
             )
         # The row is a tombstone after this call: never leave it "registered".
         number.inbound_registered_at = None
-    number.voice_agent_id = None
     number.sms_agent_id = None
     await _unlink_from_sms_registration(db, number)
     try:
         await carrier(number.provider).release(number.provider_resource_id)
     except Exception as exc:
         # Keep the unregister: the row must not still say the number is
-        # registered. Committed here, not before the carrier call, so the org
+        # registered. The customer asked to give the number up, so its flow
+        # goes too: the number shows no agent, and no re-check can register
+        # it again. Committed here, not before the carrier call, so the org
         # lock is held until the release is done (a commit drops the lock and
         # lets enable_sms or PATCH /numbers/{id} run against a number that is
         # being deleted at the carrier).
+        await delete_flow(db, number)
         await db.commit()
         if not isinstance(exc, CarrierNotConfigured):
             raise
@@ -357,6 +380,8 @@ async def release_org_number(
         raise HTTPException(
             status_code=503, detail="the carrier is not configured"
         ) from exc
+    # Released at the carrier: the number takes no calls, so its flow goes.
+    await delete_flow(db, number)
     number.provisioning_state = "released"
     number.released_at = datetime.now(timezone.utc)
     try:
@@ -435,9 +460,15 @@ _ROUTING_RESPONSES: dict = {
     404: {
         "description": "The number or the agent does not exist for this organization."
     },
+    409: {
+        "description": (
+            "The number has a call flow other than one agent answering. "
+            "Change it with PUT /numbers/{number_id}/call-flow."
+        )
+    },
     422: {"description": "The number lacks the capability the agent would answer on."},
     502: {
-        "description": "The carrier or LiveKit refused to register the number for inbound."
+        "description": "The number could not be set up or taken off for incoming calls. Try again in a few minutes."
     },
     503: {
         "description": "This server is not configured for inbound calls, or not on the number's carrier."
@@ -468,11 +499,13 @@ def _routing_http_error(exc: inbound_routing.InboundRoutingError) -> HTTPExcepti
     if exc.config:
         return HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="inbound calls are not configured for this carrier",
+            detail=(
+                "Incoming calls are not set up for this number's carrier on this "
+                "server. Contact the server's operator."
+            ),
         )
     return HTTPException(
-        status_code=http_status.HTTP_502_BAD_GATEWAY,
-        detail=f"could not register the number for inbound calls (stage: {exc.stage})",
+        status_code=http_status.HTTP_502_BAD_GATEWAY, detail=REGISTRATION_FAILED
     )
 
 
@@ -490,11 +523,14 @@ async def route_number(
 ) -> PhoneNumberResponse:
     """Choose which agent answers this number.
 
-    Setting ``voice_agent_id`` registers the number for inbound calls at the
-    carrier and on Hail's LiveKit inbound trunk; ``null`` unregisters it, and
-    calls ring out again. ``sms_agent_id`` needs the sms capability and sets the
-    number up for SMS at the carrier if that has not happened yet. A field left
-    out keeps its value.
+    Setting ``voice_agent_id`` saves the call flow "the agent answers" and
+    registers the number for inbound calls; ``null`` deletes the call flow
+    and unregisters the number. A number whose call flow is anything other
+    than one agent answering gets 409 (unless ``voice_agent_id`` is the
+    value the number already shows, which changes nothing): change it
+    with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
+    capability and sets the number up for SMS at the carrier if that has not
+    happened yet. A field left out keeps its value.
     """
     # Same org lock release_org_number takes: a PATCH racing a release (or
     # another PATCH) must not commit an agent onto a released row or leave a
@@ -515,6 +551,24 @@ async def route_number(
         if not agent.voice_enabled:
             raise unprocessable(
                 "this agent does not answer calls", loc=["body", "voice_agent_id"]
+            )
+    current_flow = None
+    if "voice_agent_id" in fields:
+        # Only a flow this route could have written is replaced or deleted
+        # here. Checked before the SMS setup below, which reaches the carrier.
+        current_flow = await load_flow(db, number.id)
+        if (
+            current_flow is not None
+            and not is_plain_agent_flow(current_flow)
+            and start_agent(current_flow) == body.voice_agent_id
+        ):
+            # The value the number already shows (its start agent, or null
+            # for a flow with none) changes nothing: a client that sends
+            # back what it read keeps its other fields and the flow.
+            fields = fields - {"voice_agent_id"}
+        elif current_flow is not None and not is_plain_agent_flow(current_flow):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_NOT_PLAIN
             )
     if "sms_agent_id" in fields and body.sms_agent_id is not None:
         if "sms" not in number.capabilities:
@@ -544,27 +598,32 @@ async def route_number(
             db, number, get_verification_provider
         )
 
+    was_registered = number.inbound_registered_at is not None
     try:
         if "voice_agent_id" in fields:
-            # LiveKit is only touched to register a number or to unregister a
-            # registered one: a server without LiveKit settings still routes
-            # texts and clears the agent off an unregistered number.
-            if (
-                body.voice_agent_id is not None
-                or number.inbound_registered_at is not None
-            ):
-                if lk is None:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="inbound calls are not configured on this server",
-                    )
-                if body.voice_agent_id is None:
-                    await inbound_routing.unregister(db, lk, number)
-                else:
-                    await inbound_routing.register(db, lk, number)
-            number.voice_agent_id = body.voice_agent_id
+            if body.voice_agent_id is None:
+                await delete_flow(db, number)
+            elif current_flow is None:
+                await replace_flow(db, number, agent_flow(body.voice_agent_id))
+            elif start_agent(current_flow) != body.voice_agent_id:
+                await replace_flow(
+                    db, number, with_agent(current_flow, body.voice_agent_id)
+                )
+            # LiveKit is only touched when the registration changes: a server
+            # without LiveKit settings still routes texts and clears the
+            # agent off an unregistered number.
+            await refresh_registration(db, lk, number)
         if "sms_agent_id" in fields:
             number.sms_agent_id = body.sms_agent_id
+    except FlowSaveError as exc:
+        await db.rollback()
+        raise unprocessable(exc.msg, loc=["body", "voice_agent_id"]) from exc
+    except InboundNotConfigured as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=NOT_CONFIGURED,
+        ) from exc
     except inbound_routing.InboundRoutingError as exc:
         # Rollback expires the row; log the path id, not the ORM attribute.
         await db.rollback()
@@ -575,8 +634,11 @@ async def route_number(
             exc_info=True,
         )
         raise _routing_http_error(exc) from exc
-    number.updated_at = datetime.now(timezone.utc)
-    await db.commit()
+    async with undo_registration_on_error(
+        db, lk, number, was_registered=was_registered
+    ):
+        number.updated_at = datetime.now(timezone.utc)
+        await db.commit()
     await db.refresh(number)
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
@@ -607,6 +669,121 @@ async def list_number_regions(
     ``POST /numbers/quotes``. In the US and Canada a city search needs one:
     city names repeat across states."""
     return REGIONS_RESPONSE
+
+
+# Place searches per workspace per minute (60). A search box asks on each
+# pause in typing, and each search can ask Google and the carriers: this
+# keeps one workspace's keys from flooding them. Customer copy never states
+# the number.
+_PLACES_PER_MINUTE = 60
+_PLACES_LIMITED = "Too many place searches. Wait a moment, then try again."
+_PLACES_RATE_LIMITED_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {
+        **GENERAL_RATE_LIMITED_RESPONSES[429],
+        "description": (
+            f"{_PLACES_LIMITED} The Retry-After header gives the seconds to wait."
+        ),
+    }
+}
+
+# The place search's default: voice and SMS, as quote_numbers and the CLI's
+# quotes ask by default. FastAPI copies a query default per request, so the
+# shared list is never changed.
+_PLACE_CAPABILITIES: list[Capability] = list(number_places.DEFAULT_CAPABILITIES)
+
+
+def _unique(value: Any) -> Any:
+    """Repeats dropped before the length check: voice,voice,sms is two."""
+    return list(dict.fromkeys(value)) if isinstance(value, list) else value
+
+
+# Declared before "/{number_id}": that route would read "places" as an id.
+@router.get(
+    "/places",
+    response_model=NumberPlacesResponse,
+    responses=_PLACES_RATE_LIMITED_RESPONSES,
+)
+async def find_number_places(
+    request: Request,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    country_code: Annotated[
+        str,
+        Query(
+            min_length=2,
+            max_length=2,
+            pattern="^[A-Za-z]{2}$",
+            description="ISO alpha-2 country code, such as US. Case-insensitive.",
+        ),
+    ],
+    query: Annotated[
+        str,
+        Query(
+            min_length=2,
+            max_length=64,
+            description=(
+                "What the person typed, 2 to 64 characters: a city, a nickname "
+                "such as NYC, or a part of a city such as Brooklyn."
+            ),
+        ),
+    ],
+    capabilities: Annotated[
+        list[Capability],
+        BeforeValidator(_unique),
+        Query(
+            min_length=1,
+            max_length=2,
+            description=(
+                "Channels the number must support: voice, sms, or both "
+                "(repeat the parameter). Default both. Send the same "
+                "capabilities to POST /numbers/quotes."
+            ),
+        ),
+    ] = _PLACE_CAPABILITIES,
+) -> NumberPlacesResponse:
+    """Places that match what a person typed and have local numbers in stock.
+
+    Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+    5 places, best match first, each with a local number that has
+    `capabilities` (default voice and SMS) in stock now. Only local numbers
+    belong to a city. Send a place's `city` and `region` to POST
+    /numbers/quotes with `number_type: local` and the same `capabilities`.
+    When the place lookup names the city a part of a city belongs to, the
+    place comes back with that city (`city` "New York" for Brooklyn), and
+    `label` still names the part. In the US and Canada a place has a
+    `region` when its numbers name one. When none of the matching places has stock, the
+    text as typed is checked as an exact city name too, since a carrier can
+    list a city under another spelling. No match is an empty `places` list,
+    not an error. `incomplete: true` means the place lookup or a carrier did
+    not answer, so the list may be short: try again in a moment.
+    Answers are kept for 10 minutes. Too many searches in a short time
+    return 429: wait a moment, then try again."""
+    country = country_code.upper()
+    text = query.strip()
+    if len(text) < 2:
+        raise unprocessable(
+            "query must have at least 2 characters", loc=["query", "query"]
+        )
+    if telephony_catalog.capabilities(country, "local", "auto") is None:
+        raise unprocessable(
+            f"we don't offer local numbers in {country} yet",
+            loc=["query", "country_code"],
+        )
+    # Counted only for searches that run: a refused request costs nothing.
+    enforce_route_limit(
+        request,
+        "number-places",
+        _PLACES_PER_MINUTE,
+        key=f"org:{principal.organization_id}",
+        detail=_PLACES_LIMITED,
+    )
+    # Google and the carriers take seconds. End the transaction the auth
+    # lookup opened so this request does not hold a pooled connection.
+    await db.commit()
+    found = await number_places.find_number_places(
+        principal.organization_id, country, text, capabilities
+    )
+    return NumberPlacesResponse(places=found.places, incomplete=found.incomplete)
 
 
 # Declared before "/{number_id}": that route would read "options" as an id.

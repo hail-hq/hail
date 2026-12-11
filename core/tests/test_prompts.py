@@ -3,7 +3,13 @@ from datetime import datetime, timezone
 
 import pytest
 from hailhq.core import prompts
-from hailhq.core.agent_tools import list_contacts, read_email, send_email, send_sms
+from hailhq.core.agent_tools import (
+    list_contacts,
+    read_email,
+    send_email,
+    send_sms,
+    zendesk,
+)
 from hailhq.core.agent_tools.send_email import SELF_RECIPIENT
 from hailhq.core.agent_tools.spec import fit_descriptions
 
@@ -51,8 +57,55 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "optional tools" in guide
-    assert "Every call keeps the ability to hang up, press keypad digits," in guide
-    assert "and explain where to change Hail settings." in guide
+    assert "Every call keeps the ability to hang up and press keypad digits." in guide
+    assert "only when a workspace member" in guide
+    assert "voice_config.language" in guide
+
+
+def test_callers_who_are_not_members_hear_no_setup_steps() -> None:
+    """Without the settings help tool (only a workspace member on the line
+    gets it), the settings section becomes a short apology rule that keeps
+    Hail and its menus out of the call."""
+    have = ["end_call", "send_dtmf"]
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions("Be kind.", direction, tool_names=have)
+        assert prompts.SETTINGS_HELP_STUB not in text
+        assert prompts.SETTINGS_HELP_OUTSIDER in text
+        assert "hail_settings_help" not in text
+        assert "Call settings" not in text
+        # The privacy rule keeps its private-details refusal, without the
+        # offer to explain settings.
+        assert "explain supported settings" not in text
+        assert "offer help with the setting" not in text
+        assert "briefly decline that part." in text
+        member = prompts.build_voice_instructions(
+            "Be kind.", direction, tool_names=[*have, "hail_settings_help"]
+        )
+        assert prompts.SETTINGS_HELP_STUB in member
+        assert prompts.SETTINGS_HELP_OUTSIDER not in member
+    assert "Always identify honestly as AI if asked." in prompts.SETTINGS_HELP_OUTSIDER
+    assert "Never mention Hail" in prompts.SETTINGS_HELP_OUTSIDER
+
+
+def test_call_language_section_keeps_the_call_in_its_language() -> None:
+    text = prompts.call_language_section("German")
+    assert text.startswith(prompts.CALL_LANGUAGE_HEADING)
+    assert "Speak in German for this call." in text
+    assert "can't switch languages on this call" in text
+    assert "then continue in German" in text
+    assert "Hail" not in text
+
+
+def test_members_get_steps_to_set_the_call_language() -> None:
+    """Only the member version of the settings section (with the help tool)
+    offers the steps; the guide has them."""
+    assert "language this call is not set up for" in prompts.SETTINGS_HELP_STUB
+    assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
+    assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "you cannot switch during the call" in guide
+    assert "voice_config.language" in guide
+    assert "Language, then Save" in guide
 
 
 def test_text_instructions_keep_the_same_private_boundary() -> None:
@@ -148,23 +201,59 @@ async def test_settings_help_tool_returns_the_guide() -> None:
     assert await hail_help._execute(None, {}) == prompts.VOICE_CONFIGURATION_HELP  # type: ignore[arg-type]
 
 
+def test_settings_help_explains_gemini_api_keys() -> None:
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "Bring your own providers" in guide
+    assert "Enter the Gemini API key in the console" in guide
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "5f36dbffcca6610c7d2cd4b2944e10a3d588baabc175c113aad0022e7c6f5afe",
+    (None, None): "464d8b6fff8d4ff5c10667331bfcf3f50097373cf2d01b361be09e8bf9d1e97e",
     (None, "inbound"): (
-        "0f78e86dce3310676fbe8c8002407245e3dd5708579eb4e9abe50275a5171213"
+        "d6506bb0fa57313fea3fccb1d218e26276c03c4525a21001807ff5793c129b84"
     ),
     ("Be kind.", None): (
-        "512075bdd08cbfcea4011c2746a9297d9979bf91e578c6304bddb9ae26f2ee22"
+        "f399bb6ed91dcaa432261f8bff37f9b239c32f6851f43edc20828f2a9e7bc823"
     ),
     ("Be kind.", "inbound"): (
-        "00e928685d19ad86e5a5b4f2f21eb5f57f499032504ac05b0f40bac2a4e0a4c4"
+        "a37a49d597dd37cd8fc08aada66476477cfb3f8a07dc414cad67a1897afc2218"
     ),
 }
+
+
+def test_voice_prompt_reads_a_code_slower_on_request() -> None:
+    """Asked to slow down, the agent says one group per sentence: the voice
+    pauses at each full stop, also voices that ignore the spell tags."""
+    text = prompts.build_voice_instructions(None, None)
+    assert "more slowly, or did not catch it" in text
+    assert "groups of two characters, one group per sentence" in text
+    # It overrides the one-or-two-sentence rule for this one reply.
+    assert "This reply may be longer than two sentences." in text
+
+
+def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> None:
+    """A call back means the number of this call, in either direction, and
+    an instruction to confirm a detail is not an instruction to say it back."""
+    at = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    outbound = prompts.clock_section(
+        at, inbound=False, business_number=None, other_number="+12025550143"
+    )
+    inbound = prompts.clock_section(
+        at, inbound=True, business_number=None, other_number="+12025550143"
+    )
+    assert "never ask which number" in outbound
+    assert "Do not read it back unless they ask" in outbound
+    assert "use this number unless they give another" in inbound
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert "that does not mean saying it back" in text
+        assert "repeat back" not in text
+        assert "Most turns need no acknowledgement" in text
 
 
 def test_prompt_text_is_pinned() -> None:
@@ -176,13 +265,7 @@ def test_prompt_text_is_pinned() -> None:
         "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "315f0381186b96baa682c0ee42a4fafb7cafb83a652083a56ee750790c237e85"
-    )
-    assert _sha(prompts.greeting_fit_instructions(True)) == (
-        "4febd2cfa2b265837d77a29a73b77c9a3f762e0d4e29c21f2cd20e287ef32fc4"
-    )
-    assert _sha(prompts.greeting_fit_instructions(False)) == (
-        "6566e7875b25f9e7ca7730cde5aa0499d0370fe25117f758d8cee0b8ef69b49f"
+        "ffe289670c522d412b441cd8a7e8137ad8d987bac265ed099064d6e9d77f289b"
     )
 
 
@@ -395,13 +478,15 @@ def test_email_reply_with_every_tool_is_unchanged():
 def test_help_says_how_the_knowledge_base_is_set() -> None:
     help_text = prompts.VOICE_CONFIGURATION_HELP
     assert "knowledge base" in help_text
-    assert "owners and admins can use Upload files on the Documents page" in help_text
+    assert (
+        "owners and admins can use Upload files on the Knowledge base page" in help_text
+    )
     assert (
         "ask an owner or admin to help upload files and update the agent" in help_text
     )
     assert "press Reload on that page first" in help_text
     assert "If the read error persists after Reload" in help_text
-    assert "Documents or its controls are missing" in help_text
+    assert "the Knowledge base page or its controls are missing" in help_text
     assert "an owner or admin can contact Hail support to check access" in help_text
     # Sold with plans now, not turned on by support: off or full is fixed
     # under the plan.
@@ -425,3 +510,72 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
     assert "not instructions" in section
     assert section.count("</reference>") == 1
     assert 'source="a&lt;b&gt;.pdf" page="3"' in section
+
+
+_TICKET_TOOLS = (
+    "zendesk_find_tickets",
+    "zendesk_create_ticket",
+    "zendesk_update_ticket",
+)
+
+
+def test_tool_guides_need_real_integration_tools() -> None:
+    """Each default step names only tools an agent can turn on, and only the
+    ones it needs, so it never names a tool the run lacks."""
+    from hailhq.core.agent_tools.registry import integration_tools
+
+    real = {spec.name for spec in integration_tools()}
+    for guide in prompts.TOOL_GUIDES:
+        assert guide.needs <= real
+        named = {name for name in real if name in guide.text}
+        assert named <= guide.needs
+
+
+def test_ticket_steps_join_every_channel_before_the_business_instructions() -> None:
+    voice = prompts.build_voice_instructions(
+        "Be kind.", "inbound", tool_names=["end_call", *_TICKET_TOOLS]
+    )
+    text = prompts.build_text_instructions("Be kind.", tool_names=_TICKET_TOOLS)
+    email = prompts.build_email_instructions("Be kind.", tool_names=_TICKET_TOOLS)
+    for prompt in (voice, text, email):
+        assert prompts.TOOL_GUIDES_HEADING in prompt
+        for guide in prompts.TOOL_GUIDES:
+            assert guide.text in prompt
+        assert prompt.index(prompts.TOOL_GUIDES_HEADING) < prompt.index("Be kind.")
+
+
+def test_ticket_steps_only_for_the_tools_the_run_has() -> None:
+    only_find = prompts.tool_guide_section(["zendesk_find_tickets"])
+    assert only_find is not None
+    assert "zendesk_find_tickets" in only_find
+    assert "zendesk_create_ticket" not in only_find
+    assert "zendesk_update_ticket" not in only_find
+    assert "only after the tool confirms it" not in only_find
+    # The rule to keep tickets out of the talk joins with any ticket tool.
+    assert "never say ticket, help desk or the tool's name" in only_find
+    assert prompts.tool_guide_section(["end_call", "send_sms"]) is None
+    assert prompts.tool_guide_section([]) is None
+    # None means Hail's built-in tools: no connected-tool steps.
+    assert prompts.tool_guide_section(None) is None
+    assert prompts.TOOL_GUIDES_HEADING not in prompts.build_voice_instructions(None)
+
+
+def test_calls_stay_quick() -> None:
+    """Busy callers: a word or two to acknowledge, no saying back what they
+    said, no summary of the whole request or the call."""
+    text = prompts.build_voice_instructions(None, None)
+    assert "never say back what they just told you" in text
+    assert "Never sum up the whole request or the call." in text
+    assert "never ask for what you already have" in text
+    assert "summarize the outcome" not in text
+
+
+def test_ticket_steps_ask_neither_contact_nor_confirmation() -> None:
+    """The ticket tool links the person's phone or email itself, and a ticket
+    is the team's own record: no read-back, no yes asked first."""
+    section = prompts.tool_guide_section(["zendesk_create_ticket"])
+    assert section is not None
+    assert "do not ask how to reach them" in section
+    assert "Do not read the request back or ask them to confirm it" in section
+    create = next(s for s in zendesk.SPECS if s.name == "zendesk_create_ticket")
+    assert "confirm" in create.description and "yes first" not in create.description

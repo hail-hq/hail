@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import schemas
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import all_tools, call_tools
 from hailhq.core.agent_tools.send_email import (
     EMAIL_RUN_SPEC,
     MAX_ORG_NAME_CHARS,
@@ -19,7 +20,8 @@ from hailhq.core.agent_tools.send_email import (
     caller_email_subject,
     is_self_recipient,
 )
-from hailhq.core.agent_tools.spec import ToolContext
+from hailhq.core.agent_tools.spec import Refusal, ToolContext
+from hailhq.core.agent_tools.thread_history import _NO_THREAD as NO_THREAD
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -51,6 +53,7 @@ def test_registry_names_and_tiers():
     assert set(tools) == {
         "end_call",
         "send_dtmf",
+        "extend_call",
         "list_contacts",
         "send_sms",
         "send_email",
@@ -60,6 +63,10 @@ def test_registry_names_and_tiers():
     }
     assert tools["end_call"].risk_tier == "session_control"
     assert tools["send_dtmf"].risk_tier == "session_control"
+    assert tools["extend_call"].risk_tier == "session_control"
+    # On every call, but only with the API (the balance) and a time limit.
+    assert tools["extend_call"].on_every_call
+    assert tools["extend_call"].needs == {"api", "time_limit"}
     assert tools["list_contacts"].risk_tier == "read_only"
     assert tools["send_sms"].risk_tier == "outbound_send"
     assert tools["send_email"].risk_tier == "outbound_send"
@@ -74,14 +81,26 @@ def test_every_parameter_schema_is_object_typed():
         assert "properties" in t.parameters
 
 
+# The one address parameter: the caller's own email, spelled on the call,
+# for a follow-up when none is on file. The route caps and marks it.
+_CALLER_SPOKEN_ADDRESS = {("send_email", "email_address")}
+
+
 def test_no_tool_schema_accepts_raw_addresses():
-    # The agent must never hold a phone number or email address parameter.
+    # The agent must never hold a phone number or email address parameter,
+    # apart from the caller's own spoken email on a call.
     for t in all_tools():
         for prop in t.parameters["properties"]:
+            if (t.name, prop) in _CALLER_SPOKEN_ADDRESS:
+                continue
             assert "phone" not in prop
             assert "number" not in prop
             assert "address" not in prop
             assert prop != "email"
+
+
+def test_an_email_run_cannot_send_to_a_spoken_address():
+    assert "email_address" not in EMAIL_RUN_SPEC.parameters["properties"]
 
 
 async def test_end_call_invokes_hangup():
@@ -280,6 +299,24 @@ async def test_send_email_posts_recipient_name_not_address():
     assert path == "/internal/agent/send-email"
     assert payload["recipient_name"] == "Sarah Chen"
     assert "@" not in str(payload.get("recipient_name"))
+
+
+async def test_send_email_passes_a_spoken_address_whole():
+    """The route's length check refuses one that is too long, so the model
+    asks again; a cut address would reach the wrong mailbox."""
+    api = FakeApi(spoken="Email sent.")
+    tools = {t.name: t for t in all_tools()}
+    address = "a" * 300 + "@example.net"
+    await tools["send_email"].execute(
+        _ctx(api=api),
+        {
+            "recipient_name": "me",
+            "subject": "Summary",
+            "body_text": "Hi.",
+            "email_address": f" {address} ",
+        },
+    )
+    assert api.posts[0][1]["email_address"] == address
 
 
 def test_send_email_self_recipient_is_a_reserved_word_only():
@@ -491,7 +528,8 @@ async def test_thread_history_refuses_another_org(async_session):
         _ctx(call_id=call.id, organization_id=uuid.uuid4()), {}
     )
 
-    assert out == "There is nothing earlier."
+    # No thread it may read: a refusal, not an empty thread.
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def test_thread_history_without_agent_on_call(async_session):
@@ -500,7 +538,7 @@ async def test_thread_history_without_agent_on_call(async_session):
     out = await tools["thread_history"].execute(
         _ctx(call_id=uuid.uuid4(), organization_id=org), {}
     )
-    assert out == "There is nothing earlier."
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def _many(session, n=5):
@@ -610,7 +648,7 @@ async def test_thread_history_withheld_caller(async_session):
     await async_session.commit()
     tool = {t.name: t for t in all_tools()}["thread_history"]
     ctx = _ctx(call_id=call.id, organization_id=org)
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    assert await tool.execute(ctx, {}) == NO_THREAD
     assert await tool.execute(ctx, {"item_id": "sms:" + str(uuid.uuid4())}) == (
         "I can't find that message."
     )
@@ -754,13 +792,17 @@ async def test_thread_history_scope_of_another_org_reads_nothing(async_session):
         organization_id=uuid.uuid4(),
         thread=ThreadScope(org, call.agent_id, "+33612345678", "+14155550100"),
     )
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    out = await tool.execute(ctx, {})
+    assert out == NO_THREAD and isinstance(out, Refusal)
 
 
 async def test_thread_history_without_call_or_scope_reads_nothing():
     tool = {t.name: t for t in all_tools()}["thread_history"]
     ctx = _ctx(call_id=None)
-    assert await tool.execute(ctx, {}) == "There is nothing earlier."
+    out = await tool.execute(ctx, {})
+    assert out == NO_THREAD and isinstance(out, Refusal)
+    for args in ({"before": "sms:x"}, {"query": "order"}, {"source": "sms"}):
+        assert isinstance(await tool.execute(ctx, args), Refusal)
     assert await tool.execute(ctx, {"item_id": "sms:x"}) == (
         "I can't find that message."
     )
@@ -805,3 +847,14 @@ def test_tools_field_names_every_call_tool(model):
     for spec in all_tools():
         if spec.on_every_call:
             assert spec.name in text, (model.__name__, spec.name)
+
+
+@pytest.mark.parametrize(
+    "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
+)
+def test_tools_description_names_every_tool_each_call_keeps(model) -> None:
+
+    description = model.model_fields["tools"].description
+    for spec in call_tools():
+        if spec.on_every_call and spec.name != hail_help.SPEC.name:
+            assert spec.name in description, (model.__name__, spec.name)

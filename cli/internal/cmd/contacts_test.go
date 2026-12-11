@@ -17,7 +17,7 @@ func sampleManualContact() client.ContactEntry {
 	email := "jane@example.com"
 	return client.ContactEntry{
 		Id:        "11111111-1111-1111-1111-111111111111",
-		Kind:      client.Manual,
+		Kind:      client.ContactEntryKindManual,
 		Name:      "Jane Doe",
 		PhoneE164: &phone,
 		Email:     &email,
@@ -29,7 +29,7 @@ func sampleMemberContact() client.ContactEntry {
 	role := "owner"
 	return client.ContactEntry{
 		Id:        "member:22222222-2222-2222-2222-222222222222",
-		Kind:      client.Member,
+		Kind:      client.ContactEntryKindMember,
 		Name:      "Alice Admin",
 		PhoneE164: &phone,
 		Role:      &role,

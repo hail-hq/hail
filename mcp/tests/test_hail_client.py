@@ -262,3 +262,40 @@ async def test_route_email_domain_body(
     )
     await client.route_email_domain(domain_id, **kwargs)
     assert seen == body
+
+
+@pytest.mark.parametrize("on", [True, False])
+@respx.mock
+async def test_set_email_domain_sending_body(client: HailClient, on: bool) -> None:
+    domain_id = str(uuid4())
+    seen: dict[str, Any] = {}
+    respx.patch(f"{_BASE_URL}/email-domains/{domain_id}").mock(
+        side_effect=_email_domain_handler(seen)
+    )
+    await client.set_email_domain_sending(domain_id, sends_enabled=on)
+    assert seen == {"sends_enabled": on}
+
+
+@pytest.mark.parametrize(
+    "kwargs,body",
+    [
+        ({"workspace_prefix": "acme"}, {"local_prefix_workspace": "acme"}),
+        ({"name_prefix": "sales"}, {"local_prefix_name": "sales"}),
+        ({"remove_name": True}, {"local_prefix_name": None}),
+        (
+            {"workspace_prefix": "acme", "remove_name": True},
+            {"local_prefix_workspace": "acme", "local_prefix_name": None},
+        ),
+    ],
+)
+@respx.mock
+async def test_set_hail_mail_address_body(
+    client: HailClient, kwargs: dict[str, Any], body: dict[str, Any]
+) -> None:
+    domain_id = str(uuid4())
+    seen: dict[str, Any] = {}
+    respx.patch(f"{_BASE_URL}/email-domains/{domain_id}").mock(
+        side_effect=_email_domain_handler(seen)
+    )
+    await client.set_hail_mail_address(domain_id, **kwargs)
+    assert seen == body

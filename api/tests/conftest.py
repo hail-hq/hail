@@ -22,7 +22,7 @@ from hailhq.api.auth import hash_key
 from hailhq.api.main import app
 from hailhq.api.routes.calls import get_livekit, get_livekit_optional
 from hailhq.api.routes.email_domains import get_email_provider
-from hailhq.core.config import settings
+from hailhq.core import compliance_gate, voice_catalog
 from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -347,12 +347,10 @@ async def org_and_key(
 
 
 @pytest.fixture(autouse=True)
-def no_house_voice_keys(monkeypatch: pytest.MonkeyPatch):
-    """The voice check (hailhq.core.voice_check) asks the voice provider only
-    with a key. Tests never call a real provider, even with keys in .env;
-    a test that needs a key sets one and mocks the provider."""
-    monkeypatch.setattr(settings, "cartesia_api_key", "")
-    monkeypatch.setattr(settings, "eleven_api_key", "")
+def no_live_intent_model(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call a real model for the send intent check: it is not
+    configured, unless a test sets it."""
+    monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: False)
 
 
 @pytest.fixture(autouse=True)
@@ -638,3 +636,20 @@ def _signed_status_form(
 ) -> tuple[dict[str, str], dict[str, str]]:
     sig = RequestValidator(STATUS_AUTH_TOKEN).compute_signature(STATUS_URL, params)
     return params, {"X-Twilio-Signature": sig}
+
+
+@pytest.fixture(autouse=True)
+def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
+    """Tests never load a provider's real voice list; each starts empty."""
+    voice_catalog.reset_preset_voice_cache()
+    monkeypatch.setattr(
+        voice_catalog, "_fetch_preset_voices", AsyncMock(return_value=[])
+    )
+    # Hail's picker cannot be checked, so no voice is refused for a key.
+    monkeypatch.setattr(
+        voice_catalog,
+        "voice_catalogue",
+        AsyncMock(return_value={"voices": [], "partial": True}),
+    )
+    yield
+    voice_catalog.reset_preset_voice_cache()

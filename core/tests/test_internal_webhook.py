@@ -236,7 +236,7 @@ async def test_quote_posts_signed_legs_and_reads_prices(monkeypatch, configured)
         _FakeResponse(payload={"cents_per_minute": 42.5, "cents_per_call": 0})
     )
     _install(monkeypatch, session)
-    quote = await quote_call_price("org-1", [_LEG], True)
+    quote = await quote_call_price("org-1", [_LEG])
     assert quote == internal_webhook.CallQuote(
         internal_webhook.Decimal("42.5"), internal_webhook.Decimal(0)
     )
@@ -245,11 +245,7 @@ async def test_quote_posts_signed_legs_and_reads_prices(monkeypatch, configured)
     url, kwargs = session.calls[0]
     assert url == "https://hail.so/api/internal/voice-rates/quote"
     body = kwargs["data"]
-    assert json.loads(body) == {
-        "organization_id": "org-1",
-        "recording": True,
-        "legs": [_LEG],
-    }
+    assert json.loads(body) == {"organization_id": "org-1", "legs": [_LEG]}
     assert kwargs["headers"]["X-Hail-Signature"] == hmac_signing.sign(
         body, "test-secret"
     )
@@ -270,16 +266,16 @@ async def test_quote_out_of_range_is_none(monkeypatch, configured, payload):
     from hailhq.core.internal_webhook import quote_call_price
 
     _install(monkeypatch, _FakeSession(_FakeResponse(payload=payload)))
-    assert await quote_call_price("org-1", [_LEG], False) is None
+    assert await quote_call_price("org-1", [_LEG]) is None
 
 
 async def test_quote_failures_are_none(monkeypatch, configured):
     from hailhq.core.internal_webhook import quote_call_price
 
     _install(monkeypatch, _FakeSession(_FakeResponse(status=503)))
-    assert await quote_call_price("org-1", [_LEG], False) is None
+    assert await quote_call_price("org-1", [_LEG]) is None
     _install(monkeypatch, _FakeSession(exc=asyncio.TimeoutError()))
-    assert await quote_call_price("org-1", [_LEG], False) is None
+    assert await quote_call_price("org-1", [_LEG]) is None
 
 
 async def test_quote_unconfigured_is_none(monkeypatch):
@@ -287,7 +283,7 @@ async def test_quote_unconfigured_is_none(monkeypatch):
 
     monkeypatch.setattr(settings, "hail_base_url", "")
     assert quotes_enabled() is False
-    assert await quote_call_price("org-1", [_LEG], False) is None
+    assert await quote_call_price("org-1", [_LEG]) is None
 
 
 @pytest.mark.parametrize(
@@ -306,6 +302,30 @@ async def test_quote_reads_the_plan_share(monkeypatch, configured, extra, share)
         _FakeResponse(payload={"cents_per_minute": 21, "cents_per_call": 0, **extra})
     )
     _install(monkeypatch, session)
-    quote = await quote_call_price("org-1", [_LEG], True)
+    quote = await quote_call_price("org-1", [_LEG])
     assert quote is not None and quote.cents_per_minute == 21
     assert (quote.plan_minutes_per_minute, quote.plan_cents_per_minute) == share
+
+
+@pytest.mark.parametrize(
+    ("per_call", "extra", "minutes"),
+    [
+        (300, {"plan_minutes_per_call": 40}, 40),
+        (300, {}, 0),
+        # Out of range, or a fee share with no fee: ignored.
+        (300, {"plan_minutes_per_call": -1}, 0),
+        (300, {"plan_minutes_per_call": "x"}, 0),
+        (0, {"plan_minutes_per_call": 5}, 0),
+    ],
+)
+async def test_quote_reads_the_plan_fee_share(
+    monkeypatch, configured, per_call, extra, minutes
+):
+    session = _FakeSession(
+        _FakeResponse(
+            payload={"cents_per_minute": 21, "cents_per_call": per_call, **extra}
+        )
+    )
+    _install(monkeypatch, session)
+    quote = await quote_call_price("org-1", [_LEG])
+    assert quote is not None and quote.plan_minutes_per_call == minutes

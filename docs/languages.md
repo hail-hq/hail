@@ -14,7 +14,8 @@ language automatically. STT provider selection is console-BYO-only —
 there is no per-call knob; configure a BYO STT provider on your
 organization in the website console to pin one. Unsupported codes and
 incompatible language/provider combos (e.g. a BYO TTS provider that
-doesn't support the language) are rejected with `422`.
+doesn't support the language) are rejected with `422`. Saving an agent
+that answers calls runs the same check.
 
 | Code | Language   | Auto STT     | Turn detection | TTS fallback |
 | ---- | ---------- | ------------ | -------------- | ------------ |
@@ -70,6 +71,11 @@ Column meanings:
 - **TTS fallback** — "no" means only Cartesia speaks this language, so
   no ElevenLabs failover is attached (and a BYO ElevenLabs TTS config is
   rejected for it).
+
+## One language per call
+
+A call speaks one language. Asked to switch, the agent says it can't on this
+call and continues in the call's language.
 
 Canonical data: [`core/hailhq/core/languages.py`](../core/hailhq/core/languages.py)
 (provider doc sources in its docstring). Voice routing:

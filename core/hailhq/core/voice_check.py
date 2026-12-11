@@ -1,25 +1,25 @@
-"""One check for a voice and a language, before a call or an agent save.
+"""Checks for a voice and a language, before a call or an agent save.
 
 Used by agent create and update (``POST /v1/agents``, ``PATCH
-/v1/agents/{id}``) and by ``POST /v1/calls``. It refuses only what fails on
+/v1/agents/{id}``) and by ``POST /v1/calls``. They refuse only what fails on
 a call:
 
-1. The workspace's own speech providers (no network): an active STT or TTS
-   row that cannot serve the language needs fallback consent. Same rule the
-   voicebot applies when it builds the call (``pipeline.build_tts``,
+1. ``language_problem`` (no network): the workspace's active STT or TTS row
+   cannot serve the language and its fallback is off. Same rule the voicebot
+   applies when it builds the call (``pipeline.build_tts``,
    ``build_session``).
-2. The voice model (``ask_provider``): no model that would speak the call
-   speaks the language.
-3. The voice (``ask_provider`` and a ``voice_id``): no provider that would
-   speak the call has this voice.
+2. ``own_voice_problem`` (asks the provider): the workspace's own Cartesia or
+   ElevenLabs key would speak the call, and its model cannot speak the
+   language, or the voice is neither at that provider nor one of Hail's
+   voices. Hail's own voices are checked by
+   ``voice_catalog.with_voice_provider``, which refuses a voice Hail does not
+   offer unless the workspace has its own key; this covers that own key.
 
 Every voice speaks every language its model supports (Cartesia: "Every voice
 can speak every language the model supports"; ElevenLabs keeps a voice's
 character across its model's languages), so a voice is never refused for its
-language. The providers that would speak the call are the workspace's TTS
-provider, plus Hail's own when its fallback is on or it cannot speak the
-language; with no TTS provider, Hail's own providers for the language. A
-provider that does not answer lets the request through (fail open), with a
+language. A provider that does not answer, or takes longer than
+``VOICE_CHECK_TIMEOUT_SECONDS``, lets the request through (fail open), with a
 warning in the log.
 """
 
@@ -39,22 +39,24 @@ from hailhq.core.languages import (
 )
 from hailhq.core.models import OrgProviderConfig
 from hailhq.core.provider_config import provider_cipher
+from hailhq.core.schemas import VoiceConfig
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.voice_catalog import (
-    VOICE_ID_SHAPE,
     elevenlabs_model_languages,
+    is_hail_voice,
     voice_found,
 )
 
-__all__ = ["VoiceProblem", "check_voice_settings"]
+__all__ = ["VoiceProblem", "language_problem", "own_voice_problem"]
 
 logger = logging.getLogger(__name__)
 
-# A call or a save waits at most this long for the providers. Longer: let it
+# A call or a save waits at most this long for the provider. Longer: let it
 # through.
 VOICE_CHECK_TIMEOUT_SECONDS = 5.0
 
-_KNOWN_PROVIDERS = ("cartesia", "elevenlabs")
+# Providers whose voices and models the check can look up with a key.
+_LOOKUP_PROVIDERS = ("cartesia", "elevenlabs")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,18 +68,27 @@ class VoiceProblem:
 
 
 @dataclasses.dataclass(frozen=True)
-class _Speaker:
-    """One provider that would speak the call."""
+class _OwnSpeaker:
+    """The workspace's own key and model that would speak the call."""
 
     provider: str
     key: str
     model: str
 
 
-def _provider_problem(
-    language: str, tts: OrgProviderConfig | None, stt: OrgProviderConfig | None
+def language_problem(
+    rows: dict[str, OrgProviderConfig], language: str | None
 ) -> VoiceProblem | None:
+    """The workspace's speech providers cannot serve ``language``.
+
+    ``rows`` are the active provider rows by layer
+    (``load_org_provider_configs``). A row whose fallback is on consents to
+    Hail's providers taking over, so it is never refused.
+    """
+    if language is None or language not in SUPPORTED_LANGUAGES:
+        return None
     caps = SUPPORTED_LANGUAGES[language]
+    stt, tts = rows.get("stt"), rows.get("tts")
     if stt is not None and stt.provider not in caps.stt and not stt.fallback_enabled:
         return VoiceProblem(
             "language",
@@ -95,51 +106,35 @@ def _provider_problem(
     return None
 
 
-def _house(language: str | None) -> list[_Speaker]:
-    keys = {
-        "cartesia": (settings.cartesia_api_key, settings.cartesia_model),
-        "elevenlabs": (settings.eleven_api_key, settings.elevenlabs_model),
-    }
-    return [
-        _Speaker(p, *keys[p])
-        for p in _KNOWN_PROVIDERS
-        if p in tts_providers_for(language) and all(keys[p])
-    ]
-
-
-def _speakers(
+def _own_speaker(
     language: str | None, tts: OrgProviderConfig | None
-) -> tuple[_Speaker | None, list[_Speaker]]:
-    """The workspace's own speaker (or None) and Hail's, as
-    ``pipeline.build_tts`` picks them."""
-    if tts is None:
-        return None, _house(language)
-    if tts.provider not in tts_providers_for(language):
-        # Only reachable with fallback on: the house chain speaks.
-        return None, _house(language)
-    house = _house(language) if tts.fallback_enabled else []
-    if tts.provider not in _KNOWN_PROVIDERS:
-        return None, house
-    key = ""
-    if tts.encrypted_api_key is not None:
-        try:
-            key = provider_cipher().decrypt(tts.encrypted_api_key)
-        except (InvalidToken, SecretKeyMissing):
-            logger.warning("voice check: workspace voice key unreadable")
-            return None, house
-    default_key, default_model = {
-        "cartesia": (settings.cartesia_api_key, settings.cartesia_model),
-        "elevenlabs": (settings.eleven_api_key, settings.elevenlabs_model),
-    }[tts.provider]
-    own = _Speaker(
-        tts.provider,
-        key or default_key,
-        (tts.params or {}).get("model") or default_model,
+) -> _OwnSpeaker | None:
+    """The workspace's own Cartesia or ElevenLabs key that speaks the call,
+    as ``pipeline.build_tts`` uses it. A row without its own key is a choice
+    among Hail's voices, and a provider that cannot speak the language hands
+    the call to Hail's (fallback on): neither is the workspace's speaker."""
+    if (
+        tts is None
+        or tts.encrypted_api_key is None
+        or tts.provider not in _LOOKUP_PROVIDERS
+        or tts.provider not in tts_providers_for(language)
+    ):
+        return None
+    try:
+        key = provider_cipher().decrypt(tts.encrypted_api_key)
+    except (InvalidToken, SecretKeyMissing):
+        logger.warning("voice check: workspace voice key unreadable")
+        return None
+    default_model = (
+        settings.cartesia_model
+        if tts.provider == "cartesia"
+        else settings.elevenlabs_model
     )
-    return (own if own.key and own.model else None), house
+    model = (tts.params or {}).get("model") or default_model
+    return _OwnSpeaker(tts.provider, key, model) if key and model else None
 
 
-async def _model_speaks(speaker: _Speaker, language: str) -> bool | None:
+async def _model_speaks(speaker: _OwnSpeaker, language: str) -> bool | None:
     """Whether the speaker's model speaks ``language``; None: unknown."""
     if speaker.provider == "cartesia":
         allowed = settings.cartesia_model_languages.get(
@@ -154,12 +149,23 @@ async def _model_speaks(speaker: _Speaker, language: str) -> bool | None:
     return None if languages is None else language in languages
 
 
-async def _has_voice(speaker: _Speaker, voice_id: str) -> bool | None:
+async def _has_voice(speaker: _OwnSpeaker, voice_id: str) -> bool | None:
     """Whether the speaker has the voice; None: no answer."""
     try:
         return await voice_found(speaker.provider, voice_id, speaker.key)
     except Exception:  # fail open on any provider fault
         logger.warning("voice check: %s did not answer", speaker.provider)
+        return None
+
+
+async def _hail_offers(voice: VoiceConfig, language: str | None) -> bool | None:
+    """Whether Hail offers the voice; None: unknown."""
+    try:
+        return await is_hail_voice(
+            voice.voice_provider, voice.voice_id or "", language or "en"
+        )
+    except Exception:  # fail open on any lookup fault
+        logger.warning("voice check: Hail's voice lists did not answer")
         return None
 
 
@@ -172,71 +178,55 @@ def _model_problem(language: str) -> VoiceProblem:
     )
 
 
-async def _ask_providers(
-    language: str | None, voice_id: str | None, tts: OrgProviderConfig | None
-) -> VoiceProblem | None:
-    own, house = _speakers(language, tts)
-    speakers = [s for s in (own, *house) if s is not None]
-    if not speakers:
-        return None
-    if voice_id and not VOICE_ID_SHAPE.fullmatch(voice_id):
-        return _not_found()
-    # The model lists matter only to refuse the workspace's model (no house
-    # chain behind it) or to tell a voice's provider; otherwise none is read.
-    if language is not None and (voice_id or (own is not None and not house)):
-        speaks = list(
-            await asyncio.gather(*(_model_speaks(s, language) for s in speakers))
-        )
-    else:
-        speaks = [None] * len(speakers)
-    if own is not None and speaks[0] is False and not house:
-        return _model_problem(language)
-    if not voice_id:
-        return None
-    found = await asyncio.gather(*(_has_voice(s, voice_id) for s in speakers))
-    if any(f is True and ok is not False for f, ok in zip(found, speaks, strict=True)):
-        return None
-    if None in found:
-        return None  # a provider did not answer: let it through
-    if own is not None and found[0] is True:
-        # Only the workspace's own provider has the voice, and its model
-        # cannot speak the language.
-        return _model_problem(language)
-    return _not_found()
-
-
 def _not_found() -> VoiceProblem:
     return VoiceProblem("voice_id", "We could not find this voice. Pick another voice.")
 
 
-async def check_voice_settings(
-    rows: dict[str, OrgProviderConfig],
-    language: str | None,
-    voice_id: str | None = None,
-    *,
-    ask_provider: bool = False,
+async def _ask_own_provider(
+    tts: OrgProviderConfig, own: _OwnSpeaker, voice: VoiceConfig
 ) -> VoiceProblem | None:
-    """The first reason a call cannot speak ``language`` (in ``voice_id``).
+    language = voice.language
+    # No language: the call speaks the providers' default (English), so only
+    # the voice is looked up.
+    speaks = await _model_speaks(own, language) if language is not None else None
+    if speaks is False and not tts.fallback_enabled:
+        return _model_problem(language)
+    if not voice.voice_id or voice.voice_provider not in (None, own.provider):
+        # Another provider's voice goes to Hail's voices, which
+        # with_voice_provider checks.
+        return None
+    found = await _has_voice(own, voice.voice_id)
+    if found is None or (found and speaks is not False):
+        return None
+    # The workspace's own key cannot speak this voice in this language. A
+    # voice Hail offers is not refused: with fallback on Hail's voices speak
+    # the call, and a provider may not list a shared voice its key can speak.
+    if await _hail_offers(voice, language) is not False:
+        return None
+    if found and language is not None:
+        return _model_problem(language)
+    return _not_found()
 
-    ``rows`` are the workspace's active provider rows by layer
-    (``load_org_provider_configs``). Steps 2 and 3 (see the module) run only
-    with ``ask_provider``; they wait at most ``VOICE_CHECK_TIMEOUT_SECONDS``.
-    No ``language``: the call speaks the providers' default (English), so
-    only the voice is looked up.
+
+async def own_voice_problem(
+    rows: dict[str, OrgProviderConfig], voice: VoiceConfig
+) -> VoiceProblem | None:
+    """The workspace's own voice key cannot speak ``voice`` (step 2).
+
+    ``voice`` is the saved or sent voice config, with its ``voice_provider``
+    already found (``with_voice_provider``) and the language the call will
+    speak. Waits at most ``VOICE_CHECK_TIMEOUT_SECONDS``.
     """
-    if language is not None:
-        if language not in SUPPORTED_LANGUAGES:
-            return None
-        problem = _provider_problem(language, rows.get("tts"), rows.get("stt"))
-        if problem is not None:
-            return problem
-    if not ask_provider:
+    if voice.language is not None and voice.language not in SUPPORTED_LANGUAGES:
+        return None
+    tts = rows.get("tts")
+    own = _own_speaker(voice.language, tts)
+    if own is None or tts is None:
         return None
     try:
         return await asyncio.wait_for(
-            _ask_providers(language, voice_id, rows.get("tts")),
-            VOICE_CHECK_TIMEOUT_SECONDS,
+            _ask_own_provider(tts, own, voice), VOICE_CHECK_TIMEOUT_SECONDS
         )
     except TimeoutError:
-        logger.warning("voice check: providers did not answer in time")
+        logger.warning("voice check: the voice provider did not answer in time")
         return None

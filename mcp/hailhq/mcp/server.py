@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -58,6 +59,7 @@ from starlette.responses import (
     Response,
 )
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
@@ -234,12 +236,11 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
     # can inject a synthetic bearer for the capability-discovery
     # methods before AuthenticationMiddleware reads the headers.
     middleware = [Middleware(DiscoveryAuthMiddleware), *http_app.user_middleware]
+    is_hail_cloud = mode is AuthMode.OAUTH_RS and resource_url in url_variants(
+        _PUBLIC_MCP_URL
+    )
     guide_url = website_url()
-    if (
-        mode is AuthMode.OAUTH_RS
-        and guide_url
-        and resource_url in url_variants(_PUBLIC_MCP_URL)
-    ):
+    if is_hail_cloud and guide_url:
         middleware.insert(
             0,
             Middleware(
@@ -265,6 +266,17 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
         middleware=middleware,
         lifespan=lifespan,
     )
+    if is_hail_cloud:
+        public = Path(__file__).parent / "public"
+        static_files = StaticFiles(directory=public, check_dir=False)
+        # Match existing files so discovery routes keep their own method handling.
+        for path in sorted((public / ".well-known").glob("*")):
+            if path.is_file():
+                app.add_route(
+                    f"/.well-known/{path.name}",
+                    static_files,
+                    methods=["GET"],
+                )
     if _telemetry:
         app.add_middleware(IdentityMiddleware)
         instrument(

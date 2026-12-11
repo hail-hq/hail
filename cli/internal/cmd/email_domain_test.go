@@ -199,6 +199,43 @@ func TestEmailDomain_PrintsPrefixesFromAnOlderServer(t *testing.T) {
 	}
 }
 
+func TestEmailDomain_RegisterWithoutNameSendsEmptyName(t *testing.T) {
+	resp := sampleEmailDomainResponse("hail_mail")
+	resp.Domain = "alice@mail.hail.so"
+	resp.LocalPrefixName = nil
+	resp.LocalPrefixOrg = nil
+	srv := newFakeServer(t, http.StatusCreated, resp)
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "register",
+		"--kind", "hail_mail",
+		"--local-prefix-workspace", "alice",
+		"--local-prefix-name", "",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	// An empty name is sent, not dropped: the server reads it as "no name".
+	if name, present := body["local_prefix_name"]; !present || name != "" {
+		t.Fatalf("local_prefix_name must be sent empty, got %v", body)
+	}
+	if _, present := body["local_prefix_org"]; present {
+		t.Errorf("local_prefix_org should not be sent, got %v", body)
+	}
+	if !strings.Contains(stdout, "alice@mail.hail.so") {
+		t.Errorf("stdout missing address: %q", stdout)
+	}
+	if strings.Contains(stdout, "Name:") {
+		t.Errorf("a bare address prints no Name line: %q", stdout)
+	}
+}
+
 func TestEmailDomain_RegisterCustomReturnsDkim(t *testing.T) {
 	srv := newFakeServer(t, http.StatusCreated, sampleEmailDomainResponse("custom"))
 
@@ -642,5 +679,138 @@ func TestEmailDomain_RouteNeedsAFlag(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&srv.hits); got != 0 {
 		t.Fatalf("expected no request, got %d", got)
+	}
+}
+
+func TestEmailDomain_SendingOffPatchesTheSwitch(t *testing.T) {
+	off := false
+	resp := sampleEmailDomainResponse("custom")
+	resp.SendsEnabled = &off
+	srv := newFakeServer(t, http.StatusOK, resp)
+	id := "11111111-1111-1111-1111-111111111111"
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "sending", id, "off",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPatch || srv.lastReq.URL.Path != "/v1/email-domains/"+id {
+		t.Fatalf("request = %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if len(body) != 1 || body["sends_enabled"] != false {
+		t.Fatalf("body = %v", body)
+	}
+	if !strings.Contains(stdout, "Sending:      off") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestEmailDomain_SendingRefusesAnotherWord(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("custom"))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "sending", "11111111-1111-1111-1111-111111111111", "pause",
+	)
+	if err == nil || !strings.Contains(err.Error(), "on or off") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("expected no request, got %d", got)
+	}
+}
+
+func TestEmailDomain_RegisterRefusesAnEmptyNameWithAnOldName(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, sampleEmailDomainResponse("hail_mail"))
+
+	_, stderr, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "register",
+		"--kind", "hail_mail",
+		"--local-prefix-workspace", "alice",
+		"--local-prefix-name", "",
+		"--local-prefix-org", "amber",
+	)
+	if err == nil || !strings.Contains(stderr, "pass only --local-prefix-name") {
+		t.Fatalf("err = %v; stderr = %q", err, stderr)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("expected no request, got %d", got)
+	}
+}
+
+func TestEmailDomain_AddressSendsBothPrefixes(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+	id := "11111111-1111-1111-1111-111111111111"
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "address", id,
+		"--local-prefix-workspace", "acme", "--local-prefix-name", "sales",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPatch || srv.lastReq.URL.Path != "/v1/email-domains/"+id {
+		t.Fatalf("request = %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if body["local_prefix_workspace"] != "acme" || body["local_prefix_name"] != "sales" || len(body) != 2 {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestEmailDomain_AddressEmptyNameSendsNull(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"email", "domain", "address", "11111111-1111-1111-1111-111111111111",
+		"--local-prefix-name", "",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v; raw=%s", err, srv.lastBody)
+	}
+	if value, ok := body["local_prefix_name"]; !ok || value != nil || len(body) != 1 {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestEmailDomain_AddressRefusesBadFlags(t *testing.T) {
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"no flag":         {nil, "pass --local-prefix-workspace"},
+		"empty workspace": {[]string{"--local-prefix-workspace", ""}, "cannot be empty"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := newFakeServer(t, http.StatusOK, sampleEmailDomainResponse("hail_mail"))
+			args := append([]string{"email", "domain", "address", "11111111-1111-1111-1111-111111111111"}, tc.args...)
+			_, _, err := runRoot(t,
+				map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+				args...,
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if got := atomic.LoadInt32(&srv.hits); got != 0 {
+				t.Fatalf("expected no request, got %d", got)
+			}
+		})
 	}
 }

@@ -177,7 +177,10 @@ Notes that follow from the capture, not from the spec:
 - **The path is `{base_url}/chat/completions`.** A `base_url` of
   `https://you.example.com/v1` becomes
   `https://you.example.com/v1/chat/completions`. A trailing slash on
-  `base_url` is safe — it does not produce a double slash.
+  `base_url` is safe — it does not produce a double slash. A `base_url` on
+  OpenAI's own API (`https://api.openai.com/v1`, or a regional host) is
+  called through OpenAI's Responses API instead, so every OpenAI model
+  gets your agent's tools.
 - **`stream` is always `true`**, and `stream_options.include_usage` is
   always sent. Ignore the latter if you do not report usage.
 - **`tools` carries Hail's agent tools** — `end_call`, `send_dtmf`,
@@ -384,6 +387,12 @@ it, and `--fallback` / `--fallback=false` (SDK: `fallback_enabled=True` /
 `False`) when you want to move the fallback flag; omit them to leave both
 as they are. What the server validates is the merged result, so a partial
 write can never leave an invalid config behind — it 422s instead.
+
+Use a Gemini API key for workspace Gemini speech. Enter it under [Call settings → Bring your own providers](https://hail.so/console/calls/settings#providers).
+In [Language and voice](https://hail.so/console/calls/settings), choose a voice
+offered for the language your agent speaks.
+
+Testing a stored key uses its saved endpoint.
 
 Config is per provider: rows are keyed by `(organization, layer, provider)`,
 so pointing a layer at a different `--provider` starts a fresh row rather

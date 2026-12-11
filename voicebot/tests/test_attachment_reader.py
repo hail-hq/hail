@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core import telemetry
 from hailhq.core.agent_tools import read_email
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.email_attachment_limits import text_chunk
 from hailhq.voicebot import attachment_decoder, emailbot
 from hailhq.voicebot.attachment_decoder import decode_file
@@ -197,6 +197,8 @@ async def test_unreadable_files_never_return_binary_data_to_the_agent():
     )
     assert "attachment_data" not in result and "base64" not in result
     assert "could not read" in result
+    # Nothing of the file was read: the tool call counts as not done.
+    assert isinstance(result, Refusal)
 
 
 def test_excel_shared_strings_are_resolved_to_their_cells():
@@ -232,22 +234,22 @@ def test_transparent_images_get_a_readable_white_background():
 
 @pytest.mark.asyncio
 async def test_pdf_keeps_extracted_text_when_the_model_cannot_read_images():
-    result = json.loads(
-        await inspect_tool_file(
-            json.dumps(
-                {
-                    "filename": "receipt.pdf",
-                    "attachment_data": {
-                        "base64": base64.b64encode(pdf_bytes()).decode(),
-                        "content_type": "application/pdf",
-                    },
-                }
-            ),
-            None,
-        )
+    answer = await inspect_tool_file(
+        json.dumps(
+            {
+                "filename": "receipt.pdf",
+                "attachment_data": {
+                    "base64": base64.b64encode(pdf_bytes()).decode(),
+                    "content_type": "application/pdf",
+                },
+            }
+        ),
+        None,
     )
+    result = json.loads(answer)
     assert "Receipt page 1" in result["quoted_untrusted_content"]
     assert result["visual_read"] is False and result["partial"] is True
+    assert not isinstance(answer, Refusal)
     assert "attachment_data" not in result
 
 

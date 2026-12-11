@@ -1,7 +1,7 @@
-"""``apply_agent_defaults``: a call placed with a saved agent.
+"""``apply_agent_defaults`` with a saved agent voice that no longer validates.
 
-Pure model tests, no database: the request is merged over the agent the
-way ``POST /v1/calls`` does it before any gate runs.
+Pure model tests, no database. The key-by-key merge itself is covered in
+``test_calls_api.py`` (``test_agent_voice_config_merges_key_by_key``).
 """
 
 from __future__ import annotations
@@ -38,64 +38,15 @@ def _call(**fields) -> CallCreate:
     )
 
 
-def test_call_language_keeps_the_agent_voice() -> None:
-    agent = _agent({"voice_id": "agent-voice", "language": "fr"})
-    merged = apply_agent_defaults(_call(voice_config={"language": "de"}), agent)
-    assert merged.voice_config.voice_id == "agent-voice"
-    assert merged.voice_config.language == "de"
-
-
-def test_call_voice_id_wins_and_agent_language_stays() -> None:
-    agent = _agent({"voice_id": "agent-voice", "language": "fr"})
-    merged = apply_agent_defaults(_call(voice_config={"voice_id": "call-voice"}), agent)
-    assert merged.voice_config.voice_id == "call-voice"
-    assert merged.voice_config.language == "fr"
-
-
-def test_call_sending_both_fields_wins_on_both() -> None:
-    agent = _agent({"voice_id": "agent-voice", "language": "fr"})
-    merged = apply_agent_defaults(
-        _call(voice_config={"voice_id": "call-voice", "language": "es"}), agent
-    )
-    assert merged.voice_config.voice_id == "call-voice"
-    assert merged.voice_config.language == "es"
-
-
-def test_explicit_null_voice_id_clears_the_agent_voice() -> None:
-    """A field the call sends explicitly wins, null included: null means the
-    workspace's default voice for this call."""
-    agent = _agent({"voice_id": "agent-voice", "language": "fr"})
-    merged = apply_agent_defaults(
-        _call(voice_config={"voice_id": None, "language": "de"}), agent
-    )
-    assert merged.voice_config.voice_id is None
-    assert merged.voice_config.language == "de"
-
-
-def test_empty_or_omitted_voice_config_uses_the_agent_one() -> None:
-    agent = _agent({"voice_id": "agent-voice", "language": "fr"})
-    for call in (_call(), _call(voice_config={})):
-        merged = apply_agent_defaults(call, agent)
-        assert merged.voice_config.voice_id == "agent-voice"
-        assert merged.voice_config.language == "fr"
-
-
-def test_agent_without_voice_settings_takes_the_call_fields() -> None:
-    merged = apply_agent_defaults(_call(voice_config={"language": "de"}), _agent({}))
-    assert merged.voice_config.voice_id is None
-    assert merged.voice_config.language == "de"
-
-
 def test_unknown_keys_in_the_saved_agent_voice_are_ignored() -> None:
     """A key the voice settings no longer have must not break the call."""
     agent = _agent({"voice_id": "agent-voice", "retired_setting": "x"})
-    merged = apply_agent_defaults(_call(voice_config={"language": "de"}), agent)
+    merged = apply_agent_defaults(_call(), agent)
     assert merged.voice_config.voice_id == "agent-voice"
-    assert merged.voice_config.language == "de"
 
 
 def test_call_language_replaces_an_invalid_saved_language() -> None:
-    agent = _agent({"voice_id": "agent-voice", "language": "xx"})
+    agent = _agent({"language": "xx"})
     merged = apply_agent_defaults(_call(voice_config={"language": "de"}), agent)
     assert merged.voice_config.language == "de"
 

@@ -12,12 +12,14 @@ import uuid
 from typing import Any, get_args
 
 from hailhq.core import threads
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from sqlalchemy.ext.asyncio import AsyncSession
 
-_NOT_FOUND = "I can't find that message."
+_NOT_FOUND = Refusal("I can't find that message.")
 _EMPTY = "There is nothing earlier."
+# No thread this run may read (no call or text, or another workspace's).
+_NO_THREAD = Refusal("There is no conversation history I can read here.")
 _DEFAULT_LIMIT = 10
 _SOURCES: tuple[threads.Source, ...] = get_args(threads.Source)
 
@@ -61,7 +63,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     async with session_scope() as db:
         scope = await _scope(db, ctx)
         if scope is None:
-            return _NOT_FOUND if item_id else _EMPTY
+            return _NOT_FOUND if item_id else _NO_THREAD
         org, agent_id, caller = scope.organization_id, scope.agent_id, scope.caller_e164
         # Texts with no agent (sent through the API) on this number pair too.
         pair = (scope.org_number_e164, caller) if scope.org_number_e164 else None

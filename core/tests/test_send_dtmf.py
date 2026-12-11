@@ -11,7 +11,7 @@ from hailhq.core.agent_tools.send_dtmf import (
     SPEC,
     normalize_digits,
 )
-from hailhq.core.agent_tools.spec import ToolContext
+from hailhq.core.agent_tools.spec import Refusal, ToolContext
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +94,8 @@ async def test_publishes_digits_in_order() -> None:
 
     assert pressed == ["4", "3", "2", "1", "#"]
     assert isinstance(spoken, str) and spoken
+    # A press that went out is not a refusal: the call event says ok.
+    assert not isinstance(spoken, Refusal)
 
 
 async def test_lowercase_letters_are_upcased_before_publishing() -> None:
@@ -118,6 +120,8 @@ async def test_rejects_return_speakable_text_without_publishing(digits: object) 
 
     assert pressed == []
     assert isinstance(spoken, str) and spoken
+    # Nothing was pressed: the call event records ok false.
+    assert isinstance(spoken, Refusal)
     # A speakable sentence, not a stack trace or a schema error.
     assert "Error" not in spoken and "Traceback" not in spoken
 
@@ -125,6 +129,7 @@ async def test_rejects_return_speakable_text_without_publishing(digits: object) 
 async def test_missing_handle_returns_speakable_line() -> None:
     spoken = await SPEC.execute(_ctx(None), {"digits": "1"})
     assert isinstance(spoken, str) and spoken
+    assert isinstance(spoken, Refusal)
 
 
 async def test_is_available_is_unconditional() -> None:

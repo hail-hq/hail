@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hailhq.core.providers.llm import thinking
-from hailhq.core.providers.llm.thinking import thinking_off
+from hailhq.core.providers.llm.thinking import call_thinking, thinking_off
 
 
 def test_thinking_off_per_model() -> None:
@@ -35,3 +35,11 @@ def test_thinking_off_unknown_model_warns_and_disables(caplog) -> None:
     assert len(warnings) == 2
     assert "claude-sonnet-5-5-mini" in warnings[0]
     assert "claude-sonnet-4-6" in warnings[1]
+
+
+def test_call_thinking_overrides_only_the_listed_models() -> None:
+    assert call_thinking("claude-sonnet-5-5") is None
+    assert call_thinking("eu.anthropic.claude-sonnet-5-5") is None
+    assert call_thinking("eu.anthropic.claude-sonnet-5-5-20261001-v1:0") is None
+    assert call_thinking("eu.anthropic.claude-haiku-5-5") == {"type": "disabled"}
+    assert call_thinking("claude-opus-5-5") is None

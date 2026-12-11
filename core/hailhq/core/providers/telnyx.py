@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import time
 from urllib.parse import quote
 
@@ -41,6 +42,29 @@ async def close_http_client() -> None:
         await client.aclose()
 
 
+# A read Telnyx refused for too many requests (429) can be asked once more
+# when Telnyx names a wait this short or shorter. Mutations are never retried.
+_RATE_LIMIT_WAIT_SECONDS = 1.0
+
+
+def _rate_limit_wait(response: httpx.Response) -> float | None:
+    """Seconds to wait before asking again: ``Retry-After`` when it holds a
+    wait (it is Telnyx's own instruction), else ``x-ratelimit-reset``
+    (seconds until the limit resets). None when neither names one, or the
+    wait is longer than ``_RATE_LIMIT_WAIT_SECONDS``: asking sooner would be
+    refused again. A value that is not a wait (negative, not a number) is
+    skipped for the next header."""
+    for header in ("retry-after", "x-ratelimit-reset"):
+        try:
+            seconds = float(response.headers.get(header, ""))
+        except ValueError:
+            continue
+        if not math.isfinite(seconds) or seconds < 0:
+            continue
+        return seconds if seconds <= _RATE_LIMIT_WAIT_SECONDS else None
+    return None
+
+
 class TelnyxClient:
     def __init__(
         self, api_key: str | None = None, client: httpx.AsyncClient | None = None
@@ -51,16 +75,33 @@ class TelnyxClient:
         self.client = client
 
     async def request(
-        self, method: str, path: str, *, timeout: float = 20, **kwargs
+        self,
+        method: str,
+        path: str,
+        *,
+        timeout: float = 20,
+        retry_rate_limit: bool = False,
+        **kwargs,
     ) -> dict:
-        response = await (self.client or get_http_client()).request(
-            method,
-            join_url(TELNYX_API_BASE, path),
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            timeout=timeout,
-            follow_redirects=False,
-            **kwargs,
-        )
+        """``retry_rate_limit``: a GET refused for too many requests is
+        asked once more after the short wait Telnyx names."""
+
+        async def send() -> httpx.Response:
+            return await (self.client or get_http_client()).request(
+                method,
+                join_url(TELNYX_API_BASE, path),
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=timeout,
+                follow_redirects=False,
+                **kwargs,
+            )
+
+        response = await send()
+        if retry_rate_limit and response.status_code == 429 and method.upper() == "GET":
+            wait = _rate_limit_wait(response)
+            if wait is not None:
+                await asyncio.sleep(wait)
+                response = await send()
         response.raise_for_status()
         return response.json() if response.content else {}
 

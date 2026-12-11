@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
+from hailhq.core.compliance_gate import normalize_recipient
 from hailhq.core.config import settings
 from hailhq.core.directory import is_verified_member
 from hailhq.core.email_mime import (
@@ -70,12 +71,16 @@ from sqlalchemy.orm import aliased
 logger = logging.getLogger("hailhq.core.email_agent")
 
 __all__ = [
+    "FOLLOW_UP_KEY",
+    "FOLLOW_UP_ROOT",
     "MAX_HEADER_CHARS",
     "MAX_REPLY_CHARS",
     "MAX_TOOL_SENDS",
+    "SPOKEN_ADDRESS_KEY",
     "ClaimedEmailReply",
     "EmailScope",
     "ReplyDecision",
+    "SpokenSends",
     "answers_emails",
     "build_chat_messages",
     "claim_pending_reply",
@@ -83,12 +88,14 @@ __all__ = [
     "email_thread",
     "emails_sent_on_call",
     "finish_reply",
+    "follow_up_root",
     "is_authenticated",
     "plain_body",
     "prior_reply",
     "proves_sender",
     "queue_decision",
     "replies_in_thread",
+    "reply_address",
     "reply_clock",
     "reply_references",
     "reply_subject",
@@ -98,6 +105,8 @@ __all__ = [
     "same_thread",
     "sender_refusal",
     "sender_trust",
+    "spoken_address_key",
+    "spoken_address_sends",
     "stamp_skip",
     "thread_lock_key",
     "tool_sends_for_reply",
@@ -118,6 +127,15 @@ MAX_TOOL_SENDS = 3
 # Newest ids read from one email's headers when finding its thread. The sender
 # writes them, and asyncpg takes at most 32767 query arguments.
 MAX_REFERENCED_IDS = 100
+# How long a caller may answer an email their call sent them and still reach
+# the agent under the "members" scope.
+FOLLOW_UP_REPLY_WINDOW = timedelta(days=14)
+# Metadata key on an email a phone call sent to the caller's own address
+# (on file, in the help desk, or spoken), with the value FOLLOW_UP_ROOT. The
+# agent's replies in that thread carry the call email's id under it. Only
+# replies to those emails pass the "members" scope.
+FOLLOW_UP_KEY = "caller_follow_up"
+FOLLOW_UP_ROOT = "true"
 
 ReplyState = Literal["done", "skipped", "failed"]
 
@@ -216,7 +234,12 @@ def _sender_blocked(sender: str, base_domain: str) -> bool:
 
 
 async def sender_refusal(
-    db: AsyncSession, domain: EmailDomain, *, sender: str, verified: bool
+    db: AsyncSession,
+    domain: EmailDomain,
+    *,
+    sender: str,
+    verified: bool,
+    message_ids: Collection[str] = (),
 ) -> str | None:
     """Why this sender may not reach the agent, or None. Fails closed.
 
@@ -225,14 +248,131 @@ async def sender_refusal(
     aligned or not, so a forger with a valid signature of their own gets
     ``GRAY``. Unproven mail gets no reply under any scope: a reply to a forged
     ``From`` would reach an innocent third party.
+
+    Under ``members`` a person who is not a member still reaches the agent
+    when they answer an email a call sent them from this address
+    (``message_ids``: the mail's ``In-Reply-To`` and ``References``). A
+    caller who asked for a follow-up by email gets their reply answered.
     """
     if not verified:
         return "sender_not_verified"
     if domain.email_agent_scope == "anyone":
         return None
-    if not await is_verified_member(db, domain.organization_id, sender):
-        return "sender_not_member"
-    return None
+    if await is_verified_member(db, domain.organization_id, sender):
+        return None
+    if message_ids and await _follow_up_root(db, domain, sender, message_ids):
+        return None
+    return "sender_not_member"
+
+
+async def follow_up_root(
+    db: AsyncSession, domain: EmailDomain, email: Email
+) -> uuid.UUID | None:
+    """The call email whose thread this inbound ``email`` answers, when its
+    sender may answer it (``_follow_up_root``). The agent's reply carries it
+    under ``FOLLOW_UP_KEY``, so the caller's next answer to that reply passes
+    too, however few references their mail client keeps."""
+    if not is_authenticated(email):
+        return None
+    sender = normalize_address(email.from_address)
+    return await _follow_up_root(db, domain, sender, _referenced_ids(email))
+
+
+async def _follow_up_root(
+    db: AsyncSession, domain: EmailDomain, sender: str, message_ids: Collection[str]
+) -> uuid.UUID | None:
+    """The call email that ``message_ids`` answer, directly or through an
+    agent reply in its thread, or None. A call email (``FOLLOW_UP_KEY``
+    set to ``FOLLOW_UP_ROOT``) is one a phone call sent from this address
+    to ``sender`` alone, at most ``FOLLOW_UP_REPLY_WINDOW`` ago; an agent
+    reply names it by id. The window counts from the call email, however
+    long the thread. Mail the team sent through the API, a call's email to
+    a contact named on the call, and agent threads that did not start from
+    a call email do not count: their replies stay with the team."""
+    ids = _clean_ids(message_ids)
+    if not ids:
+        return None
+    marker = Email.metadata_[FOLLOW_UP_KEY].astext
+    named = select(Email.id, marker).where(
+        _sent_to_alone(domain, sender), marker.is_not(None), _named_by(ids)
+    )
+    roots: set[uuid.UUID] = set()
+    newest = named.order_by(Email.requested_at.desc()).limit(10)
+    for row_id, value in (await db.execute(newest)).all():
+        if value == FOLLOW_UP_ROOT:
+            roots.add(row_id)
+        else:
+            try:
+                roots.add(uuid.UUID(value))
+            except ValueError:
+                continue
+    if not roots:
+        return None
+    since = datetime.now(timezone.utc) - FOLLOW_UP_REPLY_WINDOW
+    stmt = select(Email.id).where(
+        Email.id.in_(roots),
+        _sent_to_alone(domain, sender),
+        marker == FOLLOW_UP_ROOT,
+        Email.requested_at >= since,
+    )
+    return (await db.execute(stmt.limit(1))).scalars().first()
+
+
+def _clean_ids(message_ids: Collection[str]) -> set[str]:
+    # Callers pass ``_bounded_references``: never cut here, or the root goes.
+    return {i.strip() for i in message_ids if i and i.strip()}
+
+
+def _recipient(address: ColumnElement[str]) -> ColumnElement[str]:
+    """``reply_address`` in SQL: lowercase, no trailing dot. A ``+tag`` is
+    kept: a reply passes only from the exact address the call email went
+    to."""
+    return func.rtrim(func.lower(func.btrim(address)), ".")
+
+
+def reply_address(address: str) -> str:
+    """The address a caller's reply must come from: the one the call email
+    went to, lowercase and without a trailing dot, ``+tag`` kept. Only the
+    spam caps fold ``+tag`` aliases (``spoken_address_key``)."""
+    return address.strip().lower().rstrip(".")
+
+
+def _to_alone(sender: str, model: Any = Email) -> ColumnElement[bool]:
+    """Outbound mail with ``sender`` as its one recipient."""
+    return and_(
+        model.direction == "outbound",
+        func.cardinality(model.to_addresses) == 1,
+        _recipient(model.to_addresses[1]) == reply_address(sender),
+    )
+
+
+def _sent_to_alone(
+    domain: EmailDomain, sender: str, model: Any = Email
+) -> ColumnElement[bool]:
+    """Outbound mail from this address with ``sender`` as its one recipient."""
+    return and_(
+        model.organization_id == domain.organization_id,
+        model.email_domain_id == domain.id,
+        _to_alone(sender, model),
+    )
+
+
+def _call_email_to(sender: str) -> ColumnElement[bool]:
+    """The email a phone call sent ``sender``, which their reply answers:
+    the agent wrote it on the call, and only the server sets
+    ``FOLLOW_UP_KEY``. The agent's later replies go to the exact address and
+    pass the usual rules."""
+    return and_(
+        _to_alone(sender),
+        Email.metadata_[FOLLOW_UP_KEY].astext == FOLLOW_UP_ROOT,
+    )
+
+
+def _named_by(ids: set[str]) -> ColumnElement[bool]:
+    return or_(
+        Email.message_id.in_(ids),
+        Email.provider_message_id.in_(_provider_message_ids(ids)),
+    )
 
 
 def _may_have_reached_someone():
@@ -329,7 +469,11 @@ async def run_refusal(
     """
     sender = normalize_address(email.from_address)
     refusal = await sender_refusal(
-        db, domain, sender=sender, verified=is_authenticated(email)
+        db,
+        domain,
+        sender=sender,
+        verified=is_authenticated(email),
+        message_ids=_referenced_ids(email),
     )
     if refusal is not None:
         return refusal
@@ -393,7 +537,11 @@ async def queue_decision(
     if _sender_blocked(sender, base_domain):
         return skip("sender_blocked")
     refusal = await sender_refusal(
-        db, domain, sender=sender, verified=proves_sender(parsed, dmarc_verdict)
+        db,
+        domain,
+        sender=sender,
+        verified=proves_sender(parsed, dmarc_verdict),
+        message_ids=_bounded_references(parsed.references_ids, parsed.in_reply_to),
     )
     if refusal is not None:
         return skip(refusal)
@@ -597,9 +745,20 @@ def thread_lock_key(email: Email) -> str:
 
 
 def _referenced_ids(email: Email) -> list[str]:
-    ids = list(email.references_ids or [])[-MAX_REFERENCED_IDS:]
-    if email.in_reply_to:
-        ids.append(email.in_reply_to.strip())
+    return _bounded_references(email.references_ids, email.in_reply_to)
+
+
+def _bounded_references(
+    references: list[str] | None, in_reply_to: str | None
+) -> list[str]:
+    """At most ``MAX_REFERENCED_IDS`` references, then ``In-Reply-To``. A
+    long list keeps its first id, the thread's root (a call follow-up starts
+    the thread), and the newest ones."""
+    ids = [i.strip() for i in references or [] if i and i.strip()]
+    if len(ids) > MAX_REFERENCED_IDS:
+        ids = ids[:1] + ids[-(MAX_REFERENCED_IDS - 1) :]
+    if in_reply_to and in_reply_to.strip():
+        ids.append(in_reply_to.strip())
     return ids
 
 
@@ -634,9 +793,14 @@ def _trusted_inbound(model=Email):
 
 def _agent_wrote(row: Email) -> bool:
     """An agent's outbound row. Deleting the agent clears ``agent_id``, so the
-    metadata counts too."""
+    metadata counts too. A call email (``FOLLOW_UP_KEY``) is the agent's own
+    words on the call."""
     meta = row.metadata_ or {}
-    return row.agent_id is not None or any(key in meta for key in _AGENT_SEND_KEYS)
+    return (
+        row.agent_id is not None
+        or FOLLOW_UP_KEY in meta
+        or any(key in meta for key in _AGENT_SEND_KEYS)
+    )
 
 
 def email_history_filter(sender: str, *, allow_call_mail: bool = False):
@@ -690,6 +854,7 @@ def email_history_filter(sender: str, *, allow_call_mail: bool = False):
                 Email.direction == "outbound",
                 or_(and_(agent_wrote, trusted_parent), team_send),
             ),
+            _call_email_to(sender),
         ),
     )
 
@@ -735,6 +900,7 @@ async def email_thread(
                         Email.direction == "outbound",
                         sender == any_(Email.to_addresses),
                     ),
+                    _call_email_to(sender),
                 ),
             )
         )
@@ -907,6 +1073,62 @@ async def emails_sent_on_call(
     return int((await db.execute(stmt)).scalar_one() or 0)
 
 
+# Metadata key on a call email sent to an address the caller said. Its
+# value is the address as ``spoken_address_key`` counts it.
+SPOKEN_ADDRESS_KEY = "spoken_address"
+
+
+def spoken_address_key(address: str) -> str:
+    """The address as the spoken-address caps count it: lowercase, no
+    trailing dot, and no ``+tag`` in the local part, so one mailbox counts
+    once however it is written."""
+    local, _, host = normalize_recipient(address).rpartition("@")
+    return f"{local.partition('+')[0]}@{host.rstrip('.')}"
+
+
+@dataclass(frozen=True)
+class SpokenSends:
+    """Emails sent to addresses callers said: on this call, to this address
+    in the last day, and by the whole workspace in the last day."""
+
+    on_call: int
+    to_address: int
+    workspace: int
+
+
+async def spoken_address_sends(
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    call_id: uuid.UUID,
+    call_start: datetime,
+    address: str,
+) -> SpokenSends:
+    """How many follow-up emails went to spoken addresses: on this call
+    (sent since ``call_start``), and in the last day. An email that SES
+    proved it never took stays out: it reached nobody."""
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    to_address = Email.metadata_[SPOKEN_ADDRESS_KEY].astext == spoken_address_key(
+        address
+    )
+    on_call = and_(
+        Email.requested_at >= call_start,
+        Email.metadata_["call_id"].astext == str(call_id),
+    )
+    stmt = select(
+        func.count().filter(on_call),
+        func.count().filter(Email.requested_at >= since, to_address),
+        func.count().filter(Email.requested_at >= since),
+    ).where(
+        Email.organization_id == organization_id,
+        Email.direction == "outbound",
+        Email.requested_at >= min(since, call_start),
+        Email.metadata_[SPOKEN_ADDRESS_KEY].astext.is_not(None),
+        _may_have_reached_someone(),
+    )
+    on_call, same, workspace = (await db.execute(stmt)).one()
+    return SpokenSends(int(on_call), int(same), int(workspace))
+
+
 @dataclass(frozen=True)
 class EmailScope:
     """Server-selected peer and mailbox, with shared history trust rules."""
@@ -936,7 +1158,7 @@ class EmailScope:
         ]
         outgoing = [
             Email.direction == "outbound",
-            Email.to_addresses.any(self.peer),
+            or_(Email.to_addresses.any(self.peer), _call_email_to(self.peer)),
         ]
         if self.email_domain_id is None:
             incoming.append(Email.to_addresses.any(self.inbox))

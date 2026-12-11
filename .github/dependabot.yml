@@ -1,0 +1,21 @@
+# Keeps the GitHub Actions in .github/workflows current: the commit pins of
+# third-party actions, and the major version tags of GitHub's and Docker's.
+# Minor and patch updates come in one weekly PR; each new major version comes
+# in its own PR, so a breaking change never holds back a security patch.
+# Pull request CI runs only the actions in ci.yml. Before merging an update to
+# an action used only by deploy, release or scheduled workflows, run that
+# workflow from the branch (Actions > the workflow > Run workflow) where it
+# allows it, or read the action's release notes for changed inputs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
