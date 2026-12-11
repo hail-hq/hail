@@ -38,14 +38,13 @@ _VOICE_FIELD = {
 
 @pytest.fixture()
 def prod_like(monkeypatch):
-    """Gemini on an API key, Cartesia and ElevenLabs with default voices.
+    """Gemini on Vertex AI, Cartesia and ElevenLabs with default voices.
 
     Each built voice keeps its provider and voice, so a test reads the chain.
     Returns every voice set up, in order.
     """
     built: list = []
-    monkeypatch.setattr(settings, "gemini_api_key", "house-google")
-    monkeypatch.setattr(settings, "google_cloud_project", "")
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")

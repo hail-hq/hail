@@ -114,10 +114,10 @@ It prints one line per file (ids and counts) and a total. Then run the two SQL c
 
 ## Embedding model
 
-A hosted, OpenAI-compatible `/embeddings` API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
+A hosted embedding API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
 
-- `HAIL_EMBEDDING_BASE_URL`: `https://generativelanguage.googleapis.com/v1beta/openai` (Gemini). Requests go to `<base>/embeddings`.
-- `HAIL_EMBEDDING_API_KEY`: empty, so `GEMINI_API_KEY` (in `.env`) is used while the base URL is Google's. A Google key is never sent to another host. No key at all: keyword search only, one warning per process.
+- `HAIL_EMBEDDING_BASE_URL`: empty, so the model runs on Vertex AI (`:predict`, 100 texts per request) as Hail's Google Cloud service account (`GOOGLE_CLOUD_PROJECT`). No task type is sent, so the vectors match the Gemini API's and pieces embedded there need no re-embed. Set: an OpenAI-compatible API; requests go to `<base>/embeddings`.
+- `HAIL_EMBEDDING_API_KEY`: the Bearer token of a set base URL. Neither a Google Cloud project nor a base URL with a key: keyword search only, one warning per process.
 - `HAIL_EMBEDDING_MODEL`: `gemini-embedding-001`.
 - `HAIL_EMBEDDING_DIMENSIONS`: `1536`, the width of `knowledge_pieces.embedding` (`halfvec(1536)`).
 - `HAIL_EMBEDDING_MIN_SIMILARITY`: `0.5`, the cosine floor for a piece found by meaning only. Set it with the model (table below).
@@ -128,7 +128,7 @@ Measured 2026-11-24 with 6 invented manual sections and 14 questions in 7 langua
 
 | Model                    | Endpoint                                                     | Right piece first | Right piece cosine | Off-topic best | Floor to set |
 | ------------------------ | ------------------------------------------------------------ | ----------------- | ------------------ | -------------- | ------------ |
-| `gemini-embedding-001`   | `generativelanguage.googleapis.com/v1beta/openai/embeddings` | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
+| `gemini-embedding-001`   | Vertex AI `:predict` (measured on `generativelanguage.googleapis.com/v1beta/openai/embeddings`, same vectors) | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
 | `text-embedding-3-small` | `api.openai.com/v1/embeddings`                               | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
 | `text-embedding-3-large` | `api.openai.com/v1/embeddings`                               | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
 
@@ -140,7 +140,7 @@ LiveKit's preemptive generation (on by default) runs the reply on the caller's w
 
 ### Changing the model or the provider
 
-1. Add `HAIL_EMBEDDING_BASE_URL`, `HAIL_EMBEDDING_API_KEY` (unless Gemini), `HAIL_EMBEDDING_MODEL` and `HAIL_EMBEDDING_MIN_SIMILARITY` with the new values to `.env.example` and `.env` (same lines in both), copy `.env` to the server, and restart the API and the voicebot.
+1. Add `HAIL_EMBEDDING_BASE_URL`, `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and `HAIL_EMBEDDING_MIN_SIMILARITY` with the new values to `.env.example` and `.env` (same lines in both), copy `.env` to the server, and restart the API and the voicebot.
 2. Searches compare only vectors of the new model (`knowledge_pieces.embedding_model`). Until a piece is re-embedded, keywords still find it.
 3. The ingest worker re-embeds every piece, 100 per request, at most 1,000 per tick. Watch it:
 

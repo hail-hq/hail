@@ -69,7 +69,7 @@ def test_the_sync_checks_the_real_backup_picks(tmp_path, monkeypatch):
 
     monkeypatch.setattr(svg, "GENDERS_FILE", target)
     monkeypatch.setattr(svg, "_fetch_preset_voices", fake_fetch)
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
     assert svg.main([]) == 1
     assert target.read_bytes() == before
 
@@ -108,7 +108,7 @@ def test_an_unchanged_list_writes_the_same_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(svg, "GENDERS_FILE", target)
     monkeypatch.setattr(svg, "_fetch_preset_voices", fake_fetch)
     monkeypatch.setattr(svg, "PRESET_BACKUP_VOICES", {})
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
     assert svg.main([]) == 0
     # No timestamp: a week with no change opens no pull request.
     assert target.read_bytes() == before
@@ -118,7 +118,7 @@ def test_a_missing_key_changes_nothing(tmp_path, monkeypatch):
     target = tmp_path / "genders.json"
     target.write_text("{}\n")
     monkeypatch.setattr(svg, "GENDERS_FILE", target)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     assert svg.main([]) == 1
     assert json.loads(target.read_text()) == {}
 

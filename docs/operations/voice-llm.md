@@ -83,7 +83,7 @@ ANTHROPIC_BEDROCK_REGION=eu-central-1
 GOOGLE_MODEL=gemini-3.5-flash-lite
 ```
 
-- `GOOGLE_MODEL` or `GEMINI_API_KEY` empty: the chain skips Gemini.
+- `GOOGLE_MODEL` or `GOOGLE_CLOUD_PROJECT` empty: the chain skips Gemini. Gemini runs on Vertex AI as Hail's Google Cloud service account (`hailhq.core.google_cloud`).
 
 - `ANTHROPIC_BEDROCK_REGION` set: the model runs on Amazon Bedrock in that
   region, signed with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. The `eu.`

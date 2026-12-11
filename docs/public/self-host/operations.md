@@ -95,7 +95,7 @@ Commit `openapi/openapi.yaml` and `cli/internal/client/client.gen.go` together w
 
 1. Add the field to `core/hailhq/core/config.py` `Settings` class.
 2. Add the env line to `.env.example` under the right provider section (provider-grouped convention).
-   - An API key is named after the API it calls (`GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY`), never after the vendor alone. Reuse a key that already calls that API.
+   - An API key is named after the API it calls (`OPENAI_API_KEY`, `DEEPGRAM_API_KEY`), never after the vendor alone. Reuse a key that already calls that API. Google APIs use Hail's Google Cloud service account, not keys ([Google Cloud](#google-cloud)).
    - Put a comment right above it: the API it calls and what Hail uses it for.
 3. If code consumes the value, reference `settings.<field>`. If a LiveKit plugin consumes the value implicitly through `os.environ`, the Settings declaration is **documentation only**. In that case, the runtime path is `docker compose env_file: .env`, which exports the value to the container.
 
@@ -112,35 +112,37 @@ Put new adapters under `core/hailhq/core/providers/<channel>/<name>.py`. Each ad
 - **LiveKit Cloud**: project + URL + API key + secret + an outbound SIP trunk (`LIVEKIT_TWILIO_SIP_OUTBOUND_TRUNK_ID`) + one inbound trunk shared by every carrier (`LIVEKIT_SIP_INBOUND_TRUNK_ID`, [LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)), or one per carrier locked to that carrier (`LIVEKIT_<CARRIER>_SIP_INBOUND_TRUNK_ID`). Optional per-carrier trunks: `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID`, `LIVEKIT_DIDWW_SIP_OUTBOUND_TRUNK_ID` ([DIDWW](./didww.md)).
 - **Deepgram** (STT): API key. Required; used for semantic turn detection and as the fallback when Speechmatics is unavailable.
 - **Speechmatics** (STT, optional): API key. Enables language-specific STT routing and end-of-utterance detection for 22 languages. Deepgram-only self-hosts keep working; if absent, calls fall back to Deepgram with VAD turn detection.
-- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini (`GEMINI_API_KEY`, or `GOOGLE_CLOUD_PROJECT` with Cloud credentials), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. When a voice fails during a call, the backup voice has the same gender as the call's voice, so `ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are the first backup only when they have that gender and Hail has no voice of that gender made for the call's language, when Hail has no voice of that gender for the provider, or when Hail does not know the gender of the call's voice. Otherwise they stay as the last backup. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
-- **At least one LLM provider**: OpenAI / Gemini / Anthropic API key. The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
-- **Google Cloud API key** (optional): `GOOGLE_CLOUD_API_KEY` lets the number place search understand nicknames and neighborhoods ("NYC", "Brooklyn"). Without it, place search matches exact city names. See [Google Cloud API key](#google-cloud-api-key).
+- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini ([Google Cloud](#google-cloud)), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. When a voice fails during a call, the backup voice has the same gender as the call's voice, so `ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are the first backup only when they have that gender and Hail has no voice of that gender made for the call's language, when Hail has no voice of that gender for the provider, or when Hail does not know the gender of the call's voice. Otherwise they stay as the last backup. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
+- **At least one LLM provider**: OpenAI or Anthropic API key, or Gemini through [Google Cloud](#google-cloud). The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
+- **Google Cloud** (optional): one service account for Gemini and for the number place search, which then understands nicknames and neighborhoods ("NYC", "Brooklyn"). Without it, place search matches exact city names. See [Google Cloud](#google-cloud).
 
 For detailed setup walkthroughs, see [Twilio](./twilio.md),
 [LiveKit Cloud](./livekit-cloud.md), and [MCP](../mcp.md). To run the stack on a
 single Ubuntu VM with HTTPS and automatic deployment from `main`, see the
 [VM deployment guide](./vm-deploy.md).
 
-### Google Cloud API key
+### Google Cloud
 
-Hail uses two Google keys, one per API family:
-
-- `GEMINI_API_KEY`: Gemini (chat model, speech, knowledge base embeddings).
-  Google binds new Gemini keys to a service account, so this key calls Gemini only.
-- `GOOGLE_CLOUD_API_KEY`: every other Google Cloud API, today the number place
-  search (Places API (New)). Optional: without it, place search matches
-  exact city names.
-
-To make `GOOGLE_CLOUD_API_KEY` ([Google's setup guide](https://developers.google.com/maps/documentation/places/web-service/get-api-key)):
+Hail calls every Google API as one service account: Gemini (chat model,
+speech, knowledge base embeddings) on Vertex AI, the Gemini voice list, and
+the number place search (Places API (New)). Optional: without it, calls skip
+Gemini and place search matches exact city names.
 
 1. In the Google Cloud console, pick a project with billing on and turn on
+   **Vertex AI API** (shown as Agent Platform API), **Gemini API** and
    **Places API (New)** in the API Library.
-2. Open **APIs & Services > Credentials**, click **Create credentials > API key**,
-   and allow only **Places API (New)**.
-3. Put the key in `GOOGLE_CLOUD_API_KEY` in `.env` and restart the API.
+2. Open **IAM & Admin > Service accounts**, create a service account, and grant
+   it **Vertex AI User** (shown as Agent Platform User).
+3. On the service account, open **Keys > Add key > Create new key > JSON**.
+   Save the file as `google-credentials.json` next to `docker-compose.yml`
+   (Git ignores that name), readable by uid 1000 (the containers' user).
+4. In `.env`, set `GOOGLE_APPLICATION_CREDENTIALS=./google-credentials.json`
+   and `GOOGLE_CLOUD_PROJECT` to the project id, then recreate the API and the
+   voicebot. Docker Compose mounts the file into both. Outside Docker, use the
+   file's absolute path.
 
-To let the key call another Google Cloud API later, turn that API on and add it
-to the key's allowed APIs. The key stays the same.
+A new Google API joins the same way: turn it on in the project and, if it
+needs one, grant the service account its role.
 
 ### Authentication
 
@@ -466,7 +468,7 @@ edit its body after GoReleaser publishes.
 | `ModuleNotFoundError: No module named 'hailhq'` after a Docker build                                        | Hatchling wheel config used `packages = ["hailhq/<service>"]` — strips the `hailhq/` prefix. Must be `packages = ["hailhq"]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `exec /opt/venv/bin/uvicorn: no such file or directory`                                                     | Renaming `/app/.venv` → `/opt/venv` between builder and runtime breaks shebangs. Keep the same path in both stages (we use `/app/.venv`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `RuntimeError: no running event loop` from `aiohttp.ClientSession()`                                        | A FastAPI dep that constructs LiveKit/aiohttp must be `async def`. Sync deps run in a threadpool worker thread with no loop.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `google.auth.exceptions.DefaultCredentialsError: File  was not found.`                                      | `GOOGLE_GENAI_USE_VERTEXAI=true` with empty `GOOGLE_APPLICATION_CREDENTIALS`. Default is `false`; opt into Vertex by flipping it AND providing creds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `google.auth.exceptions.DefaultCredentialsError` | `GOOGLE_CLOUD_PROJECT` is set but the key file is missing or unreadable: check `GOOGLE_APPLICATION_CREDENTIALS` in `.env` and that uid 1000 can read the file ([Google Cloud](#google-cloud)). |
 | `failed to parse tag 'cli-v0.1.0' as semver` from GoReleaser                                                | OSS GoReleaser does not handle tag prefixes. The workflow's `Compute GoReleaser current/previous tags` step + `--skip=validate` flag handle it; do not remove either.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `hailhq-core` references a workspace member, but is not one                                                 | The Docker build is missing the repo-root `pyproject.toml`, `uv.lock` or a workspace member's `pyproject.toml`. Each Dockerfile copies all of them, then runs `uv sync --frozen`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `pytest` from repo root fails with `ImportPathMismatchError`                                                | Run each suite from its own directory. CI does this; replicate locally.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -850,12 +852,13 @@ psql "$DATABASE_URL" -c \
 - The API reads uploaded files in its ingest worker (needs `HAIL_MAIL_BUCKET`:
   files live under `knowledge-documents/` in the mail bucket; the Terraform
   module grants it).
-- Embeddings come from a hosted, OpenAI-compatible `/embeddings` API. The
-  default is Gemini's (`gemini-embedding-001`, 1536 dimensions) with
-  `GEMINI_API_KEY`. Another provider: set `HAIL_EMBEDDING_BASE_URL`,
+- Embeddings come from a hosted embedding API. The default is Gemini's
+  `gemini-embedding-001` (1536 dimensions) on Vertex AI, through
+  [Google Cloud](#google-cloud). Another provider with an OpenAI-compatible
+  `/embeddings` API: set `HAIL_EMBEDDING_BASE_URL`,
   `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and
   `HAIL_EMBEDDING_MIN_SIMILARITY`; the ingest worker re-embeds every piece,
-  and keyword search works meanwhile. With no key, the knowledge base
+  and keyword search works meanwhile. With neither, the knowledge base
   searches by keywords only.
 - The database needs pgvector 0.8.0 or later (`halfvec` and iterative
   index scans).

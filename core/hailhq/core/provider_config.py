@@ -14,6 +14,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from hailhq.core import google_cloud
 from hailhq.core.approved_voices import approved_voice_ids
 from hailhq.core.config import settings
 from hailhq.core.languages import Language, TTSProvider
@@ -43,27 +44,20 @@ TTS_PRESET_MODELS = {
 }
 
 
-def gemini_vertex_location() -> str:
-    location = settings.google_cloud_location or "global"
-    if location not in {"global", "us", "eu"}:
-        raise ValueError("Gemini speech on Vertex AI requires global, us, or eu.")
-    return location
-
-
 def tts_preset(provider: str) -> tuple[str, str]:
-    """Return the configured voice and house key for a preset provider."""
+    """Return the configured voice and house key for a preset provider.
+    Gemini has no house key: Hail's Google Cloud service account speaks it."""
     return {
-        "gemini": (settings.gemini_voice_id, settings.gemini_api_key),
+        "gemini": (settings.gemini_voice_id, ""),
         "xai": ("ara", settings.xai_api_key),
         "assemblyai": ("aai-audrey", settings.assemblyai_api_key),
     }[provider]
 
 
 def tts_preset_configured(provider: str) -> bool:
-    return bool(
-        tts_preset(provider)[1].strip()
-        or (provider == "gemini" and settings.google_cloud_project)
-    )
+    if provider == "gemini":
+        return google_cloud.configured()
+    return bool(tts_preset(provider)[1].strip())
 
 
 def configured_house_voice_provider(voice_id: str | None) -> TTSProvider | None:

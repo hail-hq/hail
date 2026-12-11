@@ -63,7 +63,7 @@ def test_api_keys_name_their_api() -> None:
     vague = [k for k in _keys() if k in VENDOR_ONLY_NAMES]
     assert not vague, (
         f"{vague} names a vendor, not an API: name the key after the API it "
-        "calls (GEMINI_API_KEY, GOOGLE_CLOUD_API_KEY)"
+        "calls (OPENAI_API_KEY, DEEPGRAM_API_KEY)"
     )
 
 
