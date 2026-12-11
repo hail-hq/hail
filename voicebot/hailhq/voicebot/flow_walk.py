@@ -238,7 +238,15 @@ async def walk_until_agent(
             await cancel_flow_cap(state)
             logger.info("call_id=%s call flow reached agent step %s", call_id, key)
             return {**metadata, **block, **fresh, "flow_step": node.key}
-        # A forward ring (a handover ring has no parent but an agent).
+        # A forward ring (a handover ring has no parent but an agent). The
+        # ring dials only once the call is in progress (approve_forward):
+        # wait for the answer. The time limit and the caller's hang-up end
+        # this wait.
+        if answered is not None and not answered.is_set():
+            logger.warning("call_id=%s ring waits for the caller's answer", call_id)
+            await answered.wait()
+            if state.get("ending"):
+                return None
         result = await ring(
             ctx,
             call_id,

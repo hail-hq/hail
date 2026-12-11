@@ -331,6 +331,33 @@ async def test_walk_waits_for_the_caller_leg_to_be_answered():
     assert len(w.rung) == 1
 
 
+async def test_ring_waits_past_the_first_answer_wait(monkeypatch):
+    # The answer comes after the walk's first wait ran out: the ring still
+    # dials only once the call is answered (approve_forward needs that).
+    monkeypatch.setattr(flow_walk, "ANSWER_WAIT_SECONDS", 0.01)
+    ctx = FakeJobContext()
+    answered = asyncio.Event()
+    w = Walk([RingResult("no_answer")])
+    task = asyncio.ensure_future(
+        walk_until_agent(
+            ctx,
+            _metadata(_snapshot(no_answer="desk")),
+            {},
+            captured={"status": None, "end_reason": None},
+            caller_identity=CALLER,
+            say=w.say,
+            answered=answered,
+            ring=w.ring,
+            start_agent=w.start_agent,
+        )
+    )
+    await asyncio.sleep(0.1)
+    assert w.rung == []
+    answered.set()
+    assert await asyncio.wait_for(task, 1) is not None
+    assert len(w.rung) == 1
+
+
 # --- the disconnect handler with forward legs --------------------------------
 
 
