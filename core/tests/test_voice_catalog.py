@@ -595,7 +595,7 @@ async def test_voice_lists_load_every_page_from_each_provider(live_lists):
     assert gemini.calls[0].request.headers["Authorization"] == "Bearer adc-token"
     assert gemini.calls[1].request.url.params["page_token"] == "page-2"
     assert await catalog.preset_voices("xai") == [
-        {"id": "eve", "name": "Eve", "gender": "", "locale": None}
+        {"id": "eve", "name": "Eve", "gender": "", "locale": None, "accent": ""}
     ]
     # Cached: no second request.
     await catalog.preset_voices("gemini")
