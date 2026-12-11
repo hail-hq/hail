@@ -117,6 +117,12 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "get_call",
         "route_number",
         "route_email_domain",
+        "set_email_domain_sending",
+        "set_hail_mail_address",
+        "get_email_domain",
+        "verify_email_domain",
+        "check_email_domain_dns",
+        "delete_email_domain",
         "get_agent",
         "update_agent",
         "delete_agent",
@@ -137,7 +143,10 @@ def test_the_id_method_list_is_the_expected_one() -> None:
 
 
 # Other arguments a method needs besides its ids.
-_REQUIRED_KWARGS = {"set_knowledge_document_tags": {"type": "brand", "values": []}}
+_REQUIRED_KWARGS = {
+    "set_knowledge_document_tags": {"type": "brand", "values": []},
+    "set_email_domain_sending": {"sends_enabled": False},
+}
 
 
 @respx.mock
@@ -174,6 +183,12 @@ _TOOL_CASES = [
     ("get_number", "number_id", {}),
     ("route_number", "number_id", {"clear_voice": True}),
     ("route_email_domain", "domain_id", {"clear_agent": True}),
+    ("set_email_domain_sending", "domain_id", {"sends_enabled": False}),
+    ("set_hail_mail_address", "domain_id", {"remove_name": True}),
+    ("get_email_domain", "domain_id", {}),
+    ("verify_email_domain", "domain_id", {}),
+    ("check_email_domain_dns", "domain_id", {}),
+    ("delete_email_domain", "domain_id", {"confirm_domain": "example.com"}),
     ("delete_agent", "agent_id", {"confirm_name": "x"}),
     ("get_agent", "agent_id", {}),
     ("update_agent", "agent_id", {"name": "x"}),

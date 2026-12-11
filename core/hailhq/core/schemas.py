@@ -2383,6 +2383,17 @@ _PREFIX_RULE = (
 )
 
 
+def _prefix_sent(model: BaseModel, field: str) -> bool:
+    """Did the caller send this prefix field?
+
+    A null workspace prefix means "not sent". A null (or empty) name prefix
+    is a value: it asks for the bare address, with no name.
+    """
+    if getattr(model, field) is not None:
+        return True
+    return field in NAME_PREFIX_FIELDS and field in model.model_fields_set
+
+
 def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """Read an old prefix field as its new name.
 
@@ -2395,14 +2406,16 @@ def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """
     sent: dict[str, str] = {}
     for old, new in DEPRECATED_PREFIX_FIELDS.items():
-        value = getattr(model, old)
-        sent[new] = new if value is None or getattr(model, new) is not None else old
-        if value is None:
+        old_sent = _prefix_sent(model, old)
+        new_sent = _prefix_sent(model, new)
+        sent[new] = old if old_sent and not new_sent else new
+        if not old_sent:
             continue
-        given = getattr(model, new)
-        if given is None:
+        value = getattr(model, old)
+        if not new_sent:
+            # setattr also marks the new field as sent (model_fields_set).
             setattr(model, new, value)
-        elif given != value:
+        elif getattr(model, new) != value:
             raise ValueError(f"{old} is the deprecated name of {new}; send only {new}")
     return sent
 
@@ -2416,6 +2429,19 @@ class _PrefixNames(BaseModel):
         """The name the caller used for ``new``: itself or its deprecated name."""
         return self._sent_prefix_names.get(new, new)
 
+    @property
+    def name_prefix_sent(self) -> bool:
+        """True when the caller sent a name prefix, null or empty included.
+
+        Read after validation: the deprecated name is merged in by then.
+        """
+        return _prefix_sent(self, "local_prefix_name")
+
+
+# The name-prefix fields, under both names. Null or empty means "no name":
+# the bare ``<workspace>@<base>`` address.
+NAME_PREFIX_FIELDS = frozenset({"local_prefix_name", "local_prefix_org"})
+
 
 def _normalize_local_prefix(v: str | None) -> str | None:
     if v is None:
@@ -2424,6 +2450,13 @@ def _normalize_local_prefix(v: str | None) -> str | None:
     if not LOCAL_PREFIX.match(v):
         raise ValueError(_PREFIX_RULE)
     return v
+
+
+def _normalize_name_prefix(v: str | None) -> str | None:
+    """A name prefix; empty means none (the console sends what was typed)."""
+    if v is None or not v.strip():
+        return None
+    return _normalize_local_prefix(v)
 
 
 def _workspace_prefix_not_reserved(v: str | None) -> str | None:
@@ -2437,8 +2470,9 @@ _WORKSPACE_PREFIX_DOC = (
     "may hold it."
 )
 _NAME_PREFIX_DOC = (
-    "the part after the '+'. A free name inside the workspace, such as a "
-    "person or team."
+    "the part after the '+'. An optional free name inside the workspace, "
+    "such as a person or team. Without one the address is "
+    "<workspace>@<base>."
 )
 
 
@@ -2507,11 +2541,13 @@ class EmailDomainCreate(_PrefixNames):
     """Request body for POST /email-domains.
 
     For ``kind='hail_mail'`` ``domain`` is omitted; the server composes
-    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``.
-    Both prefixes are optional in the body. The workspace prefix falls back
-    to ``HAIL_MAIL_FROM`` or ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server
-    returns 503 if none is set. For ``kind='custom'`` ``domain`` is required
-    and the prefix fields must be omitted. ``local_prefix_user`` and
+    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``,
+    or ``<local_prefix_workspace>@<base>`` when ``local_prefix_name`` is sent
+    as null or empty. Both prefixes are optional in the body. The workspace
+    prefix falls back to ``HAIL_MAIL_FROM`` or
+    ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server returns 503 if none is set.
+    For ``kind='custom'`` ``domain`` is required and the prefix fields must
+    be omitted. ``local_prefix_user`` and
     ``local_prefix_org`` are the deprecated names of the two prefix fields.
     """
 
@@ -2541,8 +2577,9 @@ class EmailDomainCreate(_PrefixNames):
         default=None,
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Only "
-            "valid for kind='hail_mail'. Falls back to a prefix derived from "
-            "the organization id if omitted."
+            "valid for kind='hail_mail'. Null or empty: no name. Omitted: "
+            "the name part of HAIL_MAIL_FROM if set, else a prefix derived "
+            "from the organization id."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2568,15 +2605,15 @@ class EmailDomainCreate(_PrefixNames):
             )
         return v
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2640,7 +2677,8 @@ class EmailDomainPatch(_PrefixNames):
 
     * Hail-mail addressing — the workspace/name prefix pair (only valid on
       ``kind='hail_mail'`` rows; the handler returns 422 if a tenant tries
-      to PATCH these on a custom row).
+      to PATCH these on a custom row). A null or empty name prefix removes
+      the name; on a custom row, which has none, it changes nothing.
     * Send switch — ``sends_enabled`` (only valid on ``kind='custom'``
       rows; the handler returns 422 otherwise). ``false`` stops the
       domain from sending at all: skipped by sender selection, explicit
@@ -2651,11 +2689,9 @@ class EmailDomainPatch(_PrefixNames):
       inbound (MX delegation) is the next milestone.
 
     Every field is independently optional so ``PATCH`` semantics work the
-    way callers expect: send only what you want to change. The route
-    enforces the cross-field rules (the CHECK constraint on the table
-    requires an action when ``inbound_enabled`` is true) — we don't
-    re-implement it here because the patch may merge with existing row
-    state to satisfy the invariant.
+    way callers expect: send only what you want to change. Inbound mail
+    needs no forward address: it always lands in the workspace's email
+    list, and ``forward_to`` only adds copies.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2671,7 +2707,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             f"New name prefix: {_NAME_PREFIX_DOC} Only valid on "
-            "kind='hail_mail' rows. Omit to leave unchanged."
+            "kind='hail_mail' rows. Null or empty removes the name. Omit to "
+            "leave unchanged."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2686,7 +2723,7 @@ class EmailDomainPatch(_PrefixNames):
     )
     inbound_enabled: bool | None = Field(
         default=None,
-        description="Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.",
+        description="Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.",
     )
     forward_to: list[str] | None = Field(
         default=None,
@@ -2735,15 +2772,15 @@ class EmailDomainPatch(_PrefixNames):
         ),
     )
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2766,7 +2803,7 @@ class EmailDomainPatch(_PrefixNames):
         self._sent_prefix_names = _merge_deprecated_prefix_fields(self)
         if (
             self.local_prefix_workspace is None
-            and self.local_prefix_name is None
+            and not self.name_prefix_sent
             and self.inbound_enabled is None
             and self.forward_to is None
             and self.forward_rate_per_hour is None
@@ -2822,7 +2859,7 @@ class EmailDomainResponse(BaseModel):
     local_prefix_name: str | None = Field(
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Null for "
-            "kind='custom'."
+            "kind='custom' and for a hail_mail address without a name."
         ),
     )
     verification_status: EmailDomainVerificationStatus = Field(

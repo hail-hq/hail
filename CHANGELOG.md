@@ -8,6 +8,9 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a marketing call or text whose content shows the recipient did not agree to hear from you.
 - Texts your agent writes that look like sales or promotional messages are not sent.
+- Email: turn sending from a custom domain on or off from MCP (`set_email_domain_sending`), the CLI (`hail email domain sending`) and the SDK (`sends_enabled`).
+- MCP: set up your own email domain from your AI assistant: `check_email_domain`, `add_email_domain`, `get_email_domain`, `check_email_domain_dns`, `verify_email_domain` and `delete_email_domain`.
+- Email: the name after the `+` in a hail-mail address is optional. Send `local_prefix_name` as `null` or `""` for `<workspace>@<base>` (CLI: `--local-prefix-name ""`, SDK: `local_prefix_name=""`, or `clear_local_prefix_name=True` on `patch`). Change the address later from MCP (`set_hail_mail_address`) or the CLI (`hail email domain address`).
 
 ### Changed
 

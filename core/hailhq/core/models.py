@@ -1820,14 +1820,16 @@ class EmailDomain(Base):
 
     * ``kind = 'hail_mail'`` — a per-org sending address of the form
       ``<local_prefix_workspace>+<local_prefix_name>@<HAIL_MAIL_BASE_DOMAIN>``
-      (e.g. ``acme+amber@mail.hail.so``). The two prefix columns are the
+      (e.g. ``acme+amber@mail.hail.so``), or the bare
+      ``<local_prefix_workspace>@<HAIL_MAIL_BASE_DOMAIN>`` when
+      ``local_prefix_name`` is NULL. The two prefix columns are the
       source of truth; ``domain`` is the computed full address kept in
       sync at write time. The parent base domain is pre-verified by the
       operator out-of-band, so these rows land at ``verified`` immediately
       and ``dns_records`` stays empty. ``local_prefix_workspace`` names the
-      workspace and is the mailbox; ``local_prefix_name`` is a free name
-      inside the workspace (an alias): inbound mail routes on the workspace
-      prefix alone.
+      workspace and is the mailbox; ``local_prefix_name`` is an optional
+      free name inside the workspace (an alias): inbound mail routes on the
+      workspace prefix alone.
     * ``kind = 'custom'`` — a tenant-controlled bare DNS name (e.g.
       ``acme.com``). The prefix columns are both NULL.
       ``verification_status`` starts at ``pending`` and ``dns_records``
@@ -1837,7 +1839,7 @@ class EmailDomain(Base):
     Dual-purpose ``domain`` column (intentional for v1):
 
     * For ``custom`` rows it's the bare DNS identity SES verifies.
-    * For ``hail_mail`` rows it's the full ``<workspace>+<name>@<base>``
+    * For ``hail_mail`` rows it's the full ``<workspace>[+<name>]@<base>``
       address used as the wire ``From:``.
 
     A future refactor could split into ``dns_domain`` (always the
@@ -1859,7 +1861,8 @@ class EmailDomain(Base):
     )
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     domain: Mapped[str] = mapped_column(Text, nullable=False)
-    # Both NULL for kind='custom'; both required for kind='hail_mail'. The
+    # Both NULL for kind='custom'. kind='hail_mail' needs the workspace
+    # prefix; a NULL name prefix means the bare address. The
     # full sending address (`domain`) is computed from these at write time
     # and kept in sync — these two are the source of truth, `domain` is the
     # convenience materialization other callers can read without re-parsing.
@@ -1938,12 +1941,13 @@ class EmailDomain(Base):
             "kind <> 'hail_mail' OR sends_enabled",
             name="email_domains_sends_enabled_check",
         ),
-        # Hail-mail rows need both prefixes; custom rows leave both NULL.
-        # Mirrors the migration so Base.metadata.create_all (tests) produces
-        # the same shape.
+        # Hail-mail rows need the workspace prefix; the name prefix is NULL
+        # (a bare address) or not empty. Custom rows leave both NULL.
+        # Mirrors the migration (0104) so Base.metadata.create_all (tests)
+        # produces the same shape.
         CheckConstraint(
             "(kind = 'hail_mail' AND local_prefix_workspace IS NOT NULL "
-            "AND local_prefix_name IS NOT NULL) "
+            "AND (local_prefix_name IS NULL OR local_prefix_name <> '')) "
             "OR (kind = 'custom' AND local_prefix_workspace IS NULL "
             "AND local_prefix_name IS NULL)",
             name="email_domains_prefix_kind_consistency",
@@ -1999,6 +2003,8 @@ class RetiredHailMailAddress(Base):
     The ``email_domains`` triggers below write these rows, so every writer is
     covered: another org must never take a head and receive the mail still
     sent to the old address. No FK to the org: the row must outlive it.
+    A bare address (no name prefix) is stored with ``local_prefix_name = ''``:
+    the column is part of the primary key, so it cannot be NULL.
     """
 
     __tablename__ = "retired_hail_mail_addresses"
@@ -2046,6 +2052,13 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '23514',
             MESSAGE = 'hail-mail workspace prefix ' || NEW.local_prefix_workspace || ' is reserved';
     END IF;
+    -- An older row with a role-name head keeps its name: the bare role address
+    -- belongs to the operator of the base domain.
+    IF NEW.local_prefix_name IS NULL
+       AND NEW.local_prefix_workspace = ANY (ARRAY[{_ROLE_MAILBOXES_SQL}]) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace || ' is reserved';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtext(head))
        FROM (SELECT DISTINCT head
                FROM unnest(ARRAY[OLD.local_prefix_workspace, NEW.local_prefix_workspace]) AS head
@@ -2064,15 +2077,16 @@ BEGIN
         END IF;
     END IF;
     -- A new tail must not claim the exact address another org gave up: ingest
-    -- would then hold mail that was meant for that org.
+    -- would then hold mail that was meant for that org. A bare address is
+    -- recorded with an empty tail.
     IF EXISTS (
            SELECT 1 FROM retired_hail_mail_addresses r
             WHERE r.local_prefix_workspace = NEW.local_prefix_workspace
-              AND r.local_prefix_name = NEW.local_prefix_name
+              AND r.local_prefix_name = COALESCE(NEW.local_prefix_name, '')
               AND r.organization_id <> NEW.organization_id) THEN
         RAISE EXCEPTION USING ERRCODE = '23505',
-            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace || '+'
-                || NEW.local_prefix_name || ' is retired';
+            MESSAGE = 'hail-mail address ' || NEW.local_prefix_workspace
+                || COALESCE('+' || NEW.local_prefix_name, '') || ' is retired';
     END IF;
     RETURN NEW;
 END
@@ -2094,10 +2108,11 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtext(OLD.local_prefix_workspace));
         -- clock_timestamp, not now(): two rewrites in one transaction need an
         -- order, and the newest record decides who may take the head back.
+        -- A bare address is recorded with an empty tail (part of the key).
         INSERT INTO retired_hail_mail_addresses
             (local_prefix_workspace, local_prefix_name, organization_id, retired_at)
-        VALUES (OLD.local_prefix_workspace, OLD.local_prefix_name, OLD.organization_id,
-                clock_timestamp())
+        VALUES (OLD.local_prefix_workspace, COALESCE(OLD.local_prefix_name, ''),
+                OLD.organization_id, clock_timestamp())
         ON CONFLICT (local_prefix_workspace, local_prefix_name, organization_id)
         DO UPDATE SET retired_at = EXCLUDED.retired_at;
     END IF;

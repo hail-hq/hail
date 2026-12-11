@@ -21,7 +21,8 @@ import (
 //
 // Self-hosters don't have the managed-cloud web console, so the CLI is
 // the only way for them to register a hail-mail row or a custom domain.
-// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete, route.
+// Subcommand verbs follow the API: register, list, get, verify, dns-check, delete, route,
+// sending, address.
 func newEmailDomainCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
@@ -30,7 +31,8 @@ func newEmailDomainCmd(opts *Options) *cobra.Command {
 
 Two flavors of identity (POST body 'kind' field):
 
-  hail_mail   <user>+<org>@<HAIL_MAIL_BASE_DOMAIN> (operator-managed parent).
+  hail_mail   <workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>, or <workspace>@<HAIL_MAIL_BASE_DOMAIN>
+              without a name (operator-managed parent).
               Lands verified immediately; SES is never called.
   custom      Tenant DNS. SES returns 3 DKIM CNAMEs you must publish,
               then call 'verify' to flip the row to verified.`,
@@ -42,6 +44,8 @@ Two flavors of identity (POST body 'kind' field):
 	cmd.AddCommand(newEmailDomainDnsCheckCmd(opts))
 	cmd.AddCommand(newEmailDomainDeleteCmd(opts))
 	cmd.AddCommand(newEmailDomainRouteCmd(opts))
+	cmd.AddCommand(newEmailDomainSendingCmd(opts))
+	cmd.AddCommand(newEmailDomainAddressCmd(opts))
 	return cmd
 }
 
@@ -75,6 +79,10 @@ Examples:
   hail email domain register --kind hail_mail \
       --local-prefix-workspace acme --local-prefix-name amber
 
+  # Hail-mail with no name (acme@<base>):
+  hail email domain register --kind hail_mail \
+      --local-prefix-workspace acme --local-prefix-name ""
+
   # Custom domain (returns DKIM CNAMEs to publish):
   hail email domain register --kind custom --domain acme.com`,
 		Args:    cobra.NoArgs,
@@ -86,7 +94,7 @@ Examples:
 	cmd.Flags().StringVar(&f.kind, "kind", "", "Identity kind: hail_mail or custom")
 	cmd.Flags().StringVar(&f.domain, "domain", "", "DNS domain — required if --kind=custom; omit for --kind=hail_mail")
 	cmd.Flags().StringVar(&f.workspacePrefix, "local-prefix-workspace", "", "Part before the '+' for kind=hail_mail. It names the workspace, held by one workspace only (falls back to HAIL_MAIL_DEFAULT_USER_PREFIX plus a per-organization token)")
-	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "Part after the '+' for kind=hail_mail, a free name inside the workspace (falls back to a value derived from the organization id)")
+	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "Part after the '+' for kind=hail_mail, a free name inside the workspace. Pass \"\" for no name (<workspace>@<base>). Omitted: a value derived from the organization id")
 	// Old names of the two flags above, kept so existing scripts still work.
 	cmd.Flags().StringVar(&f.oldWorkspacePrefix, "local-prefix-user", "", "Deprecated: use --local-prefix-workspace")
 	_ = cmd.Flags().MarkDeprecated("local-prefix-user", "use --local-prefix-workspace")
@@ -115,6 +123,10 @@ func runEmailDomainRegister(
 	if err := checkPrefixFlags(f.namePrefix, f.oldNamePrefix, "--local-prefix-name", "--local-prefix-org"); err != nil {
 		return helpAndFail(cmd, err.Error())
 	}
+	// An empty --local-prefix-name asks for no name; a name under the old flag contradicts it.
+	if f.namePrefix == "" && cmd.Flags().Changed("local-prefix-name") && strings.TrimSpace(f.oldNamePrefix) != "" {
+		return helpAndFail(cmd, "--local-prefix-org is the deprecated name of --local-prefix-name; pass only --local-prefix-name")
+	}
 	if f.kind == "custom" {
 		var set []string
 		for _, p := range []struct{ flag, value string }{
@@ -142,12 +154,16 @@ func runEmailDomainRegister(
 		LocalPrefixWorkspace: strPtr(f.workspacePrefix),
 		LocalPrefixName:      strPtr(f.namePrefix),
 	}
+	// An empty --local-prefix-name asks for no name: <workspace>@<base>.
+	if f.namePrefix == "" && cmd.Flags().Changed("local-prefix-name") {
+		body.LocalPrefixName = &f.namePrefix
+	}
 	// A deprecated flag used alone is sent under its old key, so a server
 	// from before the rename still accepts it.
 	if f.workspacePrefix == "" {
 		body.LocalPrefixUser = strPtr(f.oldWorkspacePrefix)
 	}
-	if f.namePrefix == "" {
+	if f.namePrefix == "" && body.LocalPrefixName == nil {
 		body.LocalPrefixOrg = strPtr(f.oldNamePrefix)
 	}
 
@@ -449,6 +465,89 @@ its Email.`,
 	return cmd
 }
 
+func newEmailDomainSendingCmd(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "sending <id> on|off",
+		Short: "Turn sending from a custom domain on or off",
+		Long: `hail email domain sending: turn sending from a custom domain on or off.
+
+off: agents and sends without --from stop picking the domain, a send that
+names it is refused, and its email agent stops replying. Mail to the domain
+still arrives. A domain that has sent email cannot be deleted, so turning it
+off is how to retire it. on: the domain sends again. Only custom domains have
+this switch.`,
+		Args:      cobra.ExactArgs(2),
+		ValidArgs: []string{"on", "off"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := uuid.Parse(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid email domain id %q: %w", args[0], err)
+			}
+			var on bool
+			switch args[1] {
+			case "on":
+				on = true
+			case "off":
+				on = false
+			default:
+				return fmt.Errorf("say on or off, not %q", args[1])
+			}
+			return runEmailDomainRoute(cmd.Context(), opts, id, map[string]any{"sends_enabled": on})
+		},
+	}
+}
+
+// --------------------------------------------------------------------------- //
+// address
+// --------------------------------------------------------------------------- //
+
+type emailDomainAddressFlags struct {
+	workspacePrefix string
+	namePrefix      string
+}
+
+func newEmailDomainAddressCmd(opts *Options) *cobra.Command {
+	var f emailDomainAddressFlags
+	cmd := &cobra.Command{
+		Use:   "address <id>",
+		Short: "Change the hail-mail address",
+		Long: `hail email domain address: change the workspace's hail-mail address.
+
+The address is <workspace>+<name>@<base>, or <workspace>@<base> without a
+name. --local-prefix-name "" removes the name. A flag left out keeps its part.
+Mail sent to the old address no longer arrives, so tell the people who write
+to it. Custom domains have no prefixes.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := uuid.Parse(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid email domain id %q: %w", args[0], err)
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("local-prefix-workspace") {
+				if strings.TrimSpace(f.workspacePrefix) == "" {
+					return errors.New("--local-prefix-workspace cannot be empty")
+				}
+				body["local_prefix_workspace"] = f.workspacePrefix
+			}
+			if cmd.Flags().Changed("local-prefix-name") {
+				if f.namePrefix == "" {
+					body["local_prefix_name"] = nil
+				} else {
+					body["local_prefix_name"] = f.namePrefix
+				}
+			}
+			if len(body) == 0 {
+				return errors.New("pass --local-prefix-workspace or --local-prefix-name")
+			}
+			return runEmailDomainRoute(cmd.Context(), opts, id, body)
+		},
+	}
+	cmd.Flags().StringVar(&f.workspacePrefix, "local-prefix-workspace", "", "New part before the '+'. It names the workspace, held by one workspace only")
+	cmd.Flags().StringVar(&f.namePrefix, "local-prefix-name", "", "New part after the '+', a free name inside the workspace. Pass \"\" for no name (<workspace>@<base>)")
+	return cmd
+}
+
 func runEmailDomainRoute(ctx context.Context, opts *Options, id uuid.UUID, body map[string]any) error {
 	apiClient, err := opts.newClient()
 	if err != nil {
@@ -492,6 +591,13 @@ func printEmailDomain(opts *Options, sd *client.EmailDomainResponse) error {
 		fmt.Fprintf(opts.Stdout, "  Name:         %s\n", p)
 	}
 	fmt.Fprintf(opts.Stdout, "  Verification: %s\n", string(sd.VerificationStatus))
+	if sd.Kind == client.Custom {
+		sending := "on"
+		if sd.SendsEnabled != nil && !*sd.SendsEnabled {
+			sending = "off"
+		}
+		fmt.Fprintf(opts.Stdout, "  Sending:      %s\n", sending)
+	}
 	if sd.EmailAgentId != nil {
 		fmt.Fprintf(opts.Stdout, "  Agent:        %s\n", sd.EmailAgentId.String())
 		if sd.EmailAgentScope != nil {

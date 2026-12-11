@@ -115,14 +115,11 @@ async def _find_domain_for_recipient(
         )
         row = (await db.execute(stmt)).scalar_one_or_none()
         if row is not None:
-            # The holder's live tail is never another org's mail.
+            # The holder's live tail is never another org's mail. A bare
+            # address is an empty tail, as the retire trigger records it.
             tail = classified.tail
-            if (
-                tail
-                and tail != row.local_prefix_name
-                and await _retired_by_other_org(
-                    db, classified.workspace_prefix, tail, row.organization_id
-                )
+            if tail != (row.local_prefix_name or "") and await _retired_by_other_org(
+                db, classified.workspace_prefix, tail, row.organization_id
             ):
                 return None
             return row

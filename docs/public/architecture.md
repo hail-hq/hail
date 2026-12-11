@@ -86,7 +86,7 @@ The `SmsProvider` adapter in [`core/hailhq/core/providers/sms/`](https://github.
 The `EmailProvider` adapter in `core/hailhq/core/providers/email/` sends outbound mail through AWS SES. Hail stores two kinds of sender identity in `email_domains`:
 
 - **`kind='custom'`** — tenant-controlled DNS (for example `acme.com`). `POST /email-domains` registers the identity with SES and auto-configures a custom MAIL FROM on `send.<domain>`. The response surfaces three DKIM CNAMEs **plus** the MAIL FROM MX/SPF records (each with an optional `priority`). The tenant publishes them, then calls `POST /email-domains/{id}/verify` to re-poll SES for the DKIM and MAIL FROM status. Verified custom domains can also **receive** — inbound matches by identity, with one row and one webhook per matched domain.
-- **`kind='hail_mail'`** — a per-org address under an operator-managed parent domain. The full sender is `<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>` (for example `acme+amber@mail.hail.so`). The operator pre-verifies the parent domain once, out of band. Thus Hail creates per-org rows as already verified, without a call to SES.
+- **`kind='hail_mail'`** — a per-org address under an operator-managed parent domain. The full sender is `<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>` (for example `acme+amber@mail.hail.so`), or `<workspace>@<HAIL_MAIL_BASE_DOMAIN>` when the optional name is left out. The operator pre-verifies the parent domain once, out of band. Thus Hail creates per-org rows as already verified, without a call to SES.
 
 ### Self-hosted vs managed
 
