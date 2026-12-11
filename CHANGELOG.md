@@ -15,6 +15,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls: your agent keeps calls quick. It acknowledges in a word or two, reads back only details that are costly to get wrong, and files a help desk request without reading it all back.
+- Knowledge base: your agent reads the text around the best match in a document, so a data sheet whose tables are split across pages gives the right figure.
+- Calls: your agent reads product and model codes without saying "dash", and says it only when the caller asks to hear the code again.
 
 ## [0.54.0] (2026-12-10)
 

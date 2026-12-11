@@ -6,8 +6,10 @@ import asyncio
 import uuid
 from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
@@ -705,6 +707,107 @@ async def test_search_tool_finds_with_variations(async_session) -> None:
     knowledge.search_on()
     section = await knowledge.context_for("what does error E 204 mean")
     assert "search_knowledge" in (section or "")
+
+
+# A data sheet split over four pieces: the question's words are in the
+# back-up table, the grid figure in a piece three places before it, with
+# none of the question's words (neither search finds it on its own).
+DATA_SHEET = [
+    "Grid side | rated AC figure | 21.7 A",
+    "Battery | voltage range | 180 to 800 V | charge limit | 30 A",
+    "Battery | cells | lithium | warranty | 10 years",
+    "Back-up output NG-H8000 continuous current 18.3 A",
+]
+
+
+async def seed_data_sheet(session) -> tuple[uuid.UUID, uuid.UUID]:
+    org, agent_id = await seed(session, body="Opening hours: 9 to 17.")
+    doc_id = (
+        await session.execute(
+            text("SELECT id FROM knowledge_documents WHERE organization_id = :o"),
+            {"o": org},
+        )
+    ).scalar_one()
+    for ordinal, body in enumerate(DATA_SHEET, start=1):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, text, embedding, embedding_model, terms) VALUES (:d, "
+                ":o, :n, :t, CAST(:e AS halfvec), 'fake-embedding', "
+                "array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc_id,
+                "o": org,
+                "n": ordinal,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    await session.commit()
+    return org, agent_id
+
+
+async def test_a_split_data_sheet_is_read_around_the_best_piece(
+    async_session,
+) -> None:
+    org, agent_id = await seed_data_sheet(async_session)
+    question = ["back-up continuous current NG-H8000"]
+    # On a call (in memory) and in a text or email reply (SQL).
+    knowledge = await loaded(org, agent_id)
+    call_answer = await knowledge.search(question)
+    reply_answer = await ReplySearch(org)(question)
+    for answer in (call_answer, reply_answer):
+        assert "18.3 A" in answer and "21.7 A" in answer
+        # The best piece leads, then the rest in document order.
+        assert answer.index("18.3 A") < answer.index("21.7 A")
+
+
+async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> None:
+    doc = uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[0], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, hits = await knowledge._arrange("AB12", [Hit(sheet[1], 1.0)], 5)
+    ids = [h.piece.id for h in hits]
+    assert len(ids) == len(set(ids)) == 3
+
+
+async def test_the_window_stays_on_a_best_hit_the_code_search_found(
+    monkeypatch,
+) -> None:
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    elsewhere = [
+        Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i * 10)
+        for i in range(5)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
+    )
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[3], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(sheet[3], 1.0), *(Hit(p, 0.5) for p in elsewhere)]
+    _, got = await knowledge._arrange("AB12", hits, 5)
+    # The code's piece first, then the text around it, then the 4 other
+    # hits that fit: nothing is read twice.
+    assert [h.piece for h in got] == [sheet[3], *sheet[:3], *elsewhere[:4]]
 
 
 async def test_search_tool_limits(async_session, monkeypatch) -> None:
