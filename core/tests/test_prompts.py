@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "ca0fe74e97138ad8f236fc6e5c54e47606c912c93195eec41910b9fd5ea19889",
+    (None, None): "03ce89253849d4000ae38dcc2e43f35e0b748fa9222399c4d7e442da0cadb424",
     (None, "inbound"): (
-        "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
+        "38ba1285ceec855fa777c1c25c73a3a3e198f82a9a797f39d42a6c0371a0b226"
     ),
     ("Be kind.", None): (
-        "05d1348dc5d3a4a1e81f226ecb6b608368d72c52f894a3838c634488ccc574c0"
+        "9ef0bb5b9aae747f5509178d249fdd4e859edaa61652253fcbd9abed108066f7"
     ),
     ("Be kind.", "inbound"): (
-        "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
+        "c88593b1d4236a3fbc4776fcc20215f0dd64d98680dd8e8fe7dac125b1c52e4e"
     ),
 }
 
@@ -267,6 +267,17 @@ def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
         at, inbound=False, business_number=None, other_number="+12025550143"
     )
     assert "Do not mention their local time" not in clock
+
+
+def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
+    """A mailbox reached after the greeting gets one short message and the
+    call ends, instead of a silent wait for a person who never comes."""
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert "is a voicemail box: no person will answer" in text
+        assert "then say goodbye and use end_call." in text
+    no_end = prompts.build_voice_instructions(None, None, tool_names=[])
+    assert "then say goodbye and hang up." in no_end
 
 
 def test_prompt_text_is_pinned() -> None:
