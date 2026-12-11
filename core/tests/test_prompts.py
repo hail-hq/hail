@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "38ffc675ec9584f1d2ddfa6fc9443a95b90fbdab421e2cf0f37c77077adb395b",
+    (None, None): "18a2fc4920b7dd3c15840f7e88227d125184088e999ff3e96e770ee88b29a8ae",
     (None, "inbound"): (
-        "c21334cae042e3ce7e429ac0367195b6bf17729a6e67af16ade270444a3762e5"
+        "8f4164795a0dd79b0f029bd60d4a72ba04495da16106ad3754186886686438e1"
     ),
     ("Be kind.", None): (
-        "30cddbffcf176c4efce13ed6cc73e25eb995f8bf6e598db3358a54f35281bced"
+        "b10ed8cc49a1d5632f9e61685678362f19ff2fd836706237805a901f038bfc6b"
     ),
     ("Be kind.", "inbound"): (
-        "2f7aa2b6f6c628d75cd9b226d33a8ce85fd471ac3c765d531e7566a880663a40"
+        "a046be3ae3e4b7258876fe3bf5b0f5f8d00ed7dea13eb35aa5d72ba9dcb5174c"
     ),
 }
 
@@ -234,6 +234,26 @@ def test_voice_prompt_reads_a_code_slower_on_request() -> None:
     assert "groups of two characters, one group per sentence" in text
     # It overrides the one-or-two-sentence rule for this one reply.
     assert "This reply may be longer than two sentences." in text
+
+
+def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> None:
+    """A call back means the number of this call, in either direction, and
+    an instruction to confirm a detail is not an instruction to say it back."""
+    at = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    outbound = prompts.clock_section(
+        at, inbound=False, business_number=None, other_number="+12025550143"
+    )
+    inbound = prompts.clock_section(
+        at, inbound=True, business_number=None, other_number="+12025550143"
+    )
+    assert "never ask which number" in outbound
+    assert "never read it back" in outbound
+    assert "use this number unless they give another" in inbound
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert "that does not mean saying it back" in text
+        assert "repeat back" not in text
+        assert "Most turns need no acknowledgement" in text
 
 
 def test_prompt_text_is_pinned() -> None:

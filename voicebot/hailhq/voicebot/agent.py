@@ -1560,6 +1560,7 @@ async def speak_greeting(
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
     opening: OpeningAudio | None = None,
+    silent_pickup: bool = False,
 ) -> None:
     """Open the call: disclosure (unless opted out), then the first message.
     ``fitted`` returns the first message as fitted to the disclosure, when
@@ -1591,6 +1592,12 @@ async def speak_greeting(
     separate turn since a generated reply's text isn't known until the
     model produces it, so it can't be joined into the literal disclosure
     string. Call this right after ``session.start()``.
+
+    ``silent_pickup``: the line was answered but nobody spoke (a phone
+    system that answers and then rings on, hold music, or a person waiting
+    for us). The disclosure is still said, so a waiting person hears it,
+    but the generated opening waits for them to answer it: said into a
+    ringing line, the reason for the call was lost and then said again.
 
     ``clear_pickup_turn=False`` keeps the turn the person may be starting.
     It is for the deferred IVR path (:func:`arm_deferred_greeting`), where
@@ -1650,6 +1657,10 @@ async def speak_greeting(
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
     # calling") and would tell the caller the agent called them.
+    # After a silent pickup, the reply to their first words is the opening.
+    # With no disclosure said there is nothing for them to answer: speak.
+    if silent_pickup and disclosure and not heard:
+        return
     if not inbound:
         session.generate_reply(
             instructions=opening_instructions(
@@ -4134,6 +4145,11 @@ async def _run_call(
                 language=language,
                 fitted=fitted_line,
                 opening=opening,
+                silent_pickup=(
+                    amd_result is not None
+                    and amd_result.reason == "no_speech_timeout"
+                    and not pickup_words
+                ),
             )
             recovery.start()
         except Exception:
