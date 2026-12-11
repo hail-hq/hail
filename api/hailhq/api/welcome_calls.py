@@ -157,8 +157,9 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         return "voice_suspended"
     gate = await check_call_allowed(db, row.organization_id, row.phone_e164)
     if not gate.allowed:
-        found = [k for k, v in gate.checks.items() if v is True]
-        return f"gate:{','.join(found) or 'velocity'}"
+        hits = ("suppression_hit", "national_dnc_hit", "premium_rate_blocked")
+        found = [k for k in hits if gate.checks.get(k)] or ["velocity"]
+        return f"gate:{','.join(found)}"
     return None
 
 
