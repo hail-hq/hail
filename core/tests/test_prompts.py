@@ -163,7 +163,7 @@ def test_thanks_alone_does_not_end_the_call() -> None:
 
 def test_misheard_words_are_never_used_as_a_name() -> None:
     for preamble in (prompts.VOICE_PREAMBLE, prompts.VOICE_PREAMBLE_INBOUND):
-        assert "Never call the other party by a name they did not" in preamble
+        assert "Never call them by a name they did not clearly give" in preamble
         assert "rephrase mid-sentence" not in preamble
 
 
@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "464d8b6fff8d4ff5c10667331bfcf3f50097373cf2d01b361be09e8bf9d1e97e",
+    (None, None): "7f9472f925f08ed5a66390d2770cb3576d445774f764283c0090d7a8712d629f",
     (None, "inbound"): (
-        "d6506bb0fa57313fea3fccb1d218e26276c03c4525a21001807ff5793c129b84"
+        "92a6986c509348d3484d49e1e4f721ee39454e7e2e50ddf8a545fca84e5915f2"
     ),
     ("Be kind.", None): (
-        "f399bb6ed91dcaa432261f8bff37f9b239c32f6851f43edc20828f2a9e7bc823"
+        "2f1f8770d069e3fb075d78917b0f3d2d01370d25564f29791c516f2b5348b0be"
     ),
     ("Be kind.", "inbound"): (
-        "a37a49d597dd37cd8fc08aada66476477cfb3f8a07dc414cad67a1897afc2218"
+        "99b9274b297ef283abc2b55c8d9b4b367da5aa7b983a836d046416349b8ac799"
     ),
 }
 
@@ -262,7 +262,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
+        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "ffe289670c522d412b441cd8a7e8137ad8d987bac265ed099064d6e9d77f289b"
