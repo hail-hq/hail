@@ -27,12 +27,13 @@ Every field on `POST /v1/calls` applies to that call only.
 - `system_prompt`: the task and the rules for this call.
 - `first_message`: the opening line, said right after the AI line. On
   Hail's model, a hello the AI line already said is usually left out, so
-  the call opens with one greeting. Omitted on an outbound call, the agent's model
-  (Hail's, or yours with `llm`) writes a short opening that says why it is
-  calling. When the person answers but says nothing, the agent says the AI
-  line, then waits a few seconds for an answer before it says why it is
-  calling. Omitted on an agent that answers inbound calls, the agent waits
-  for the caller to speak.
+  the call opens with one greeting. Omitted on an outbound call, the
+  agent's model (Hail's, or yours with `llm`) writes a short opening that
+  says why it is calling. When the person answers but says nothing and
+  `ai_disclosure` is on, the agent says the AI line, then waits a few
+  seconds for an answer before it says why it is calling. Omitted on an
+  agent that answers inbound calls, the agent waits for the caller to
+  speak.
 - `llm`: your own model for this call. See [below](#who-runs-the-conversation).
 - `tools`: the built-in tools the agent may use on this call, such as
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
@@ -154,6 +155,7 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
 - **Handover.** With `handover_contacts` set, the agent passes a live call to
   a person with `transfer_call`, when the call's `tools` allow it. See [Hand over to a person](agents.md#hand-over-to-a-person).
 - **Holds.** Asked to wait, the agent stays quiet with
-  `wait_for_other_party` until the other person speaks again. See
+  `wait_for_other_party` until the other person speaks again. After every
+  two minutes of silence it asks once whether they are still there. See
   [Holds](architecture.md#holds).
 - **Voicemail.** Outbound calls detect voicemail and hang up without a message.

@@ -14,7 +14,7 @@ Set it as `voice_config.language` on `POST /v1/calls` or on an agent, with
 `place_call` tool. Hail uses the first language it finds:
 
 1. The call's `voice_config.language`.
-2. The agent's language, when a call with `agent_id` sends no `language`.
+2. The agent's language, when a call with `agent_id` leaves out `language`.
 3. The default language in the workspace's active text-to-speech settings.
 4. English.
 
@@ -92,9 +92,9 @@ What the columns mean:
 
 Hail's default voice is Charon, a Gemini voice, in every language with
 Gemini in the Voices column. The other languages start with a Cartesia
-voice. To pick a voice, send `voice_config.voice_id`. `voice_provider`
-names the provider of that voice, and Hail fills it in when you save a
-voice. Use one of Hail's voices, or a voice from the provider of your own
+voice. On a self-hosted install, Charon needs Gemini set up. To pick a
+voice, send `voice_config.voice_id`. `voice_provider` names the provider
+of that voice, and Hail fills it in when you save a voice. Use one of Hail's voices, or a voice from the provider of your own
 speech key in your workspace settings. Any other voice is refused with
 `422`.
 
