@@ -131,7 +131,7 @@ from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
-from hailhq.voicebot.ivr import PhoneMenu
+from hailhq.voicebot.ivr import GREET_TIMEOUT_SECONDS, PhoneMenu
 from hailhq.voicebot.knowledge import (
     SEARCH_TOOL,
     CallKnowledge,
@@ -293,6 +293,7 @@ class SpeechSanitizingAgent(Agent):
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
         self._held_words: list[str] = []
+        self._words_held = asyncio.Event()
         self.phone_menu: PhoneMenu | None = None
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
@@ -308,6 +309,14 @@ class SpeechSanitizingAgent(Agent):
         self._drop_early_reply()
         heard, self._held_words = " ".join(self._held_words), []
         return heard or None
+
+    async def answer_or_timeout(self, seconds: float) -> None:
+        """Return once the person says something while the opening is held,
+        or after ``seconds``."""
+        try:
+            await asyncio.wait_for(self._words_held.wait(), seconds)
+        except TimeoutError:
+            pass
 
     def _drop_early_reply(self) -> None:
         """Drop LiveKit's early (preemptive) reply to a turn we will not
@@ -333,6 +342,7 @@ class SpeechSanitizingAgent(Agent):
             if new_message is not None:
                 if text := (new_message.text_content or "").strip():
                     self._held_words.append(text)
+                    self._words_held.set()
                 self.keep_turn(new_message)
             raise StopResponse()
         if self.phone_menu is not None and self.phone_menu.active:
@@ -1560,6 +1570,7 @@ async def speak_greeting(
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
     opening: OpeningAudio | None = None,
+    wait_for_answer: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Open the call: disclosure (unless opted out), then the first message.
     ``fitted`` returns the first message as fitted to the disclosure, when
@@ -1591,6 +1602,15 @@ async def speak_greeting(
     separate turn since a generated reply's text isn't known until the
     model produces it, so it can't be joined into the literal disclosure
     string. Call this right after ``session.start()``.
+
+    ``wait_for_answer``: the line was answered but nobody spoke (a phone
+    system that answers and then rings on, hold music, or a person waiting
+    for us). The disclosure is still said, so a waiting person hears it,
+    then the generated opening waits on this awaitable: it returns once the
+    person answers (their words are held for the opening, which answers
+    them) or after a bounded wait, so a silent person still hears why we
+    called. Said straight into a ringing line, the reason was lost and then
+    said again.
 
     ``clear_pickup_turn=False`` keeps the turn the person may be starting.
     It is for the deferred IVR path (:func:`arm_deferred_greeting`), where
@@ -1643,6 +1663,8 @@ async def speak_greeting(
             )
         if first_message:
             return
+        if wait_for_answer is not None and disclosure:
+            await wait_for_answer()
     finally:
         # Release even when say fails, so the agent is never left unable to reply.
         heard = on_opened() if on_opened is not None else None
@@ -4134,6 +4156,16 @@ async def _run_call(
                 language=language,
                 fitted=fitted_line,
                 opening=opening,
+                # Nobody spoke at pickup (a no-speech timeout, or another
+                # unsure verdict with no words). Wait as long as an unclassified
+                # menu turn does before greeting (see PhoneMenu).
+                wait_for_answer=(
+                    (lambda: agent.answer_or_timeout(GREET_TIMEOUT_SECONDS))
+                    if amd_result is not None
+                    and amd_result.category == AMDCategory.UNCERTAIN
+                    and not pickup_words
+                    else None
+                ),
             )
             recovery.start()
         except Exception:

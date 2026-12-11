@@ -1156,6 +1156,40 @@ async def test_speak_greeting_speaks_disclosure_when_no_first_message() -> None:
     ]
 
 
+async def test_speak_greeting_waits_for_an_answer_after_a_silent_pickup() -> None:
+    """Nobody spoke at pickup: the disclosure is said, then the opening waits
+    for an answer instead of saying the reason for the call into a line
+    that may still be ringing. The opening answers the words held while it
+    waited, or is said after the bounded wait when nobody spoke. With no
+    disclosure there is nothing to answer, so it does not wait."""
+    waits: list[bool] = []
+
+    async def wait() -> None:
+        waits.append(True)
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {}, wait_for_answer=wait, on_opened=lambda: "Hello, reception."
+    )
+    assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
+    assert waits == [True]
+    assert session.generate_reply_calls == [
+        opening_instructions("Hello, reception.", already_introduced=True)
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {}, wait_for_answer=wait)
+    assert session.generate_reply_calls == [
+        opening_instructions(None, already_introduced=True)
+    ]
+
+    waits.clear()
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {"ai_disclosure": False}, wait_for_answer=wait)
+    assert waits == []
+    assert session.generate_reply_calls == [opening_instructions(None)]
+
+
 async def test_speak_greeting_first_message_suppresses_generated_opening() -> None:
     """A caller ``first_message`` is the opening, no LLM turn on top of it."""
     session = FakeAnnouncingSession()
