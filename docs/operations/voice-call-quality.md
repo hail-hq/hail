@@ -33,6 +33,15 @@ From when the other party stops talking to the agent's first sound:
   restarted the wait: the agent could stay silent for a whole call.
 - On a test call on 2026-12-04 the first sound came 1.1 to 1.5 s after the
   other party stopped. On 2026-12-02 it was 2.7 to 3.9 s.
+- Deepgram can hold the last words of a turn as an unfinished (interim)
+  text until more audio comes. LiveKit only waits for finished text, so the
+  agent stayed silent until the other party spoke again (4 of 499 turns from
+  2026-11-28 to 2026-12-11, 3 to 18 s). Every Deepgram STT now declares
+  `manual_flush`: when the voice detector hears the end of speech, LiveKit
+  flushes it and the plugin sends Deepgram's `Finalize`
+  (`_deepgram_stt`, `pipeline.py`). Check after a plugin upgrade:
+  `user_turn` spans where `lk.stt.events` has an interim followed by a gap
+  of over 2.5 s.
 - A worker far from the model's region is not a fair speed test: a worker on
   a laptop on another continent added about 1 s to every reply.
 
