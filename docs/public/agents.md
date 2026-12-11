@@ -48,9 +48,11 @@ the line (their profile phone number matches); other callers get a short
 apology instead of setup steps.
 
 A call with `agent_id` takes the agent's settings for every field the
-request leaves out. `voice_config` merges key by key: a request that keeps
-the agent's `language` and names no voice keeps the agent's voice. A new
-`language` uses that language's default voice.
+request leaves out. `voice_config` merges key by key: a request that names
+no voice keeps the agent's voice when Hail's voice list says that voice
+speaks the call's `language`, and otherwise uses that language's default
+voice. An agent with no `language` speaks the workspace's language. A voice
+from your own voice provider key stays, and Hail checks it with that key.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 

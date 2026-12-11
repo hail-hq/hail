@@ -743,6 +743,37 @@ async def is_hail_voice(
     return False
 
 
+async def voice_speaks(
+    voice_id: str, provider: str | None, language: str, saved_language: str
+) -> bool | None:
+    """Whether Hail's voice list for ``language`` has this voice.
+
+    True: the list has it, or it is a voice of a preset provider the list
+    marks ``multilingual`` (one preset voice speaks every language its
+    provider supports). False: it is one of Hail's voices (checked against
+    ``saved_language``, the language it was chosen for) and the list does
+    not have it, or the lists could not tell. None: it is not one of Hail's
+    voices (a voice on the workspace's own key), so the list cannot tell.
+    """
+    provider = provider or default_voice_owner(voice_id)
+    catalogue = await voice_catalogue(language, include_direct=True)
+    for voice in catalogue["voices"]:
+        if provider not in (None, voice["provider"]):
+            continue
+        if _same_voice(voice["provider"], voice["id"], voice_id):
+            return True
+        if (
+            voice.get("multilingual")
+            and voice["provider"] == provider
+            and await is_preset_voice(provider, voice_id)
+        ):
+            return True
+    if catalogue["partial"]:
+        return False
+    offered = await is_hail_voice(provider, voice_id, saved_language)
+    return None if offered is False else False
+
+
 async def with_voice_provider(
     voice_config: VoiceConfig,
     saved: Mapping[str, Any] | None = None,

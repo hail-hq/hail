@@ -102,7 +102,11 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
+from hailhq.core.voice_catalog import (
+    VoiceNeedsOwnKey,
+    voice_speaks,
+    with_voice_provider,
+)
 from hailhq.core.voice_check import language_problem, own_voice_problem
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from pydantic import ValidationError
@@ -150,17 +154,44 @@ def _workspace_language(rows: dict) -> str | None:
     return (tts.params or {}).get("language") if tts is not None else None
 
 
-def apply_agent_defaults(
+# A language change waits at most this long for Hail's voice list. Longer:
+# the call takes the new language's default voice.
+_VOICE_LIST_TIMEOUT_SECONDS = 5.0
+
+
+async def _keeps_voice(saved: dict, language: str, saved_language: str) -> bool:
+    """Whether the agent's voice stays on a call in another language: when
+    Hail's voice list says it speaks ``language``, or it is not one of
+    Hail's voices (a voice on the workspace's own key, checked by
+    ``own_voice_problem``)."""
+    voice_id = saved.get("voice_id")
+    if not voice_id:
+        return False
+    try:
+        speaks = await asyncio.wait_for(
+            voice_speaks(
+                voice_id, saved.get("voice_provider"), language, saved_language
+            ),
+            _VOICE_LIST_TIMEOUT_SECONDS,
+        )
+    except Exception:  # the list did not answer: the language's default voice
+        logger.warning("voice list did not answer; using the default voice")
+        return False
+    return speaks is not False
+
+
+async def apply_agent_defaults(
     body: CallCreate, agent: Agent, workspace_language: str | None = None
 ) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
     ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
-    its ``voice_provider``) stays only while the request names neither and
-    keeps the agent's language: a voice is chosen for its language, and the
-    two halves of a voice never come from different sources. A language
-    left unset is the one the call speaks: ``workspace_language`` (the
-    workspace's voice settings), then English."""
+    its ``voice_provider``) stays while the request names neither, unless the
+    request changes the language and Hail's voice list says the voice does
+    not speak it (``_keeps_voice``); then the call uses that language's
+    default voice. The two halves of a voice never come from different
+    sources. A language left unset is the one the call speaks:
+    ``workspace_language`` (the workspace's voice settings), then English."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
@@ -178,10 +209,13 @@ def apply_agent_defaults(
             if "voice_config" in sent:
                 request = body.voice_config
                 keys = request.model_fields_set
-                new_language = "language" in keys and (
-                    request.language or workspace_language or "en"
-                ) != (saved.get("language") or workspace_language or "en")
-                if keys & {"voice_id", "voice_provider"} or new_language:
+                language = request.language or workspace_language or "en"
+                saved_language = saved.get("language") or workspace_language or "en"
+                new_language = "language" in keys and language != saved_language
+                if keys & {"voice_id", "voice_provider"} or (
+                    new_language
+                    and not await _keeps_voice(saved, language, saved_language)
+                ):
                     saved.pop("voice_id", None)
                     saved.pop("voice_provider", None)
                 saved.update(request.model_dump(include=keys))
@@ -553,7 +587,7 @@ async def create_call(
                 ),
             )
         try:
-            body = apply_agent_defaults(
+            body = await apply_agent_defaults(
                 body, agent, workspace_language=_workspace_language(org_rows)
             )
         except InvalidAgentVoice as exc:

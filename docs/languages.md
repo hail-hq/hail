@@ -72,6 +72,10 @@ Column meanings:
   no ElevenLabs failover is attached (and a BYO ElevenLabs TTS config is
   rejected for it).
 
+A call with `agent_id` that sets a language keeps the agent's voice when
+Hail's voice list says that voice speaks the language. Otherwise it uses the
+language's default voice.
+
 ## One language per call
 
 A call speaks one language. Asked to switch, the agent says it can't on this

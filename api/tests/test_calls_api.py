@@ -2076,7 +2076,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert livekit_mock.create_room.await_count == 5
 
 
-def test_agent_voice_config_merges_key_by_key() -> None:
+async def test_agent_voice_config_merges_key_by_key() -> None:
     """A request voice_config sets only the keys it sends. The agent's voice
     stays only while the request names no voice and keeps the language."""
 
@@ -2095,37 +2095,39 @@ def test_agent_voice_config_merges_key_by_key() -> None:
             to="+14155559999", recipient_consent=True, agent_id=uuid.uuid4(), **extra
         )
 
-    def merged(voice_config, saved):
-        out = apply_agent_defaults(call(voice_config=voice_config), agent(saved))
+    async def merged(voice_config, saved):
+        out = await apply_agent_defaults(call(voice_config=voice_config), agent(saved))
         vc = out.voice_config
         return vc.voice_id, vc.voice_provider, vc.language
 
     saved = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
     # Same language: the agent's voice stays, with its provider.
-    assert merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
-    assert merged({}, saved) == ("v9", "cartesia", "fr")
-    # A new language: the voice was chosen for the old one, so it goes.
-    assert merged({"language": "de"}, saved) == (None, None, "de")
+    assert await merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
+    assert await merged({}, saved) == ("v9", "cartesia", "fr")
+    # A new language Hail's voice list does not confirm: the voice goes.
+    assert await merged({"language": "de"}, saved) == (None, None, "de")
     # A new voice without a provider drops the agent's provider.
-    assert merged({"voice_id": "other"}, saved) == ("other", None, "fr")
-    assert merged({"voice_id": "other", "voice_provider": "elevenlabs"}, saved) == (
+    assert await merged({"voice_id": "other"}, saved) == ("other", None, "fr")
+    assert await merged(
+        {"voice_id": "other", "voice_provider": "elevenlabs"}, saved
+    ) == (
         "other",
         "elevenlabs",
         "fr",
     )
     # A provider alone never pairs with the agent's voice.
-    assert merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
-    assert merged({"voice_id": None}, saved) == (None, None, "fr")
+    assert await merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
+    assert await merged({"voice_id": None}, saved) == (None, None, "fr")
     # No saved language means English.
     english = {"voice_id": "v9", "voice_provider": "cartesia"}
-    assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    assert await merged({"language": "en"}, english) == ("v9", "cartesia", "en")
     # No request voice_config: the agent's whole voice_config.
-    out = apply_agent_defaults(call(), agent(saved))
+    out = await apply_agent_defaults(call(), agent(saved))
     assert out.voice_config.voice_id == "v9"
-    assert merged({"language": "de"}, None) == (None, None, "de")
+    assert await merged({"language": "de"}, None) == (None, None, "de")
 
 
-def test_agent_voice_stays_when_the_call_names_the_language_it_already_speaks() -> None:
+async def test_agent_voice_stays_in_the_workspace_language() -> None:
     """An agent with no language speaks the workspace's. A call that sends
     that language is not a new language, so the agent's voice stays."""
     agent = SimpleNamespace(
@@ -2142,10 +2144,14 @@ def test_agent_voice_stays_when_the_call_names_the_language_it_already_speaks() 
         agent_id=uuid.uuid4(),
         voice_config={"language": "de"},
     )
-    out = apply_agent_defaults(call, agent, workspace_language="de").voice_config
+    out = (
+        await apply_agent_defaults(call, agent, workspace_language="de")
+    ).voice_config
     assert (out.voice_id, out.voice_provider, out.language) == ("v9", "cartesia", "de")
-    # Another language is still a new one.
-    out = apply_agent_defaults(call, agent, workspace_language="fr").voice_config
+    # Another language is a new one: Hail's voice list decides.
+    out = (
+        await apply_agent_defaults(call, agent, workspace_language="fr")
+    ).voice_config
     assert (out.voice_id, out.language) == (None, "de")
     # A call that clears the language speaks the workspace's: same language.
     cleared = CallCreate(
@@ -2154,7 +2160,9 @@ def test_agent_voice_stays_when_the_call_names_the_language_it_already_speaks() 
         agent_id=uuid.uuid4(),
         voice_config={"language": None},
     )
-    out = apply_agent_defaults(cleared, agent, workspace_language="de").voice_config
+    out = (
+        await apply_agent_defaults(cleared, agent, workspace_language="de")
+    ).voice_config
     assert out.voice_id == "v9"
 
 

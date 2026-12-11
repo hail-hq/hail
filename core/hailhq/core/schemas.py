@@ -381,7 +381,8 @@ class CallCreate(ConsentAttestationMixin):
         default_factory=VoiceConfig,
         description=(
             "TTS voice, VAD, turn-detection, and spoken-language settings "
-            "for this call."
+            "for this call. With agent_id, merged with the agent's "
+            "voice_config key by key (see agent_id)."
         ),
     )
     metadata: dict = Field(
@@ -444,8 +445,9 @@ class CallCreate(ConsentAttestationMixin):
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
             "explicitly on this request wins. voice_config merges key by "
-            "key: a request that keeps the agent's language and names no "
-            "voice keeps the agent's voice. Satisfies the system_prompt "
+            "key: a request that names no voice keeps the agent's voice "
+            "when Hail's voice list says it speaks the call's language, "
+            "else that language's default voice. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),

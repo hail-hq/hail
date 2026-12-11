@@ -2670,8 +2670,10 @@ def register_tools(
                 "Spoken language override, using a supported lowercase ISO 639-1 "
                 "code such as ``es``. When omitted, the call uses the saved agent's "
                 "language, then the workspace's text-to-speech language if "
-                "configured, then English. An unsupported code returns an error "
-                "before dialing."
+                "configured, then English. With ``agent_id``, the agent's voice "
+                "stays when Hail's voice list says it speaks this language; "
+                "otherwise the call uses the language's default voice. An "
+                "unsupported code returns an error before dialing."
             ),
         ] = None,
         ai_disclosure: Annotated[
