@@ -37,7 +37,6 @@ __all__ = [
     "APPROVED_VOICES",
     "Accent",
     "ApprovedVoice",
-    "accent_of_voice",
     "approved_voice_ids",
     "approved_voices",
 ]
@@ -370,19 +369,3 @@ ACCENTS: tuple[Accent, ...] = (
         ),
     ),
 )
-
-
-def accent_of_voice(provider: str | None, voice_id: str | None) -> Accent | None:
-    """The accent that offers this voice, or None."""
-    if not voice_id:
-        return None
-    return next(
-        (
-            accent
-            for accent in ACCENTS
-            for voice in accent.voices
-            if voice.provider == provider
-            and voice.voice_id.casefold() == voice_id.casefold()
-        ),
-        None,
-    )

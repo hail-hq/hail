@@ -78,7 +78,10 @@ def language_options() -> list[dict]:
                     "voice_ids": [v.voice_id for v in accent.voices],
                 }
                 for accent in ACCENTS
+                # Accent voices are Gemini's: no accent where it cannot speak.
                 if accent.language == code
+                and "gemini" in caps.tts
+                and tts_preset_configured("gemini")
             ],
         }
         for code, caps in sorted(
@@ -118,7 +121,8 @@ async def _accent_voices(language: str, accent: Accent) -> list[dict]:
                 # Gemini's regional accent of the voice (Manchester English).
                 "description": row.get("accent") or "",
                 "accent": {"label": accent.name, "country_code": accent.region},
-                "multilingual": True,
+                # Offered for its accent: the console shows its flag, no globe.
+                "multilingual": False,
             }
         )
     return choices

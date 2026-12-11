@@ -130,7 +130,7 @@ def merge(
             found = genders.get(voice.casefold())
             if found != gender:
                 raise BackupPickChanged(
-                    f"{provider}: backup voice {voice} is {found or 'missing'}, "
+                    f"{provider}: kept voice {voice} is {found or 'missing'}, "
                     f"not {gender}. Change PRESET_BACKUP_VOICES or ACCENTS first."
                 )
     merged = dict(current)

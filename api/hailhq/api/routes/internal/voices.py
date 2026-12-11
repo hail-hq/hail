@@ -203,6 +203,11 @@ def _wav(audio: bytes) -> Response:
 
 @router.post("/preview")
 async def preview_voice(body: PreviewIn) -> Response:
+    if body.accent is not None:
+        try:
+            language_accent(body.language, body.accent)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     try:
         model = await _catalogue_model(body)
         text = _HELLO[body.language]

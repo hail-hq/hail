@@ -46,11 +46,12 @@ the agent's `language` and names no voice keeps the agent's voice. A new
 For a regional English accent (British, Australian, Canadian, Irish, Indian,
 New Zealand, South African), keep `language` as `en` and pick one of that
 accent's voices from `ACCENTS` in
-[`approved_voices.py`](../../core/hailhq/core/approved_voices.py):
+[`approved_voices.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/approved_voices.py):
 
 ```json
 {"voice_config": {"language": "en", "voice_id": "en-gb-csagent-10", "voice_provider": "gemini"}}
 ```
+
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 

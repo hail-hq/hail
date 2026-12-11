@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import voice_catalog as catalog
-from hailhq.core.approved_voices import ACCENTS, accent_of_voice
+from hailhq.core.approved_voices import ACCENTS
 from hailhq.core.config import settings
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.voice_genders import PRESET_VOICE_GENDERS, voice_gender
@@ -31,14 +31,10 @@ def test_accents_are_unique_and_each_voice_belongs_to_one():
     assert len({a.name for a in ACCENTS}) == len(ACCENTS)
     ids = [v.voice_id for a in ACCENTS for v in a.voices]
     assert len(set(ids)) == len(ids)
-    for accent in ACCENTS:
-        for voice in accent.voices:
-            assert accent_of_voice("gemini", voice.voice_id.upper()) == accent
-    assert accent_of_voice("gemini", "Charon") is None
-    assert accent_of_voice("elevenlabs", ACCENTS[0].voices[0].voice_id) is None
 
 
-def test_language_list_names_each_accent_and_its_voices():
+def test_language_list_names_each_accent_and_its_voices(monkeypatch):
+    monkeypatch.setattr(catalog, "tts_preset_configured", lambda provider: True)
     options = {o["code"]: o for o in catalog.language_options()}
     english = options["en"]["accents"]
     assert [a["locale"] for a in english] == [
@@ -48,6 +44,11 @@ def test_language_list_names_each_accent_and_its_voices():
     assert uk["name"] == "English (UK)"
     assert uk["voice_ids"][0] == "en-gb-csagent-10"
     assert options["de"]["accents"] == []
+
+
+def test_language_list_has_no_accent_where_gemini_cannot_speak(monkeypatch):
+    monkeypatch.setattr(catalog, "tts_preset_configured", lambda provider: False)
+    assert all(o["accents"] == [] for o in catalog.language_options())
 
 
 @pytest.fixture()
@@ -80,6 +81,7 @@ async def test_an_accent_offers_only_its_voices_first_one_default(gemini_speaks)
     assert first["description"] == "Winchester English"
     assert first["accent"] == {"label": "English (UK)", "country_code": "GB"}
     assert first["model"] == "gemini-3.8-flash-tts"
+    assert first["multilingual"] is False
     # A voice missing from the loaded list still shows, named from its id.
     assert result["voices"][1]["name"]
 
