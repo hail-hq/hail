@@ -17,6 +17,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Knowledge base: when several models match what the person said, your agent names them and confirms which one is theirs before giving a figure, gives every figure with its full model code, and lists the similar models in a written follow-up.
 - Email: the notice that Hail stopped forwarding to an address links to Email settings in the console.
 
+### Fixed
+
+- A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+
 ## [0.55.0] (2026-12-11)
 
 Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.

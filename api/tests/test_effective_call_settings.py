@@ -46,6 +46,23 @@ async def test_workspace_override_wins(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blank", ["", "   ", "\u0085", "\u00a0\t"])
+async def test_a_blank_workspace_line_reads_as_not_set(blank):
+    """The console shows what a call says: a line of only spaces is no
+    workspace line, so calls use the built-in one."""
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(
+        recording_enabled=None,
+        recording_retention_days=None,
+        recording_confirmed_at=None,
+        max_duration_seconds=None,
+        ai_disclosure_line=blank,
+    )
+    result = await get_call_settings(uuid4(), db)
+    assert result["ai_disclosure_line"] is None
+
+
+@pytest.mark.asyncio
 async def test_line_only_row_keeps_default_duration(monkeypatch):
     monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 420)
     db = AsyncMock()
