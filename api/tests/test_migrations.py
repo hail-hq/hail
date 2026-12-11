@@ -681,6 +681,59 @@ def test_0104_makes_the_hail_mail_name_optional(empty_db: str) -> None:
     _run_alembic(empty_db, ["upgrade", "head"])
 
 
+def test_0106_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
+    """0106: one welcome call per user and per phone, the model's statuses
+    and attempt bound, and a deleted call leaves the row."""
+    from hailhq.core.welcome_calls import MAX_ATTEMPTS, STATUSES
+
+    _run_alembic(empty_db, ["upgrade", "0106"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    insert = (
+        "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+        "first_name, workspace_name, email, due_at, status, attempts) "
+        "VALUES (gen_random_uuid(), gen_random_uuid(), %s, 'Sam', 'Northgate', "
+        "'sam@example.com', now(), %s, %s) RETURNING id, user_id"
+    )
+    with psycopg.connect(url, autocommit=True) as conn:
+        for n, status in enumerate(STATUSES):
+            conn.execute(insert, (f"+1415555{n:04d}", status, 0))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(insert, ("+14155550000", "scheduled", 0))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, ("+14155550100", "done", 0))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, ("+14155550101", "scheduled", MAX_ATTEMPTS + 1))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, ("4155550102", "scheduled", 0))
+        row_id, user_id = conn.execute(
+            insert, ("+14155550103", "scheduled", MAX_ATTEMPTS)
+        ).fetchone()
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+                "first_name, workspace_name, email, due_at) VALUES (%s, "
+                "gen_random_uuid(), '+14155550104', 'Sam', 'N', 's@example.com', "
+                "now())",
+                (user_id,),
+            )
+        call_id = conn.execute(
+            "INSERT INTO calls (organization_id, voice_config, transport) "
+            "VALUES (gen_random_uuid(), '{}', 'browser') RETURNING id"
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE welcome_calls SET last_call_id = %s WHERE id = %s",
+            (call_id, row_id),
+        )
+        conn.execute("DELETE FROM calls WHERE id = %s", (call_id,))
+        assert conn.execute(
+            "SELECT last_call_id FROM welcome_calls WHERE id = %s", (row_id,)
+        ).fetchone() == (None,)
+    _run_alembic(empty_db, ["downgrade", "0105"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        assert not _table_exists(conn, "welcome_calls")
+    _run_alembic(empty_db, ["upgrade", "head"])
+
+
 def test_forward_queue_poll_index_exists(empty_db: str) -> None:
     """After 0010 a partial index covers the forward worker's 1s poll
     (status='queued' AND direction='outbound') so it never seq-scans

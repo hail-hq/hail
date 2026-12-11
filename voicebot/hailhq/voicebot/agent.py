@@ -114,6 +114,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
+from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
@@ -3086,8 +3087,11 @@ async def on_call_end(
         #     fallback above, is still billed rather than silently free.
         # A genuine no-answer satisfies neither and stays unbilled. An
         # already-terminal row (transitioned is False) was billed, or
-        # deliberately not, by whoever closed it first.
-        billable = answered_at is not None or final_status == "completed"
+        # deliberately not, by whoever closed it first. Hail's own welcome
+        # call is never billed: no usage row, so the rater charges nothing.
+        billable = (
+            answered_at is not None or final_status == "completed"
+        ) and not hail_pays(call_metadata)
         if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
                 organization_id=organization_id,

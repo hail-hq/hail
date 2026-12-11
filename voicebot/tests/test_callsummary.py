@@ -273,6 +273,6 @@ def test_long_transcript_keeps_start_and_end() -> None:
     turns = [{"role": "user", "text": "x" * 1000} for _ in range(200)]
     turns[0]["text"] = "START"
     turns[-1]["text"] = "END"
-    text = callsummary._transcript_text(turns)
-    assert len(text) <= callsummary.MAX_PROMPT_CHARS + 10
+    text = call_analysis.transcript_text(turns)
+    assert len(text) <= call_analysis.MAX_PROMPT_CHARS + 10
     assert text.startswith("Person: START") and text.endswith("Person: END")

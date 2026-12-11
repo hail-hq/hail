@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from cryptography.fernet import InvalidToken
@@ -45,6 +45,7 @@ from hailhq.core.prompts import (
     fit_to_tools,
     other_party_section,
 )
+from hailhq.core.welcome_calls import WELCOME_CALL_META
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
@@ -600,6 +601,53 @@ async def test_on_call_end_inserts_usage_event(async_session: AsyncSession) -> N
     # ~60s = 60_000ms, allow some wiggle for execution time between start backdate and on_call_end.
     assert 55_000 <= event.units <= 65_000
     assert event.priced_at is None
+
+
+@pytest.mark.parametrize(
+    ("status", "end_reason"),
+    [(None, None), ("no_answer", "voicemail_reached")],
+    ids=["answered", "voicemail"],
+)
+async def test_on_call_end_welcome_call_is_never_billed(
+    async_session: AsyncSession, status: str | None, end_reason: str | None
+) -> None:
+    """Hail pays for its welcome call: answered or voicemail, no usage row,
+    so the website's rater charges the workspace nothing."""
+    call_id = await _make_call_row(async_session)
+    answered = datetime.now(timezone.utc) - timedelta(seconds=60)
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(
+            started_at=answered,
+            answered_at=answered,
+            metadata_={"source": "welcome", WELCOME_CALL_META: str(uuid4())},
+        )
+    )
+    await async_session.commit()
+
+    await on_call_end(
+        call_id,
+        room_name=f"hail-{call_id}",
+        status_override=status,
+        end_reason_override=end_reason,
+    )
+
+    refreshed = (
+        await async_session.execute(select(Call).where(Call.id == call_id))
+    ).scalar_one()
+    await async_session.refresh(refreshed)
+    assert refreshed.status == (status or "completed")
+    rows = (
+        (
+            await async_session.execute(
+                select(UsageEvent).where(UsageEvent.ref == str(call_id))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert rows == []
 
 
 async def test_on_call_end_no_usage_event_for_zero_duration(

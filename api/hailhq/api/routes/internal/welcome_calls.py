@@ -1,0 +1,156 @@
+"""POST /internal/welcome-calls — hail-website → API.
+
+hail-website calls this when a new user gives a phone number on the signup
+contact card. Hail then calls that phone once, about 45 seconds later, with
+its own AI voice agent, and pays for the call (``hailhq.api.welcome_calls``).
+
+Idempotent per user: a second request for the same user returns the first
+row (200) and never places a second call, whatever phone it names. A phone
+that already had a welcome call, for any user, is refused with 409.
+
+Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
+``routes/internal/auth.py``. Not in the public OpenAPI spec.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Annotated
+from uuid import UUID
+
+import phonenumbers
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import status as http_status
+from hailhq.api.errors import unprocessable
+from hailhq.api.routes.internal.auth import verify_internal_request
+from hailhq.core.db import get_session
+from hailhq.core.models import WelcomeCall
+from hailhq.core.welcome_calls import DIAL_DELAY
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/internal",
+    tags=["internal"],
+    include_in_schema=False,
+    dependencies=[Depends(verify_internal_request)],
+)
+
+_BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
+_PHONE_TAKEN = "This phone already had a welcome call."
+
+
+def _one_line(value: str) -> str:
+    """Spaces and line breaks folded to single spaces: the values go into an
+    email subject and a model prompt."""
+    return " ".join(value.split())
+
+
+class WelcomeCallIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    organization_id: UUID
+    phone_e164: str = Field(max_length=32)
+    first_name: str = Field(max_length=200)
+    workspace_name: str = Field(max_length=200)
+    email: str = Field(max_length=320)
+
+    @field_validator("first_name", "workspace_name", "email")
+    @classmethod
+    def _single_line(cls, value: str) -> str:
+        value = _one_line(value)
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def _has_at(cls, value: str) -> str:
+        if "@" not in value or " " in value:
+            raise ValueError("must be an email address")
+        return value
+
+
+class WelcomeCallOut(BaseModel):
+    id: UUID
+    user_id: UUID
+    organization_id: UUID
+    phone_e164: str
+    # scheduled, calling, answered, unanswered or refused.
+    status: str
+    due_at: datetime
+    attempts: int
+    created_at: datetime
+
+
+def _normalize(phone: str) -> str:
+    try:
+        parsed = phonenumbers.parse(phone, None)
+    except phonenumbers.NumberParseException:
+        raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"]) from None
+    if not phonenumbers.is_possible_number(parsed):
+        raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"])
+    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+
+async def _by_user(db: AsyncSession, user_id: UUID) -> WelcomeCall | None:
+    return (
+        await db.execute(select(WelcomeCall).where(WelcomeCall.user_id == user_id))
+    ).scalar_one_or_none()
+
+
+@router.post(
+    "/welcome-calls",
+    response_model=WelcomeCallOut,
+    status_code=http_status.HTTP_201_CREATED,
+    responses={
+        200: {"description": "The user already has a welcome call: that row."},
+        409: {"description": "This phone already had a welcome call."},
+        422: {"description": "The phone is not a valid number, or a field is bad."},
+    },
+)
+async def create_welcome_call(
+    body: WelcomeCallIn,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> WelcomeCallOut:
+    phone = _normalize(body.phone_e164)
+    existing = await _by_user(db, body.user_id)
+    if existing is not None:
+        response.status_code = http_status.HTTP_200_OK
+        return WelcomeCallOut.model_validate(existing, from_attributes=True)
+    # Both unique keys at once: two requests at the same moment, for one
+    # user or one phone, insert one row.
+    inserted = await db.scalar(
+        pg_insert(WelcomeCall)
+        .values(
+            user_id=body.user_id,
+            organization_id=body.organization_id,
+            phone_e164=phone,
+            first_name=body.first_name,
+            workspace_name=body.workspace_name,
+            email=body.email,
+            due_at=func.now() + DIAL_DELAY,
+        )
+        .on_conflict_do_nothing()
+        .returning(WelcomeCall.id)
+    )
+    await db.commit()
+    if inserted is None:
+        existing = await _by_user(db, body.user_id)
+        if existing is not None:
+            response.status_code = http_status.HTTP_200_OK
+            return WelcomeCallOut.model_validate(existing, from_attributes=True)
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
+        )
+    row = await db.get(WelcomeCall, inserted)
+    assert row is not None
+    logger.info("welcome call %s scheduled", row.id)
+    return WelcomeCallOut.model_validate(row, from_attributes=True)

@@ -8,6 +8,8 @@ from hailhq.core.file_uploads import LINK_SWEEP_GRACE
 from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, caller_hidden_reason
 from hailhq.core.sms_failures import sms_failure_message, sms_failure_reason
+from hailhq.core.welcome_calls import MAX_ATTEMPTS as WELCOME_MAX_ATTEMPTS
+from hailhq.core.welcome_calls import STATUSES as WELCOME_STATUSES
 from sqlalchemy import (
     ARRAY,
     DDL,
@@ -906,6 +908,78 @@ class PhoneCheck(Base):
         ),
         # The per-phone code counts filter by phone, across workspaces.
         Index("phone_checks_phone_idx", "phone_e164"),
+    )
+
+
+class WelcomeCall(Base):
+    """Hail's one signup welcome call to a new user (hailhq.core.welcome_calls).
+
+    One row per user and one per phone, ever: the unique keys are the "one
+    welcome call" rule, so rows are never deleted to allow a second call.
+    ``user_id`` and ``organization_id`` carry no FK: ``users`` and
+    ``organizations`` are website-owned. Name, email and workspace are the
+    signup form's, for the summary email to Hail's team.
+    """
+
+    __tablename__ = "welcome_calls"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    phone_e164: Mapped[str] = mapped_column(Text, nullable=False)
+    first_name: Mapped[str] = mapped_column(Text, nullable=False)
+    workspace_name: Mapped[str] = mapped_column(Text, nullable=False)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, server_default="scheduled", nullable=False
+    )
+    # When the next dial may start (status 'scheduled').
+    due_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    # Dials placed so far.
+    attempts: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    last_call_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("calls.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # The person said on the call they do not want calls from Hail.
+    opted_out_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # The summary email: a worker's claim (a lease), then the send.
+    summary_claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    summary_sent_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", name="welcome_calls_user_id_key"),
+        UniqueConstraint("phone_e164", name="welcome_calls_phone_e164_key"),
+        CheckConstraint(
+            "status IN ({})".format(",".join(f"'{s}'" for s in WELCOME_STATUSES)),
+            name="welcome_calls_status_check",
+        ),
+        CheckConstraint(
+            f"attempts BETWEEN 0 AND {WELCOME_MAX_ATTEMPTS}",
+            name="welcome_calls_attempts_check",
+        ),
+        CheckConstraint(
+            r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="welcome_calls_e164_check"
+        ),
+        Index(
+            "welcome_calls_due_idx",
+            "due_at",
+            postgresql_where=text("status = 'scheduled'"),
+        ),
+        Index("welcome_calls_last_call_id_idx", "last_call_id"),
     )
 
 

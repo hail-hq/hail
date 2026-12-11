@@ -26,6 +26,7 @@ from hailhq.core.call_analysis import (
     call_transcript,
     claim_call_to_analyze,
     send_call_summarized,
+    transcript_text,
 )
 from hailhq.core.db import session_scope
 from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
@@ -39,11 +40,8 @@ logger = logging.getLogger("hailhq.voicebot.callsummary")
 __all__ = ["MAX_SEND_ATTEMPTS", "MAX_SUMMARY_CHARS", "analyze_once", "summarize"]
 
 MAX_SUMMARY_CHARS = 1000
-# The model reads at most this much of a long call: its start and its end.
-MAX_PROMPT_CHARS = 60_000
 # Failed tries (a DB error) per call before this process stops trying it.
 MAX_SEND_ATTEMPTS = 3
-_ROLE_LABELS = {"assistant": "Agent", "user": "Person"}
 
 
 @dataclass
@@ -64,14 +62,6 @@ class _Failure:
 _failures: dict[uuid.UUID, _Failure] = {}
 
 
-def _transcript_text(turns: list[dict[str, Any]]) -> str:
-    text = "\n".join(f"{_ROLE_LABELS[t['role']]}: {t['text']}" for t in turns)
-    if len(text) <= MAX_PROMPT_CHARS:
-        return text
-    half = MAX_PROMPT_CHARS // 2
-    return f"{text[:half]}\n[...]\n{text[-half:]}"
-
-
 async def _no_tools(call: FunctionToolCall) -> tuple[str, bool]:
     # run_chat gets no tools, so the model cannot call one.
     return "", True
@@ -87,7 +77,7 @@ async def summarize(
         llm = build_llm(None, org_cfgs.get("llm"))
         messages = [
             {"role": "system", "content": CALL_SUMMARY_INSTRUCTIONS},
-            {"role": "user", "content": _transcript_text(turns)},
+            {"role": "user", "content": transcript_text(turns)},
         ]
         text = await asyncio.wait_for(
             run_chat(
