@@ -54,8 +54,11 @@ class Settings(BaseSettings):
     # (Gemini on Vertex AI, Places) uses it. Empty project: none is called.
     google_application_credentials: str = ""
     google_cloud_project: str = ""
-    # Vertex AI location of every Gemini model: global, us, or eu.
+    # Vertex AI locations (hailhq.core.google_cloud): speech and the default,
+    # then chat models and embeddings. Empty: the default; its empty: global.
     google_cloud_location: str = "global"
+    google_cloud_chat_location: str = ""
+    google_cloud_embedding_location: str = ""
     anthropic_api_key: str = ""
 
     # LLM models for the FallbackAdapter chain (mode A, system_prompt only).

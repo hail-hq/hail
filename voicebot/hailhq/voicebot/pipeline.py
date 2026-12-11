@@ -354,7 +354,7 @@ def _house_gemini(model: str) -> dict[str, Any]:
         "model": model,
         "vertexai": True,
         "project": google_cloud.project(),
-        "location": google_cloud.location(),
+        "location": google_cloud.chat_location(),
     }
 
 

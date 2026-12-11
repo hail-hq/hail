@@ -222,7 +222,9 @@ class Embedder:
         """The URL, body and headers of one request."""
         inputs = [t[:MAX_INPUT_CHARS] for t in texts]
         if self._vertex:
-            url = google_cloud.vertex_model_url(self._config.model, "predict")
+            url = google_cloud.vertex_model_url(
+                self._config.model, "predict", google_cloud.embedding_location()
+            )
             # No task type: the vectors then match the Gemini API's, so pieces
             # embedded there need no re-embed.
             body: dict = {

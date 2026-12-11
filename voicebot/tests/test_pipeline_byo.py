@@ -164,6 +164,7 @@ def test_org_gemini_model_without_its_own_key_runs_on_hails_vertex_project(
     """The plugin would read environment variables Hail does not set, so
     Vertex AI and Hail's project are passed by name."""
     monkeypatch.setattr(settings, "google_cloud_project", "test-project")
+    monkeypatch.setattr(settings, "google_cloud_chat_location", "eu")
     org = ResolvedLayer(
         provider="google",
         api_key=None,
@@ -173,6 +174,8 @@ def test_org_gemini_model_without_its_own_key_runs_on_hails_vertex_project(
     build_llm(None, org)
     kwargs = captured_plugins["google"][0].kwargs
     assert (kwargs["vertexai"], kwargs["project"]) == (True, "test-project")
+    # Chat models run in their own location, apart from speech.
+    assert kwargs["location"] == "eu"
     assert "api_key" not in kwargs
 
 

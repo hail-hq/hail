@@ -112,7 +112,7 @@ Put new adapters under `core/hailhq/core/providers/<channel>/<name>.py`. Each ad
 - **LiveKit Cloud**: project + URL + API key + secret + an outbound SIP trunk (`LIVEKIT_TWILIO_SIP_OUTBOUND_TRUNK_ID`) + one inbound trunk shared by every carrier (`LIVEKIT_SIP_INBOUND_TRUNK_ID`, [LiveKit Cloud §4](./livekit-cloud.md#4-inbound-calls)), or one per carrier locked to that carrier (`LIVEKIT_<CARRIER>_SIP_INBOUND_TRUNK_ID`). Optional per-carrier trunks: `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID`, `LIVEKIT_DIDWW_SIP_OUTBOUND_TRUNK_ID` ([DIDWW](./didww.md)).
 - **Deepgram** (STT): API key. Required; used for semantic turn detection and as the fallback when Speechmatics is unavailable.
 - **Speechmatics** (STT, optional): API key. Enables language-specific STT routing and end-of-utterance detection for 22 languages. Deepgram-only self-hosts keep working; if absent, calls fall back to Deepgram with VAD turn detection.
-- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini ([Google Cloud](#google-cloud)), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. When a voice fails during a call, the backup voice has the same gender as the call's voice, so `ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are the first backup only when they have that gender and Hail has no voice of that gender made for the call's language, when Hail has no voice of that gender for the provider, or when Hail does not know the gender of the call's voice. Otherwise they stay as the last backup. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`) and `GOOGLE_CLOUD_LOCATION` (`global`, `us` or `eu`).
+- **At least one TTS provider**: Cartesia (`CARTESIA_API_KEY` + `CARTESIA_VOICE_ID`), ElevenLabs (`ELEVEN_API_KEY` + `ELEVENLABS_VOICE_ID`), Gemini ([Google Cloud](#google-cloud)), xAI (`XAI_API_KEY`) or AssemblyAI (`ASSEMBLYAI_API_KEY`). Calls use every provider that is set, and switch to the next one when a provider fails. Each provider speaks only some languages ([languages.py](../../../core/hailhq/core/languages.py)); Cartesia speaks every language Hail supports. Gemini and xAI voices load live from each provider's voice list. When a voice fails during a call, the backup voice has the same gender as the call's voice, so `ELEVENLABS_VOICE_ID` and `CARTESIA_VOICE_ID` are the first backup only when they have that gender and Hail has no voice of that gender made for the call's language, when Hail has no voice of that gender for the provider, or when Hail does not know the gender of the call's voice. Otherwise they stay as the last backup. Settings with code defaults, which you can set in `.env` to override: `GEMINI_VOICE_ID` (`Charon`). The Gemini locations are under [Google Cloud](#google-cloud).
 - **At least one LLM provider**: OpenAI or Anthropic API key, or Gemini through [Google Cloud](#google-cloud). The voicebot's mode-A FallbackAdapter chains all three. Mode-B uses a caller-provided OpenAI-compatible endpoint for each call.
 - **Google Cloud** (optional): one service account for Gemini and for the number place search, which then understands nicknames and neighborhoods ("NYC", "Brooklyn"). Without it, place search matches exact city names. See [Google Cloud](#google-cloud).
 
@@ -140,6 +140,14 @@ Gemini and place search matches exact city names.
    and `GOOGLE_CLOUD_PROJECT` to the project id, then recreate the API and the
    voicebot. Docker Compose mounts the file into both. Outside Docker, use the
    file's absolute path.
+
+Each path runs where it answers fastest from your server: Gemini speech in
+`GOOGLE_CLOUD_LOCATION`, the chat models in `GOOGLE_CLOUD_CHAT_LOCATION`, and
+knowledge base embeddings in `GOOGLE_CLOUD_EMBEDDING_LOCATION` (all `global`
+when empty). Google serves speech and chat on `global`, `eu` and `us` only;
+embeddings also in single regions. Time each one from the server and keep the
+fastest; a single region near the server (such as `europe-west3`) can cut
+embedding time by several times.
 
 A new Google API joins the same way: turn it on in the project and, if it
 needs one, grant the service account its role.

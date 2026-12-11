@@ -14,7 +14,9 @@ one, granting the service account its role.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
 import time
 from functools import partial
 
@@ -30,6 +32,8 @@ if settings.google_application_credentials:
     os.environ.setdefault(
         "GOOGLE_APPLICATION_CREDENTIALS", settings.google_application_credentials
     )
+
+log = logging.getLogger(__name__)
 
 # cloud-platform covers Vertex AI and Places; the Gemini voice list is on the
 # Gemini API, which wants its own scope.
@@ -58,29 +62,65 @@ def project() -> str:
     return settings.google_cloud_project
 
 
+# Where a model runs: Google's global endpoint, the EU or US multi-region,
+# or one region (europe-west3). Each path takes the location that answers it
+# fastest from the server (docs/public/self-host/operations.md).
+_MULTI_REGIONS = ("global", "eu", "us")
+_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
+
+
+def _location(key: str, value: str, *, regions: bool) -> str:
+    if value in _MULTI_REGIONS or (regions and _REGION.fullmatch(value)):
+        return value
+    allowed = "global, eu, us" + (", or one region" if regions else "")
+    raise ValueError(f"{key} must be {allowed}.")
+
+
 def location() -> str:
-    """The Vertex AI location of every Gemini model Hail uses."""
-    value = settings.google_cloud_location or "global"
-    if value not in {"global", "us", "eu"}:
-        raise ValueError("GOOGLE_CLOUD_LOCATION must be global, us, or eu.")
-    return value
-
-
-def vertex_base_url() -> str:
-    """The project's Vertex AI root in its location."""
-    where = location()
-    host = (
-        "aiplatform.googleapis.com"
-        if where == "global"
-        else f"aiplatform.{where}.rep.googleapis.com"
+    """Gemini speech, and every model with no location of its own. Google
+    serves speech only on global, eu and us."""
+    return _location(
+        "GOOGLE_CLOUD_LOCATION",
+        settings.google_cloud_location or "global",
+        regions=False,
     )
+
+
+def chat_location() -> str:
+    """Gemini chat models (the backup model, the voicemail check)."""
+    return _location(
+        "GOOGLE_CLOUD_CHAT_LOCATION",
+        settings.google_cloud_chat_location or location(),
+        regions=False,
+    )
+
+
+def embedding_location() -> str:
+    """Knowledge base embeddings, which Google also serves in single regions."""
+    return _location(
+        "GOOGLE_CLOUD_EMBEDDING_LOCATION",
+        settings.google_cloud_embedding_location or location(),
+        regions=True,
+    )
+
+
+def vertex_base_url(where: str) -> str:
+    """The project's Vertex AI root in location ``where``."""
+    if where == "global":
+        host = "aiplatform.googleapis.com"
+    elif where in _MULTI_REGIONS:
+        host = f"aiplatform.{where}.rep.googleapis.com"
+    else:
+        host = f"{where}-aiplatform.googleapis.com"
     return f"https://{host}/v1/projects/{project()}/locations/{where}"
 
 
-def vertex_model_url(model: str, method: str) -> str:
-    """The Vertex AI URL of one of Google's models, such as
-    ``generateContent`` or ``predict``."""
-    return join_url(vertex_base_url(), f"publishers/google/models/{model}:{method}")
+def vertex_model_url(model: str, method: str, where: str) -> str:
+    """The Vertex AI URL of one of Google's models in location ``where``,
+    such as ``generateContent`` or ``predict``."""
+    return join_url(
+        vertex_base_url(where), f"publishers/google/models/{model}:{method}"
+    )
 
 
 def _credentials():
@@ -104,6 +144,18 @@ def _headers(url: str) -> dict[str, str]:
         partial(Request(), timeout=AUTH_TIMEOUT), "POST", url, headers
     )
     return headers
+
+
+def warm() -> None:
+    """Load the credentials and a token before the first request, so the
+    first knowledge search of a call does not wait for them. Fails open: the
+    first request loads them instead."""
+    if not configured():
+        return
+    try:
+        _credentials().refresh(partial(Request(), timeout=AUTH_TIMEOUT))
+    except Exception:
+        log.warning("Google Cloud credentials could not load ahead of a call")
 
 
 async def auth_headers(url: str) -> dict[str, str]:
