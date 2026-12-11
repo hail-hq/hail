@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Texts: with no `from`, Hail picks a number that can text the recipient's country, and refuses the text, with the next step, when none of your numbers can, instead of sending one the carrier will refuse. Agent texts, replies and handover notices follow the same rule. A text the carrier refuses for its route has `failure_reason` and `failure_message`.
+
 ## [0.56.0] (2026-12-12)
 
 Your call flow can ring your phone, record the whole call, and show your caller's number on the phones it rings.

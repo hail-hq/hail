@@ -56,6 +56,7 @@ __all__ = [
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
     "NO_AGENT_SKIP",
+    "NUMBER_CANNOT_REACH_SKIP",
     "PROVIDER_ERROR_SKIP",
     "REPLY_FAILED_SKIP",
     "RETRY_BACKOFF",
@@ -109,6 +110,9 @@ EMPTY_REPLY_SKIP = "empty_reply"
 THREAD_CAP_SKIP = "thread_cap"
 SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
+# The number that got the text cannot text the sender's country
+# (``hailhq.core.sms_reach``), so a reply would fail at the carrier.
+NUMBER_CANNOT_REACH_SKIP = "number_cannot_reach"
 AGENT_CAPS_SKIP = "agent_caps"
 # The send intent check (``compliance_gate.check_send_intent``) found a
 # sales or promotional reply. Agent texts are not marked marketing.
@@ -130,6 +134,7 @@ SKIP_REASONS = frozenset(
         THREAD_CAP_SKIP,
         SEND_BLOCKED_SKIP,
         SMS_REGISTRATION_SKIP,
+        NUMBER_CANNOT_REACH_SKIP,
         AGENT_CAPS_SKIP,
         MARKETING_MESSAGE_SKIP,
         PROVIDER_ERROR_SKIP,

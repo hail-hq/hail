@@ -38,7 +38,7 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import resolve_org_number
+from hailhq.api.numbers import resolve_org_number, sms_reach_refusal
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -76,6 +76,11 @@ from hailhq.core.schemas import (
     SuppressionListResponse,
 )
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID, resolve_sender
+from hailhq.core.sms_reach import (
+    destination_label,
+    number_can_text,
+    unreachable_message,
+)
 from hailhq.core.sms_registration_gate import (
     is_us,
     registered_sms_number,
@@ -210,6 +215,7 @@ async def deliver_sms(
                 "from": sms.from_e164,
                 "status": "failed",
                 "error_code": result.error_code,
+                **_failure_fields(sms),
             },
         )
     await db.commit()
@@ -228,6 +234,17 @@ async def deliver_sms(
         ref=f"sms:{sms.id}:{tier}",
     )
     return None
+
+
+def _failure_fields(sms: Sms) -> dict[str, str]:
+    """``failure_reason`` and ``failure_message`` for a webhook's ``data``,
+    when the text's carrier error code maps to one."""
+    if sms.failure_reason is None:
+        return {}
+    return {
+        "failure_reason": sms.failure_reason,
+        "failure_message": sms.failure_message,
+    }
 
 
 _NO_SMS_NUMBER = (
@@ -404,7 +421,7 @@ async def create_sms(
     own_block = None
     if own_checked:
         own_number = await resolve_org_number(
-            db, principal.organization_id, None, capability="sms"
+            db, principal.organization_id, None, capability="sms", to_e164=body.to
         )
         if own_number is not None:
             own_block = await us_registration_block(
@@ -502,15 +519,12 @@ async def create_sms(
     if from_e164 is None and own_checked:
         # The own number was resolved and gated above.
         if own_number is None:
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    await _with_trial_hint(
-                        db, principal.organization_id, body.to, _NO_SMS_NUMBER
-                    ),
-                    loc=["body", "from"],
-                ),
+            msg = await sms_reach_refusal(
+                db, principal.organization_id, body.to
+            ) or await _with_trial_hint(
+                db, principal.organization_id, body.to, _NO_SMS_NUMBER
             )
+            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
         if own_block:
             msg = await _with_trial_hint(
                 db, principal.organization_id, body.to, own_block
@@ -522,7 +536,11 @@ async def create_sms(
         # Explicit ``from``, or a corridor that still requires a dedicated
         # SMS-capable number.
         from_number = registered or await resolve_org_number(
-            db, principal.organization_id, body.from_, capability="sms"
+            db,
+            principal.organization_id,
+            body.from_,
+            capability="sms",
+            to_e164=body.to,
         )
         if from_number is None:
             if body.from_ is not None:
@@ -543,9 +561,28 @@ async def create_sms(
                     "organization, is not active, or lacks the sms capability"
                 )
             else:
-                msg = await _with_trial_hint(
+                msg = await sms_reach_refusal(
+                    db, principal.organization_id, body.to
+                ) or await _with_trial_hint(
                     db, principal.organization_id, body.to, _NO_SMS_NUMBER
                 )
+            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+        if not number_can_text(from_number.provider, from_number.country_code, body.to):
+            # A named ``from`` that cannot text this destination: refused
+            # here, before the carrier is called.
+            msg = f"{from_number.e164} cannot text {destination_label(body.to)}."
+            if (
+                other := await resolve_org_number(
+                    db,
+                    principal.organization_id,
+                    None,
+                    capability="sms",
+                    to_e164=body.to,
+                )
+            ) is not None:
+                msg = f"{msg} Send from {other.e164}, or leave from out."
+            else:
+                msg = f"{msg} {unreachable_message(body.to)}"
             raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
         block = await us_registration_block(
             db, principal.organization_id, from_number, body.to
@@ -662,6 +699,7 @@ async def apply_sms_status(
     if error_code is not None:
         event_payload["error_code"] = error_code
         data["error_code"] = error_code
+        data.update(_failure_fields(sms))
     db.add(
         SmsEvent(
             sms_id=sms.id,
