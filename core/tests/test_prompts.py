@@ -536,6 +536,22 @@ def test_every_knowledge_block_says_to_confirm_the_model() -> None:
         assert prompts.KNOWLEDGE_MODELS_RULE in section
 
 
+def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:
+    """The turn that asks for an email or text often finds no passage, so
+    the no-match block carries the written rule too, and with the search
+    tool says to look the similar models up before writing."""
+    for can_search in (False, True):
+        blocks = [
+            prompts.knowledge_section(
+                [("sheet.md", None, None, "x")], can_search=can_search
+            ),
+            prompts.knowledge_no_match(can_search=can_search),
+        ]
+        for block in blocks:
+            assert prompts.KNOWLEDGE_WRITTEN_RULE in block
+            assert ("call search_knowledge for them" in block) is can_search
+
+
 _TICKET_TOOLS = (
     "zendesk_find_tickets",
     "zendesk_create_ticket",

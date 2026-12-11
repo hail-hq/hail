@@ -51,6 +51,7 @@ __all__ = [
     "KNOWLEDGE_HEADING",
     "KNOWLEDGE_NO_MATCH",
     "KNOWLEDGE_SEARCH_RULE",
+    "KNOWLEDGE_WRITTEN_RULE",
     "PRIVACY_REMINDER",
     "SETTINGS_HELP_OUTSIDER",
     "SETTINGS_HELP_STUB",
@@ -1057,7 +1058,14 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
 KNOWLEDGE_HEADING = "# Reference material from the business's documents"
 # Products often differ by one letter or digit of a model code, and speech
 # recognition mishears codes: a figure given for the wrong model is worse
-# than no figure.
+# than no figure. The no-match block carries the written rule too: the
+# turn that asks for an email or text often finds no passage of its own.
+KNOWLEDGE_WRITTEN_RULE = (
+    "When you send figures in writing, put the model they confirmed first, "
+    "then the similar models (those that also matched what they said, or "
+    "whose code differs by one letter or digit) with their figures, each "
+    "under its full code, and say that they are similar models."
+)
 KNOWLEDGE_MODELS_RULE = (
     "Model codes often differ by one letter or digit, and each model has its "
     "own figures. Speech recognition mishears codes, so a passage whose "
@@ -1066,10 +1074,8 @@ KNOWLEDGE_MODELS_RULE = (
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, tell them which models match and ask which one "
     "is theirs before you give a figure. Give every figure with the full "
-    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". When '
-    "you send it in writing, put the model they confirmed first, then the "
-    "similar models with their figures, each under its full code, and say "
-    "that they are similar models."
+    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". '
+    + KNOWLEDGE_WRITTEN_RULE
 )
 KNOWLEDGE_RULES = (
     "These passages were found in the business's documents for what was "
@@ -1096,7 +1102,7 @@ KNOWLEDGE_NO_MATCH = (
     "prices, opening hours, policies, products or availability, use only "
     "the instructions above, tool results, or what was said earlier in "
     "this conversation. Never make up such facts: say you are not sure "
-    "instead of guessing."
+    "instead of guessing. " + KNOWLEDGE_WRITTEN_RULE
 )
 # Added to the passages and to the no-match rule when the agent has the
 # search_knowledge tool (hailhq.core.agent_tools.search_knowledge).
@@ -1106,7 +1112,10 @@ KNOWLEDGE_SEARCH_RULE = (
     "variations of the question in one call: numbers as digits and as "
     "words, codes with and without spaces or dashes, and letters speech "
     "recognition may have misheard. You may search again with other "
-    "variations. On a call, before each search say one short sentence in "
+    "variations. Before you send figures in writing, when you do not have "
+    "the similar models' figures here, call search_knowledge for them "
+    "first, for example with the part of the code they share. On a call, "
+    "before each search say one short sentence in "
     "the conversation's language that you are checking, or that you are "
     "trying other spellings, so the person never waits in silence. On a "
     "call, when the search does not settle it, or the answer is long (a "
