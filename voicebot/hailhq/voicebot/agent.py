@@ -83,7 +83,7 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES, blank_to_none
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
     CHECK_ARRIVAL_WAIT_SECONDS,
@@ -1492,6 +1492,13 @@ def _heard_so_far(session: Any) -> str | None:
     return text.strip() or None if isinstance(text, str) else None
 
 
+def _first_message(metadata: dict[str, Any]) -> str | None:
+    """The call's ``first_message``, or None when it is unset or only
+    spaces. An agent saved before the API turned blank greetings into null
+    can still hold one, and speaking it would open the call with a stray "."."""
+    return blank_to_none(metadata.get("first_message"))
+
+
 def _opening_lines(
     metadata: dict[str, Any], language: str | None
 ) -> tuple[str | None, bool]:
@@ -1523,7 +1530,7 @@ def blends_greeting(
     inbound = metadata.get("direction") == "inbound"
     return bool(
         house_model
-        and metadata.get("first_message")
+        and _first_message(metadata)
         and disclosure
         and not (inbound and built_in)
     )
@@ -1539,7 +1546,7 @@ def opening_line(
     and no disclosure). ``fitted`` as in :func:`speak_greeting`; it is
     called only when the line uses it."""
     disclosure, built_in_line = _opening_lines(metadata, language)
-    first_message = metadata.get("first_message")
+    first_message = _first_message(metadata)
     if not first_message:
         return disclosure, True
     if not disclosure:
@@ -1621,7 +1628,7 @@ async def speak_greeting(
     that hook and gets its own reply after the opening.
     """
     disclosure, _ = _opening_lines(metadata, language)
-    first_message = metadata.get("first_message")
+    first_message = _first_message(metadata)
     inbound = metadata.get("direction") == "inbound"
     if clear_pickup_turn and not inbound:
         # The turn detector can wait up to MAX_TURN_WAIT_SECONDS on a bare pickup
@@ -3621,7 +3628,7 @@ async def _run_call(
     if blends_greeting(metadata, language, not own_model):
         notice, built_in = _opening_lines(metadata, language)
         fit_task = asyncio.create_task(
-            fit_first_message(metadata["first_message"], notice, built_in, call_id)
+            fit_first_message(_first_message(metadata), notice, built_in, call_id)
         )
 
     def fitted_line() -> str | None:

@@ -9167,9 +9167,9 @@ components:
             left out (not on your own model). On a call the agent answers with Hail's
             built-in AI line, a short form of that line, in the call's language,
             goes after the greeting's first sentence (or first, when the greeting
-            is one question). Omitted: on a call the agent answers, it speaks the
-            AI line when it is on, then waits for the caller; on a call it places,
-            its model usually writes a short opening after pickup."
+            is one question). Omitted, empty or only spaces: on a call the agent answers,
+            it speaks the AI line when it is on, then waits for the caller; on a call
+            it places, its model usually writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9195,8 +9195,8 @@ components:
           title: Ai Disclosure Line
           description:
             "The AI line this agent speaks. '{org}' is replaced by the
-            organization's name. Omitted: the workspace line, else Hail's built-in
-            line for the call's direction."
+            organization's name. Omitted, empty or only spaces: the workspace line,
+            else Hail's built-in line for the call's direction."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description: TTS voice and spoken language, same shape as on POST /calls.
@@ -9504,9 +9504,9 @@ components:
           description:
             "New opening line, placed with the AI line as on POST /agents.
             A hello the AI line already said is usually left out (not on your own
-            model). null removes it: on calls it answers, the agent then waits for
-            the caller after the AI line; on calls it places, its model usually writes
-            an opening."
+            model). null, empty or only spaces removes it: on calls it answers, the
+            agent then waits for the caller after the AI line; on calls it places,
+            its model usually writes an opening."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9528,8 +9528,8 @@ components:
             - type: "null"
           title: Ai Disclosure Line
           description:
-            New AI line template ('{org}' = organization name); null returns
-            to the workspace line.
+            New AI line template ('{org}' = organization name); null, empty
+            or only spaces returns to the workspace line.
         voice_config:
           anyOf:
             - $ref: "#/components/schemas/VoiceConfig"
@@ -9738,7 +9738,8 @@ components:
             "Opening line, spoken after the AI disclosure line when it
             is on. It is said as written, except that a hello the AI line already
             said is usually left out (not on your own model). Omitted: the saved agent's
-            first_message when agent_id is set; otherwise the agent's model usually
+            first_message when agent_id is set. Null, empty or only spaces, or omitted
+            with no agent greeting: no opening line, and the agent's model usually
             writes a short opening after pickup."
         recording_enabled:
           anyOf:
@@ -10729,9 +10730,9 @@ components:
           description:
             "Name prefix of a hail_mail address: the part after the '+'.
             An optional free name inside the workspace, such as a person or team.
-            Without one the address is <workspace>@<base>. Only valid for kind='hail_mail'.
-            Null or empty: no name. Omitted: the name part of HAIL_MAIL_FROM if set,
-            else a prefix derived from the organization id."
+            Without one the address is <workspace>@<base>. Only valid for
+            kind='hail_mail'. Null or empty: no name. Omitted: the name part of
+            HAIL_MAIL_FROM if set, else a prefix derived from the organization id."
         local_prefix_user:
           anyOf:
             - type: string
@@ -10879,8 +10880,8 @@ components:
             - type: "null"
           title: Local Prefix Name
           description:
-            "New name prefix: the part after the '+'. An optional free
-            name inside the workspace, such as a person or team. Without one the address
+            "New name prefix: the part after the '+'. An optional free name
+            inside the workspace, such as a person or team. Without one the address
             is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or
             empty removes the name. Omit to leave unchanged."
         local_prefix_user:
@@ -10903,8 +10904,8 @@ components:
             - type: "null"
           title: Inbound Enabled
           description:
-            Whether to accept inbound mail on this domain. Forward addresses
-            are optional. Omit to leave unchanged.
+            Whether to accept inbound mail on this domain. Forward addresses are
+            optional. Omit to leave unchanged.
         forward_to:
           anyOf:
             - items:
@@ -10970,16 +10971,17 @@ components:
         \ (only valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if\
         \ a tenant tries\n  to PATCH these on a custom row). A null or empty name\
         \ prefix removes\n  the name; on a custom row, which has none, it changes\
-        \ nothing.\n* Send switch \u2014 ``sends_enabled`` (only valid on ``kind='custom'``\n\
-        \  rows; the handler returns 422 otherwise). ``false`` stops the\n  domain\
-        \ from sending at all: skipped by sender selection, explicit\n  ``from`` refused.\n\
-        * Inbound action \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n\
-        \  ``forward_rate_per_hour`` cap. These apply to either kind, but this\n \
-        \ milestone routes inbound only to ``hail_mail`` rows; custom-domain\n  inbound\
-        \ (MX delegation) is the next milestone.\n\nEvery field is independently optional\
-        \ so ``PATCH`` semantics work the\nway callers expect: send only what you\
-        \ want to change. Inbound mail\nneeds no forward address: it always lands\
-        \ in the workspace's email\nlist, and ``forward_to`` only adds copies."
+        \ nothing.\n* Send switch \u2014\
+        \ ``sends_enabled`` (only valid on ``kind='custom'``\n  rows; the handler\
+        \ returns 422 otherwise). ``false`` stops the\n  domain from sending at all:\
+        \ skipped by sender selection, explicit\n  ``from`` refused.\n* Inbound action\
+        \ \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n  ``forward_rate_per_hour``\
+        \ cap. These apply to either kind, but this\n  milestone routes inbound only\
+        \ to ``hail_mail`` rows; custom-domain\n  inbound (MX delegation) is the next\
+        \ milestone.\n\nEvery field is independently optional so ``PATCH`` semantics\
+        \ work the\nway callers expect: send only what you want to change. Inbound mail\n\
+        needs no forward address: it always lands in the workspace's email\nlist,\
+        \ and ``forward_to`` only adds copies."
     EmailDomainResponse:
       properties:
         id:

@@ -10,6 +10,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.disclosure import DEFAULT_INBOUND_LINE, DEFAULT_OUTBOUND_LINE
 from hailhq.core.models import OrganizationCallSettings
+from hailhq.core.schemas import blank_to_none
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -43,8 +44,11 @@ async def get_call_settings(
         # Workspace AI line template ('{org}' = the organization name); null
         # means the built-in line for the call's direction. An inbound agent
         # with a first message and no custom line says the shorter
-        # AFTER_GREETING_LINE inside that message instead.
-        "ai_disclosure_line": override.ai_disclosure_line if override else None,
+        # AFTER_GREETING_LINE inside that message instead. A line of only
+        # spaces is not set, as on a call.
+        "ai_disclosure_line": blank_to_none(
+            override.ai_disclosure_line if override else None
+        ),
         "default_ai_disclosure_lines": {
             "outbound": DEFAULT_OUTBOUND_LINE,
             "inbound": DEFAULT_INBOUND_LINE,

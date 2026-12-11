@@ -58,6 +58,18 @@ def _e164_or_error(v: str | None) -> str | None:
     return v
 
 
+def blank_to_none(v: Any) -> Any:
+    """A spoken line that is empty or only spaces is not set. Shared by the
+    greeting (``first_message``) and AI line (``ai_disclosure_line``) fields,
+    and by the voicebot for values saved before this rule. Other text is kept
+    as written. The fields run it before their length check, so a long run
+    of spaces clears the line too; a value that is not text is left for the
+    field's own type check."""
+    if isinstance(v, str) and not v.strip():
+        return None
+    return v
+
+
 # --------------------------------------------------------------------------- #
 # Cursor codec.
 #
@@ -353,9 +365,10 @@ class CallCreate(ConsentAttestationMixin):
             "Opening line, spoken after the AI disclosure line when it is "
             "on. It is said as written, except that a hello the AI line "
             "already said is usually left out (not on your own model). "
-            "Omitted: the saved agent's first_message when agent_id is set; "
-            "otherwise the agent's model usually writes a short opening "
-            "after pickup."
+            "Omitted: the saved agent's first_message when agent_id is set. "
+            "Null, empty or only spaces, or omitted with no agent greeting: "
+            "no opening line, and the agent's model usually writes a short "
+            "opening after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -461,6 +474,7 @@ class CallCreate(ConsentAttestationMixin):
     )
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
 
     @model_validator(mode="after")
     def _prompt_or_llm(self):
@@ -1969,10 +1983,11 @@ class AgentCreate(BaseModel):
             "usually left out (not on your own model). On a call the agent "
             "answers with Hail's built-in AI line, a short form of that "
             "line, in the call's language, goes after the greeting's first "
-            "sentence (or first, when the greeting is one "
-            "question). Omitted: on a call the agent answers, it speaks the AI "
-            "line when it is on, then waits for the caller; on a call it "
-            "places, its model usually writes a short opening after pickup."
+            "sentence (or first, when the greeting is one question). "
+            "Omitted, empty or only spaces: on a call the agent answers, it "
+            "speaks the AI line when it is on, then waits for the caller; on "
+            "a call it places, its model usually writes a short opening "
+            "after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -1993,8 +2008,9 @@ class AgentCreate(BaseModel):
         max_length=_AGENT_LINE_MAX,
         description=(
             "The AI line this agent speaks. '{org}' is replaced by the "
-            "organization's name. Omitted: the workspace line, else Hail's "
-            "built-in line for the call's direction."
+            "organization's name. Omitted, empty or only spaces: the "
+            "workspace line, else Hail's built-in line for the call's "
+            "direction."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -2085,6 +2101,10 @@ class AgentCreate(BaseModel):
             raise ValueError("name must not be blank")
         return v
 
+    _blank_lines = field_validator(
+        "first_message", "ai_disclosure_line", mode="before"
+    )(blank_to_none)
+
     @model_validator(mode="after")
     def _http_tool_names(self):
         _unique_tool_names(self.http_tools)
@@ -2110,9 +2130,9 @@ class AgentUpdate(BaseModel):
         description=(
             "New opening line, placed with the AI line as on POST /agents. A "
             "hello the AI line already said is usually left out (not on your "
-            "own model). null removes it: on calls it answers, the agent then "
-            "waits for the caller after the AI line; on calls it places, its "
-            "model usually writes an opening."
+            "own model). null, empty or only spaces removes it: on calls it "
+            "answers, the agent then waits for the caller after the AI line; "
+            "on calls it places, its model usually writes an opening."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -2125,7 +2145,7 @@ class AgentUpdate(BaseModel):
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
-        description="New AI line template ('{org}' = organization name); null returns to the workspace line.",
+        description="New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.",
     )
     voice_config: VoiceConfig | None = Field(
         default=None, description="New TTS voice and language settings."
@@ -2192,6 +2212,10 @@ class AgentUpdate(BaseModel):
             "of the tool with the same name."
         ),
     )
+
+    _blank_lines = field_validator(
+        "first_message", "ai_disclosure_line", mode="before"
+    )(blank_to_none)
 
     @model_validator(mode="after")
     def _http_tool_names(self):

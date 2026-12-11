@@ -2518,8 +2518,8 @@ _AGENT_FIRST_MESSAGE = _d(
     "after the greeting's first sentence, or first when the greeting is one question. "
     "The greeting is said as written, except that a hello the disclosure already "
     "said is usually left out (not on a customer's own model, workspace or per call). "
-    "Without one, the agent waits for the caller on calls it answers, and usually "
-    "writes an opening on calls it places."
+    "Without one (empty or only spaces counts as none), the agent waits for the "
+    "caller on calls it answers, and usually writes an opening on calls it places."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_RECORDING = _d(
@@ -2527,7 +2527,7 @@ _AGENT_RECORDING = _d(
 )
 _AGENT_DISCLOSURE_LINE = _d(
     "Custom AI disclosure line replacing the workspace line. ``{org}`` expands "
-    "to the organization name."
+    "to the organization name. Empty or only spaces: the workspace line."
 )
 _AGENT_LANGUAGE = _d("Spoken language on calls, such as ``es`` for Spanish.")
 _AGENT_VOICE_ID = _d(

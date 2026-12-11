@@ -2619,13 +2619,13 @@ type AgentCreate struct {
 	// AiDisclosure Speak the AI line first on every call. Enabled by default. Disable only if you have verified the disclosure is not required (47 CFR 64.1200(b)(1) and several AI bot-disclosure laws). Hail does not verify this for you.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. Omitted: the workspace line, else Hail's built-in line for the call's direction.
+	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
+	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -2760,13 +2760,13 @@ type AgentUpdate struct {
 	// AiDisclosure Whether the AI line is spoken first.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine New AI line template ('{org}' = organization name); null returns to the workspace line.
+	// AiDisclosureLine New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage New opening line, placed with the AI line as on POST /agents. A hello the AI line already said is usually left out (not on your own model). null removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
+	// FirstMessage New opening line, placed with the AI line as on POST /agents. A hello the AI line already said is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -2835,7 +2835,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set; otherwise the agent's model usually writes a short opening after pickup.
+	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
