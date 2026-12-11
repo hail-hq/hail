@@ -52,6 +52,8 @@ MAX_IDENTITY_CHECKS: Final = 5
 class ZendeskUser:
     id: int
     name: str
+    # The user's main email address, if Zendesk has one.
+    email: str | None = None
 
 
 @dataclass(frozen=True)
@@ -369,7 +371,10 @@ def _still_theirs(made: dict[str, Any], person: Person) -> bool:
 
 
 def _user(raw: dict[str, Any]) -> ZendeskUser:
-    return ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or ""))
+    email = str(raw.get("email") or "").strip()
+    return ZendeskUser(
+        id=int(raw["id"]), name=str(raw.get("name") or ""), email=email or None
+    )
 
 
 async def find_user(conn: IntegrationConnection, person: Person) -> ZendeskUser | None:
@@ -468,8 +473,7 @@ async def create_user(conn: IntegrationConnection, person: Person) -> ZendeskUse
         if made is None or not _still_theirs(made, person):
             raise UserExists from exc
         body = {"user": made}
-    raw = body["user"]
-    return ZendeskUser(id=int(raw["id"]), name=str(raw.get("name") or ""))
+    return _user(body["user"])
 
 
 async def create_ticket(

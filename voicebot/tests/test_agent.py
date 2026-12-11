@@ -13,8 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID
 
 import pytest
@@ -29,15 +33,19 @@ from hailhq.core.agent_tools import (
 from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.directory import DirectoryEntry
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
+from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
     PRIVACY_REMINDER,
     TOOL_LINES,
     build_email_instructions,
+    call_language_section,
     fit_to_tools,
     other_party_section,
 )
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -46,10 +54,12 @@ from hailhq.voicebot.agent import (
     VOICE_PREAMBLE,
     _sanitize_tts_stream,
     attach_event_handlers,
+    blends_greeting,
     build_instructions,
     build_tools_safely,
     disconnect_reason_to_status,
     entrypoint,
+    fit_first_message,
     handle_sip_disconnect,
     is_sip_answer_signal,
     make_agent_bridge,
@@ -66,6 +76,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
 from livekit.api import SipCallError
@@ -86,7 +97,6 @@ CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
 @pytest.fixture(autouse=True)
 def _short_handover_settle(monkeypatch):
     """The bridge waits HANDOVER_SETTLE_SECONDS after the contact speaks."""
-    from hailhq.voicebot import agent as agent_mod
 
     monkeypatch.setattr(agent_mod, "HANDOVER_SETTLE_SECONDS", 0.05)
 
@@ -121,7 +131,22 @@ def test_build_instructions_uses_the_selected_spoken_language() -> None:
     assert "Speak in French for this call." in build_instructions(
         "Welcome the user", language="fr"
     )
-    assert "Speak in" not in build_instructions("Welcome the user", language="invalid")
+    # No (or an unknown) language: the call runs in English.
+    for language in (None, "invalid"):
+        out = build_instructions("Welcome the user", language=language)
+        assert call_language_section("English") in out
+
+
+def test_build_instructions_never_offers_another_language() -> None:
+    """The call speaks one language: asked for another, the agent says it
+    can't switch and stays in it, on every call (members and customers)."""
+    for tools in (["end_call"], ["end_call", "hail_settings_help"]):
+        out = build_instructions("Welcome the user", language="de", tool_names=tools)
+        section = call_language_section("German")
+        assert section in out
+        assert "can't switch languages on this call" in section
+        assert out.endswith(PRIVACY_REMINDER)
+    assert "Hail" not in call_language_section("German")
 
 
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:
@@ -147,7 +172,11 @@ def test_build_instructions_present_without_caller_prompt() -> None:
     This is the exact condition behind the bug: no caller framing → the model
     defaulted to a generic chat-assistant self-concept.
     """
-    expected = f"{VOICE_PREAMBLE}\n\n{PRIVACY_REMINDER}"
+    # A call with no language runs in English (call_language_section).
+    expected = (
+        f"{VOICE_PREAMBLE}\n\n{call_language_section('English')}"
+        f"\n\n{PRIVACY_REMINDER}"
+    )
     assert build_instructions(None) == expected
     assert build_instructions("") == expected
     assert VOICE_PREAMBLE.strip(), "preamble must be non-empty"
@@ -307,7 +336,6 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
     a HAIL_PROVIDER_SECRET_KEY rotation invalidating stored ciphertext) must
     fail fast as provider_key_error (finalizing the Call row via on_call_end)
     and must NOT propagate raw out of entrypoint() and leak the number."""
-    from hailhq.voicebot import agent as agent_mod
 
     org_id = UUID("11111111-2222-3333-4444-555555555555")
     call_id = await _make_call_row(async_session)
@@ -322,10 +350,21 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
         room_name=f"hail-{call_id}",
     )
 
+    # A phone leg is up: shutdown alone would leave it on a silent line.
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={},
+        )
+    }
+    ctx.api = SimpleNamespace(room=SimpleNamespace(delete_room=AsyncMock()))
+
     # Returns cleanly (the InvalidToken is converted, not propagated).
     await entrypoint(ctx)  # type: ignore[arg-type]
 
     assert ctx.shutdown_calls == ["provider_key_error"]
+    ctx.api.room.delete_room.assert_awaited_once()
 
     refreshed = (
         await async_session.execute(select(Call).where(Call.id == call_id))
@@ -1117,6 +1156,40 @@ async def test_speak_greeting_speaks_disclosure_when_no_first_message() -> None:
     ]
 
 
+async def test_speak_greeting_waits_for_an_answer_after_a_silent_pickup() -> None:
+    """Nobody spoke at pickup: the disclosure is said, then the opening waits
+    for an answer instead of saying the reason for the call into a line
+    that may still be ringing. The opening answers the words held while it
+    waited, or is said after the bounded wait when nobody spoke. With no
+    disclosure there is nothing to answer, so it does not wait."""
+    waits: list[bool] = []
+
+    async def wait() -> None:
+        waits.append(True)
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {}, wait_for_answer=wait, on_opened=lambda: "Hello, reception."
+    )
+    assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
+    assert waits == [True]
+    assert session.generate_reply_calls == [
+        opening_instructions("Hello, reception.", already_introduced=True)
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {}, wait_for_answer=wait)
+    assert session.generate_reply_calls == [
+        opening_instructions(None, already_introduced=True)
+    ]
+
+    waits.clear()
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {"ai_disclosure": False}, wait_for_answer=wait)
+    assert waits == []
+    assert session.generate_reply_calls == [opening_instructions(None)]
+
+
 async def test_speak_greeting_first_message_suppresses_generated_opening() -> None:
     """A caller ``first_message`` is the opening, no LLM turn on top of it."""
     session = FakeAnnouncingSession()
@@ -1124,6 +1197,207 @@ async def test_speak_greeting_first_message_suppresses_generated_opening() -> No
     await speak_greeting(session, {"first_message": "Hi, about your order."})
 
     assert session.generate_reply_calls == []
+
+
+# --- one greeting: the first message fitted to the AI notice -----------------
+
+
+async def test_a_ready_fit_is_said_with_the_notice_in_one_turn() -> None:
+    """The notice word for word, then the fitted line, as one turn that can
+    be talked over, exactly like the line as written."""
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {"first_message": "Hi, about your order."},
+        fitted=lambda: "About your order.",
+    )
+    assert session.say_calls == [(f"{AI_DISCLOSURE_LINE} About your order.", True)]
+    assert session.generate_reply_calls == []
+
+
+async def test_without_a_ready_fit_the_line_is_said_as_written() -> None:
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {"first_message": "Hi, about your order."}, fitted=lambda: None
+    )
+    assert session.say_calls == [(f"{AI_DISCLOSURE_LINE} Hi, about your order.", True)]
+
+
+async def test_a_fit_is_used_after_a_phone_menu_and_with_a_custom_ai_line() -> None:
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "direction": "inbound",
+            "first_message": "Hi, thanks for calling.",
+            "ai_disclosure_line": "Hello, this is an AI assistant.",
+        },
+        clear_pickup_turn=False,
+        fitted=lambda: "Thanks for calling.",
+    )
+    assert session.say_calls == [
+        ("Hello, this is an AI assistant. Thanks for calling.", True)
+    ]
+
+
+async def test_the_inbound_built_in_greeting_ignores_a_fit() -> None:
+    """There the short AI line goes inside the greeting, as written."""
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "direction": "inbound",
+            "org_name": "Acme",
+            "first_message": "How can I help?",
+        },
+        fitted=lambda: "wrong",
+    )
+    assert session.say_calls == [
+        ("I'm an AI assistant for Acme. How can I help?", False)
+    ]
+
+
+async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -> None:
+    """A custom AI line that cannot be spoken falls back to the built-in one,
+    so the call opens exactly like an agent with the built-in line."""
+    metadata = {
+        "direction": "inbound",
+        "org_name": "Acme",
+        "first_message": "How can I help?",
+        "ai_disclosure_line": "[note] This call uses an AI assistant.",
+    }
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, metadata, fitted=lambda: "wrong")
+    assert session.say_calls == [
+        ("I'm an AI assistant for Acme. How can I help?", False)
+    ]
+    assert not blends_greeting(metadata)
+
+
+def test_which_calls_get_a_fit() -> None:
+    custom = {"ai_disclosure_line": "This call uses an AI assistant."}
+    line = {"first_message": "Hi, thanks for calling."}
+    assert blends_greeting({"direction": "outbound", **line})
+    assert blends_greeting({"direction": "inbound", **custom, **line})
+    # The built-in inbound line goes inside the greeting.
+    assert not blends_greeting({"direction": "inbound", **line})
+    assert not blends_greeting({"direction": "outbound"})
+    assert not blends_greeting({**line, "ai_disclosure": False})
+    # A customer's own model: their line is not sent to Hail's model.
+    assert not blends_greeting(line, house_model=False)
+
+
+async def _fit(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    line: str = 'Hi, we got your "urgent" request.',
+) -> tuple[Any, list]:
+    seen: list = []
+
+    async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        seen.append((llm, messages))
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
+            await asyncio.sleep(3600)
+        return answer
+
+    monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
+    monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
+    monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
+    return await fit_first_message(line, AI_DISCLOSURE_LINE, True), seen
+
+
+async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text, seen = await _fit(monkeypatch, ' We got your "urgent" request. ')
+    assert text == 'We got your "urgent" request.'
+    llm, messages = seen[0]
+    # No call or workspace model: the house chain.
+    assert llm == ("house", (None, None))
+    # The texts are data in their own message, never part of the instruction.
+    assert json.loads(messages[1]["content"]) == {
+        "introduction": AI_DISCLOSURE_LINE,
+        "opening_line": 'Hi, we got your "urgent" request.',
+    }
+    assert "urgent" not in messages[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RuntimeError("model down"),
+        None,  # slower than the limit
+        "   ",
+        'Hi there, we got your "urgent" request, and one more thing.',
+        "Your request.",  # shorter, but not the line's own words
+        'We got your "urgent"',  # cut off before the end
+        "Sorry, I cannot help.",
+    ],
+    ids=["error", "slow", "empty", "longer", "reworded", "cut off", "refusal"],
+)
+async def test_a_bad_fit_falls_back_to_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    text, _ = await _fit(monkeypatch, answer)
+    assert text is None
+
+
+_SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "calling about your appointment."),
+        (_SAM, "Northgate Dental, calling about your appointment."),
+        (_SAM, "ointment."),
+        (_SAM, "appointment."),
+        (
+            "Hi this is Sam calling about your appointment.",
+            "Calling about your appointment.",
+        ),
+        ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
+    ],
+    ids=[
+        "two clauses",
+        "past the name",
+        "inside a word",
+        "last word",
+        "4 words",
+        "cjk",
+    ],
+)
+async def test_a_fit_may_leave_out_only_a_short_greeting(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    """The answer is the end of the line, but it leaves out more than a
+    greeting, or cuts through a word: the line is said as written."""
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text is None
+
+
+@pytest.mark.parametrize(
+    "line,answer",
+    [
+        (_SAM, "This is Sam from Northgate Dental, calling about your appointment."),
+        (
+            "Good morning, Mrs. Smith, this is Sam.",
+            "Mrs. Smith, this is Sam.",
+        ),
+        ("Hi there! Your order is ready.", "Your order is ready."),
+        ("Guten Tag, hier ist Sam.", "Hier ist Sam."),
+        ("你好，我是小王。", "我是小王。"),
+        ("Hi, thanks for calling.", "Hi, thanks for calling."),
+    ],
+    ids=["hi", "good morning", "hi there", "guten tag", "cjk", "nothing left out"],
+)
+async def test_a_fit_that_leaves_out_the_greeting_is_used(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+) -> None:
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text == answer
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:
@@ -1245,16 +1519,140 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
-async def test_speak_greeting_deferred_path_skips_generated_opening() -> None:
-    """``generate_opening=False`` (the deferred IVR path) fires no opening
-    turn: the greeting runs because a person just spoke, and the session's
-    normal turn loop answers them. Disclosure still plays."""
+def _record_run(
+    session: Any, call_id: str, name: str, arguments: str, outcome: dict
+) -> None:
+    """A wrapped tool run as the tool wrapper records it."""
+    context = SimpleNamespace(
+        session=session,
+        function_call=SimpleNamespace(call_id=call_id, name=name, arguments=arguments),
+    )
+    tools_record_outcome(context, outcome)
+
+
+async def test_tool_call_event_records_how_each_call_went(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each call says whether it worked: the wrapper's record for Hail's own
+    tools (with the times it acted), the output's error flag for a
+    framework tool Hail does not wrap."""
+    recorded: list[tuple[str, dict]] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    _record_run(session, "c1", "send_dtmf", '{"digits": "2"}', {"ok": False})
+    _record_run(
+        session,
+        "c2",
+        "send_dtmf",
+        '{"digits": "9#"}',
+        {"ok": True, "started_at": 10.0, "ended_at": 10.9},
+    )
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "2"}', call_id="c1"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "9#"}', call_id="c2"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["4"]}', call_id="c3"
+                ),
+                SimpleNamespace(
+                    name="send_dtmf_events", arguments='{"events": ["x"]}', call_id="c4"
+                ),
+            ],
+            function_call_outputs=[
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=False),
+                SimpleNamespace(is_error=True),
+            ],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0][1]["calls"] == [
+        {"name": "send_dtmf", "args": {"digits": "2"}, "ok": False},
+        {
+            "name": "send_dtmf",
+            "args": {"digits": "9#"},
+            "ok": True,
+            "started_at": 10.0,
+            "ended_at": 10.9,
+        },
+        {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
+        {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+    ]
+
+
+async def test_tool_call_event_reads_only_its_own_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tool batches run in the background, so two can overlap: each event
+    reads only the runs its calls name. A run that raised has no `ok`
+    (unknown), and the output's flag does not stand in for it."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    on_tools = session.handlers["function_tools_executed"]
+
+    # Both batches finish before either event comes.
+    _record_run(session, "call_1", "send_sms", '{"body": "Hi"}', {"ended_at": 1e12})
+    _record_run(session, "call_2", "end_call", "{}", {"ok": True, "ended_at": 1e12})
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(name="end_call", arguments="{}", call_id="call_2")
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    on_tools(
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_sms", arguments='{"body": "Hi"}', call_id="call_1"
+                )
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0]["calls"] == [
+        {"name": "end_call", "args": {}, "ok": True, "ended_at": 1e12}
+    ]
+    assert recorded[1]["calls"] == [
+        {"name": "send_sms", "args": {"body": "Hi"}, "ended_at": 1e12}
+    ]
+
+
+async def test_speak_greeting_deferred_path_answers_what_the_person_said() -> None:
+    """The deferred IVR path greets because a person just spoke. The
+    opening answers their words through its instructions, so the request
+    ends on those instructions, never on the greeting."""
     session = FakeAnnouncingSession()
 
-    await speak_greeting(session, {}, generate_opening=False)
+    await speak_greeting(
+        session, {}, pickup_transcript="Hello, reception.", clear_pickup_turn=False
+    )
 
     assert session.say_calls == [(AI_DISCLOSURE_LINE, True)]
-    assert session.generate_reply_calls == []
+    assert session.generate_reply_calls == [
+        opening_instructions("Hello, reception.", already_introduced=True)
+    ]
 
 
 async def test_speak_greeting_first_message_cannot_precede_disclosure() -> None:
@@ -1315,6 +1713,7 @@ async def test_soft_cap_speaks_announcement_then_shuts_down() -> None:
     assert allow_interruptions is False
     assert session.last_handle is not None
     assert session.last_handle.played_out is True
+    assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
@@ -1330,9 +1729,11 @@ async def test_soft_cap_cancelled_before_firing_does_not_speak() -> None:
     )
     await asyncio.sleep(0)  # let the task reach its sleep
     task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    with pytest.raises(asyncio.CancelledError):
+        await task  # the cancel reaches the caller
 
     assert session.say_calls == []
+    assert ctx.delete_room_calls == 0
     assert ctx.shutdown_calls == []
 
 
@@ -1365,10 +1766,25 @@ async def test_agent_hangup_marks_normal_hangup() -> None:
     assert ctx.delete_room_calls == 1
 
 
+async def test_agent_hangup_during_the_time_limit_goodbye_keeps_its_reason() -> None:
+    captured: dict[str, str | None] = {
+        "status": None,
+        "end_reason": CallEndReason.SOFT_CAP_REACHED.value,
+    }
+    ctx = FakeJobContext()
+    hangup = make_agent_hangup(
+        ctx, captured, {"soft_cap_fired": True}  # type: ignore[arg-type]
+    )
+
+    await hangup()
+
+    assert captured["end_reason"] == CallEndReason.SOFT_CAP_REACHED.value
+
+
 async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
-    """A delete_room failure (API blip) must not strand the job: shutdown
-    still runs so on_call_end finalizes the row; the room then dies via
-    LiveKit's empty-timeout instead."""
+    """A delete_room failure (API blip) is retried, then the phone legs are
+    removed one by one; either way shutdown still runs so on_call_end
+    finalizes the row."""
     captured: dict[str, str | None] = {"status": None, "end_reason": None}
     ctx = FakeJobContext()
     ctx.delete_room_error = RuntimeError("twirp unavailable")
@@ -1377,7 +1793,7 @@ async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
     await hangup()
 
     assert captured["end_reason"] == CallEndReason.NORMAL_HANGUP.value
-    assert ctx.delete_room_calls == 1
+    assert ctx.delete_room_calls == 3
     assert ctx.shutdown_calls == ["agent_end_call"]
 
 
@@ -1542,7 +1958,6 @@ async def test_build_tools_safely_degrades_on_failure(
     any exception (e.g. a DB rollback on a dead connection) degrades to
     the tools every call keeps.
     """
-    from hailhq.voicebot import agent as agent_mod
 
     async def _boom(
         _metadata: dict,
@@ -1563,7 +1978,12 @@ async def test_build_tools_safely_degrades_on_failure(
         return None
 
     call_id = UUID("11111111-2222-3333-4444-555555555557")
-    expected_tools = ["end_call", "send_dtmf", "hail_settings_help"]
+    expected_tools = [
+        "end_call",
+        "send_dtmf",
+        "hail_settings_help",
+        "wait_for_other_party",
+    ]
     # Must not raise.
     tools, api = await build_tools_safely({}, call_id, _hangup, _send_dtmf)
 
@@ -1582,7 +2002,6 @@ async def test_build_tools_safely_passes_through_on_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The happy path is a pure passthrough of `build_agent_tools`' result."""
-    from hailhq.voicebot import agent as agent_mod
 
     sentinel_tools = [object()]
     sentinel_api = object()
@@ -1597,6 +2016,9 @@ async def test_build_tools_safely_passes_through_on_success(
         spoke_since: object = None,
         cancel_bridge: object = None,
         prompt: object = None,
+        hold: object = None,
+        time_limit: object = None,
+        search_knowledge: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -1683,6 +2105,73 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert session.said == []
     assert session.input.enabled == [False] and session.output.enabled == [False]
     assert state["connected"] is True
+
+
+async def test_bridge_pickup_mutes_the_agent_track() -> None:
+    """A sentence for the caller can be playing when the phone picks up
+    (the caller spoke while it rang). Turning output off does not stop it,
+    so the bridge mutes the agent's audio track; video is left alone."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert ctx.room.local_participant.audio_track.calls == ["mute"]
+    assert ctx.room.local_participant.video_track.calls == []
+
+
+async def test_bridge_give_back_unmutes_the_agent_track() -> None:
+    """A silent line gives the caller back: the agent's track is unmuted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+
+    async def _silent(_identity: str) -> bool:
+        return False
+
+    out = await make_agent_bridge(  # type: ignore[arg-type]
+        ctx, session, CALL_ID, state, watch=_silent
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    assert out.outcome == "no_answer"
+    assert ctx.room.local_participant.audio_track.calls == ["mute", "unmute"]
+    assert session.output.enabled == [False, True]
+
+
+@pytest.mark.parametrize("flag", ["cancelled", "soft_cap_fired"])
+async def test_bridge_pickup_keeps_speech_meant_for_both(flag: str) -> None:
+    """At pickup the track stays on for the reply to a caller who asked to
+    stop (they get the call back) and for a soft cap announcing to both."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+
+    async def _dial(_req):
+        state[flag] = True
+
+    ctx.api.sip.create_sip_participant.side_effect = _dial
+    await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert "mute" not in ctx.room.local_participant.audio_track.calls
+
+
+async def test_bridge_pickup_survives_a_track_mute_error() -> None:
+    """A track that cannot be muted is logged; the agent is still muted."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+
+    def _broken() -> None:
+        raise RuntimeError("ffi")
+
+    ctx.room.local_participant.audio_track.mute = _broken  # type: ignore[method-assign]
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+1", "+1", "ST", None, "Sam")
+    )
+    assert out.outcome == "answered"
+    assert session.output.enabled == [False]
 
 
 @pytest.mark.parametrize(
@@ -1864,7 +2353,7 @@ async def test_soft_cap_while_connected_unmutes_announces_and_drops_room() -> No
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
-async def test_soft_cap_without_handover_keeps_audio_and_room() -> None:
+async def test_soft_cap_without_handover_deletes_room() -> None:
     ctx = FakeJobContext()
     session = FakeBridgeSession()
     state = {"human": None, "connected": False}
@@ -1877,7 +2366,49 @@ async def test_soft_cap_without_handover_keeps_audio_and_room() -> None:
     )
     assert session.output.enabled == []
     assert session.said == [SPOKEN_LINES["en"].soft_cap]
-    assert ctx.delete_room_calls == 0
+    assert state["ending"] is True
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
+
+
+@pytest.mark.parametrize("failure", [None, "announcement", "delete_room"])
+async def test_soft_cap_stamps_reason_and_drops_room_before_shutdown(failure) -> None:
+    """The phone leg must end before job shutdown finalizes the usage row,
+    including when the goodbye or room API fails."""
+    session = FakeAnnouncingSession()
+    fired: list[bool] = []
+    attempts = 3 if failure == "delete_room" else 1
+
+    class Context(FakeJobContext):
+        def delete_room(self):
+            assert fired == [True]
+            assert self.shutdown_calls == []
+            if failure != "announcement":
+                assert session.last_handle.played_out is True
+            return super().delete_room()
+
+        def shutdown(self, reason=""):
+            assert self.delete_room_calls == attempts
+            super().shutdown(reason)
+
+    ctx = Context()
+    if failure == "delete_room":
+        ctx.delete_room_error = RuntimeError("room API unavailable")
+    if failure == "announcement":
+
+        def fail_say(*args, **kwargs):
+            raise RuntimeError("TTS unavailable")
+
+        session.say = fail_say
+
+    await soft_cap_announce_and_hangup(
+        ctx,
+        session,
+        CALL_ID,
+        delay_seconds=0,
+        on_fire=lambda: fired.append(True),
+    )
+    assert ctx.delete_room_calls == attempts
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
@@ -2014,6 +2545,42 @@ async def test_bridge_answer_starts_the_handover_limit_from_the_answer() -> None
     assert ctx.delete_room_calls == 1
 
 
+async def test_bridge_answer_arms_handover_limit_without_initial_cap() -> None:
+    """Disabling the agent call cap must not disable the handover cap."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(
+        ctx,
+        session,
+        CALL_ID,
+        state,
+        handover_seconds=0.01,
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    assert out.outcome == "answered"
+    assert "soft_cap_task" in state
+    await state["soft_cap_task"]
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
+
+
+@pytest.mark.parametrize("seconds,expected", [(0, None), (60, 145), (1800, 1885)])
+async def test_handover_dial_has_native_duration_backstop(seconds, expected):
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(
+        ctx, FakeBridgeSession(), CALL_ID, state, handover_seconds=seconds
+    )(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+    cap = state.get("soft_cap_task")
+    if cap is not None:
+        cap.cancel()
+        await asyncio.gather(cap, return_exceptions=True)
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.HasField("max_call_duration") is (expected is not None)
+    if expected is not None:
+        assert req.max_call_duration.seconds == expected
+
+
 async def test_soft_cap_while_ringing_ends_both_legs() -> None:
     """Before the answer the limit still applies: a cap firing while the
     contact rings deletes the room (both legs) and ends the job."""
@@ -2031,6 +2598,8 @@ async def test_soft_cap_while_ringing_ends_both_legs() -> None:
     )
     # Output is on while ringing; turning it on again is a no-op in the SDK.
     assert session.output.enabled == [True]
+    # The track too: a contact who picked up may have muted it.
+    assert ctx.room.local_participant.audio_track.calls == ["unmute"]
     assert session.said == [SPOKEN_LINES["en"].soft_cap]
     assert fired == [True]
     assert state["ending"] is True
@@ -2066,7 +2635,6 @@ async def test_slow_answer_post_does_not_delay_the_mute() -> None:
 
 
 async def test_shutdown_waits_briefly_for_answer_post(monkeypatch) -> None:
-    from hailhq.voicebot import agent as agent_mod
     from hailhq.voicebot.agent import finish_answer_post
 
     monkeypatch.setattr(agent_mod, "ANSWER_POST_SHUTDOWN_WAIT_SECONDS", 0.05)
@@ -2112,10 +2680,6 @@ def test_greeting_with_ai_line(message, spoken):
 
 
 async def test_other_party_finds_the_caller(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from hailhq.core.directory import DirectoryEntry
-    from hailhq.voicebot import agent as agent_mod
 
     class Result:
         def one_or_none(self):
@@ -2139,15 +2703,44 @@ async def test_other_party_finds_the_caller(monkeypatch):
 
     monkeypatch.setattr(agent_mod, "session_scope", scope)
     monkeypatch.setattr(agent_mod, "find_by_phone", find)
-    entry = await agent_mod.other_party(UUID(int=1))
+    entry, member = await agent_mod.line_party(UUID(int=1))
+    assert member is True
     assert seen["number"] == "+46700000000"
     assert entry.name == "Sam" and entry.source == "member"
 
 
-async def test_other_party_is_none_on_any_failure(monkeypatch):
-    from contextlib import asynccontextmanager
+async def test_line_party_member_check_ignores_the_name_and_fails_closed(
+    monkeypatch,
+):
+    """Any member with the number gets setup help, named or not; a failed
+    lookup counts as a customer."""
 
-    from hailhq.voicebot import agent as agent_mod
+    class Result:
+        def one_or_none(self):
+            return ("org", "outbound", "+12025550100", "+12025550123")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    seen = {}
+
+    async def has_member(_session, org, number):
+        seen["number"] = number
+        return True
+
+    async def unnamed(_session, _org, _number):
+        return None  # no name on the member: find_by_phone names nobody
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", unnamed)
+    monkeypatch.setattr(agent_mod, "has_member_phone", has_member)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert seen["number"] == "+12025550123"
 
     @asynccontextmanager
     async def refused():
@@ -2155,7 +2748,48 @@ async def test_other_party_is_none_on_any_failure(monkeypatch):
         yield
 
     monkeypatch.setattr(agent_mod, "session_scope", refused)
-    assert await agent_mod.other_party(UUID(int=1)) is None
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+
+
+async def test_a_failed_member_check_keeps_the_entry(monkeypatch):
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    contact = DirectoryEntry(
+        name="Sam", has_email=False, has_phone=True, source="contact"
+    )
+
+    async def find(_session, _org, _number):
+        return contact
+
+    async def broken(_session, _org, _number):
+        raise RuntimeError("member table gone")
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", broken)
+    assert await agent_mod.line_party(UUID(int=1)) == (contact, False)
+
+
+async def test_other_party_is_none_on_any_failure(monkeypatch):
+
+    @asynccontextmanager
+    async def refused():
+        raise ConnectionRefusedError
+        yield
+
+    monkeypatch.setattr(agent_mod, "session_scope", refused)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
 
     class Session:
         async def execute(self, _stmt):
@@ -2167,7 +2801,169 @@ async def test_other_party_is_none_on_any_failure(monkeypatch):
 
     monkeypatch.setattr(agent_mod, "session_scope", stuck)
     monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.01)
-    assert await agent_mod.other_party(UUID(int=1)) is None
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+
+
+async def test_one_time_budget_covers_the_session_close(monkeypatch):
+    """A session close that stalls (a reset against a stuck server) is
+    bounded too, and the entry already found is kept."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def stalls_on_close():
+        yield Session()
+        await asyncio.Event().wait()
+
+    contact = DirectoryEntry(
+        name="Sam", has_email=False, has_phone=True, source="contact"
+    )
+
+    async def find(_session, _org, _number):
+        return contact
+
+    async def member(_session, _org, _number):
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", stalls_on_close)
+    monkeypatch.setattr(agent_mod, "find_by_phone", find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    # The member check said yes, but the lookup never finished: a timeout
+    # gives no setup steps, and keeps the entry.
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        contact,
+        False,
+    )
+
+
+async def test_a_stalled_query_and_a_stalled_close_never_hold_up_the_call(
+    monkeypatch,
+):
+    """The query outlives the deadline and the session close stalls too (a
+    dead connection): the call still gets an answer within the budget."""
+
+    class Session:
+        async def execute(self, _stmt):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def dead():
+        try:
+            yield Session()
+        finally:
+            await asyncio.shield(asyncio.Event().wait())
+
+    monkeypatch.setattr(agent_mod, "session_scope", dead)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.02)
+    assert await asyncio.wait_for(agent_mod.line_party(UUID(int=1)), 1) == (
+        None,
+        False,
+    )
+
+
+async def test_a_slow_directory_lookup_leaves_the_member_check_its_share(
+    monkeypatch,
+):
+    """The member check runs on a fresh session: the cut-off query may still
+    hold the first session's connection."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    sessions = []
+
+    class Session:
+        def __init__(self):
+            self.busy = False
+
+        async def execute(self, _stmt):
+            if self.busy:
+                raise RuntimeError("another operation is in progress")
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        session = Session()
+        sessions.append(session)
+        yield session
+
+    async def slow_find(session, _org, _number):
+        session.busy = True
+        await asyncio.Event().wait()
+
+    async def member(session, _org, _number):
+        await session.execute(None)
+        return True
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", slow_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    monkeypatch.setattr(agent_mod, "_OTHER_PARTY_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent_mod, "_MEMBER_CHECK_SECONDS", 0.1)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, True)
+    assert len(sessions) == 2
+
+
+async def test_a_failed_directory_lookup_skips_the_member_check(monkeypatch):
+    """Only a lookup cut off by its deadline gets the member check; an error
+    means no setup steps."""
+
+    class Result:
+        def one_or_none(self):
+            return ("org", "inbound", "+12025550123", "+12025550100")
+
+    class Session:
+        async def execute(self, _stmt):
+            return Result()
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    async def broken_find(_session, _org, _number):
+        raise RuntimeError("directory table gone")
+
+    member = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    monkeypatch.setattr(agent_mod, "find_by_phone", broken_find)
+    monkeypatch.setattr(agent_mod, "has_member_phone", member)
+    assert await agent_mod.line_party(UUID(int=1)) == (None, False)
+    member.assert_not_awaited()
+
+
+async def test_cancelling_the_line_lookup_cancels_its_task(monkeypatch):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Session:
+        async def execute(self, _stmt):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    @asynccontextmanager
+    async def scope():
+        yield Session()
+
+    monkeypatch.setattr(agent_mod, "session_scope", scope)
+    lookup = asyncio.create_task(agent_mod.line_party(UUID(int=1)))
+    await started.wait()
+    lookup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await lookup
+    await asyncio.wait_for(cancelled.wait(), 1)
 
 
 async def test_known_name_reaches_the_stt_as_a_keyterm():
@@ -2355,6 +3151,62 @@ async def test_cancel_races_the_pickup() -> None:
     ctx.api.room.remove_participant.assert_awaited()
     assert session.input.enabled == [False, True]
     assert await cancel() is False
+
+
+async def test_shutdown_cancel_during_a_cancelled_dial_reaches_the_caller() -> None:
+    """The caller asked to stop the handover and the job shuts down at the
+    same time: the bridge task's own cancel is not taken for the dial's."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.sleep(3600)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
+    task = asyncio.create_task(bridge(BridgeRoute("+1", "+1", "ST", None, "Sam")))
+    await ringing.wait()
+    dial_task = state["dial_task"]
+    state["cancelled"] = True  # the stop request, as make_bridge_cancel sets it
+    task.cancel()  # the job shutdown; it also cancels the awaited dial
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert dial_task.cancelled()
+
+
+async def test_stop_request_after_an_earlier_cancel_still_returns_cancelled() -> None:
+    """A task that already caught a cancel then runs the handover: the
+    caller's stop is still an outcome, not a cancel of the task."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.sleep(3600)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+
+    async def after_a_cancel():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # cancelling() stays 1
+        return await bridge(BridgeRoute("+1", "+1", "ST", None, "Sam"))
+
+    task = asyncio.create_task(after_a_cancel())
+    await asyncio.sleep(0)
+    task.cancel()
+    await ringing.wait()
+    assert await cancel() is True
+    assert (await task).outcome == "cancelled"
 
 
 async def test_cancel_drops_a_leg_that_joins_after_a_failed_remove() -> None:
@@ -2571,6 +3423,13 @@ def _hail_prompts(tool_names):
     ]
 
 
+def _names(tool: str, text: str) -> bool:
+    return (
+        re.search(rf"(?<![A-Za-z0-9_]){re.escape(tool)}(?![A-Za-z0-9_])", text)
+        is not None
+    )
+
+
 @pytest.mark.parametrize("missing", sorted(_ALL_TOOL_NAMES))
 def test_no_prompt_names_a_tool_the_call_lacks(missing):
     """A prompt that names a missing tool makes the model write the name as
@@ -2578,7 +3437,8 @@ def test_no_prompt_names_a_tool_the_call_lacks(missing):
     or prompt sentence is covered without a new test."""
     have = sorted(_ALL_TOOL_NAMES - {missing})
     for text in _hail_prompts(have):
-        assert missing not in text
+        # Whole names: "extend_call" is not "end_call".
+        assert not _names(missing, text)
 
 
 def test_an_empty_tools_list_gets_no_missing_tool_names():
@@ -2587,7 +3447,7 @@ def test_an_empty_tools_list_gets_no_missing_tool_names():
     have = {s.name for s in call_tools() if s.on_every_call}
     for text in _hail_prompts(sorted(have)):
         for name in _ALL_TOOL_NAMES - have:
-            assert name not in text
+            assert not _names(name, text)
 
 
 def _email_run_descriptions():
@@ -2609,3 +3469,123 @@ def test_every_tool_line_is_still_in_its_prompt():
     full = "\n".join([*_hail_prompts(None), *email])
     for line in (*TOOL_LINES, *IVR_TOOL_LINES):
         assert line.text.replace("{name}", "Sam Lee") in full, line.text
+
+
+# --- Phone check code call ---------------------------------------------------
+
+PHONE_CHECK_CODE = "482913"
+
+
+class _CodeRoom:
+    """The code call's room with the dialed phone's SIP leg in it."""
+
+    def __init__(self, status: str = SIP_CALL_STATUS_ACTIVE) -> None:
+        self.name = f"hail-{CALL_ID}"
+        self.remote_participants = {
+            "phone": SimpleNamespace(
+                kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+                identity=f"phone-check-{CALL_ID}",
+                attributes={SIP_CALL_STATUS_ATTRIBUTE: status},
+            )
+        }
+        self.handlers: dict[str, list] = {}
+
+    def on(self, event, handler=None):
+        self.handlers.setdefault(event, []).append(handler)
+        return handler
+
+    def off(self, event, handler):
+        self.handlers[event].remove(handler)
+
+
+def _code_ctx(status: str = SIP_CALL_STATUS_ACTIVE, language: str = "fr"):
+    return SimpleNamespace(
+        room=_CodeRoom(status),
+        job=SimpleNamespace(
+            metadata=json.dumps(
+                {
+                    "call_id": str(CALL_ID),
+                    "phone_check_code": PHONE_CHECK_CODE,
+                    "phone_check_language": language,
+                }
+            )
+        ),
+        connect=AsyncMock(),
+        delete_room=AsyncMock(),
+        shutdown=Mock(),
+    )
+
+
+@pytest.fixture()
+def line_session(monkeypatch):
+    """The TTS-only session that says the line, and what else could start."""
+    sess = MagicMock()
+    sess.start = AsyncMock()
+    sess.say = AsyncMock()
+    sess.aclose = AsyncMock()
+    session_cls = MagicMock(return_value=sess)
+    monkeypatch.setattr(agent_mod, "AgentSession", session_cls)
+    monkeypatch.setattr(agent_mod, "build_tts", MagicMock(return_value=object()))
+    org_configs = AsyncMock()
+    monkeypatch.setattr(agent_mod, "resolve_org_configs", org_configs)
+    events = AsyncMock()
+    monkeypatch.setattr(agent_mod, "write_call_event", events)
+    return SimpleNamespace(
+        session=sess, cls=session_cls, org_configs=org_configs, events=events
+    )
+
+
+async def test_phone_check_call_says_the_code_twice_then_hangs_up(line_session):
+    ctx = _code_ctx()
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    spaced = " ".join(PHONE_CHECK_CODE)
+    line = SPOKEN_LINES["fr"].phone_check_code.format(code=spaced)
+    line_session.session.say.assert_awaited_once_with(line, allow_interruptions=False)
+    assert line.count(spaced) == 2
+    # Only a voice for the line: no conversation, no transcript, no events.
+    assert line_session.cls.call_args.kwargs.keys() == {"tts"}
+    assert line_session.session.start.await_args.kwargs["record"] is False
+    line_session.org_configs.assert_not_awaited()
+    line_session.events.assert_not_awaited()
+    ctx.delete_room.assert_awaited_once()
+    ctx.shutdown.assert_called_once_with(reason="phone_check")
+
+
+async def test_phone_check_call_unknown_language_is_english(line_session):
+    ctx = _code_ctx(language="xx")
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    line_session.session.say.assert_awaited_once_with(
+        SPOKEN_LINES["en"].phone_check_code.format(code=" ".join(PHONE_CHECK_CODE)),
+        allow_interruptions=False,
+    )
+
+
+async def test_phone_check_call_not_answered_says_nothing(line_session, monkeypatch):
+    monkeypatch.setattr(agent_mod, "PHONE_CHECK_ANSWER_WAIT_SECONDS", 0.01)
+    ctx = _code_ctx(status="ringing")
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    line_session.session.say.assert_not_awaited()
+    ctx.delete_room.assert_awaited_once()
+    ctx.shutdown.assert_called_once_with(reason="phone_check")
+
+
+async def test_phone_check_call_never_logs_the_code(line_session, caplog):
+    line_session.session.say.side_effect = RuntimeError(
+        f"tts failed on {PHONE_CHECK_CODE}"
+    )
+    ctx = _code_ctx()
+    with caplog.at_level("DEBUG"):
+        await entrypoint(ctx)  # type: ignore[arg-type]
+    for record in caplog.records:
+        text = record.getMessage() + (record.exc_text or "")
+        assert PHONE_CHECK_CODE not in text
+        assert " ".join(PHONE_CHECK_CODE) not in text
+    ctx.delete_room.assert_awaited_once()
+
+
+def test_phone_check_answer_wait_covers_setup_and_ring() -> None:
+    """The wait starts when the voicebot joins, before the API dials: it
+    must cover the call set-up as well as the ring time."""
+    assert agent_mod.PHONE_CHECK_ANSWER_WAIT_SECONDS >= (
+        PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
+    )

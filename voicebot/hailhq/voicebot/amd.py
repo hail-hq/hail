@@ -175,15 +175,15 @@ class AMDModels:
     async def aclose_transcription(self) -> None:
         # Never close the session's conversation layers.
         owned, self.owned = self.owned, []
-        await _close_all(owned)
+        await close_models(owned)
 
     async def aclose(self) -> None:
         await self.aclose_transcription()
         classifiers, self.classifiers = self.classifiers, []
-        await _close_all(classifiers)
+        await close_models(classifiers)
 
 
-async def _close_all(models: list) -> None:
+async def close_models(models: list) -> None:
     for model in models:
         try:
             await model.aclose()
@@ -213,8 +213,9 @@ def build_classifier(
     is never used: an org's fallback chain also holds Sonnet 5.5.
     ``ANTHROPIC_MODEL`` is the checker only when no other one can be built.
     A per-call LLM, or an org LLM without fallback, is the customer's choice
-    and is used alone. An org LLM with fallback goes first, then the house
-    checkers. Every usable one is built.
+    and is used alone (the hold check uses the house checkers instead, see
+    ``build_hold_classifier`` in agent.py). An org LLM with fallback goes
+    first, then the house checkers. Every usable one is built.
     With no classifier, this returns None and the checks are skipped
     (docs/operations/voice-llm.md). Independent clients: closing them must
     not close the conversation's providers.
@@ -223,13 +224,22 @@ def build_classifier(
     if llm_override or (org is not None and not org.fallback_enabled):
         # run_amd skips AMD when this is not a plain LLM.
         return session.llm, []  # type: ignore[return-value]
+    return house_classifier(first=(lambda: org_llm(org)) if org is not None else None)
+
+
+def house_classifier(
+    first: Callable[[], LLM | None] | None = None,
+) -> tuple[LLM | None, list[LLM]]:
+    """The house checkers (see :func:`build_classifier`), after ``first``
+    when given, and the clients to close. ``(None, [])`` when none has a
+    model and a key."""
     builders: list[Callable[[], LLM | None]] = [
         lambda: house_llm("anthropic", settings.anthropic_backup_model),
         lambda: house_llm("openai", settings.openai_model),
         lambda: house_llm("google", settings.google_amd_model),
     ]
-    if org is not None:
-        builders.insert(0, lambda: org_llm(org))
+    if first is not None:
+        builders.insert(0, first)
     classifiers = [llm for build in builders if (llm := _try_build(build)) is not None]
     # Last resort: ANTHROPIC_MODEL may be Sonnet 5.5, which rejects a
     # forced tool, so it checks only when nothing else can.
@@ -286,6 +296,7 @@ def build_amd_models(
                 model=settings.openai_transcribe_model,
                 detect_language=True,
                 api_key=settings.openai_api_key,
+                base_url=settings.openai_api_base_url,
                 **({"vad": session.vad} if session.vad is not None else {}),
             )
             models.owned.append(models.stt)
@@ -394,7 +405,8 @@ You have reached an automated phone menu, not a person. This was the menu:
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
-option that matches the call's goal. An extension option is only useful \
+option that matches the call's goal. Press a key only after the menu has \
+said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
@@ -412,7 +424,9 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "Use the send_dtmf tool to press the option that best advances the "
         "reason for your call. Wait for the complete menu before choosing. A "
         "pause or one offered digit does not mean the list has finished. Only "
-        "choose an offered option that matches the call's goal. An extension "
+        "choose an offered option that matches the call's goal. Press a key "
+        "only after the menu has said that option, even when your instructions "
+        "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
         "option, wait for a repeat.",

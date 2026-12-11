@@ -25,6 +25,7 @@ from uuid import UUID
 import logfire
 from hailhq.core.config import settings
 from hailhq.core.telemetry_identity import (
+    DB_QUEUE_POLL,
     IDENTITY_FIELDS,
     TAG_FIELDS,
     IdentitySpanProcessor,
@@ -33,6 +34,7 @@ from hailhq.core.telemetry_identity import (
     set_identity,
 )
 from hailhq.core.urls import join_url
+from logfire.types import SpanLevel
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -75,7 +77,9 @@ CONTENT_FIELDS = frozenset(
     }
 )
 _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
+_API_SERVICE = "hail-api"
 _MCP_SERVICE = "hail-mcp"
+_SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
 # MCP spans that only answer discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
     {
@@ -152,6 +156,7 @@ def _safe_attributes(
             result[key] = value
             continue
         if key in {
+            DB_QUEUE_POLL,
             "request",
             "response",
             "lk.session_options",
@@ -216,8 +221,7 @@ def private_span(
         or "db.query.text" in source_attributes
         or (
             span.instrumentation_scope is not None
-            and span.instrumentation_scope.name
-            == "opentelemetry.instrumentation.sqlalchemy"
+            and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
         )
     )
     # SQLAlchemy includes SQL and bound values in exceptions that escape to
@@ -284,12 +288,21 @@ def private_span(
     )
 
 
-def _is_noise(span: ReadableSpan, *, mcp: bool) -> bool:
+def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
     attributes = span.attributes or {}
+    if (
+        span.instrumentation_scope is not None
+        and span.instrumentation_scope.name == _SQLALCHEMY_SCOPE
+        and span.status.status_code != StatusCode.ERROR
+    ):
+        if service_name == _API_SERVICE:
+            return SpanLevel.from_span(span) < "warn"
+        if attributes.get(DB_QUEUE_POLL) is True:
+            return True
     route = attributes.get("http.route")
     if route == "/healthz":
         return True
-    if not mcp:
+    if service_name != _MCP_SERVICE:
         return False
     # mcp 2 names its own request spans after the method and sets this.
     method = attributes.get("mcp.method.name")
@@ -325,11 +338,11 @@ class PrivateSpanExporter(SpanExporter):
         self.resource_attributes = resource_attributes
 
     def export(self, spans: Sequence[ReadableSpan]):
-        mcp = (self.resource_attributes or {}).get("service.name") == _MCP_SERVICE
+        service_name = (self.resource_attributes or {}).get("service.name")
         filtered = [
             private_span(span, self.resource_attributes)
             for span in spans
-            if not _is_noise(span, mcp=mcp)
+            if not _is_noise(span, service_name=service_name)
         ]
         if not filtered:
             return SpanExportResult.SUCCESS

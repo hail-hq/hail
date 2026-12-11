@@ -1725,3 +1725,81 @@ async def test_post_rejects_agent_bookkeeping_metadata(
     assert resp.status_code == 422
     assert "reserved" in resp.text
     email_mock.send_email.assert_not_awaited()
+
+
+async def test_post_emails_explicit_from_accepts_a_bare_hail_mail_address(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    email_mock: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    created = await client.post(
+        "/email-domains",
+        json={
+            "kind": "hail_mail",
+            "local_prefix_workspace": "acme",
+            "local_prefix_name": None,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+
+    resp = await client.post(
+        "/emails",
+        json={
+            "from": "acme@mail.hail.so",
+            "to": ["alice@example.com"],
+            "subject": "hi",
+            "body_text": "body",
+            "recipient_consent": True,
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["from_address"] == "acme@mail.hail.so"
+    assert email_mock.send_email.call_args.kwargs["from_address"] == (
+        "acme@mail.hail.so"
+    )
+
+    # The old named form is no longer this workspace's sender.
+    named = await client.post(
+        "/emails",
+        json={
+            "from": "acme+amber@mail.hail.so",
+            "to": ["alice@example.com"],
+            "subject": "hi",
+            "body_text": "body",
+            "recipient_consent": True,
+        },
+        headers=headers,
+    )
+    assert named.status_code == 422
+
+
+async def test_post_emails_auto_mints_a_bare_pinned_address(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    email_mock: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    async_session: AsyncSession,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    monkeypatch.setattr(settings, "hail_mail_from", "acme@mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/emails",
+        json={
+            "to": ["alice@example.com"],
+            "subject": "hi",
+            "body_text": "body",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["from_address"] == "acme@mail.hail.so"
+    sd = (await async_session.execute(select(EmailDomain))).scalar_one()
+    assert (sd.local_prefix_workspace, sd.local_prefix_name) == ("acme", None)

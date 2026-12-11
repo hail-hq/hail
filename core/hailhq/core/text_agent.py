@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -50,6 +51,7 @@ __all__ = [
     "EMPTY_REPLY_SKIP",
     "EXPIRED_SKIP",
     "INSUFFICIENT_FUNDS_SKIP",
+    "MARKETING_MESSAGE_SKIP",
     "MAX_ATTEMPTS",
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
@@ -108,6 +110,9 @@ THREAD_CAP_SKIP = "thread_cap"
 SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
 AGENT_CAPS_SKIP = "agent_caps"
+# The send intent check (``compliance_gate.check_send_intent``) found a
+# sales or promotional reply. Agent texts are not marked marketing.
+MARKETING_MESSAGE_SKIP = "marketing_message"
 # A failed send: the carrier could not be reached, or it refused the reply
 # (its own error code stays in ``sms.error_code`` of the reply row).
 PROVIDER_ERROR_SKIP = "provider_error"
@@ -126,6 +131,7 @@ SKIP_REASONS = frozenset(
         SEND_BLOCKED_SKIP,
         SMS_REGISTRATION_SKIP,
         AGENT_CAPS_SKIP,
+        MARKETING_MESSAGE_SKIP,
         PROVIDER_ERROR_SKIP,
         CARRIER_REJECTED_SKIP,
         REPLY_FAILED_SKIP,
@@ -363,16 +369,24 @@ def reply_clock(sms: Sms) -> str | None:
 
 
 def build_chat_messages(
-    agent: Agent, history: list[ThreadItem], *, clock: str | None = None
+    agent: Agent,
+    history: list[ThreadItem],
+    *,
+    clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAI-style messages: system (preamble, the thread_history hint, the
     instructions and the ``clock``) then the texts, inbound as ``user`` and
-    outbound as ``assistant``. Call items are left out."""
+    outbound as ``assistant``. Call items are left out. ``tool_names`` are
+    the reply's tools, for the default steps of its connected tools."""
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": build_text_instructions(
-                agent.system_prompt, thread_tool=True, clock=clock
+                agent.system_prompt,
+                thread_tool=True,
+                clock=clock,
+                tool_names=tool_names,
             ),
         }
     ]

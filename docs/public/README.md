@@ -28,4 +28,4 @@ Use Hail for calls, texts, and email. Connect your assistant through MCP or buil
 
 Source lives at [github.com/hail-hq/hail](https://github.com/hail-hq/hail). Every page here is also plain markdown in `docs/public/` — anything in that folder is published, anything outside it is not.
 
-- [Optional call recording](call-recording.md): settings, playback, billing and self-hosted storage.
+- [Optional call recording](call-recording.md): settings, playback and self-hosted storage.

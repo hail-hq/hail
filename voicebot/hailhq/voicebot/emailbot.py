@@ -19,9 +19,9 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-import logfire
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.email_run import email_run_tools
+from hailhq.core.agent_tools.search_knowledge import with_search
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.email_agent import (
@@ -44,6 +44,7 @@ from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import EmailAttachment
 from hailhq.core.telemetry import observe_email_reply, operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
+    db_queue_poll,
     identity_scope,
     resolve_identity,
     tag_context,
@@ -56,7 +57,12 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
-from hailhq.voicebot.knowledge import reply_knowledge, with_knowledge
+from hailhq.voicebot.knowledge import (
+    ReplySearch,
+    reply_knowledge,
+    with_knowledge,
+    worth_searching,
+)
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -160,12 +166,9 @@ async def _prepare(
         refusal = await run_refusal(db, claimed.domain, email)
         if refusal is not None:
             return refusal
-        # Under "members" the refusal check above already proved membership.
-        trust = (
-            "member"
-            if claimed.domain.email_agent_scope == "members"
-            else await sender_trust(db, email)
-        )
+        # Asked every time: under "members" a caller answering a call's
+        # follow-up email passes the refusal check without being a member.
+        trust = await sender_trust(db, email)
         # A send from an earlier attempt: no tools, so a reworded message cannot
         # go out twice. The model still writes the reply.
         sent = await tool_sends_for_reply(db, email)
@@ -177,12 +180,12 @@ async def _prepare(
             )
         )
         can_read = any(spec.name == "read_email" for spec in specs)
-        # Keep context compact when history can be fetched on demand. Tool-free
-        # retries and agents without retrieval still need their scoped thread.
-        thread = [email] if can_read else await email_thread(db, email)
         clock = await reply_clock(
             db, claimed.agent, email.provider_received_at or email.requested_at
         )
+        # Keep context compact when history can be fetched on demand. Tool-free
+        # retries and agents without retrieval still need their scoped thread.
+        thread = [email] if can_read else await email_thread(db, email)
         files = []
         if can_read:
             rows = (
@@ -207,6 +210,23 @@ async def _prepare(
                 }
                 for row in rows
             ]
+    text = f"{email.subject or ''}\n{plain_body(email)}"
+    # A retry after a send has no tools, so no search either; nor does a
+    # filler email ("thanks"): it would only add a model round.
+    searchable = not sent and worth_searching(text.strip())
+    search = ReplySearch(claimed.agent.organization_id) if searchable else None
+    section = await reply_knowledge(
+        claimed.agent.organization_id,
+        claimed.agent.id,
+        text,
+        agent_knowledge=claimed.agent.knowledge,
+        search=search,
+    )
+    if section is not None and search is not None:
+        tool = with_search(search)
+        # An HTTP tool saved before Hail took the name loses to it, as on
+        # calls: two tools with one name would fail the model request.
+        specs = [*(s for s in specs if s.name != tool.name), tool]
     messages = build_chat_messages(
         claimed.agent,
         thread,
@@ -215,15 +235,7 @@ async def _prepare(
         clock=clock,
         tool_names=[spec.name for spec in specs],
     )
-    messages = with_knowledge(
-        messages,
-        await reply_knowledge(
-            claimed.agent.organization_id,
-            claimed.agent.id,
-            f"{email.subject or ''}\n{plain_body(email)}",
-            agent_knowledge=claimed.agent.knowledge,
-        ),
-    )
+    messages = with_knowledge(messages, section)
     messages.append(
         {
             "role": "user",
@@ -267,7 +279,7 @@ async def reply_once(api: AgentApiClient) -> bool:
     model writes. A transient error puts the email back for a later retry; the
     reply route is idempotent per ``email_id``.
     """
-    with logfire.suppress_instrumentation():
+    with db_queue_poll():
         async with session_scope() as db:
             claimed = await claim_pending_reply(db)
     if claimed is None:

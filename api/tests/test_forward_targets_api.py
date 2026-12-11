@@ -271,7 +271,13 @@ async def test_post_emails_rejects_reserved_metadata_keys(
     client: httpx.AsyncClient, org
 ):
     _, headers, _domain = org
-    for key in ("system_kind", "forwarded_from", "forward_headers"):
+    for key in (
+        "system_kind",
+        "forwarded_from",
+        "forward_headers",
+        "caller_follow_up",
+        "spoken_address",
+    ):
         r = await client.post(
             "/emails",
             json={

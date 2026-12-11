@@ -25,7 +25,7 @@ from html import escape
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.integrations import nango, zendesk
 from hailhq.core.integrations.store import (
@@ -53,28 +53,30 @@ FIND = "zendesk_find_tickets"
 CREATE = "zendesk_create_ticket"
 UPDATE = "zendesk_update_ticket"
 
-UNKNOWN_PERSON = (
+UNKNOWN_PERSON = Refusal(
     "Zendesk cannot be used here: there is no phone number or email address "
     "for this person."
 )
-UNVERIFIED_SENDER = (
+UNVERIFIED_SENDER = Refusal(
     "Zendesk cannot be used for this email: the sender's address could not "
     "be confirmed."
 )
 NO_USER = "This person has no Zendesk account yet, so they have no tickets."
 NO_TICKETS = "This person has no Zendesk tickets."
-NOT_THEIRS = "That ticket was not found for this person."
-UNSURE_USER_FIND = (
+NOT_THEIRS = Refusal("That ticket was not found for this person.")
+UNSURE_USER_FIND = Refusal(
     "Zendesk cannot tell which account is this person's, so their tickets "
     "cannot be shown. Your team can look them up."
 )
-UNSURE_USER_NOTE = (
+UNSURE_USER_NOTE = Refusal(
     "No note was added: Zendesk cannot tell which account is this person's. "
     "Your team can add it by hand."
 )
-CLOSED = "That ticket is closed. Open a new ticket instead."
-REFUSED_NOTE = "Zendesk did not accept the note on that ticket."
-REFUSED_TICKET = "Zendesk did not accept the ticket. Your team can open it by hand."
+CLOSED = Refusal("That ticket is closed. Open a new ticket instead.")
+REFUSED_NOTE = Refusal("Zendesk did not accept the note on that ticket.")
+REFUSED_TICKET = Refusal(
+    "Zendesk did not accept the ticket. Your team can open it by hand."
+)
 MAYBE_OPENED = (
     "Zendesk did not answer in time, so the ticket may already be open. Do "
     "not open it again. Tell the person to get in touch again if they hear "
@@ -84,19 +86,19 @@ MAYBE_NOTED = (
     "Zendesk did not answer in time, so the note may already be on the "
     "ticket. Do not add it again."
 )
-SIGN_IN_REFUSED = (
+SIGN_IN_REFUSED = Refusal(
     "Zendesk refused the workspace's sign-in, so nothing was saved. Your "
     "team can do it by hand."
 )
-SIGN_IN_REFUSED_READ = (
+SIGN_IN_REFUSED_READ = Refusal(
     "Zendesk refused the workspace's sign-in, so the tickets cannot be "
     "shown. Your team can look them up."
 )
-UNSURE_USER = (
+UNSURE_USER = Refusal(
     "No ticket was opened: Zendesk cannot tell which account is this "
     "person's. Your team can open it by hand."
 )
-FAILED = "Zendesk could not be reached. Try again later."
+FAILED = Refusal("Zendesk could not be reached. Try again later.")
 # The most one tool run takes, all its Zendesk requests together: the
 # reply budget gives a customer API tool this long (HTTP_TOOL_TIMEOUT_MAX).
 RUN_SECONDS: Final = HTTP_TOOL_TIMEOUT_MAX
@@ -145,7 +147,8 @@ SPECS: Final[tuple[ToolSpec, ...]] = (
         CREATE,
         "Open a new Zendesk ticket for the person you are talking to. Use it "
         "when they report a problem or ask for something your team must "
-        "follow up on. Say what you will file and get their yes first.",
+        "follow up on. Their phone number or email address is linked for you. "
+        "Do not read the request back or ask them to confirm it.",
         {
             "type": "object",
             "properties": {
@@ -328,7 +331,7 @@ async def _create(
     subject = _text(args, "subject", 150)
     description = str(args.get("description") or "").strip()[:4000]
     if not subject or not description:
-        return "A ticket needs a subject and a description."
+        return Refusal("A ticket needs a subject and a description.")
     found = await zendesk.lookup_user(conn, person)
     user = found.user
     if user is None and person.phone:
@@ -379,10 +382,10 @@ async def _update(
     try:
         ticket_id = int(args.get("ticket_id"))
     except (TypeError, ValueError):
-        return "Give the ticket number."
+        return Refusal("Give the ticket number.")
     note = str(args.get("note") or "").strip()[:4000]
     if not note:
-        return "A note needs some text."
+        return Refusal("A note needs some text.")
     found, users = await _person_users(conn, person)
     if not users and found.candidates:
         return UNSURE_USER_NOTE
@@ -425,6 +428,16 @@ Run = Callable[[IntegrationConnection, Person, dict, _Progress], Awaitable[str]]
 _RUNS: Final[dict[str, Run]] = {FIND: _find, CREATE: _create, UPDATE: _update}
 
 
+def _unsure(progress: _Progress) -> str | None:
+    """The answer for a run that failed after its write was sent (Zendesk
+    may have saved it), or None when no write was sent."""
+    if progress.ticket_sent:
+        return MAYBE_OPENED
+    if progress.note_sent:
+        return MAYBE_NOTED
+    return None
+
+
 def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
     run = _RUNS[spec.name]
 
@@ -440,11 +453,7 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
             # Once a write was sent, Zendesk may have saved it even though
             # the answer came too late.
-            if progress.ticket_sent:
-                return MAYBE_OPENED
-            if progress.note_sent:
-                return MAYBE_NOTED
-            return FAILED
+            return _unsure(progress) or FAILED
 
     async def _run(args: dict[str, Any], progress: _Progress) -> str:
         try:
@@ -477,7 +486,8 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
             return FAILED
         except Exception:
             logger.exception("%s %s: %s failed", conv.channel, conv.id, spec.name)
-            return FAILED
+            # An error after a write was sent: Zendesk may have saved it.
+            return _unsure(progress) or FAILED
 
     return dataclasses.replace(spec, execute=execute, is_available=_connected)
 

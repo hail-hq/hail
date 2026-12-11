@@ -17,14 +17,20 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 import requests
 from didww.client import DidwwClient
 from didww.configuration import Environment
 from didww.exceptions import DidwwApiError
-from hailhq.core.carrier_offer import Approval, CarrierOffer, cents, number_prefix
+from hailhq.core.carrier_offer import (
+    Approval,
+    CarrierOffer,
+    cents,
+    has_digits,
+    number_prefix,
+)
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.rejections import sentence
 from hailhq.core.providers.voice.base import (
@@ -185,25 +191,38 @@ def _subject_types(requirement: dict | None) -> list[str]:
     return ["business", "person"]
 
 
-def _offers_sync(
-    org: UUID,
+class _Did(NamedTuple):
+    """A number DIDWW has for sale, with its group and metered price."""
+
+    number: str
+    group: dict
+    sku: dict
+    monthly_cents: int
+
+
+def _available_sync(
+    client: DidwwClient,
     country: str,
     kind: NumberType,
-    e164: str | None,
+    e164: str | None = None,
     area_code: str | None = None,
     city: str | None = None,
     region: str | None = None,
-    approvals: list[Approval] | None = None,
-) -> list[CarrierOffer]:
-    approvals = approvals or []
-    client = didww_client()
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> tuple[list[_Did], dict[tuple[str, str], dict]]:
+    """DIDWW's numbers for this search that it can sell (an outbound-voice
+    group with a positive metered price), up to ``count`` (one for a plain
+    look), and the included records by (type, id). Only inventory requests:
+    no registration lookups."""
     country_id, types = lookup_ids(country)
     type_id = types.get(kind)
     if not country_id or not type_id:
-        return []
+        return [], {}
     city_id = _city_id(client, country_id, country, city, region) if city else None
     if city and not city_id:
-        return []  # DIDWW does not know this city: no stock there.
+        return [], {}  # DIDWW does not know this city: no stock there.
     params = {
         "filter[country.id]": country_id,
         "filter[did_group_type.id]": type_id,
@@ -212,29 +231,31 @@ def _offers_sync(
             "did_group,did_group.stock_keeping_units,did_group.address_requirement,"
             "did_group.city,did_group.region"
         ),
-        "page[size]": 3,
+        "page[size]": count or 3,
     }
-    # DIDWW filters by "contains" (its prefix filter is per NPA-NXX, one id
-    # per call), and "contains" also matches mid-number. Results come back
-    # in random order, so ask for a bigger page and keep only numbers that
-    # start with the prefix in the loop below.
+    # DIDWW filters by "contains" only (its prefix filter is per NPA-NXX, one
+    # id per call), and "contains" also matches mid-number and across the
+    # country code. Results come back in random order, so ask for a bigger
+    # page and keep only numbers that really match in the loop below. A digit
+    # search wins the one filter; the area code is then checked in the loop.
     prefix = number_prefix(country, area_code) if area_code else None
     if e164:
         params["filter[number_contains]"] = e164.lstrip("+")
-    elif prefix:
-        params["filter[number_contains]"] = prefix.lstrip("+")
+    elif contains or ends_with or prefix:
+        params["filter[number_contains]"] = contains or ends_with or prefix.lstrip("+")
         params["page[size]"] = 50
     if city_id:
         params["filter[city.id]"] = city_id
     body = client.get("available_dids", params=params)
     index = _by_id(body.get("included", []))
-    approved_ids: set[str] | None = None
-    results: list[CarrierOffer] = []
+    found: list[_Did] = []
     for did in body["data"]:
         number = "+" + did["attributes"]["number"]
         if e164 and number != e164:
             continue
         if prefix and not number.startswith(prefix):
+            continue
+        if not has_digits(number, contains, ends_with):
             continue
         group = index.get(
             ("did_groups", did["relationships"]["did_group"]["data"]["id"])
@@ -247,6 +268,56 @@ def _offers_sync(
         monthly = cents(sku["attributes"]["monthly_price"])
         if monthly <= 0:
             continue
+        found.append(_Did(number, group, sku, monthly))
+        # A plain look (no count) keeps one offer, as before.
+        if len(found) >= (count or 1):
+            break
+    return found, index
+
+
+def _region_name(group: dict, index: dict, country: str) -> str | None:
+    region_ref = group["relationships"].get("region", {}).get("data")
+    region_row = index.get(("regions", region_ref["id"])) if region_ref else None
+    region_attrs = region_row["attributes"] if region_row else {}
+    # DIDWW names US states in full ("Arizona", iso "US-AZ"). Offers carry
+    # the code there, like the other carriers; elsewhere the name.
+    return (
+        region_attrs.get("iso", "").partition("-")[2] or None
+        if country in REGIONS
+        else region_attrs.get("name")
+    )
+
+
+def _offers_sync(
+    org: UUID,
+    country: str,
+    kind: NumberType,
+    e164: str | None,
+    area_code: str | None = None,
+    city: str | None = None,
+    region: str | None = None,
+    approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
+) -> list[CarrierOffer]:
+    approvals = approvals or []
+    client = didww_client()
+    found, index = _available_sync(
+        client,
+        country,
+        kind,
+        e164=e164,
+        area_code=area_code,
+        city=city,
+        region=region,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
+    )
+    approved_ids: set[str] | None = None
+    results: list[CarrierOffer] = []
+    for number, group, sku, monthly in found:
         needs_registration = bool(group.get("meta", {}).get("needs_registration"))
         req_ref = group["relationships"].get("address_requirement", {}).get("data")
         requirement = (
@@ -275,17 +346,7 @@ def _offers_sync(
         ]
         ready = not needs_registration or bool(valid)
         city_ref = group["relationships"].get("city", {}).get("data")
-        region_ref = group["relationships"].get("region", {}).get("data")
         city_row = index.get(("cities", city_ref["id"])) if city_ref else None
-        region_row = index.get(("regions", region_ref["id"])) if region_ref else None
-        region_attrs = region_row["attributes"] if region_row else {}
-        # DIDWW names US states in full ("Arizona", iso "US-AZ"). Offers carry
-        # the code there, like the other carriers; elsewhere the name.
-        region_name = (
-            region_attrs.get("iso", "").partition("-")[2] or None
-            if country in REGIONS
-            else region_attrs.get("name")
-        )
         results.append(
             CarrierOffer(
                 provider=PROVIDER,
@@ -303,11 +364,48 @@ def _offers_sync(
                 subject_types=subject_types,
                 approvals=valid,
                 locality=city_row["attributes"].get("name") if city_row else None,
-                region=region_name,
+                region=_region_name(group, index, country),
             )
         )
-        break  # One offer per carrier, like Telnyx.
     return results
+
+
+def _sells(capabilities: list[str]) -> bool:
+    """Voice only: an ``sms`` request never gets a DIDWW number. Nothing
+    without the outbound trunk either: a number that cannot dial is never
+    sold."""
+    return bool(
+        settings.didww_api_key
+        and settings.livekit_didww_sip_outbound_trunk_id
+        and "sms" not in capabilities
+    )
+
+
+async def didww_stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    """The region of each number DIDWW can sell for this search (None for
+    a number with no region), from the inventory requests alone."""
+    if not _sells(capabilities):
+        return []
+
+    def search() -> list[str | None]:
+        found, index = _available_sync(
+            didww_client(),
+            country,
+            kind,
+            city=city,
+            region=region,
+            count=count,
+        )
+        return [_region_name(d.group, index, country) for d in found]
+
+    return await asyncio.to_thread(search)
 
 
 async def didww_offers(
@@ -320,18 +418,27 @@ async def didww_offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
-    """Live DIDWW inventory for one country and number type. Voice only:
-    an ``sms`` request never gets a DIDWW offer. No offer without the
-    outbound trunk either: a number that cannot dial is never sold."""
-    if (
-        not settings.didww_api_key
-        or not settings.livekit_didww_sip_outbound_trunk_id
-        or "sms" in capabilities
-    ):
+    """Live DIDWW inventory for one country and number type (see
+    ``_sells``)."""
+    if not _sells(capabilities):
         return []
     return await asyncio.to_thread(
-        _offers_sync, org, country, kind, e164, area_code, city, region, approvals
+        _offers_sync,
+        org,
+        country,
+        kind,
+        e164,
+        area_code,
+        city,
+        region,
+        approvals,
+        contains,
+        ends_with,
+        count,
     )
 
 
@@ -623,6 +730,9 @@ async def offers(
     city: str | None = None,
     region: str | None = None,
     approvals: list[Approval] | None = None,
+    contains: str | None = None,
+    ends_with: str | None = None,
+    count: int | None = None,
 ) -> list[CarrierOffer]:
     return await didww_offers(
         org,
@@ -634,6 +744,22 @@ async def offers(
         city=city,
         region=region,
         approvals=approvals,
+        contains=contains,
+        ends_with=ends_with,
+        count=count,
+    )
+
+
+async def stock(
+    country: str,
+    kind: NumberType,
+    capabilities: list[str],
+    city: str | None = None,
+    region: str | None = None,
+    count: int | None = None,
+) -> list[str | None]:
+    return await didww_stock(
+        country, kind, capabilities, city=city, region=region, count=count
     )
 
 

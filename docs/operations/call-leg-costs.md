@@ -43,7 +43,7 @@ ORDER BY 1, 2;
 
 ## Build order
 
-This is step 2 of per-destination call pricing. The steps after it ship in a fixed order: see "Order of work" in [CLAUDE.md](../../CLAUDE.md#order-of-work).
+This is step 2 of per-destination call pricing. The steps after it ship in a fixed order: see "Order of work" in [AGENTS.md](../../AGENTS.md#order-of-work).
 
 ## Call length follows the balance
 

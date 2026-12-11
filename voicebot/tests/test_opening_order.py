@@ -1,16 +1,21 @@
 """Pickup speech must not queue an introduction ahead of Hail's greeting."""
 
 import asyncio
-from unittest.mock import AsyncMock, Mock, PropertyMock
+import inspect
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from hailhq.voicebot.agent import (
     SpeechSanitizingAgent,
     _heard_so_far,
     speak_greeting,
+    stop_menu_prompts,
 )
+from livekit import rtc
 from livekit.agents import AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.voice.ivr import IVRActivity
 
 from ._fakes import FakeAnnouncingSession, FakeLLM
 
@@ -89,10 +94,6 @@ async def test_generated_opening_answers_words_held_during_greeting(monkeypatch)
             await finish.wait()
 
     session = Session()
-    agent.update_chat_ctx = AsyncMock()
-    monkeypatch.setattr(
-        SpeechSanitizingAgent, "session", PropertyMock(return_value=Mock())
-    )
     greeting = asyncio.create_task(
         speak_greeting(session, {}, on_opened=agent.release_opening)
     )
@@ -123,13 +124,14 @@ def test_release_drops_the_empty_early_reply():
 
 
 @pytest.mark.parametrize(
-    "metadata, generate_opening, cleared_after",
+    "metadata, clear_pickup_turn, cleared_after",
     [
         # Outbound: drop the unfinished pickup turn before anything is spoken,
         # so its late end of turn cannot cut the opening off.
         ({"direction": "outbound"}, True, [0]),
         ({"direction": "outbound", "first_message": "About your order."}, True, [0]),
-        # Deferred menu greeting: the person just spoke; the turn loop answers.
+        # Deferred menu greeting: the person just finished a turn; a new
+        # one they may be starting is kept.
         ({"direction": "outbound"}, False, []),
         # Inbound is unchanged.
         ({"direction": "inbound"}, True, []),
@@ -137,10 +139,10 @@ def test_release_drops_the_empty_early_reply():
     ],
 )
 async def test_outbound_opening_clears_the_pickup_turn_first(
-    metadata, generate_opening, cleared_after
+    metadata, clear_pickup_turn, cleared_after
 ):
     session = FakeAnnouncingSession()
-    await speak_greeting(session, metadata, generate_opening=generate_opening)
+    await speak_greeting(session, metadata, clear_pickup_turn=clear_pickup_turn)
     assert session.cleared_after == cleared_after
 
 
@@ -164,7 +166,7 @@ async def test_cleared_turn_with_no_words_gets_no_reply():
 
 
 @pytest.mark.parametrize(
-    "metadata, generate_opening, cancelled",
+    "metadata, clear_pickup_turn, cancelled",
     [
         ({"direction": "outbound"}, True, True),
         ({"direction": "outbound"}, False, False),
@@ -172,7 +174,7 @@ async def test_cleared_turn_with_no_words_gets_no_reply():
     ],
 )
 async def test_outbound_opening_cancels_the_pending_end_of_turn(
-    metadata, generate_opening, cancelled
+    metadata, clear_pickup_turn, cancelled
 ):
     # The cleared turn's end-of-turn wait must not fire while no speech is
     # current: LiveKit would interrupt the opening before the hook runs.
@@ -194,7 +196,7 @@ async def test_outbound_opening_cancels_the_pending_end_of_turn(
         len(session.say_calls) + len(session.generate_reply_calls)
     )
     cancelled_after: list[int] = []
-    await speak_greeting(session, metadata, generate_opening=generate_opening)
+    await speak_greeting(session, metadata, clear_pickup_turn=clear_pickup_turn)
     assert cancelled_after == ([0] if cancelled else [])
 
 
@@ -205,3 +207,53 @@ def test_heard_so_far_reads_the_words_of_the_unfinished_turn():
     session._activity._audio_recognition._current_transcript = ""
     assert _heard_so_far(session) is None
     assert _heard_so_far(object()) is None  # no activity yet
+
+
+async def test_a_person_on_the_line_stops_the_menu_silence_prompts():
+    """LiveKit's phone-menu helper asks for a reply after a few seconds of
+    silence, and LiveKit closes it only with the session. Once a person
+    answers, Hail stops it. Private in livekit-agents 1.8.8: this fails if
+    the attribute or the helper moves."""
+    assert "self._ivr_activity = IVRActivity(self)" in inspect.getsource(AgentSession)
+
+    class Session(rtc.EventEmitter):
+        def __init__(self):
+            super().__init__()
+            self.generate_reply = Mock()
+
+    session = Session()
+    activity = IVRActivity(session, max_silence_duration=0.02)
+    await activity.start()
+    session._ivr_activity = activity
+    session.emit("user_state_changed", SimpleNamespace(new_state="listening"))
+    session.emit("agent_state_changed", SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.05)
+    session.generate_reply.assert_called_once()  # the helper is live
+
+    await stop_menu_prompts(session, call_id=None)
+    session.emit("user_state_changed", SimpleNamespace(new_state="speaking"))
+    session.emit("user_state_changed", SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.05)
+    session.generate_reply.assert_called_once()
+    # LiveKit closes it again with the session: that must stay harmless.
+    await activity.aclose()
+
+
+async def test_stop_menu_prompts_without_a_helper_is_a_no_op():
+    await stop_menu_prompts(Mock(spec=[]), call_id=None)
+
+
+async def test_answer_or_timeout_returns_on_held_words_or_after_the_wait() -> None:
+    """The silent-pickup wait ends on words held for the opening (see
+    on_user_turn_completed), or after its time."""
+    agent = SpeechSanitizingAgent(instructions="test", opening_pending=True)
+    started = asyncio.get_running_loop().time()
+    await agent.answer_or_timeout(0.05)
+    assert asyncio.get_running_loop().time() - started >= 0.05
+    waiting = asyncio.create_task(agent.answer_or_timeout(5))
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello?"])
+        )
+    await asyncio.wait_for(waiting, 1)
+    assert agent.release_opening() == "Hello?"

@@ -206,16 +206,16 @@ func (e ConnectedNumberCheckState) Valid() bool {
 
 // Defines values for ContactEntryKind.
 const (
-	Manual ContactEntryKind = "manual"
-	Member ContactEntryKind = "member"
+	ContactEntryKindManual ContactEntryKind = "manual"
+	ContactEntryKindMember ContactEntryKind = "member"
 )
 
 // Valid indicates whether the value is a known member of the ContactEntryKind enum.
 func (e ContactEntryKind) Valid() bool {
 	switch e {
-	case Manual:
+	case ContactEntryKindManual:
 		return true
-	case Member:
+	case ContactEntryKindMember:
 		return true
 	default:
 		return false
@@ -687,6 +687,372 @@ func (e FileUploadResponsePurpose) Valid() bool {
 	}
 }
 
+// Defines values for FlowEdgeInKind.
+const (
+	FlowEdgeInKindFailed   FlowEdgeInKind = "failed"
+	FlowEdgeInKindHandover FlowEdgeInKind = "handover"
+	FlowEdgeInKindNext     FlowEdgeInKind = "next"
+	FlowEdgeInKindNoAnswer FlowEdgeInKind = "no_answer"
+)
+
+// Valid indicates whether the value is a known member of the FlowEdgeInKind enum.
+func (e FlowEdgeInKind) Valid() bool {
+	switch e {
+	case FlowEdgeInKindFailed:
+		return true
+	case FlowEdgeInKindHandover:
+		return true
+	case FlowEdgeInKindNext:
+		return true
+	case FlowEdgeInKindNoAnswer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowInLanguage.
+const (
+	FlowInLanguageAr FlowInLanguage = "ar"
+	FlowInLanguageBg FlowInLanguage = "bg"
+	FlowInLanguageBn FlowInLanguage = "bn"
+	FlowInLanguageCs FlowInLanguage = "cs"
+	FlowInLanguageDa FlowInLanguage = "da"
+	FlowInLanguageDe FlowInLanguage = "de"
+	FlowInLanguageEl FlowInLanguage = "el"
+	FlowInLanguageEn FlowInLanguage = "en"
+	FlowInLanguageEs FlowInLanguage = "es"
+	FlowInLanguageFi FlowInLanguage = "fi"
+	FlowInLanguageFr FlowInLanguage = "fr"
+	FlowInLanguageGu FlowInLanguage = "gu"
+	FlowInLanguageHe FlowInLanguage = "he"
+	FlowInLanguageHi FlowInLanguage = "hi"
+	FlowInLanguageHr FlowInLanguage = "hr"
+	FlowInLanguageHu FlowInLanguage = "hu"
+	FlowInLanguageId FlowInLanguage = "id"
+	FlowInLanguageIt FlowInLanguage = "it"
+	FlowInLanguageJa FlowInLanguage = "ja"
+	FlowInLanguageKn FlowInLanguage = "kn"
+	FlowInLanguageKo FlowInLanguage = "ko"
+	FlowInLanguageMr FlowInLanguage = "mr"
+	FlowInLanguageMs FlowInLanguage = "ms"
+	FlowInLanguageNl FlowInLanguage = "nl"
+	FlowInLanguageNo FlowInLanguage = "no"
+	FlowInLanguagePl FlowInLanguage = "pl"
+	FlowInLanguagePt FlowInLanguage = "pt"
+	FlowInLanguageRo FlowInLanguage = "ro"
+	FlowInLanguageRu FlowInLanguage = "ru"
+	FlowInLanguageSk FlowInLanguage = "sk"
+	FlowInLanguageSv FlowInLanguage = "sv"
+	FlowInLanguageTa FlowInLanguage = "ta"
+	FlowInLanguageTe FlowInLanguage = "te"
+	FlowInLanguageTh FlowInLanguage = "th"
+	FlowInLanguageTl FlowInLanguage = "tl"
+	FlowInLanguageTr FlowInLanguage = "tr"
+	FlowInLanguageUk FlowInLanguage = "uk"
+	FlowInLanguageVi FlowInLanguage = "vi"
+	FlowInLanguageZh FlowInLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the FlowInLanguage enum.
+func (e FlowInLanguage) Valid() bool {
+	switch e {
+	case FlowInLanguageAr:
+		return true
+	case FlowInLanguageBg:
+		return true
+	case FlowInLanguageBn:
+		return true
+	case FlowInLanguageCs:
+		return true
+	case FlowInLanguageDa:
+		return true
+	case FlowInLanguageDe:
+		return true
+	case FlowInLanguageEl:
+		return true
+	case FlowInLanguageEn:
+		return true
+	case FlowInLanguageEs:
+		return true
+	case FlowInLanguageFi:
+		return true
+	case FlowInLanguageFr:
+		return true
+	case FlowInLanguageGu:
+		return true
+	case FlowInLanguageHe:
+		return true
+	case FlowInLanguageHi:
+		return true
+	case FlowInLanguageHr:
+		return true
+	case FlowInLanguageHu:
+		return true
+	case FlowInLanguageId:
+		return true
+	case FlowInLanguageIt:
+		return true
+	case FlowInLanguageJa:
+		return true
+	case FlowInLanguageKn:
+		return true
+	case FlowInLanguageKo:
+		return true
+	case FlowInLanguageMr:
+		return true
+	case FlowInLanguageMs:
+		return true
+	case FlowInLanguageNl:
+		return true
+	case FlowInLanguageNo:
+		return true
+	case FlowInLanguagePl:
+		return true
+	case FlowInLanguagePt:
+		return true
+	case FlowInLanguageRo:
+		return true
+	case FlowInLanguageRu:
+		return true
+	case FlowInLanguageSk:
+		return true
+	case FlowInLanguageSv:
+		return true
+	case FlowInLanguageTa:
+		return true
+	case FlowInLanguageTe:
+		return true
+	case FlowInLanguageTh:
+		return true
+	case FlowInLanguageTl:
+		return true
+	case FlowInLanguageTr:
+		return true
+	case FlowInLanguageUk:
+		return true
+	case FlowInLanguageVi:
+		return true
+	case FlowInLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeInAnswerCheck.
+const (
+	FlowNodeInAnswerCheckDetect FlowNodeInAnswerCheck = "detect"
+	FlowNodeInAnswerCheckPress1 FlowNodeInAnswerCheck = "press_1"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeInAnswerCheck enum.
+func (e FlowNodeInAnswerCheck) Valid() bool {
+	switch e {
+	case FlowNodeInAnswerCheckDetect:
+		return true
+	case FlowNodeInAnswerCheckPress1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeInKind.
+const (
+	FlowNodeInKindAgent FlowNodeInKind = "agent"
+	FlowNodeInKindEnd   FlowNodeInKind = "end"
+	FlowNodeInKindRing  FlowNodeInKind = "ring"
+	FlowNodeInKindStart FlowNodeInKind = "start"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeInKind enum.
+func (e FlowNodeInKind) Valid() bool {
+	switch e {
+	case FlowNodeInKindAgent:
+		return true
+	case FlowNodeInKindEnd:
+		return true
+	case FlowNodeInKindRing:
+		return true
+	case FlowNodeInKindStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeOutAnswerCheck.
+const (
+	FlowNodeOutAnswerCheckDetect FlowNodeOutAnswerCheck = "detect"
+	FlowNodeOutAnswerCheckPress1 FlowNodeOutAnswerCheck = "press_1"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeOutAnswerCheck enum.
+func (e FlowNodeOutAnswerCheck) Valid() bool {
+	switch e {
+	case FlowNodeOutAnswerCheckDetect:
+		return true
+	case FlowNodeOutAnswerCheckPress1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowNodeOutKind.
+const (
+	FlowNodeOutKindAgent FlowNodeOutKind = "agent"
+	FlowNodeOutKindEnd   FlowNodeOutKind = "end"
+	FlowNodeOutKindRing  FlowNodeOutKind = "ring"
+	FlowNodeOutKindStart FlowNodeOutKind = "start"
+)
+
+// Valid indicates whether the value is a known member of the FlowNodeOutKind enum.
+func (e FlowNodeOutKind) Valid() bool {
+	switch e {
+	case FlowNodeOutKindAgent:
+		return true
+	case FlowNodeOutKindEnd:
+		return true
+	case FlowNodeOutKindRing:
+		return true
+	case FlowNodeOutKindStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowOutLanguage.
+const (
+	FlowOutLanguageAr FlowOutLanguage = "ar"
+	FlowOutLanguageBg FlowOutLanguage = "bg"
+	FlowOutLanguageBn FlowOutLanguage = "bn"
+	FlowOutLanguageCs FlowOutLanguage = "cs"
+	FlowOutLanguageDa FlowOutLanguage = "da"
+	FlowOutLanguageDe FlowOutLanguage = "de"
+	FlowOutLanguageEl FlowOutLanguage = "el"
+	FlowOutLanguageEn FlowOutLanguage = "en"
+	FlowOutLanguageEs FlowOutLanguage = "es"
+	FlowOutLanguageFi FlowOutLanguage = "fi"
+	FlowOutLanguageFr FlowOutLanguage = "fr"
+	FlowOutLanguageGu FlowOutLanguage = "gu"
+	FlowOutLanguageHe FlowOutLanguage = "he"
+	FlowOutLanguageHi FlowOutLanguage = "hi"
+	FlowOutLanguageHr FlowOutLanguage = "hr"
+	FlowOutLanguageHu FlowOutLanguage = "hu"
+	FlowOutLanguageId FlowOutLanguage = "id"
+	FlowOutLanguageIt FlowOutLanguage = "it"
+	FlowOutLanguageJa FlowOutLanguage = "ja"
+	FlowOutLanguageKn FlowOutLanguage = "kn"
+	FlowOutLanguageKo FlowOutLanguage = "ko"
+	FlowOutLanguageMr FlowOutLanguage = "mr"
+	FlowOutLanguageMs FlowOutLanguage = "ms"
+	FlowOutLanguageNl FlowOutLanguage = "nl"
+	FlowOutLanguageNo FlowOutLanguage = "no"
+	FlowOutLanguagePl FlowOutLanguage = "pl"
+	FlowOutLanguagePt FlowOutLanguage = "pt"
+	FlowOutLanguageRo FlowOutLanguage = "ro"
+	FlowOutLanguageRu FlowOutLanguage = "ru"
+	FlowOutLanguageSk FlowOutLanguage = "sk"
+	FlowOutLanguageSv FlowOutLanguage = "sv"
+	FlowOutLanguageTa FlowOutLanguage = "ta"
+	FlowOutLanguageTe FlowOutLanguage = "te"
+	FlowOutLanguageTh FlowOutLanguage = "th"
+	FlowOutLanguageTl FlowOutLanguage = "tl"
+	FlowOutLanguageTr FlowOutLanguage = "tr"
+	FlowOutLanguageUk FlowOutLanguage = "uk"
+	FlowOutLanguageVi FlowOutLanguage = "vi"
+	FlowOutLanguageZh FlowOutLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the FlowOutLanguage enum.
+func (e FlowOutLanguage) Valid() bool {
+	switch e {
+	case FlowOutLanguageAr:
+		return true
+	case FlowOutLanguageBg:
+		return true
+	case FlowOutLanguageBn:
+		return true
+	case FlowOutLanguageCs:
+		return true
+	case FlowOutLanguageDa:
+		return true
+	case FlowOutLanguageDe:
+		return true
+	case FlowOutLanguageEl:
+		return true
+	case FlowOutLanguageEn:
+		return true
+	case FlowOutLanguageEs:
+		return true
+	case FlowOutLanguageFi:
+		return true
+	case FlowOutLanguageFr:
+		return true
+	case FlowOutLanguageGu:
+		return true
+	case FlowOutLanguageHe:
+		return true
+	case FlowOutLanguageHi:
+		return true
+	case FlowOutLanguageHr:
+		return true
+	case FlowOutLanguageHu:
+		return true
+	case FlowOutLanguageId:
+		return true
+	case FlowOutLanguageIt:
+		return true
+	case FlowOutLanguageJa:
+		return true
+	case FlowOutLanguageKn:
+		return true
+	case FlowOutLanguageKo:
+		return true
+	case FlowOutLanguageMr:
+		return true
+	case FlowOutLanguageMs:
+		return true
+	case FlowOutLanguageNl:
+		return true
+	case FlowOutLanguageNo:
+		return true
+	case FlowOutLanguagePl:
+		return true
+	case FlowOutLanguagePt:
+		return true
+	case FlowOutLanguageRo:
+		return true
+	case FlowOutLanguageRu:
+		return true
+	case FlowOutLanguageSk:
+		return true
+	case FlowOutLanguageSv:
+		return true
+	case FlowOutLanguageTa:
+		return true
+	case FlowOutLanguageTe:
+		return true
+	case FlowOutLanguageTh:
+		return true
+	case FlowOutLanguageTl:
+		return true
+	case FlowOutLanguageTr:
+		return true
+	case FlowOutLanguageUk:
+		return true
+	case FlowOutLanguageVi:
+		return true
+	case FlowOutLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ForwardTargetResponsePendingReason.
 const (
 	AccountUnverified ForwardTargetResponsePendingReason = "account_unverified"
@@ -726,6 +1092,24 @@ func (e ForwardTargetResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for IntegrationConnectionResponseAuthMethod.
+const (
+	ApiToken IntegrationConnectionResponseAuthMethod = "api_token"
+	Oauth    IntegrationConnectionResponseAuthMethod = "oauth"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationConnectionResponseAuthMethod enum.
+func (e IntegrationConnectionResponseAuthMethod) Valid() bool {
+	switch e {
+	case ApiToken:
+		return true
+	case Oauth:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for KnowledgeDocumentResponseStatus.
 const (
 	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
@@ -744,6 +1128,42 @@ func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	case KnowledgeDocumentResponseStatusProcessing:
 		return true
 	case KnowledgeDocumentResponseStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagResponseSource.
+const (
+	KnowledgeDocumentTagResponseSourceAuto   KnowledgeDocumentTagResponseSource = "auto"
+	KnowledgeDocumentTagResponseSourceManual KnowledgeDocumentTagResponseSource = "manual"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagResponseSource enum.
+func (e KnowledgeDocumentTagResponseSource) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagResponseSourceAuto:
+		return true
+	case KnowledgeDocumentTagResponseSourceManual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeDocumentTagUpdateType.
+const (
+	KnowledgeDocumentTagUpdateTypeBrand    KnowledgeDocumentTagUpdateType = "brand"
+	KnowledgeDocumentTagUpdateTypeSerialId KnowledgeDocumentTagUpdateType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeDocumentTagUpdateType enum.
+func (e KnowledgeDocumentTagUpdateType) Valid() bool {
+	switch e {
+	case KnowledgeDocumentTagUpdateTypeBrand:
+		return true
+	case KnowledgeDocumentTagUpdateTypeSerialId:
 		return true
 	default:
 		return false
@@ -927,6 +1347,213 @@ func (e OptionVerificationSubjectType) Valid() bool {
 	case OptionVerificationSubjectTypeBusiness:
 		return true
 	case OptionVerificationSubjectTypePerson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckCreateLanguage.
+const (
+	PhoneCheckCreateLanguageAr PhoneCheckCreateLanguage = "ar"
+	PhoneCheckCreateLanguageBg PhoneCheckCreateLanguage = "bg"
+	PhoneCheckCreateLanguageBn PhoneCheckCreateLanguage = "bn"
+	PhoneCheckCreateLanguageCs PhoneCheckCreateLanguage = "cs"
+	PhoneCheckCreateLanguageDa PhoneCheckCreateLanguage = "da"
+	PhoneCheckCreateLanguageDe PhoneCheckCreateLanguage = "de"
+	PhoneCheckCreateLanguageEl PhoneCheckCreateLanguage = "el"
+	PhoneCheckCreateLanguageEn PhoneCheckCreateLanguage = "en"
+	PhoneCheckCreateLanguageEs PhoneCheckCreateLanguage = "es"
+	PhoneCheckCreateLanguageFi PhoneCheckCreateLanguage = "fi"
+	PhoneCheckCreateLanguageFr PhoneCheckCreateLanguage = "fr"
+	PhoneCheckCreateLanguageGu PhoneCheckCreateLanguage = "gu"
+	PhoneCheckCreateLanguageHe PhoneCheckCreateLanguage = "he"
+	PhoneCheckCreateLanguageHi PhoneCheckCreateLanguage = "hi"
+	PhoneCheckCreateLanguageHr PhoneCheckCreateLanguage = "hr"
+	PhoneCheckCreateLanguageHu PhoneCheckCreateLanguage = "hu"
+	PhoneCheckCreateLanguageId PhoneCheckCreateLanguage = "id"
+	PhoneCheckCreateLanguageIt PhoneCheckCreateLanguage = "it"
+	PhoneCheckCreateLanguageJa PhoneCheckCreateLanguage = "ja"
+	PhoneCheckCreateLanguageKn PhoneCheckCreateLanguage = "kn"
+	PhoneCheckCreateLanguageKo PhoneCheckCreateLanguage = "ko"
+	PhoneCheckCreateLanguageMr PhoneCheckCreateLanguage = "mr"
+	PhoneCheckCreateLanguageMs PhoneCheckCreateLanguage = "ms"
+	PhoneCheckCreateLanguageNl PhoneCheckCreateLanguage = "nl"
+	PhoneCheckCreateLanguageNo PhoneCheckCreateLanguage = "no"
+	PhoneCheckCreateLanguagePl PhoneCheckCreateLanguage = "pl"
+	PhoneCheckCreateLanguagePt PhoneCheckCreateLanguage = "pt"
+	PhoneCheckCreateLanguageRo PhoneCheckCreateLanguage = "ro"
+	PhoneCheckCreateLanguageRu PhoneCheckCreateLanguage = "ru"
+	PhoneCheckCreateLanguageSk PhoneCheckCreateLanguage = "sk"
+	PhoneCheckCreateLanguageSv PhoneCheckCreateLanguage = "sv"
+	PhoneCheckCreateLanguageTa PhoneCheckCreateLanguage = "ta"
+	PhoneCheckCreateLanguageTe PhoneCheckCreateLanguage = "te"
+	PhoneCheckCreateLanguageTh PhoneCheckCreateLanguage = "th"
+	PhoneCheckCreateLanguageTl PhoneCheckCreateLanguage = "tl"
+	PhoneCheckCreateLanguageTr PhoneCheckCreateLanguage = "tr"
+	PhoneCheckCreateLanguageUk PhoneCheckCreateLanguage = "uk"
+	PhoneCheckCreateLanguageVi PhoneCheckCreateLanguage = "vi"
+	PhoneCheckCreateLanguageZh PhoneCheckCreateLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckCreateLanguage enum.
+func (e PhoneCheckCreateLanguage) Valid() bool {
+	switch e {
+	case PhoneCheckCreateLanguageAr:
+		return true
+	case PhoneCheckCreateLanguageBg:
+		return true
+	case PhoneCheckCreateLanguageBn:
+		return true
+	case PhoneCheckCreateLanguageCs:
+		return true
+	case PhoneCheckCreateLanguageDa:
+		return true
+	case PhoneCheckCreateLanguageDe:
+		return true
+	case PhoneCheckCreateLanguageEl:
+		return true
+	case PhoneCheckCreateLanguageEn:
+		return true
+	case PhoneCheckCreateLanguageEs:
+		return true
+	case PhoneCheckCreateLanguageFi:
+		return true
+	case PhoneCheckCreateLanguageFr:
+		return true
+	case PhoneCheckCreateLanguageGu:
+		return true
+	case PhoneCheckCreateLanguageHe:
+		return true
+	case PhoneCheckCreateLanguageHi:
+		return true
+	case PhoneCheckCreateLanguageHr:
+		return true
+	case PhoneCheckCreateLanguageHu:
+		return true
+	case PhoneCheckCreateLanguageId:
+		return true
+	case PhoneCheckCreateLanguageIt:
+		return true
+	case PhoneCheckCreateLanguageJa:
+		return true
+	case PhoneCheckCreateLanguageKn:
+		return true
+	case PhoneCheckCreateLanguageKo:
+		return true
+	case PhoneCheckCreateLanguageMr:
+		return true
+	case PhoneCheckCreateLanguageMs:
+		return true
+	case PhoneCheckCreateLanguageNl:
+		return true
+	case PhoneCheckCreateLanguageNo:
+		return true
+	case PhoneCheckCreateLanguagePl:
+		return true
+	case PhoneCheckCreateLanguagePt:
+		return true
+	case PhoneCheckCreateLanguageRo:
+		return true
+	case PhoneCheckCreateLanguageRu:
+		return true
+	case PhoneCheckCreateLanguageSk:
+		return true
+	case PhoneCheckCreateLanguageSv:
+		return true
+	case PhoneCheckCreateLanguageTa:
+		return true
+	case PhoneCheckCreateLanguageTe:
+		return true
+	case PhoneCheckCreateLanguageTh:
+		return true
+	case PhoneCheckCreateLanguageTl:
+		return true
+	case PhoneCheckCreateLanguageTr:
+		return true
+	case PhoneCheckCreateLanguageUk:
+		return true
+	case PhoneCheckCreateLanguageVi:
+		return true
+	case PhoneCheckCreateLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckCreateMethod.
+const (
+	PhoneCheckCreateMethodCall PhoneCheckCreateMethod = "call"
+	PhoneCheckCreateMethodSms  PhoneCheckCreateMethod = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckCreateMethod enum.
+func (e PhoneCheckCreateMethod) Valid() bool {
+	switch e {
+	case PhoneCheckCreateMethodCall:
+		return true
+	case PhoneCheckCreateMethodSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseLastSend.
+const (
+	PhoneCheckResponseLastSendSent        PhoneCheckResponseLastSend = "sent"
+	PhoneCheckResponseLastSendUnconfirmed PhoneCheckResponseLastSend = "unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseLastSend enum.
+func (e PhoneCheckResponseLastSend) Valid() bool {
+	switch e {
+	case PhoneCheckResponseLastSendSent:
+		return true
+	case PhoneCheckResponseLastSendUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseMethod.
+const (
+	PhoneCheckResponseMethodCall     PhoneCheckResponseMethod = "call"
+	PhoneCheckResponseMethodExisting PhoneCheckResponseMethod = "existing"
+	PhoneCheckResponseMethodSms      PhoneCheckResponseMethod = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseMethod enum.
+func (e PhoneCheckResponseMethod) Valid() bool {
+	switch e {
+	case PhoneCheckResponseMethodCall:
+		return true
+	case PhoneCheckResponseMethodExisting:
+		return true
+	case PhoneCheckResponseMethodSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseStatus.
+const (
+	PhoneCheckResponseStatusPending  PhoneCheckResponseStatus = "pending"
+	PhoneCheckResponseStatusStopped  PhoneCheckResponseStatus = "stopped"
+	PhoneCheckResponseStatusVerified PhoneCheckResponseStatus = "verified"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseStatus enum.
+func (e PhoneCheckResponseStatus) Valid() bool {
+	switch e {
+	case PhoneCheckResponseStatusPending:
+		return true
+	case PhoneCheckResponseStatusStopped:
+		return true
+	case PhoneCheckResponseStatusVerified:
 		return true
 	default:
 		return false
@@ -1430,127 +2057,154 @@ func (e VerificationResponseStep) Valid() bool {
 
 // Defines values for VoiceConfigLanguage.
 const (
-	Ar VoiceConfigLanguage = "ar"
-	Bg VoiceConfigLanguage = "bg"
-	Bn VoiceConfigLanguage = "bn"
-	Cs VoiceConfigLanguage = "cs"
-	Da VoiceConfigLanguage = "da"
-	De VoiceConfigLanguage = "de"
-	El VoiceConfigLanguage = "el"
-	En VoiceConfigLanguage = "en"
-	Es VoiceConfigLanguage = "es"
-	Fi VoiceConfigLanguage = "fi"
-	Fr VoiceConfigLanguage = "fr"
-	Gu VoiceConfigLanguage = "gu"
-	He VoiceConfigLanguage = "he"
-	Hi VoiceConfigLanguage = "hi"
-	Hr VoiceConfigLanguage = "hr"
-	Hu VoiceConfigLanguage = "hu"
-	Id VoiceConfigLanguage = "id"
-	It VoiceConfigLanguage = "it"
-	Ja VoiceConfigLanguage = "ja"
-	Kn VoiceConfigLanguage = "kn"
-	Ko VoiceConfigLanguage = "ko"
-	Mr VoiceConfigLanguage = "mr"
-	Ms VoiceConfigLanguage = "ms"
-	Nl VoiceConfigLanguage = "nl"
-	No VoiceConfigLanguage = "no"
-	Pl VoiceConfigLanguage = "pl"
-	Pt VoiceConfigLanguage = "pt"
-	Ro VoiceConfigLanguage = "ro"
-	Ru VoiceConfigLanguage = "ru"
-	Sk VoiceConfigLanguage = "sk"
-	Sv VoiceConfigLanguage = "sv"
-	Ta VoiceConfigLanguage = "ta"
-	Te VoiceConfigLanguage = "te"
-	Th VoiceConfigLanguage = "th"
-	Tl VoiceConfigLanguage = "tl"
-	Tr VoiceConfigLanguage = "tr"
-	Uk VoiceConfigLanguage = "uk"
-	Vi VoiceConfigLanguage = "vi"
-	Zh VoiceConfigLanguage = "zh"
+	VoiceConfigLanguageAr VoiceConfigLanguage = "ar"
+	VoiceConfigLanguageBg VoiceConfigLanguage = "bg"
+	VoiceConfigLanguageBn VoiceConfigLanguage = "bn"
+	VoiceConfigLanguageCs VoiceConfigLanguage = "cs"
+	VoiceConfigLanguageDa VoiceConfigLanguage = "da"
+	VoiceConfigLanguageDe VoiceConfigLanguage = "de"
+	VoiceConfigLanguageEl VoiceConfigLanguage = "el"
+	VoiceConfigLanguageEn VoiceConfigLanguage = "en"
+	VoiceConfigLanguageEs VoiceConfigLanguage = "es"
+	VoiceConfigLanguageFi VoiceConfigLanguage = "fi"
+	VoiceConfigLanguageFr VoiceConfigLanguage = "fr"
+	VoiceConfigLanguageGu VoiceConfigLanguage = "gu"
+	VoiceConfigLanguageHe VoiceConfigLanguage = "he"
+	VoiceConfigLanguageHi VoiceConfigLanguage = "hi"
+	VoiceConfigLanguageHr VoiceConfigLanguage = "hr"
+	VoiceConfigLanguageHu VoiceConfigLanguage = "hu"
+	VoiceConfigLanguageId VoiceConfigLanguage = "id"
+	VoiceConfigLanguageIt VoiceConfigLanguage = "it"
+	VoiceConfigLanguageJa VoiceConfigLanguage = "ja"
+	VoiceConfigLanguageKn VoiceConfigLanguage = "kn"
+	VoiceConfigLanguageKo VoiceConfigLanguage = "ko"
+	VoiceConfigLanguageMr VoiceConfigLanguage = "mr"
+	VoiceConfigLanguageMs VoiceConfigLanguage = "ms"
+	VoiceConfigLanguageNl VoiceConfigLanguage = "nl"
+	VoiceConfigLanguageNo VoiceConfigLanguage = "no"
+	VoiceConfigLanguagePl VoiceConfigLanguage = "pl"
+	VoiceConfigLanguagePt VoiceConfigLanguage = "pt"
+	VoiceConfigLanguageRo VoiceConfigLanguage = "ro"
+	VoiceConfigLanguageRu VoiceConfigLanguage = "ru"
+	VoiceConfigLanguageSk VoiceConfigLanguage = "sk"
+	VoiceConfigLanguageSv VoiceConfigLanguage = "sv"
+	VoiceConfigLanguageTa VoiceConfigLanguage = "ta"
+	VoiceConfigLanguageTe VoiceConfigLanguage = "te"
+	VoiceConfigLanguageTh VoiceConfigLanguage = "th"
+	VoiceConfigLanguageTl VoiceConfigLanguage = "tl"
+	VoiceConfigLanguageTr VoiceConfigLanguage = "tr"
+	VoiceConfigLanguageUk VoiceConfigLanguage = "uk"
+	VoiceConfigLanguageVi VoiceConfigLanguage = "vi"
+	VoiceConfigLanguageZh VoiceConfigLanguage = "zh"
 )
 
 // Valid indicates whether the value is a known member of the VoiceConfigLanguage enum.
 func (e VoiceConfigLanguage) Valid() bool {
 	switch e {
-	case Ar:
+	case VoiceConfigLanguageAr:
 		return true
-	case Bg:
+	case VoiceConfigLanguageBg:
 		return true
-	case Bn:
+	case VoiceConfigLanguageBn:
 		return true
-	case Cs:
+	case VoiceConfigLanguageCs:
 		return true
-	case Da:
+	case VoiceConfigLanguageDa:
 		return true
-	case De:
+	case VoiceConfigLanguageDe:
 		return true
-	case El:
+	case VoiceConfigLanguageEl:
 		return true
-	case En:
+	case VoiceConfigLanguageEn:
 		return true
-	case Es:
+	case VoiceConfigLanguageEs:
 		return true
-	case Fi:
+	case VoiceConfigLanguageFi:
 		return true
-	case Fr:
+	case VoiceConfigLanguageFr:
 		return true
-	case Gu:
+	case VoiceConfigLanguageGu:
 		return true
-	case He:
+	case VoiceConfigLanguageHe:
 		return true
-	case Hi:
+	case VoiceConfigLanguageHi:
 		return true
-	case Hr:
+	case VoiceConfigLanguageHr:
 		return true
-	case Hu:
+	case VoiceConfigLanguageHu:
 		return true
-	case Id:
+	case VoiceConfigLanguageId:
 		return true
-	case It:
+	case VoiceConfigLanguageIt:
 		return true
-	case Ja:
+	case VoiceConfigLanguageJa:
 		return true
-	case Kn:
+	case VoiceConfigLanguageKn:
 		return true
-	case Ko:
+	case VoiceConfigLanguageKo:
 		return true
-	case Mr:
+	case VoiceConfigLanguageMr:
 		return true
-	case Ms:
+	case VoiceConfigLanguageMs:
 		return true
-	case Nl:
+	case VoiceConfigLanguageNl:
 		return true
-	case No:
+	case VoiceConfigLanguageNo:
 		return true
-	case Pl:
+	case VoiceConfigLanguagePl:
 		return true
-	case Pt:
+	case VoiceConfigLanguagePt:
 		return true
-	case Ro:
+	case VoiceConfigLanguageRo:
 		return true
-	case Ru:
+	case VoiceConfigLanguageRu:
 		return true
-	case Sk:
+	case VoiceConfigLanguageSk:
 		return true
-	case Sv:
+	case VoiceConfigLanguageSv:
 		return true
-	case Ta:
+	case VoiceConfigLanguageTa:
 		return true
-	case Te:
+	case VoiceConfigLanguageTe:
 		return true
-	case Th:
+	case VoiceConfigLanguageTh:
 		return true
-	case Tl:
+	case VoiceConfigLanguageTl:
 		return true
-	case Tr:
+	case VoiceConfigLanguageTr:
 		return true
-	case Uk:
+	case VoiceConfigLanguageUk:
 		return true
-	case Vi:
+	case VoiceConfigLanguageVi:
 		return true
-	case Zh:
+	case VoiceConfigLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceConfigVoiceProvider.
+const (
+	Assemblyai VoiceConfigVoiceProvider = "assemblyai"
+	Cartesia   VoiceConfigVoiceProvider = "cartesia"
+	Elevenlabs VoiceConfigVoiceProvider = "elevenlabs"
+	Gemini     VoiceConfigVoiceProvider = "gemini"
+	Xai        VoiceConfigVoiceProvider = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceConfigVoiceProvider enum.
+func (e VoiceConfigVoiceProvider) Valid() bool {
+	switch e {
+	case Assemblyai:
+		return true
+	case Cartesia:
+		return true
+	case Elevenlabs:
+		return true
+	case Gemini:
+		return true
+	case Xai:
 		return true
 	default:
 		return false
@@ -1821,18 +2475,54 @@ func (e GetEmailStatsV1EmailsStatsGetParamsBucket) Valid() bool {
 	}
 }
 
+// Defines values for ListKnowledgeDocumentsParamsTagType.
+const (
+	ListKnowledgeDocumentsParamsTagTypeBrand    ListKnowledgeDocumentsParamsTagType = "brand"
+	ListKnowledgeDocumentsParamsTagTypeSerialId ListKnowledgeDocumentsParamsTagType = "serial_id"
+)
+
+// Valid indicates whether the value is a known member of the ListKnowledgeDocumentsParamsTagType enum.
+func (e ListKnowledgeDocumentsParamsTagType) Valid() bool {
+	switch e {
+	case ListKnowledgeDocumentsParamsTagTypeBrand:
+		return true
+	case ListKnowledgeDocumentsParamsTagTypeSerialId:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetNumberOptionsV1NumbersOptionsGetParamsCapabilities.
 const (
-	Sms   GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "sms"
-	Voice GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "voice"
+	GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesSms   GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "sms"
+	GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesVoice GetNumberOptionsV1NumbersOptionsGetParamsCapabilities = "voice"
 )
 
 // Valid indicates whether the value is a known member of the GetNumberOptionsV1NumbersOptionsGetParamsCapabilities enum.
 func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 	switch e {
-	case Sms:
+	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesSms:
 		return true
-	case Voice:
+	case GetNumberOptionsV1NumbersOptionsGetParamsCapabilitiesVoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FindNumberPlacesV1NumbersPlacesGetParamsCapabilities.
+const (
+	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms   FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "sms"
+	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "voice"
+)
+
+// Valid indicates whether the value is a known member of the FindNumberPlacesV1NumbersPlacesGetParamsCapabilities enum.
+func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
+	switch e {
+	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms:
+		return true
+	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice:
 		return true
 	default:
 		return false
@@ -1841,28 +2531,28 @@ func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	Failed      ListSmsV1SmsGetParamsStatus = "failed"
-	Queued      ListSmsV1SmsGetParamsStatus = "queued"
-	Received    ListSmsV1SmsGetParamsStatus = "received"
-	Sent        ListSmsV1SmsGetParamsStatus = "sent"
-	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
+	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
+	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
+	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
+	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case Delivered:
+	case ListSmsV1SmsGetParamsStatusDelivered:
 		return true
-	case Failed:
+	case ListSmsV1SmsGetParamsStatusFailed:
 		return true
-	case Queued:
+	case ListSmsV1SmsGetParamsStatusQueued:
 		return true
-	case Received:
+	case ListSmsV1SmsGetParamsStatusReceived:
 		return true
-	case Sent:
+	case ListSmsV1SmsGetParamsStatusSent:
 		return true
-	case Undelivered:
+	case ListSmsV1SmsGetParamsStatusUndelivered:
 		return true
 	default:
 		return false
@@ -1935,7 +2625,7 @@ type AgentCreate struct {
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line spoken after the AI line. Omitted: the agent waits for the other side to speak first.
+	// FirstMessage Opening line spoken after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On inbound calls with the default AI line, that line goes after its first sentence. Omitted: the agent waits for the other side to speak first.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -1947,10 +2637,13 @@ type AgentCreate struct {
 	// HttpTools Your APIs the agent may call during calls, texts and email (up to 10). Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
+	// IntegrationTools Tools of the workspace's connected tools to turn on, for example zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections); until then the agent answers without it.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
+
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit.
+	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name Display name, unique per organization.
@@ -1968,7 +2661,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's settings guide). HTTP tools stay on.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools stay on.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -2017,10 +2710,13 @@ type AgentResponse struct {
 	// Id Unique identifier for this agent.
 	Id openapi_types.UUID `json:"id"`
 
+	// IntegrationTools Integration tools turned on for this agent.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
+
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds Soft cap per call; null means the workspace limit.
+	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
 
 	// Name Display name, unique per organization.
@@ -2070,7 +2766,7 @@ type AgentUpdate struct {
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage New opening line; null makes the agent wait for the other side.
+	// FirstMessage New opening line; null makes the agent wait for the other side. A hello the AI line already said is usually left out (not on your own model).
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -2082,10 +2778,13 @@ type AgentUpdate struct {
 	// HttpTools New HTTP tool list; replaces the old one. [] removes all; null leaves it. A tool sent without headers keeps the saved headers of the tool with the same name.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
+	// IntegrationTools Integration tools to turn on (replaces the list; [] turns them all off; null leaves it). See POST /v1/agents.
+	IntegrationTools *[]string `json:"integration_tools,omitempty"`
+
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit.
+	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// Name New display name.
@@ -2103,7 +2802,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, send_dtmf and Hail's settings guide.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -2124,7 +2823,7 @@ type BodyUploadEmailAttachment struct {
 
 // CallCreate defines model for CallCreate.
 type CallCreate struct {
-	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, voice_config, tools and max duration; any of those given explicitly on this request wins. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
+	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
 	// AiDisclosure Speak the AI self-disclosure line ('Hi, this is an AI assistant calling on behalf of ...') as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
@@ -2136,7 +2835,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line the agent speaks first. Omitted: the agent waits for the callee to speak first.
+	// FirstMessage Opening line the agent speaks first, after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the agent waits for the callee to speak first.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
@@ -2145,16 +2844,16 @@ type CallCreate struct {
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
 	Llm *LLMConfig `json:"llm,omitempty"`
 
-	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
+	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code' and 'caller_hidden_reason' are reserved and rejected.
+	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
 	RecipientConsent bool `json:"recipient_consent"`
 
-	// RecordingEnabled Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.
+	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Recording is included in the call price.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid.
@@ -2163,12 +2862,12 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, send_dtmf and Hail's settings guide); a saved agent's HTTP tools stay on. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base); a saved agent's HTTP tools stay on. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }
 
-// CallCreateMessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
+// CallCreateMessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 type CallCreateMessageType string
 
 // CallListResponse defines model for CallListResponse.
@@ -2212,7 +2911,7 @@ type CallResponse struct {
 	// InitialPrompt The system_prompt this call was created with, if any.
 	InitialPrompt *string `json:"initial_prompt"`
 
-	// LivekitRoom Name of the LiveKit room hosting this call's media session, if one was created.
+	// LivekitRoom Name of the media room for this call, if one was created.
 	LivekitRoom *string `json:"livekit_room"`
 
 	// OrganizationId Organization that placed or received this call.
@@ -2224,7 +2923,7 @@ type CallResponse struct {
 	// RecordingDurationMs Duration of captured audio, independent of billed call duration.
 	RecordingDurationMs *int `json:"recording_duration_ms,omitempty"`
 
-	// RecordingEnabled Whether the recording-enabled call rate applies, regardless of capture outcome.
+	// RecordingEnabled Whether recording was enabled for this call. See recording_status for the capture outcome.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
 	// RecordingS3Key Internal storage key for the call recording. Not a directly fetchable URL.
@@ -2543,7 +3242,7 @@ type EmailCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
 	MessageType *EmailCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the email and echoed back on reads. Not interpreted by Hail. The keys 'forwarded_from', 'forward_headers', 'system_kind', 'reply_to_email_id', 'inbound_email_id' and 'thread_sender' are reserved for Hail's own bookkeeping and are rejected.
+	// Metadata Free-form JSON object attached to the email and echoed back on reads. Not interpreted by Hail. The keys 'forwarded_from', 'forward_headers', 'system_kind', 'reply_to_email_id', 'inbound_email_id', 'thread_sender', 'caller_follow_up' and 'spoken_address' are reserved for Hail's own bookkeeping and are rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -2565,11 +3264,13 @@ type EmailCreateMessageType string
 // EmailDomainCreate Request body for POST /email-domains.
 //
 // For “kind='hail_mail'“ “domain“ is omitted; the server composes
-// the full address as “<local_prefix_workspace>+<local_prefix_name>@<base>“.
-// Both prefixes are optional in the body. The workspace prefix falls back
-// to “HAIL_MAIL_FROM“ or “HAIL_MAIL_DEFAULT_USER_PREFIX“; the server
-// returns 503 if none is set. For “kind='custom'“ “domain“ is required
-// and the prefix fields must be omitted. “local_prefix_user“ and
+// the full address as “<local_prefix_workspace>+<local_prefix_name>@<base>“,
+// or “<local_prefix_workspace>@<base>“ when “local_prefix_name“ is sent
+// as null or empty. Both prefixes are optional in the body. The workspace
+// prefix falls back to “HAIL_MAIL_FROM“ or
+// “HAIL_MAIL_DEFAULT_USER_PREFIX“; the server returns 503 if none is set.
+// For “kind='custom'“ “domain“ is required and the prefix fields must
+// be omitted. “local_prefix_user“ and
 // “local_prefix_org“ are the deprecated names of the two prefix fields.
 type EmailDomainCreate struct {
 	// Domain DNS domain to send from (e.g. 'acme.com'). Required for kind='custom'; must be omitted for kind='hail_mail'.
@@ -2578,7 +3279,7 @@ type EmailDomainCreate struct {
 	// Kind 'hail_mail' for a Hail-hosted address (domain omitted, composed from the prefix fields), or 'custom' to send from your own domain (domain required, prefix fields omitted).
 	Kind EmailDomainCreateKind `json:"kind"`
 
-	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. A free name inside the workspace, such as a person or team. Only valid for kind='hail_mail'. Falls back to a prefix derived from the organization id if omitted.
+	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Only valid for kind='hail_mail'. Null or empty: no name. Omitted: the name part of HAIL_MAIL_FROM if set, else a prefix derived from the organization id.
 	LocalPrefixName *string `json:"local_prefix_name,omitempty"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same meaning.
@@ -2638,7 +3339,8 @@ type EmailDomainListResponse struct {
 //
 //   - Hail-mail addressing — the workspace/name prefix pair (only valid on
 //     “kind='hail_mail'“ rows; the handler returns 422 if a tenant tries
-//     to PATCH these on a custom row).
+//     to PATCH these on a custom row). A null or empty name prefix removes
+//     the name; on a custom row, which has none, it changes nothing.
 //   - Send switch — “sends_enabled“ (only valid on “kind='custom'“
 //     rows; the handler returns 422 otherwise). “false“ stops the
 //     domain from sending at all: skipped by sender selection, explicit
@@ -2649,16 +3351,14 @@ type EmailDomainListResponse struct {
 //     inbound (MX delegation) is the next milestone.
 //
 // Every field is independently optional so “PATCH“ semantics work the
-// way callers expect: send only what you want to change. The route
-// enforces the cross-field rules (the CHECK constraint on the table
-// requires an action when “inbound_enabled“ is true) — we don't
-// re-implement it here because the patch may merge with existing row
-// state to satisfy the invariant.
+// way callers expect: send only what you want to change. Inbound mail
+// needs no forward address: it always lands in the workspace's email
+// list, and “forward_to“ only adds copies.
 type EmailDomainPatch struct {
-	// EmailAgentId The agent that answers mail to this address. The agent must be live and answer email. A custom domain must be verified with inbound and sending on. Null stops agent replies. Omit to leave unchanged.
+	// EmailAgentId The agent that answers mail to this address. The agent must be live; its first address turns on its email_enabled. A custom domain must be verified with inbound and sending on. Null stops agent replies. Omit to leave unchanged.
 	EmailAgentId *openapi_types.UUID `json:"email_agent_id,omitempty"`
 
-	// EmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+	// EmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC, and a caller answering the email their call sent them, who gets the same tools the agent has on calls. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
 	EmailAgentScope *EmailDomainPatchEmailAgentScope `json:"email_agent_scope,omitempty"`
 
 	// ForwardRatePerHour Cap on forwarded messages per hour. Omit to leave unchanged.
@@ -2667,10 +3367,10 @@ type EmailDomainPatch struct {
 	// ForwardTo Email addresses to forward inbound mail to (at most 10). A new address that is not a verified member's login email gets a confirm link and receives nothing until it is clicked — see GET /forward-targets. Omit to leave unchanged.
 	ForwardTo *[]string `json:"forward_to,omitempty"`
 
-	// InboundEnabled Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.
+	// InboundEnabled Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.
 	InboundEnabled *bool `json:"inbound_enabled,omitempty"`
 
-	// LocalPrefixName New name prefix: the part after the '+'. A free name inside the workspace, such as a person or team. Only valid on kind='hail_mail' rows. Omit to leave unchanged.
+	// LocalPrefixName New name prefix: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or empty removes the name. Omit to leave unchanged.
 	LocalPrefixName *string `json:"local_prefix_name,omitempty"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same meaning.
@@ -2688,7 +3388,7 @@ type EmailDomainPatch struct {
 	SendsEnabled *bool `json:"sends_enabled,omitempty"`
 }
 
-// EmailDomainPatchEmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+// EmailDomainPatchEmailAgentScope Who the agent answers. 'members': verified members of the organization whose mail passes DMARC, and a caller answering the email their call sent them, who gets the same tools the agent has on calls. 'anyone': every sender whose mail passes DMARC and the spam and header rules; such a sender can make the agent use its tools. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
 type EmailDomainPatchEmailAgentScope string
 
 // EmailDomainResponse Read view for an email domain.
@@ -2709,7 +3409,7 @@ type EmailDomainResponse struct {
 	// EmailAgentId The agent that answers mail to this address. Null when none does.
 	EmailAgentId *openapi_types.UUID `json:"email_agent_id,omitempty"`
 
-	// EmailAgentScope Who the agent answers: 'members' or 'anyone'.
+	// EmailAgentScope Who the agent answers: 'members' (members, and a caller answering the email their call sent them, who gets the same tools the agent has on calls) or 'anyone'.
 	EmailAgentScope *EmailDomainResponseEmailAgentScope `json:"email_agent_scope,omitempty"`
 
 	// ForwardRatePerHour Configured cap on forwarded messages per hour, if set.
@@ -2727,7 +3427,7 @@ type EmailDomainResponse struct {
 	// Kind 'hail_mail' (Hail-hosted address) or 'custom' (your own domain).
 	Kind EmailDomainResponseKind `json:"kind"`
 
-	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. A free name inside the workspace, such as a person or team. Null for kind='custom'.
+	// LocalPrefixName Name prefix of a hail_mail address: the part after the '+'. An optional free name inside the workspace, such as a person or team. Without one the address is <workspace>@<base>. Null for kind='custom' and for a hail_mail address without a name.
 	LocalPrefixName *string `json:"local_prefix_name"`
 
 	// LocalPrefixOrg Deprecated: use local_prefix_name. Same value.
@@ -2769,7 +3469,7 @@ type EmailDomainResponse struct {
 	VerifiedAt *time.Time `json:"verified_at"`
 }
 
-// EmailDomainResponseEmailAgentScope Who the agent answers: 'members' or 'anyone'.
+// EmailDomainResponseEmailAgentScope Who the agent answers: 'members' (members, and a caller answering the email their call sent them, who gets the same tools the agent has on calls) or 'anyone'.
 type EmailDomainResponseEmailAgentScope string
 
 // EmailDomainResponseKind 'hail_mail' (Hail-hosted address) or 'custom' (your own domain).
@@ -3214,7 +3914,7 @@ type FieldSpecKind string
 
 // FileUploadCreate Body of “POST /uploads“: what the file is for, and its name and type.
 type FileUploadCreate struct {
-	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
+	// ContentType MIME type, `type/subtype` with no parameters. A `verification_document` or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf` only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), `text/plain`, `text/markdown` or `text/csv`. This type is stored; the PUT request's own `Content-Type` header is not used.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3280,6 +3980,132 @@ type FileUploadResponse struct {
 
 // FileUploadResponsePurpose What the file is for.
 type FileUploadResponsePurpose string
+
+// FlowEdgeIn defines model for FlowEdgeIn.
+type FlowEdgeIn struct {
+	// FromKey The step this arrow leaves.
+	FromKey string `json:"from_key"`
+
+	// Kind When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.
+	Kind FlowEdgeInKind `json:"kind"`
+
+	// ToKey The step this arrow leads to.
+	ToKey string `json:"to_key"`
+}
+
+// FlowEdgeInKind When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.
+type FlowEdgeInKind string
+
+// FlowIn defines model for FlowIn.
+type FlowIn struct {
+	// Edges The arrows between steps.
+	Edges []FlowEdgeIn `json:"edges"`
+
+	// Language The language of the lines the flow speaks itself, such as the answer check.
+	Language *FlowInLanguage `json:"language,omitempty"`
+
+	// Layout Where the console draws each step. Hail does not read it.
+	Layout *map[string]interface{} `json:"layout,omitempty"`
+
+	// Nodes The steps of the flow.
+	Nodes []FlowNodeIn `json:"nodes"`
+
+	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
+
+	// Version The version you last read. Hail refuses the save if the flow changed since.
+	Version *int `json:"version,omitempty"`
+}
+
+// FlowInLanguage The language of the lines the flow speaks itself, such as the answer check.
+type FlowInLanguage string
+
+// FlowNodeIn defines model for FlowNodeIn.
+type FlowNodeIn struct {
+	// AgentId The voice agent that answers. Required on `agent` steps, not allowed on others.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+	AnswerCheck *FlowNodeInAnswerCheck `json:"answer_check,omitempty"`
+
+	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
+	Key string `json:"key"`
+
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	Kind FlowNodeInKind `json:"kind"`
+
+	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
+	RingSeconds *int `json:"ring_seconds,omitempty"`
+
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	Targets *[]string `json:"targets,omitempty"`
+}
+
+// FlowNodeInAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+type FlowNodeInAnswerCheck string
+
+// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+type FlowNodeInKind string
+
+// FlowNodeOut defines model for FlowNodeOut.
+type FlowNodeOut struct {
+	// AgentId The voice agent that answers. Required on `agent` steps, not allowed on others.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+	AnswerCheck *FlowNodeOutAnswerCheck `json:"answer_check,omitempty"`
+
+	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
+	Key string `json:"key"`
+
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	Kind FlowNodeOutKind `json:"kind"`
+
+	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
+	NeedsTargets *bool `json:"needs_targets,omitempty"`
+
+	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
+	RingSeconds *int `json:"ring_seconds,omitempty"`
+
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	Targets *[]string `json:"targets,omitempty"`
+}
+
+// FlowNodeOutAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
+type FlowNodeOutAnswerCheck string
+
+// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+type FlowNodeOutKind string
+
+// FlowOut defines model for FlowOut.
+type FlowOut struct {
+	// Edges The arrows between steps.
+	Edges []FlowEdgeIn `json:"edges"`
+
+	// Language The language of the lines the flow speaks itself, such as the answer check.
+	Language *FlowOutLanguage `json:"language,omitempty"`
+
+	// Layout Where the console draws each step. Hail does not read it.
+	Layout *map[string]interface{} `json:"layout,omitempty"`
+
+	// Nodes The steps of the flow.
+	Nodes []FlowNodeOut `json:"nodes"`
+
+	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
+
+	// Version The flow's version. Send it back with your next save.
+	Version int `json:"version"`
+}
+
+// FlowOutLanguage The language of the lines the flow speaks itself, such as the answer check.
+type FlowOutLanguage string
 
 // ForwardTargetListResponse defines model for ForwardTargetListResponse.
 type ForwardTargetListResponse struct {
@@ -3397,6 +4223,81 @@ type HttpToolOut struct {
 	WaitMessage *string `json:"wait_message"`
 }
 
+// IntegrationCatalogItem defines model for IntegrationCatalogItem.
+type IntegrationCatalogItem struct {
+	// Category Kind of tool, for example 'Help desk'.
+	Category string `json:"category"`
+
+	// Connected True when this workspace is connected.
+	Connected bool `json:"connected"`
+
+	// Description What your agents can do with it.
+	Description string `json:"description"`
+
+	// Id Integration id, used in the other /integrations routes.
+	Id string `json:"id"`
+
+	// Name Name of the tool.
+	Name string `json:"name"`
+}
+
+// IntegrationCatalogResponse defines model for IntegrationCatalogResponse.
+type IntegrationCatalogResponse struct {
+	// Items Integrations whose name starts with the search text.
+	Items []IntegrationCatalogItem `json:"items"`
+}
+
+// IntegrationConnectSession defines model for IntegrationConnectSession.
+type IntegrationConnectSession struct {
+	// ExpiresAt When the token stops working.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Token Short-lived token that opens the sign-in window for one tool (the console opens it for you).
+	Token string `json:"token"`
+}
+
+// IntegrationConnectionCreate defines model for IntegrationConnectionCreate.
+type IntegrationConnectionCreate struct {
+	// ConnectionId connectionId from the sign-in window's connect event.
+	ConnectionId string `json:"connection_id"`
+
+	// IntegrationKey providerConfigKey from the sign-in window's connect event.
+	IntegrationKey string `json:"integration_key"`
+}
+
+// IntegrationConnectionListResponse defines model for IntegrationConnectionListResponse.
+type IntegrationConnectionListResponse struct {
+	// Items The workspace's connections, newest first.
+	Items []IntegrationConnectionResponse `json:"items"`
+}
+
+// IntegrationConnectionResponse defines model for IntegrationConnectionResponse.
+type IntegrationConnectionResponse struct {
+	// Account The tool's account, for example the Zendesk subdomain.
+	Account string `json:"account"`
+
+	// AuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
+	AuthMethod IntegrationConnectionResponseAuthMethod `json:"auth_method"`
+
+	// CreatedAt When the workspace connected.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Unique identifier for this connection.
+	Id openapi_types.UUID `json:"id"`
+
+	// Provider Integration id, for example 'zendesk'.
+	Provider string `json:"provider"`
+
+	// ProviderName Name of the tool.
+	ProviderName string `json:"provider_name"`
+
+	// Tools Agent tool names this integration adds. Turn them on per agent in the agent's integration_tools list.
+	Tools []string `json:"tools"`
+}
+
+// IntegrationConnectionResponseAuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
+type IntegrationConnectionResponseAuthMethod string
+
 // KeptDocumentAnswer A document slot's saved choice on a number registration.
 type KeptDocumentAnswer struct {
 	// Fields The document's typed fields.
@@ -3456,42 +4357,54 @@ type KnowledgeDocumentResponse struct {
 	// Name Display name.
 	Name string `json:"name"`
 
-	// PieceCount Searchable pieces made from the file (0 until indexed, always 0 for XLSX).
+	// PieceCount Searchable pieces made from the file (0 until indexed).
 	PieceCount int `json:"piece_count"`
 
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
+	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
-	// Tags Assigned tags, ordered by type.
+	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
 	Tags *[]KnowledgeDocumentTagResponse `json:"tags,omitempty"`
 
 	// UpdatedAt ISO 8601 timestamp.
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. XLSX is ready for viewing only. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
 type KnowledgeDocumentTagResponse struct {
-	// Type Type of tag, for example `brand`.
+	// Source `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+	Source KnowledgeDocumentTagResponseSource `json:"source"`
+
+	// Type Type of tag: `brand` or `serial_id`.
 	Type string `json:"type"`
 
 	// Value The workspace's display spelling of the tag.
 	Value string `json:"value"`
 }
 
-// KnowledgeDocumentTagUpdate Set or clear one type of tag on a document.
-type KnowledgeDocumentTagUpdate struct {
-	// Type Type of tag to set.
-	Type string `json:"type"`
+// KnowledgeDocumentTagResponseSource `auto`: found by Hail. `manual`: this type was set in the console or through the API. Hail never changes a type set that way.
+type KnowledgeDocumentTagResponseSource string
 
-	// Value Tag name. Existing tags reuse the workspace's display spelling regardless of case. Send null to clear the tag. A manual choice overrides automatic tagging.
-	Value *string `json:"value"`
+// KnowledgeDocumentTagUpdate Set the values of one type of tag on a document.
+type KnowledgeDocumentTagUpdate struct {
+	// Type Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+	Type KnowledgeDocumentTagUpdateType `json:"type"`
+
+	// Value One value: the same as `values` with just this value. Send null to clear this type. Kept for older clients; prefer `values`.
+	Value *string `json:"value,omitempty"`
+
+	// Values Every value of this type the document should have. It replaces the document's values of this type. Send an empty list (or null) to clear them: the type then stays empty, and Hail does not add values of it to this document by itself. Existing values reuse the workspace's display spelling: a brand regardless of case, a serial ID regardless of case, spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`, not both.
+	Values *[]string `json:"values,omitempty"`
 }
+
+// KnowledgeDocumentTagUpdateType Type of tag to set: `brand` (the maker) or `serial_id` (a model or product code, like `NX-3600`).
+type KnowledgeDocumentTagUpdateType string
 
 // KnowledgeSearchRequest Body of “POST /knowledge/search“.
 type KnowledgeSearchRequest struct {
@@ -3519,7 +4432,7 @@ type KnowledgeSearchResult struct {
 	// Page The PDF page it starts on, or null.
 	Page *int `json:"page"`
 
-	// Row The CSV data row (1 = first row under the header), or null.
+	// Row Where the piece starts in a CSV or Excel table (a row number), or null.
 	Row *int `json:"row"`
 
 	// Score Fused rank score; higher is better. Compare within one response only.
@@ -3527,6 +4440,15 @@ type KnowledgeSearchResult struct {
 
 	// Text The piece's text.
 	Text string `json:"text"`
+}
+
+// KnowledgeTagFindResponse Answer of “POST /knowledge/documents/{id}/tags/find“.
+type KnowledgeTagFindResponse struct {
+	// DocumentId The document Hail is reading.
+	DocumentId openapi_types.UUID `json:"document_id"`
+
+	// Parts How many parts of the file Hail reads. When it is done, the document's automatic tags are replaced: poll `GET /v1/knowledge/documents/{id}` to see them.
+	Parts int `json:"parts"`
 }
 
 // KnowledgeUploadComplete Body of “POST /knowledge/uploads/{id}/complete“.
@@ -3538,7 +4460,7 @@ type KnowledgeUploadComplete struct {
 // KnowledgeUploadCreate Body of “POST /knowledge/uploads“: the file a browser will send
 // straight to storage.
 type KnowledgeUploadCreate struct {
-	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
+	// ContentType `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), `text/plain`, `text/markdown` or `text/csv`. The upload must send this type.
 	ContentType string `json:"content_type"`
 
 	// Filename The file's name, 1 to 255 chars, no control characters.
@@ -3662,6 +4584,27 @@ type NumberOptionsResponse struct {
 	Types []TypeOptions `json:"types"`
 }
 
+// NumberPlace defines model for NumberPlace.
+type NumberPlace struct {
+	// City City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes.
+	City string `json:"city"`
+
+	// Label The place in words, to show a person, such as Brooklyn, New York, NY, USA.
+	Label string `json:"label"`
+
+	// Region US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes.
+	Region *string `json:"region"`
+}
+
+// NumberPlacesResponse defines model for NumberPlacesResponse.
+type NumberPlacesResponse struct {
+	// Incomplete True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment.
+	Incomplete bool `json:"incomplete"`
+
+	// Places Up to 5 places with local numbers in stock, best match first. Empty when none has stock.
+	Places []NumberPlace `json:"places"`
+}
+
 // NumberQuoteRequest defines model for NumberQuoteRequest.
 type NumberQuoteRequest struct {
 	// AreaCode Area code or first digits of the number, as dialed inside the country: 020 or 20 (London), 480 (Arizona). Any country; every returned offer starts with these digits.
@@ -3670,11 +4613,20 @@ type NumberQuoteRequest struct {
 	// Capabilities Required channels; every returned offer must support all requested capabilities.
 	Capabilities []NumberQuoteRequestCapabilities `json:"capabilities"`
 
-	// City City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.
+	// City City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart. For what a person typed (a nickname like NYC, a borough), GET /numbers/places first and send a place's city and region.
 	City *string `json:"city,omitempty"`
+
+	// Contains 2 to 10 digits the number has anywhere after the country code, such as 777. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.
+	Contains *string `json:"contains,omitempty"`
 
 	// CountryCode ISO alpha-2 country code to search. Case-insensitive.
 	CountryCode string `json:"country_code"`
+
+	// E164 One exact number to quote again, E.164 format, such as a number from an earlier quote that has expired. It must be a number of country_code. Send the same capabilities and number_type as the first quote, and no area_code, city, contains or ends_with. The answer holds that number's offer while it is still free, or no offers once it is no longer available.
+	E164 *string `json:"e164,omitempty"`
+
+	// EndsWith 2 to 10 digits the number ends with, such as 2026. Works with city, and in the US and Canada with a 3-digit area_code. Send contains or ends_with, not both.
+	EndsWith *string `json:"ends_with,omitempty"`
 
 	// NumberType Restrict number type; omit to compare all supported types.
 	NumberType *NumberQuoteRequestNumberType `json:"number_type,omitempty"`
@@ -3802,6 +4754,72 @@ type PaperworkItem struct {
 	Label string `json:"label"`
 }
 
+// PhoneCheckConfirm defines model for PhoneCheckConfirm.
+type PhoneCheckConfirm struct {
+	// Code The 6-digit code the phone received.
+	Code string `json:"code"`
+}
+
+// PhoneCheckCreate defines model for PhoneCheckCreate.
+type PhoneCheckCreate struct {
+	// Language The language the code call speaks.
+	Language *PhoneCheckCreateLanguage `json:"language,omitempty"`
+
+	// Method How the code arrives: 'sms' texts it, 'call' places a short call that reads it twice (for phones that cannot get texts).
+	Method PhoneCheckCreateMethod `json:"method"`
+
+	// PhoneE164 The phone to check, in E.164 (e.g. +12025550123). Hail sends a 6-digit code to it.
+	PhoneE164 string `json:"phone_e164"`
+}
+
+// PhoneCheckCreateLanguage The language the code call speaks.
+type PhoneCheckCreateLanguage string
+
+// PhoneCheckCreateMethod How the code arrives: 'sms' texts it, 'call' places a short call that reads it twice (for phones that cannot get texts).
+type PhoneCheckCreateMethod string
+
+// PhoneCheckListResponse defines model for PhoneCheckListResponse.
+type PhoneCheckListResponse struct {
+	// Items The workspace's phone checks in this page, newest first.
+	Items []PhoneCheckResponse `json:"items"`
+
+	// NextCursor Opaque cursor for the next page. Null when there are no more results.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// PhoneCheckResponse defines model for PhoneCheckResponse.
+type PhoneCheckResponse struct {
+	// CreatedAt When the first code was sent.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The phone check's id.
+	Id openapi_types.UUID `json:"id"`
+
+	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
+
+	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+	Method PhoneCheckResponseMethod `json:"method"`
+
+	// PhoneE164 The checked phone in E.164.
+	PhoneE164 string `json:"phone_e164"`
+
+	// Status 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
+	Status PhoneCheckResponseStatus `json:"status"`
+
+	// VerifiedAt When the phone was last verified. Null until then.
+	VerifiedAt *time.Time `json:"verified_at"`
+}
+
+// PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
+type PhoneCheckResponseLastSend string
+
+// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+type PhoneCheckResponseMethod string
+
+// PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
+type PhoneCheckResponseStatus string
+
 // PhoneNumberListResponse defines model for PhoneNumberListResponse.
 type PhoneNumberListResponse struct {
 	// Items Numbers in this page.
@@ -3825,7 +4843,7 @@ type PhoneNumberResponse struct {
 	// Id Unique identifier for this number.
 	Id openapi_types.UUID `json:"id"`
 
-	// InboundRegistered True while the number is attached for inbound calls at the carrier and on Hail's LiveKit inbound trunk. Set when voice_agent_id is set.
+	// InboundRegistered True while the number is set up to take incoming calls: while its call flow can answer a call.
 	InboundRegistered *bool `json:"inbound_registered,omitempty"`
 
 	// IsDedicated True if this number is owned by the organization. False for shared-pool numbers.
@@ -3871,7 +4889,7 @@ type PhoneNumberRoutingUpdate struct {
 	// SmsAgentId Agent that answers texts to this number. The number needs the sms capability. Null: texts only reach your webhooks.
 	SmsAgentId *openapi_types.UUID `json:"sms_agent_id,omitempty"`
 
-	// VoiceAgentId Agent that answers calls to this number. Setting it registers the number for inbound calls at the carrier and at LiveKit; null unregisters it. The number needs the voice capability.
+	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the value the number already shows. The number needs the voice capability.
 	VoiceAgentId *openapi_types.UUID `json:"voice_agent_id,omitempty"`
 }
 
@@ -4272,7 +5290,7 @@ type SmsCreate struct {
 	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number; if none exists the request fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
-	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
+	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *SmsCreateMessageType `json:"message_type,omitempty"`
 
 	// Metadata Free-form JSON object attached to the message and echoed back on reads. Not interpreted by Hail. The key 'sms_trial' is reserved and rejected.
@@ -4285,7 +5303,7 @@ type SmsCreate struct {
 	To string `json:"to"`
 }
 
-// SmsCreateMessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications.
+// SmsCreateMessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 type SmsCreateMessageType string
 
 // SmsListResponse defines model for SmsListResponse.
@@ -4826,12 +5844,18 @@ type VoiceConfig struct {
 	// Vad Voice-activity-detection engine. Currently only 'silero'.
 	Vad *string `json:"vad,omitempty"`
 
-	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Omitted: the organization's or environment's default voice.
+	// VoiceId Per-call TTS voice override, applied to whichever TTS provider serves the call. Use one of Hail's voices, or a voice from the provider of the workspace's own speech key; any other voice returns 422. Omitted: the organization's or environment's default voice.
 	VoiceId *string `json:"voice_id,omitempty"`
+
+	// VoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
 // VoiceConfigLanguage Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
 type VoiceConfigLanguage string
+
+// VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
+type VoiceConfigVoiceProvider string
 
 // WebhookDeliveryListResponse defines model for WebhookDeliveryListResponse.
 type WebhookDeliveryListResponse struct {
@@ -5263,12 +6287,48 @@ type ResendForwardConfirmV1ForwardTargetsAddressResendPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
-// ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
-type ListKnowledgeDocumentsParams struct {
-	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+// SearchIntegrationsParams defines parameters for SearchIntegrations.
+type SearchIntegrationsParams struct {
+	// Q Name of the tool.
+	Q             *string `form:"q,omitempty" json:"q,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
+
+// ListIntegrationConnectionsParams defines parameters for ListIntegrationConnections.
+type ListIntegrationConnectionsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteIntegrationConnectionParams defines parameters for DeleteIntegrationConnection.
+type DeleteIntegrationConnectionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateIntegrationConnectSessionParams defines parameters for CreateIntegrationConnectSession.
+type CreateIntegrationConnectSessionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateIntegrationConnectionParams defines parameters for CreateIntegrationConnection.
+type CreateIntegrationConnectionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListKnowledgeDocumentsParams defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// TagType Only documents with this tag. Send it with `tag_value`.
+	TagType *ListKnowledgeDocumentsParamsTagType `form:"tag_type,omitempty" json:"tag_type,omitempty"`
+
+	// TagValue The tag's value, for example `Northgate Solar` or `NX-3600`. Matches any spelling of it: a brand regardless of case, a serial ID regardless of case, spaces and separators.
+	TagValue      *string `form:"tag_value,omitempty" json:"tag_value,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListKnowledgeDocumentsParamsTagType defines parameters for ListKnowledgeDocuments.
+type ListKnowledgeDocumentsParamsTagType string
 
 // CreateKnowledgeDocumentParams defines parameters for CreateKnowledgeDocument.
 type CreateKnowledgeDocumentParams struct {
@@ -5292,6 +6352,11 @@ type GetKnowledgeDocumentFileParams struct {
 
 // UpdateKnowledgeDocumentTagParams defines parameters for UpdateKnowledgeDocumentTag.
 type UpdateKnowledgeDocumentTagParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// FindKnowledgeDocumentTagsParams defines parameters for FindKnowledgeDocumentTags.
+type FindKnowledgeDocumentTagsParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -5359,6 +6424,22 @@ type GetNumberOptionsV1NumbersOptionsGetParams struct {
 // GetNumberOptionsV1NumbersOptionsGetParamsCapabilities defines parameters for GetNumberOptionsV1NumbersOptionsGet.
 type GetNumberOptionsV1NumbersOptionsGetParamsCapabilities string
 
+// FindNumberPlacesV1NumbersPlacesGetParams defines parameters for FindNumberPlacesV1NumbersPlacesGet.
+type FindNumberPlacesV1NumbersPlacesGetParams struct {
+	// CountryCode ISO alpha-2 country code, such as US. Case-insensitive.
+	CountryCode string `form:"country_code" json:"country_code"`
+
+	// Query What the person typed, 2 to 64 characters: a city, a nickname such as NYC, or a part of a city such as Brooklyn.
+	Query string `form:"query" json:"query"`
+
+	// Capabilities Channels the number must support: voice, sms, or both (repeat the parameter). Default both. Send the same capabilities to POST /numbers/quotes.
+	Capabilities  *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
+	Authorization *string                                                 `json:"authorization,omitempty"`
+}
+
+// FindNumberPlacesV1NumbersPlacesGetParamsCapabilities defines parameters for FindNumberPlacesV1NumbersPlacesGet.
+type FindNumberPlacesV1NumbersPlacesGetParamsCapabilities string
+
 // QuoteNumbersV1NumbersQuotesPostParams defines parameters for QuoteNumbersV1NumbersQuotesPost.
 type QuoteNumbersV1NumbersQuotesPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -5384,8 +6465,45 @@ type RouteNumberV1NumbersNumberIdPatchParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams defines parameters for DeleteCallFlowV1NumbersNumberIdCallFlowDelete.
+type DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetCallFlowV1NumbersNumberIdCallFlowGetParams defines parameters for GetCallFlowV1NumbersNumberIdCallFlowGet.
+type GetCallFlowV1NumbersNumberIdCallFlowGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutParams defines parameters for PutCallFlowV1NumbersNumberIdCallFlowPut.
+type PutCallFlowV1NumbersNumberIdCallFlowPutParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // EnableSmsV1NumbersNumberIdEnableSmsPostParams defines parameters for EnableSmsV1NumbersNumberIdEnableSmsPost.
 type EnableSmsV1NumbersNumberIdEnableSmsPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListPhoneChecksV1PhoneChecksGetParams defines parameters for ListPhoneChecksV1PhoneChecksGet.
+type ListPhoneChecksV1PhoneChecksGetParams struct {
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// StartPhoneCheckV1PhoneChecksPostParams defines parameters for StartPhoneCheckV1PhoneChecksPost.
+type StartPhoneCheckV1PhoneChecksPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// StopPhoneCheckV1PhoneChecksCheckIdDeleteParams defines parameters for StopPhoneCheckV1PhoneChecksCheckIdDelete.
+type StopPhoneCheckV1PhoneChecksCheckIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams defines parameters for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost.
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -5736,6 +6854,9 @@ type PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody = EmailDomainPat
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
 
+// CreateIntegrationConnectionJSONRequestBody defines body for CreateIntegrationConnection for application/json ContentType.
+type CreateIntegrationConnectionJSONRequestBody = IntegrationConnectionCreate
+
 // CreateKnowledgeDocumentJSONRequestBody defines body for CreateKnowledgeDocument for application/json ContentType.
 type CreateKnowledgeDocumentJSONRequestBody = KnowledgeDocumentCreate
 
@@ -5765,6 +6886,15 @@ type QuoteNumbersV1NumbersQuotesPostJSONRequestBody = NumberQuoteRequest
 
 // RouteNumberV1NumbersNumberIdPatchJSONRequestBody defines body for RouteNumberV1NumbersNumberIdPatch for application/json ContentType.
 type RouteNumberV1NumbersNumberIdPatchJSONRequestBody = PhoneNumberRoutingUpdate
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody defines body for PutCallFlowV1NumbersNumberIdCallFlowPut for application/json ContentType.
+type PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody = FlowIn
+
+// StartPhoneCheckV1PhoneChecksPostJSONRequestBody defines body for StartPhoneCheckV1PhoneChecksPost for application/json ContentType.
+type StartPhoneCheckV1PhoneChecksPostJSONRequestBody = PhoneCheckCreate
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody defines body for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost for application/json ContentType.
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody = PhoneCheckConfirm
 
 // UpsertProviderJSONRequestBody defines body for UpsertProvider for application/json ContentType.
 type UpsertProviderJSONRequestBody = ProviderConfigUpsert
@@ -6316,6 +7446,23 @@ type ClientInterface interface {
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPost request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SearchIntegrations request
+	SearchIntegrations(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListIntegrationConnections request
+	ListIntegrationConnections(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteIntegrationConnection request
+	DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateIntegrationConnectSession request
+	CreateIntegrationConnectSession(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateIntegrationConnectionWithBody request with any body
+	CreateIntegrationConnectionWithBody(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateIntegrationConnection(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListKnowledgeDocuments request
 	ListKnowledgeDocuments(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6337,6 +7484,9 @@ type ClientInterface interface {
 	UpdateKnowledgeDocumentTagWithBody(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UpdateKnowledgeDocumentTag(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// FindKnowledgeDocumentTags request
+	FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SearchKnowledgeWithBody request with any body
 	SearchKnowledgeWithBody(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -6380,6 +7530,9 @@ type ClientInterface interface {
 	// GetNumberOptionsV1NumbersOptionsGet request
 	GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// FindNumberPlacesV1NumbersPlacesGet request
+	FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// QuoteNumbersV1NumbersQuotesPostWithBody request with any body
 	QuoteNumbersV1NumbersQuotesPostWithBody(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6399,8 +7552,35 @@ type ClientInterface interface {
 
 	RouteNumberV1NumbersNumberIdPatch(ctx context.Context, numberId openapi_types.UUID, params *RouteNumberV1NumbersNumberIdPatchParams, body RouteNumberV1NumbersNumberIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteCallFlowV1NumbersNumberIdCallFlowDelete request
+	DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetCallFlowV1NumbersNumberIdCallFlowGet request
+	GetCallFlowV1NumbersNumberIdCallFlowGet(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutCallFlowV1NumbersNumberIdCallFlowPutWithBody request with any body
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	PutCallFlowV1NumbersNumberIdCallFlowPut(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// EnableSmsV1NumbersNumberIdEnableSmsPost request
 	EnableSmsV1NumbersNumberIdEnableSmsPost(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPhoneChecksV1PhoneChecksGet request
+	ListPhoneChecksV1PhoneChecksGet(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StartPhoneCheckV1PhoneChecksPostWithBody request with any body
+	StartPhoneCheckV1PhoneChecksPostWithBody(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	StartPhoneCheckV1PhoneChecksPost(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StopPhoneCheckV1PhoneChecksCheckIdDelete request
+	StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody request with any body
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListProviders request
 	ListProviders(ctx context.Context, params *ListProvidersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7137,6 +8317,78 @@ func (c *Client) ResendForwardConfirmV1ForwardTargetsAddressResendPost(ctx conte
 	return c.Client.Do(req)
 }
 
+func (c *Client) SearchIntegrations(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchIntegrationsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListIntegrationConnections(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListIntegrationConnectionsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteIntegrationConnectionRequest(c.Server, connectionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnectSession(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectSessionRequest(c.Server, provider, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnectionWithBody(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectionRequestWithBody(c.Server, provider, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateIntegrationConnection(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateIntegrationConnectionRequest(c.Server, provider, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) ListKnowledgeDocuments(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListKnowledgeDocumentsRequest(c.Server, params)
 	if err != nil {
@@ -7223,6 +8475,18 @@ func (c *Client) UpdateKnowledgeDocumentTagWithBody(ctx context.Context, documen
 
 func (c *Client) UpdateKnowledgeDocumentTag(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateKnowledgeDocumentTagRequest(c.Server, documentId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) FindKnowledgeDocumentTags(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFindKnowledgeDocumentTagsRequest(c.Server, documentId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -7425,6 +8689,18 @@ func (c *Client) GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params
 	return c.Client.Do(req)
 }
 
+func (c *Client) FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFindNumberPlacesV1NumbersPlacesGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) QuoteNumbersV1NumbersQuotesPostWithBody(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewQuoteNumbersV1NumbersQuotesPostRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
@@ -7509,8 +8785,128 @@ func (c *Client) RouteNumberV1NumbersNumberIdPatch(ctx context.Context, numberId
 	return c.Client.Do(req)
 }
 
+func (c *Client) DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCallFlowV1NumbersNumberIdCallFlowGet(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(c.Server, numberId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutCallFlowV1NumbersNumberIdCallFlowPut(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest(c.Server, numberId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) EnableSmsV1NumbersNumberIdEnableSmsPost(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(c.Server, numberId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListPhoneChecksV1PhoneChecksGet(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPhoneChecksV1PhoneChecksGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartPhoneCheckV1PhoneChecksPostWithBody(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartPhoneCheckV1PhoneChecksPost(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartPhoneCheckV1PhoneChecksPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(c.Server, checkId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(c.Server, checkId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest(c.Server, checkId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -10636,6 +12032,272 @@ func NewResendForwardConfirmV1ForwardTargetsAddressResendPostRequest(server stri
 	return req, nil
 }
 
+// NewSearchIntegrationsRequest generates requests for SearchIntegrations
+func NewSearchIntegrationsRequest(server string, params *SearchIntegrationsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/catalog")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "q", *params.Q, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListIntegrationConnectionsRequest generates requests for ListIntegrationConnections
+func NewListIntegrationConnectionsRequest(server string, params *ListIntegrationConnectionsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteIntegrationConnectionRequest generates requests for DeleteIntegrationConnection
+func NewDeleteIntegrationConnectionRequest(server string, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "connection_id", connectionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateIntegrationConnectSessionRequest generates requests for CreateIntegrationConnectSession
+func NewCreateIntegrationConnectSessionRequest(server string, provider string, params *CreateIntegrationConnectSessionParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "provider", provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/%s/connect-session", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateIntegrationConnectionRequest calls the generic CreateIntegrationConnection builder with application/json body
+func NewCreateIntegrationConnectionRequest(server string, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateIntegrationConnectionRequestWithBody(server, provider, params, "application/json", bodyReader)
+}
+
+// NewCreateIntegrationConnectionRequestWithBody generates requests for CreateIntegrationConnection with any type of body
+func NewCreateIntegrationConnectionRequestWithBody(server string, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "provider", provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/%s/connections", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListKnowledgeDocumentsRequest generates requests for ListKnowledgeDocuments
 func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocumentsParams) (*http.Request, error) {
 	var err error
@@ -10677,6 +12339,38 @@ func NewListKnowledgeDocumentsRequest(server string, params *ListKnowledgeDocume
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_type", *params.TagType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TagValue != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tag_value", *params.TagValue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -10961,6 +12655,55 @@ func NewUpdateKnowledgeDocumentTagRequestWithBody(server string, documentId open
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewFindKnowledgeDocumentTagsRequest generates requests for FindKnowledgeDocumentTags
+func NewFindKnowledgeDocumentTagsRequest(server string, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "document_id", documentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/knowledge/documents/%s/tags/find", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	if params != nil {
 
@@ -11596,6 +13339,94 @@ func NewGetNumberOptionsV1NumbersOptionsGetRequest(server string, params *GetNum
 	return req, nil
 }
 
+// NewFindNumberPlacesV1NumbersPlacesGetRequest generates requests for FindNumberPlacesV1NumbersPlacesGet
+func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNumberPlacesV1NumbersPlacesGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/places")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "country_code", params.CountryCode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "query", params.Query, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Capabilities != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "capabilities", *params.Capabilities, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewQuoteNumbersV1NumbersQuotesPostRequest calls the generic QuoteNumbersV1NumbersQuotesPost builder with application/json body
 func NewQuoteNumbersV1NumbersQuotesPostRequest(server string, params *QuoteNumbersV1NumbersQuotesPostParams, body QuoteNumbersV1NumbersQuotesPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -11853,6 +13684,166 @@ func NewRouteNumberV1NumbersNumberIdPatchRequestWithBody(server string, numberId
 	return req, nil
 }
 
+// NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest generates requests for DeleteCallFlowV1NumbersNumberIdCallFlowDelete
+func NewDeleteCallFlowV1NumbersNumberIdCallFlowDeleteRequest(server string, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest generates requests for GetCallFlowV1NumbersNumberIdCallFlowGet
+func NewGetCallFlowV1NumbersNumberIdCallFlowGetRequest(server string, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest calls the generic PutCallFlowV1NumbersNumberIdCallFlowPut builder with application/json body
+func NewPutCallFlowV1NumbersNumberIdCallFlowPutRequest(server string, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(server, numberId, params, "application/json", bodyReader)
+}
+
+// NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody generates requests for PutCallFlowV1NumbersNumberIdCallFlowPut with any type of body
+func NewPutCallFlowV1NumbersNumberIdCallFlowPutRequestWithBody(server string, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number_id", numberId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/%s/call-flow", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest generates requests for EnableSmsV1NumbersNumberIdEnableSmsPost
 func NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(server string, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams) (*http.Request, error) {
 	var err error
@@ -11883,6 +13874,252 @@ func NewEnableSmsV1NumbersNumberIdEnableSmsPostRequest(server string, numberId o
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListPhoneChecksV1PhoneChecksGetRequest generates requests for ListPhoneChecksV1PhoneChecksGet
+func NewListPhoneChecksV1PhoneChecksGetRequest(server string, params *ListPhoneChecksV1PhoneChecksGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewStartPhoneCheckV1PhoneChecksPostRequest calls the generic StartPhoneCheckV1PhoneChecksPost builder with application/json body
+func NewStartPhoneCheckV1PhoneChecksPostRequest(server string, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewStartPhoneCheckV1PhoneChecksPostRequestWithBody generates requests for StartPhoneCheckV1PhoneChecksPost with any type of body
+func NewStartPhoneCheckV1PhoneChecksPostRequestWithBody(server string, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest generates requests for StopPhoneCheckV1PhoneChecksCheckIdDelete
+func NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(server string, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "check_id", checkId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest calls the generic ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost builder with application/json body
+func NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest(server string, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(server, checkId, params, "application/json", bodyReader)
+}
+
+// NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody generates requests for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost with any type of body
+func NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequestWithBody(server string, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "check_id", checkId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks/%s/confirm", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -15257,6 +17494,23 @@ type ClientWithResponsesInterface interface {
 	// ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse request
 	ResendForwardConfirmV1ForwardTargetsAddressResendPostWithResponse(ctx context.Context, address string, params *ResendForwardConfirmV1ForwardTargetsAddressResendPostParams, reqEditors ...RequestEditorFn) (*ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse, error)
 
+	// SearchIntegrationsWithResponse request
+	SearchIntegrationsWithResponse(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*SearchIntegrationsResponse, error)
+
+	// ListIntegrationConnectionsWithResponse request
+	ListIntegrationConnectionsWithResponse(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*ListIntegrationConnectionsResponse, error)
+
+	// DeleteIntegrationConnectionWithResponse request
+	DeleteIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*DeleteIntegrationConnectionResponse, error)
+
+	// CreateIntegrationConnectSessionWithResponse request
+	CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error)
+
+	// CreateIntegrationConnectionWithBodyWithResponse request with any body
+	CreateIntegrationConnectionWithBodyWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error)
+
+	CreateIntegrationConnectionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error)
+
 	// ListKnowledgeDocumentsWithResponse request
 	ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error)
 
@@ -15278,6 +17532,9 @@ type ClientWithResponsesInterface interface {
 	UpdateKnowledgeDocumentTagWithBodyWithResponse(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateKnowledgeDocumentTagResponse, error)
 
 	UpdateKnowledgeDocumentTagWithResponse(ctx context.Context, documentId openapi_types.UUID, params *UpdateKnowledgeDocumentTagParams, body UpdateKnowledgeDocumentTagJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateKnowledgeDocumentTagResponse, error)
+
+	// FindKnowledgeDocumentTagsWithResponse request
+	FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error)
 
 	// SearchKnowledgeWithBodyWithResponse request with any body
 	SearchKnowledgeWithBodyWithResponse(ctx context.Context, params *SearchKnowledgeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchKnowledgeResponse, error)
@@ -15321,6 +17578,9 @@ type ClientWithResponsesInterface interface {
 	// GetNumberOptionsV1NumbersOptionsGetWithResponse request
 	GetNumberOptionsV1NumbersOptionsGetWithResponse(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*GetNumberOptionsV1NumbersOptionsGetResponse, error)
 
+	// FindNumberPlacesV1NumbersPlacesGetWithResponse request
+	FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error)
+
 	// QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse request with any body
 	QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QuoteNumbersV1NumbersQuotesPostResponse, error)
 
@@ -15340,8 +17600,35 @@ type ClientWithResponsesInterface interface {
 
 	RouteNumberV1NumbersNumberIdPatchWithResponse(ctx context.Context, numberId openapi_types.UUID, params *RouteNumberV1NumbersNumberIdPatchParams, body RouteNumberV1NumbersNumberIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*RouteNumberV1NumbersNumberIdPatchResponse, error)
 
+	// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse request
+	DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error)
+
+	// GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse request
+	GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error)
+
+	// PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse request with any body
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error)
+
+	PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error)
+
 	// EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse request
 	EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error)
+
+	// ListPhoneChecksV1PhoneChecksGetWithResponse request
+	ListPhoneChecksV1PhoneChecksGetWithResponse(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*ListPhoneChecksV1PhoneChecksGetResponse, error)
+
+	// StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse request with any body
+	StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error)
+
+	StartPhoneCheckV1PhoneChecksPostWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error)
+
+	// StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse request
+	StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error)
+
+	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with any body
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error)
+
+	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error)
 
 	// ListProvidersWithResponse request
 	ListProvidersWithResponse(ctx context.Context, params *ListProvidersParams, reqEditors ...RequestEditorFn) (*ListProvidersResponse, error)
@@ -16372,6 +18659,119 @@ func (r ResendForwardConfirmV1ForwardTargetsAddressResendPostResponse) StatusCod
 	return 0
 }
 
+type SearchIntegrationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationCatalogResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SearchIntegrationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SearchIntegrationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListIntegrationConnectionsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationConnectionListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListIntegrationConnectionsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListIntegrationConnectionsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteIntegrationConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteIntegrationConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteIntegrationConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateIntegrationConnectSessionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *IntegrationConnectSession
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateIntegrationConnectSessionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateIntegrationConnectSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateIntegrationConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *IntegrationConnectionResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateIntegrationConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateIntegrationConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type ListKnowledgeDocumentsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -16502,6 +18902,29 @@ func (r UpdateKnowledgeDocumentTagResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateKnowledgeDocumentTagResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type FindKnowledgeDocumentTagsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *KnowledgeTagFindResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r FindKnowledgeDocumentTagsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FindKnowledgeDocumentTagsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -16733,6 +19156,29 @@ func (r GetNumberOptionsV1NumbersOptionsGetResponse) StatusCode() int {
 	return 0
 }
 
+type FindNumberPlacesV1NumbersPlacesGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *NumberPlacesResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r FindNumberPlacesV1NumbersPlacesGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FindNumberPlacesV1NumbersPlacesGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type QuoteNumbersV1NumbersQuotesPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -16846,6 +19292,73 @@ func (r RouteNumberV1NumbersNumberIdPatchResponse) StatusCode() int {
 	return 0
 }
 
+type DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetCallFlowV1NumbersNumberIdCallFlowGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *FlowOut
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCallFlowV1NumbersNumberIdCallFlowGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCallFlowV1NumbersNumberIdCallFlowGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PutCallFlowV1NumbersNumberIdCallFlowPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *FlowOut
+}
+
+// Status returns HTTPResponse.Status
+func (r PutCallFlowV1NumbersNumberIdCallFlowPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutCallFlowV1NumbersNumberIdCallFlowPutResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type EnableSmsV1NumbersNumberIdEnableSmsPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -16863,6 +19376,96 @@ func (r EnableSmsV1NumbersNumberIdEnableSmsPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r EnableSmsV1NumbersNumberIdEnableSmsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListPhoneChecksV1PhoneChecksGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPhoneChecksV1PhoneChecksGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPhoneChecksV1PhoneChecksGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type StartPhoneCheckV1PhoneChecksPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *PhoneCheckResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r StartPhoneCheckV1PhoneChecksPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StartPhoneCheckV1PhoneChecksPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -18525,6 +21128,59 @@ func (c *ClientWithResponses) ResendForwardConfirmV1ForwardTargetsAddressResendP
 	return ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp)
 }
 
+// SearchIntegrationsWithResponse request returning *SearchIntegrationsResponse
+func (c *ClientWithResponses) SearchIntegrationsWithResponse(ctx context.Context, params *SearchIntegrationsParams, reqEditors ...RequestEditorFn) (*SearchIntegrationsResponse, error) {
+	rsp, err := c.SearchIntegrations(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchIntegrationsResponse(rsp)
+}
+
+// ListIntegrationConnectionsWithResponse request returning *ListIntegrationConnectionsResponse
+func (c *ClientWithResponses) ListIntegrationConnectionsWithResponse(ctx context.Context, params *ListIntegrationConnectionsParams, reqEditors ...RequestEditorFn) (*ListIntegrationConnectionsResponse, error) {
+	rsp, err := c.ListIntegrationConnections(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListIntegrationConnectionsResponse(rsp)
+}
+
+// DeleteIntegrationConnectionWithResponse request returning *DeleteIntegrationConnectionResponse
+func (c *ClientWithResponses) DeleteIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*DeleteIntegrationConnectionResponse, error) {
+	rsp, err := c.DeleteIntegrationConnection(ctx, connectionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteIntegrationConnectionResponse(rsp)
+}
+
+// CreateIntegrationConnectSessionWithResponse request returning *CreateIntegrationConnectSessionResponse
+func (c *ClientWithResponses) CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error) {
+	rsp, err := c.CreateIntegrationConnectSession(ctx, provider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectSessionResponse(rsp)
+}
+
+// CreateIntegrationConnectionWithBodyWithResponse request with arbitrary body returning *CreateIntegrationConnectionResponse
+func (c *ClientWithResponses) CreateIntegrationConnectionWithBodyWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error) {
+	rsp, err := c.CreateIntegrationConnectionWithBody(ctx, provider, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectionResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateIntegrationConnectionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectionParams, body CreateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectionResponse, error) {
+	rsp, err := c.CreateIntegrationConnection(ctx, provider, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateIntegrationConnectionResponse(rsp)
+}
+
 // ListKnowledgeDocumentsWithResponse request returning *ListKnowledgeDocumentsResponse
 func (c *ClientWithResponses) ListKnowledgeDocumentsWithResponse(ctx context.Context, params *ListKnowledgeDocumentsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeDocumentsResponse, error) {
 	rsp, err := c.ListKnowledgeDocuments(ctx, params, reqEditors...)
@@ -18593,6 +21249,15 @@ func (c *ClientWithResponses) UpdateKnowledgeDocumentTagWithResponse(ctx context
 		return nil, err
 	}
 	return ParseUpdateKnowledgeDocumentTagResponse(rsp)
+}
+
+// FindKnowledgeDocumentTagsWithResponse request returning *FindKnowledgeDocumentTagsResponse
+func (c *ClientWithResponses) FindKnowledgeDocumentTagsWithResponse(ctx context.Context, documentId openapi_types.UUID, params *FindKnowledgeDocumentTagsParams, reqEditors ...RequestEditorFn) (*FindKnowledgeDocumentTagsResponse, error) {
+	rsp, err := c.FindKnowledgeDocumentTags(ctx, documentId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFindKnowledgeDocumentTagsResponse(rsp)
 }
 
 // SearchKnowledgeWithBodyWithResponse request with arbitrary body returning *SearchKnowledgeResponse
@@ -18733,6 +21398,15 @@ func (c *ClientWithResponses) GetNumberOptionsV1NumbersOptionsGetWithResponse(ct
 	return ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp)
 }
 
+// FindNumberPlacesV1NumbersPlacesGetWithResponse request returning *FindNumberPlacesV1NumbersPlacesGetResponse
+func (c *ClientWithResponses) FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error) {
+	rsp, err := c.FindNumberPlacesV1NumbersPlacesGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFindNumberPlacesV1NumbersPlacesGetResponse(rsp)
+}
+
 // QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse request with arbitrary body returning *QuoteNumbersV1NumbersQuotesPostResponse
 func (c *ClientWithResponses) QuoteNumbersV1NumbersQuotesPostWithBodyWithResponse(ctx context.Context, params *QuoteNumbersV1NumbersQuotesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QuoteNumbersV1NumbersQuotesPostResponse, error) {
 	rsp, err := c.QuoteNumbersV1NumbersQuotesPostWithBody(ctx, params, contentType, body, reqEditors...)
@@ -18794,6 +21468,41 @@ func (c *ClientWithResponses) RouteNumberV1NumbersNumberIdPatchWithResponse(ctx 
 	return ParseRouteNumberV1NumbersNumberIdPatchResponse(rsp)
 }
 
+// DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse request returning *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse
+func (c *ClientWithResponses) DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse(ctx context.Context, numberId openapi_types.UUID, params *DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error) {
+	rsp, err := c.DeleteCallFlowV1NumbersNumberIdCallFlowDelete(ctx, numberId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse(rsp)
+}
+
+// GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse request returning *GetCallFlowV1NumbersNumberIdCallFlowGetResponse
+func (c *ClientWithResponses) GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse(ctx context.Context, numberId openapi_types.UUID, params *GetCallFlowV1NumbersNumberIdCallFlowGetParams, reqEditors ...RequestEditorFn) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error) {
+	rsp, err := c.GetCallFlowV1NumbersNumberIdCallFlowGet(ctx, numberId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse(rsp)
+}
+
+// PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse request with arbitrary body returning *PutCallFlowV1NumbersNumberIdCallFlowPutResponse
+func (c *ClientWithResponses) PutCallFlowV1NumbersNumberIdCallFlowPutWithBodyWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	rsp, err := c.PutCallFlowV1NumbersNumberIdCallFlowPutWithBody(ctx, numberId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp)
+}
+
+func (c *ClientWithResponses) PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse(ctx context.Context, numberId openapi_types.UUID, params *PutCallFlowV1NumbersNumberIdCallFlowPutParams, body PutCallFlowV1NumbersNumberIdCallFlowPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	rsp, err := c.PutCallFlowV1NumbersNumberIdCallFlowPut(ctx, numberId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp)
+}
+
 // EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse request returning *EnableSmsV1NumbersNumberIdEnableSmsPostResponse
 func (c *ClientWithResponses) EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse(ctx context.Context, numberId openapi_types.UUID, params *EnableSmsV1NumbersNumberIdEnableSmsPostParams, reqEditors ...RequestEditorFn) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error) {
 	rsp, err := c.EnableSmsV1NumbersNumberIdEnableSmsPost(ctx, numberId, params, reqEditors...)
@@ -18801,6 +21510,58 @@ func (c *ClientWithResponses) EnableSmsV1NumbersNumberIdEnableSmsPostWithRespons
 		return nil, err
 	}
 	return ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp)
+}
+
+// ListPhoneChecksV1PhoneChecksGetWithResponse request returning *ListPhoneChecksV1PhoneChecksGetResponse
+func (c *ClientWithResponses) ListPhoneChecksV1PhoneChecksGetWithResponse(ctx context.Context, params *ListPhoneChecksV1PhoneChecksGetParams, reqEditors ...RequestEditorFn) (*ListPhoneChecksV1PhoneChecksGetResponse, error) {
+	rsp, err := c.ListPhoneChecksV1PhoneChecksGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPhoneChecksV1PhoneChecksGetResponse(rsp)
+}
+
+// StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse request with arbitrary body returning *StartPhoneCheckV1PhoneChecksPostResponse
+func (c *ClientWithResponses) StartPhoneCheckV1PhoneChecksPostWithBodyWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	rsp, err := c.StartPhoneCheckV1PhoneChecksPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) StartPhoneCheckV1PhoneChecksPostWithResponse(ctx context.Context, params *StartPhoneCheckV1PhoneChecksPostParams, body StartPhoneCheckV1PhoneChecksPostJSONRequestBody, reqEditors ...RequestEditorFn) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	rsp, err := c.StartPhoneCheckV1PhoneChecksPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp)
+}
+
+// StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse request returning *StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse
+func (c *ClientWithResponses) StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error) {
+	rsp, err := c.StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx, checkId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp)
+}
+
+// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with arbitrary body returning *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse
+func (c *ClientWithResponses) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	rsp, err := c.ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx, checkId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	rsp, err := c.ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost(ctx, checkId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp)
 }
 
 // ListProvidersWithResponse request returning *ListProvidersResponse
@@ -20605,6 +23366,157 @@ func ParseResendForwardConfirmV1ForwardTargetsAddressResendPostResponse(rsp *htt
 	return response, nil
 }
 
+// ParseSearchIntegrationsResponse parses an HTTP response from a SearchIntegrationsWithResponse call
+func ParseSearchIntegrationsResponse(rsp *http.Response) (*SearchIntegrationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchIntegrationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationCatalogResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListIntegrationConnectionsResponse parses an HTTP response from a ListIntegrationConnectionsWithResponse call
+func ParseListIntegrationConnectionsResponse(rsp *http.Response) (*ListIntegrationConnectionsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListIntegrationConnectionsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationConnectionListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteIntegrationConnectionResponse parses an HTTP response from a DeleteIntegrationConnectionWithResponse call
+func ParseDeleteIntegrationConnectionResponse(rsp *http.Response) (*DeleteIntegrationConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteIntegrationConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateIntegrationConnectSessionResponse parses an HTTP response from a CreateIntegrationConnectSessionWithResponse call
+func ParseCreateIntegrationConnectSessionResponse(rsp *http.Response) (*CreateIntegrationConnectSessionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateIntegrationConnectSessionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest IntegrationConnectSession
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateIntegrationConnectionResponse parses an HTTP response from a CreateIntegrationConnectionWithResponse call
+func ParseCreateIntegrationConnectionResponse(rsp *http.Response) (*CreateIntegrationConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateIntegrationConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest IntegrationConnectionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListKnowledgeDocumentsResponse parses an HTTP response from a ListKnowledgeDocumentsWithResponse call
 func ParseListKnowledgeDocumentsResponse(rsp *http.Response) (*ListKnowledgeDocumentsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -20776,6 +23688,39 @@ func ParseUpdateKnowledgeDocumentTagResponse(rsp *http.Response) (*UpdateKnowled
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseFindKnowledgeDocumentTagsResponse parses an HTTP response from a FindKnowledgeDocumentTagsWithResponse call
+func ParseFindKnowledgeDocumentTagsResponse(rsp *http.Response) (*FindKnowledgeDocumentTagsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FindKnowledgeDocumentTagsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest KnowledgeTagFindResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
@@ -21084,6 +24029,39 @@ func ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp *http.Response) (*GetN
 	return response, nil
 }
 
+// ParseFindNumberPlacesV1NumbersPlacesGetResponse parses an HTTP response from a FindNumberPlacesV1NumbersPlacesGetWithResponse call
+func ParseFindNumberPlacesV1NumbersPlacesGetResponse(rsp *http.Response) (*FindNumberPlacesV1NumbersPlacesGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FindNumberPlacesV1NumbersPlacesGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest NumberPlacesResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseQuoteNumbersV1NumbersQuotesPostResponse parses an HTTP response from a QuoteNumbersV1NumbersQuotesPostWithResponse call
 func ParseQuoteNumbersV1NumbersQuotesPostResponse(rsp *http.Response) (*QuoteNumbersV1NumbersQuotesPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -21235,6 +24213,91 @@ func ParseRouteNumberV1NumbersNumberIdPatchResponse(rsp *http.Response) (*RouteN
 	return response, nil
 }
 
+// ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse parses an HTTP response from a DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse call
+func ParseDeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse(rsp *http.Response) (*DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteCallFlowV1NumbersNumberIdCallFlowDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse parses an HTTP response from a GetCallFlowV1NumbersNumberIdCallFlowGetWithResponse call
+func ParseGetCallFlowV1NumbersNumberIdCallFlowGetResponse(rsp *http.Response) (*GetCallFlowV1NumbersNumberIdCallFlowGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCallFlowV1NumbersNumberIdCallFlowGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FlowOut
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse parses an HTTP response from a PutCallFlowV1NumbersNumberIdCallFlowPutWithResponse call
+func ParsePutCallFlowV1NumbersNumberIdCallFlowPutResponse(rsp *http.Response) (*PutCallFlowV1NumbersNumberIdCallFlowPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutCallFlowV1NumbersNumberIdCallFlowPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FlowOut
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse parses an HTTP response from a EnableSmsV1NumbersNumberIdEnableSmsPostWithResponse call
 func ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp *http.Response) (*EnableSmsV1NumbersNumberIdEnableSmsPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -21262,6 +24325,124 @@ func ParseEnableSmsV1NumbersNumberIdEnableSmsPostResponse(rsp *http.Response) (*
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListPhoneChecksV1PhoneChecksGetResponse parses an HTTP response from a ListPhoneChecksV1PhoneChecksGetWithResponse call
+func ParseListPhoneChecksV1PhoneChecksGetResponse(rsp *http.Response) (*ListPhoneChecksV1PhoneChecksGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPhoneChecksV1PhoneChecksGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStartPhoneCheckV1PhoneChecksPostResponse parses an HTTP response from a StartPhoneCheckV1PhoneChecksPostWithResponse call
+func ParseStartPhoneCheckV1PhoneChecksPostResponse(rsp *http.Response) (*StartPhoneCheckV1PhoneChecksPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StartPhoneCheckV1PhoneChecksPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse parses an HTTP response from a StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse call
+func ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp *http.Response) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse parses an HTTP response from a ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithResponse call
+func ParseConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse(rsp *http.Response) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	}
 

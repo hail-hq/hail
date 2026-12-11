@@ -18,13 +18,16 @@ def test_every_supported_language_has_lines():
 @pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
 def test_language_has_every_line_with_the_org_slot(language):
     lines = CALLER_EMAIL_LINES[language]
-    for named in (lines.subject, lines.first_line, lines.footer):
+    for named in (lines.subject, lines.first_line, lines.footer, lines.footer_spoken):
         assert named.count("{org}") == 1
     # The email list shows the phone call words before a long org name.
     assert not lines.subject.startswith("{org}")
     for unnamed in (lines.subject_unnamed, lines.first_line_unnamed):
         assert unnamed and "{" not in unnamed
     assert lines.footer_unnamed and "{" not in lines.footer_unnamed
+    assert lines.footer_spoken_unnamed and "{" not in lines.footer_spoken_unnamed
+    # An address said on the call has no phone number saved with it.
+    assert lines.footer_spoken != lines.footer
     for line in lines:
         assert "\n" not in line and line == line.strip()
     if language != "en":
@@ -101,3 +104,12 @@ def test_fully_pointed_hebrew_keeps_every_mark():
     words = caller_email_subject(word, None, "he").split(": ", 1)[1]
     # NFC may reorder the marks; none may be lost.
     assert sorted(words) == sorted(word)
+
+
+def test_a_spoken_address_gets_its_own_footer():
+    body = caller_email_body("Hi.", "Northgate Dental", "en", spoken=True)
+    assert body.endswith(
+        "You got this email because someone gave this email address during a"
+        " phone call with Northgate Dental. If that was not you, you can ignore it."
+    )
+    assert "phone number saved" not in caller_email_body("Hi.", None, spoken=True)

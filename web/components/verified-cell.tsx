@@ -1,4 +1,15 @@
-import { isStale, daysSince } from '@/lib/staleness';
+'use client';
+
+import { isStale, daysSince, STALE_AFTER_DAYS } from '@/lib/staleness';
+import { useAsOf } from './render-time';
+
+/** "Stale 32d" when a price was last checked too long ago, else nothing. */
+export function StalePill({ date }: { date: string }) {
+  const asOf = useAsOf();
+  return isStale(date, STALE_AFTER_DAYS, asOf) ? (
+    <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
+  ) : null;
+}
 
 export function VerifiedCell({ date }: { date: string }) {
   return (
@@ -6,7 +17,7 @@ export function VerifiedCell({ date }: { date: string }) {
       <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--color-mute)' }}>
         {date}
       </span>
-      {isStale(date) && <span className="stale-pill">Stale {daysSince(date)}d</span>}
+      <StalePill date={date} />
     </span>
   );
 }
