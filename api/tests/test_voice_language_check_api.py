@@ -331,3 +331,46 @@ async def test_call_with_a_new_voice_when_the_provider_is_down_201(
     )
     assert r.status_code == 201, r.text
     check.assert_awaited_once()
+
+
+async def test_agent_update_naming_another_provider_for_the_voice_is_checked(
+    client: httpx.AsyncClient, own_key, monkeypatch
+) -> None:
+    _, headers = own_key
+    _provider(monkeypatch)
+    created = await client.post(
+        "/agents", json=_agent_body(voice_id="voice-1", language="fr"), headers=headers
+    )
+    assert created.status_code == 201, created.text
+    check = _provider(monkeypatch, False)
+    r = await client.patch(
+        f"/agents/{created.json()['id']}",
+        json={
+            "voice_config": {
+                "voice_id": "voice-1",
+                "language": "fr",
+                "voice_provider": "cartesia",
+            }
+        },
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    check.assert_awaited_once()
+
+
+async def test_call_naming_another_provider_for_the_agent_voice_is_checked(
+    client, async_session, own_key, monkeypatch, livekit_mock, add_phone_number
+) -> None:
+    org_id, headers = own_key
+    await add_phone_number(async_session, org_id)
+    agent = await _saved_agent(async_session, org_id)
+    check = _provider(monkeypatch, False)
+    r = await _place(
+        client,
+        headers,
+        agent_id=str(agent.id),
+        voice_config={"voice_id": "voice-1", "voice_provider": "cartesia"},
+    )
+    assert r.status_code == 422, r.text
+    check.assert_awaited_once()
+    livekit_mock.dispatch_agent.assert_not_awaited()

@@ -295,14 +295,14 @@ async def create_agent(
     tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
-    voice = await _saved_voice(db, principal.organization_id, body.voice_config)
-    if body.voice_enabled:
-        await _check_voice(db, principal.organization_id, voice)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
+    voice = await _saved_voice(db, principal.organization_id, body.voice_config)
+    if body.voice_enabled:
+        await _check_voice(db, principal.organization_id, voice)
     agent = Agent(
         organization_id=principal.organization_id,
         name=body.name,
@@ -433,6 +433,10 @@ async def update_agent(
             # read of the agent and every call it answers.
             changes.pop(field)
     saved = agent.voice_config or {}
+    # The saved voice resent with another provider is a new choice too.
+    new_provider = "voice_config" in changes and (
+        body.voice_config.voice_provider not in (None, saved.get("voice_provider"))
+    )
     if "voice_config" in changes:
         voice = await _saved_voice(
             db, principal.organization_id, body.voice_config, agent.voice_config
@@ -451,6 +455,7 @@ async def update_agent(
     # workspace change must not block an unrelated edit.
     if changes.get("voice_enabled", agent.voice_enabled) and (
         not agent.voice_enabled
+        or new_provider
         or (voice.voice_id, voice.language)
         != (saved.get("voice_id"), saved.get("language"))
     ):

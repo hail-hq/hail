@@ -1041,7 +1041,7 @@ async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | N
             raise ValueError("Invalid model catalogue")
         _model_cache.pop(fingerprint, None)  # a refreshed entry moves to the end
         _model_cache[fingerprint] = (time.monotonic(), rows)
-        if len(_model_cache) > 8:
+        if len(_model_cache) > 256:  # one small list per workspace key
             del _model_cache[next(iter(_model_cache))]
     row = next(
         (r for r in rows if isinstance(r, dict) and r.get("model_id") == model), None

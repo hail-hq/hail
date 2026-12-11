@@ -616,7 +616,11 @@ async def create_call(
     # with no agent sends either. The agent save asks when an agent that
     # takes calls gets a new voice or language.
     agent_voice = (agent.voice_config or {}) if agent else {}
-    ask_own_key = (body.voice_config.voice_id, body.voice_config.language) != (
+    # A call naming another provider for the agent's voice is a new choice.
+    ask_own_key = body.voice_config.voice_provider not in (
+        None,
+        agent_voice.get("voice_provider"),
+    ) or (body.voice_config.voice_id, body.voice_config.language) != (
         agent_voice.get("voice_id"),
         agent_voice.get("language"),
     )
