@@ -10,6 +10,7 @@ we test directly.
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 import re
 from uuid import uuid4
@@ -17,6 +18,8 @@ from uuid import uuid4
 import httpx
 import pytest
 import respx
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import call_tools
 from hailhq.mcp import tools
 from hailhq.mcp.hail_client import HailClient
 from jsonschema import Draft202012Validator
@@ -2125,6 +2128,90 @@ async def test_list_number_regions_returns_the_api_list(client: HailClient) -> N
 
 
 @respx.mock
+async def test_find_number_places_sends_the_search(
+    client: HailClient, tools_by_name
+) -> None:
+    place = {"city": "New York", "region": "NY", "label": "New York, NY, USA"}
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [place], "incomplete": False})
+    )
+    result = await tools.find_number_places(
+        client=client,
+        country_code="US",
+        query="nyc",
+        capabilities=["voice", "voice", "sms"],
+    )
+    assert result == {"places": [place], "incomplete": False}
+    params = route.calls[0].request.url.params
+    assert params["country_code"] == "US"
+    assert params["query"] == "nyc"
+    # Local numbers only; repeats are sent once.
+    assert "number_type" not in params
+    assert params.get_list("capabilities") == ["voice", "sms"]
+    validator = Draft202012Validator(tools_by_name["find_number_places"].output_schema)
+    assert validator.is_valid(result)
+    assert not validator.is_valid({"places": [place]})
+
+
+@respx.mock
+async def test_find_number_places_passes_on_incomplete(client: HailClient) -> None:
+    route = respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(200, json={"places": [], "incomplete": True})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="GB", query="manchester"
+    )
+    assert result == {"places": [], "incomplete": True}
+    assert "capabilities" not in route.calls[0].request.url.params
+
+
+async def test_find_number_places_tool_counts_repeated_capabilities_once(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("hailhq.core.config.settings.hail_auth_url", "")
+    monkeypatch.setattr("hailhq.core.config.settings.hail_api_key", "hl_live_test")
+    # Imported here: building the app at import needs the auth settings above.
+    import hailhq.mcp.server as srv
+
+    srv = importlib.reload(srv)
+    seen = {}
+
+    async def fake(self, **kw):
+        seen.update(kw)
+        return {"places": [], "incomplete": False}
+
+    monkeypatch.setattr("hailhq.mcp.hail_client.HailClient.find_number_places", fake)
+    await srv.mcp_app.call_tool(
+        "find_number_places",
+        {
+            "country_code": "US",
+            "query": "nyc",
+            "capabilities": ["voice", "voice", "sms"],
+        },
+    )
+    assert seen["capabilities"] == ["voice", "sms"]
+
+
+@respx.mock
+async def test_find_number_places_maps_api_errors(client: HailClient) -> None:
+    detail = [
+        {
+            "loc": ["query", "country_code"],
+            "msg": "we don't offer local numbers in ZZ yet",
+            "type": "value_error",
+        }
+    ]
+    respx.get(f"{_BASE_URL}/numbers/places").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    result = await tools.find_number_places(
+        client=client, country_code="ZZ", query="nyc"
+    )
+    assert "error" in result
+    assert "ZZ" in result["error"]
+
+
+@respx.mock
 async def test_list_numbers_sends_limit_and_cursor(client: HailClient) -> None:
     n = _number_response()
     route = respx.get(f"{_BASE_URL}/numbers").mock(
@@ -2615,3 +2702,148 @@ async def test_route_email_domain_refuses_an_agent_with_a_clear(
         clear_agent=True,
     )
     assert result == {"error": "use email_agent_id or clear_agent, not both"}
+
+
+@pytest.mark.parametrize(
+    "kwargs,error",
+    [
+        (
+            {"name_prefix": "sales", "remove_name": True},
+            "use name_prefix or remove_name, not both",
+        ),
+        ({}, "nothing to change: give workspace_prefix, name_prefix or remove_name"),
+    ],
+)
+async def test_set_hail_mail_address_refuses_bad_arguments(
+    client: HailClient, kwargs: dict, error: str
+) -> None:
+    result = await tools.set_hail_mail_address(
+        client=client, domain_id="11111111-1111-1111-1111-111111111111", **kwargs
+    )
+    assert result == {"error": error}
+
+
+@pytest.mark.parametrize("tool", ["create_agent", "update_agent", "place_call"])
+async def test_tools_argument_names_every_tool_each_call_keeps(tools_by_name, tool):
+
+    schema = tools_by_name[tool].input_schema["properties"]["tools"]
+    for spec in call_tools():
+        if spec.on_every_call and spec.name != hail_help.SPEC.name:
+            assert spec.name in schema["description"], (tool, spec.name)
+
+
+def _custom_domain(did: str, domain: str = "mail.example.com", kind: str = "custom"):
+    now = "2026-12-10T00:00:00+00:00"
+    return {
+        "id": did,
+        "organization_id": str(uuid4()),
+        "kind": kind,
+        "domain": domain,
+        "local_prefix_workspace": None,
+        "local_prefix_name": None,
+        "verification_status": "pending",
+        "dns_records": [
+            {
+                "type": "CNAME",
+                "name": "a._domainkey.mail.example.com",
+                "value": "a.dkim.example.net",
+            }
+        ],
+        "mail_from_domain": None,
+        "provider": "ses",
+        "verified_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+@respx.mock
+async def test_add_email_domain_posts_a_custom_domain(client: HailClient) -> None:
+    did = str(uuid4())
+    post = respx.post(f"{_BASE_URL}/email-domains").mock(
+        return_value=httpx.Response(201, json=_custom_domain(did))
+    )
+    result = await tools.add_email_domain(client=client, domain="mail.example.com")
+    assert json.loads(post.calls.last.request.content) == {
+        "kind": "custom",
+        "domain": "mail.example.com",
+    }
+    assert result["id"] == did
+    assert result["dns_records"][0]["type"] == "CNAME"
+
+
+@respx.mock
+async def test_check_email_domain_sends_the_domain(client: HailClient) -> None:
+    route = respx.get(f"{_BASE_URL}/email-domains/check-domain").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "domain": "example.com",
+                "in_use": True,
+                "existing_mx": ["mx.example.net"],
+                "suggested_domain": "inbox.example.com",
+            },
+        )
+    )
+    result = await tools.check_email_domain(client=client, domain="example.com")
+    assert route.calls.last.request.url.params["domain"] == "example.com"
+    assert result["suggested_domain"] == "inbox.example.com"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("kind", "confirm", "needle"),
+    [
+        ("custom", "other.example.com", "mail.example.com"),
+        ("hail_mail", "mail.example.com", "Only a custom domain"),
+    ],
+    ids=["mismatch", "hail_mail"],
+)
+async def test_delete_email_domain_refuses_without_a_match(
+    client: HailClient, kind: str, confirm: str, needle: str
+) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did, kind=kind))
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain=confirm
+    )
+    assert needle in result["error"]
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_delete_email_domain_match_deletes(client: HailClient) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did))
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain="Mail.Example.com "
+    )
+    assert result == {"deleted": True, "domain_id": did, "domain": "mail.example.com"}
+    assert delete.call_count == 1
+
+
+@respx.mock
+async def test_delete_email_domain_reports_a_domain_that_has_sent(
+    client: HailClient,
+) -> None:
+    did = str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(200, json=_custom_domain(did))
+    )
+    respx.delete(f"{_BASE_URL}/email-domains/{did}").mock(
+        return_value=httpx.Response(409, json={"detail": "domain has linked emails"})
+    )
+    result = await tools.delete_email_domain(
+        client=client, domain_id=did, confirm_domain="mail.example.com"
+    )
+    assert result == {"error": "domain has linked emails"}

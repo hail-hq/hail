@@ -13,7 +13,7 @@ with screenshots for each step.
 
 ## Add a SIP trunk to your phone system
 
-Create a connection under **Phone system** in the console (or
+Create a connection under **Your phone system** in the console (or
 `POST /v1/sip-connections`). Then add a generic SIP trunk to your phone
 system with these settings:
 

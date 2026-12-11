@@ -13,7 +13,7 @@ pytestmark = pytest.mark.recreate_schema
 spec = importlib.util.spec_from_file_location(
     "blank_spoken_lines_migration",
     Path(__file__).parents[1]
-    / "migrations/versions/0101_blank_spoken_lines_to_null.py",
+    / "migrations/versions/0105_blank_spoken_lines_to_null.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)

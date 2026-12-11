@@ -30,6 +30,10 @@ class CallerEmailLines(NamedTuple):
     first_line_unnamed: str
     footer: str
     footer_unnamed: str
+    # For an address the caller said on the call: no phone number is saved
+    # with it.
+    footer_spoken: str
+    footer_spoken_unnamed: str
 
 
 # Keyed by ``hailhq.core.languages.SUPPORTED_LANGUAGES``.
@@ -45,6 +49,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "You got this email because someone asked for it during a phone call,"
         " on the phone number saved with this email address. If that was not"
         " you, you can ignore it.",
+        "You got this email because someone gave this email address during a"
+        " phone call with {org}. If that was not you, you can ignore it.",
+        "You got this email because someone gave this email address during a"
+        " phone call. If that was not you, you can ignore it.",
     ),
     "ar": CallerEmailLines(
         "بخصوص مكالمة هاتفية مع {org}",
@@ -57,6 +65,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "وصلتك هذه الرسالة لأن شخصًا طلبها أثناء مكالمة هاتفية، من رقم الهاتف"
         " المحفوظ مع عنوان البريد الإلكتروني هذا. إذا لم يكن الطلب منك، يمكنك"
         " تجاهلها.",
+        "وصلتك هذه الرسالة لأن شخصًا قدّم عنوان البريد الإلكتروني هذا أثناء"
+        " مكالمة هاتفية مع {org}. إذا لم يكن الطلب منك، يمكنك تجاهلها.",
+        "وصلتك هذه الرسالة لأن شخصًا قدّم عنوان البريد الإلكتروني هذا أثناء"
+        " مكالمة هاتفية. إذا لم يكن الطلب منك، يمكنك تجاهلها.",
     ),
     "bg": CallerEmailLines(
         "От телефонен разговор с {org}",
@@ -69,6 +81,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Получавате този имейл, защото някой го е поискал по време на телефонен"
         " разговор от телефонния номер, запазен към този имейл адрес. Ако това не"
         " сте били вие, можете да го пренебрегнете.",
+        "Получавате този имейл, защото някой е посочил този имейл адрес по"
+        " време на телефонен разговор с {org}. Ако това не сте били вие, можете"
+        " да го пренебрегнете.",
+        "Получавате този имейл, защото някой е посочил този имейл адрес по"
+        " време на телефонен разговор. Ако това не сте били вие, можете да го"
+        " пренебрегнете.",
     ),
     "bn": CallerEmailLines(
         "ফোন কলের সূত্রে ({org})",
@@ -81,6 +99,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "আপনি এই ইমেইলটি পেয়েছেন কারণ কেউ একটি ফোন কলের সময়, এই ইমেইল"
         " ঠিকানার সঙ্গে সংরক্ষিত ফোন নম্বর থেকে, এটি চেয়েছিলেন। অনুরোধটি"
         " আপনার না হলে, আপনি এটি উপেক্ষা করতে পারেন।",
+        "আপনি এই ইমেইলটি পেয়েছেন কারণ কেউ {org}-এর সঙ্গে একটি ফোন কলের সময় এই"
+        " ইমেইল ঠিকানাটি দিয়েছিলেন। অনুরোধটি আপনার না হলে, আপনি এটি উপেক্ষা"
+        " করতে পারেন।",
+        "আপনি এই ইমেইলটি পেয়েছেন কারণ কেউ একটি ফোন কলের সময় এই ইমেইল ঠিকানাটি"
+        " দিয়েছিলেন। অনুরোধটি আপনার না হলে, আপনি এটি উপেক্ষা করতে পারেন।",
     ),
     "cs": CallerEmailLines(
         "Z telefonátu s {org}",
@@ -93,6 +116,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Tento e-mail vám přišel, protože o něj někdo požádal během telefonátu,"
         " z telefonního čísla uloženého u této e-mailové adresy. Pokud to nebyla"
         " vaše žádost, můžete ho ignorovat.",
+        "Tento e-mail vám přišel, protože někdo uvedl tuto e-mailovou adresu"
+        " během telefonátu s {org}. Pokud to nebyla vaše žádost, můžete ho"
+        " ignorovat.",
+        "Tento e-mail vám přišel, protože někdo uvedl tuto e-mailovou adresu"
+        " během telefonátu. Pokud to nebyla vaše žádost, můžete ho ignorovat.",
     ),
     "da": CallerEmailLines(
         "Fra et telefonopkald med {org}",
@@ -105,6 +133,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Du har fået denne e-mail, fordi nogen bad om den under et telefonopkald,"
         " fra det telefonnummer, der er gemt med denne e-mailadresse. Hvis det"
         " ikke var dig, kan du se bort fra den.",
+        "Du har fået denne e-mail, fordi nogen oplyste denne e-mailadresse"
+        " under et telefonopkald med {org}. Hvis det ikke var dig, kan du se"
+        " bort fra den.",
+        "Du har fået denne e-mail, fordi nogen oplyste denne e-mailadresse"
+        " under et telefonopkald. Hvis det ikke var dig, kan du se bort fra"
+        " den.",
     ),
     "de": CallerEmailLines(
         "Aus einem Telefonat mit {org}",
@@ -118,6 +152,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Sie erhalten diese E-Mail, weil jemand sie während eines Telefonats"
         " angefordert hat, von der Telefonnummer, die zu dieser E-Mail-Adresse"
         " gespeichert ist. Falls Sie das nicht waren, können Sie sie ignorieren.",
+        "Sie erhalten diese E-Mail, weil jemand diese E-Mail-Adresse während"
+        " eines Telefonats mit {org} angegeben hat. Falls Sie das nicht waren,"
+        " können Sie sie ignorieren.",
+        "Sie erhalten diese E-Mail, weil jemand diese E-Mail-Adresse während"
+        " eines Telefonats angegeben hat. Falls Sie das nicht waren, können Sie"
+        " sie ignorieren.",
     ),
     "el": CallerEmailLines(
         "Από τηλεφωνική κλήση με {org}",
@@ -132,6 +172,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         " τηλεφωνικής κλήσης, από τον αριθμό τηλεφώνου που είναι αποθηκευμένος"
         " με αυτή τη διεύθυνση email. Αν δεν ήσασταν εσείς, μπορείτε να το"
         " αγνοήσετε.",
+        "Λάβατε αυτό το email επειδή κάποιος έδωσε αυτή τη διεύθυνση email κατά"
+        " τη διάρκεια τηλεφωνικής κλήσης με {org}. Αν δεν ήσασταν εσείς,"
+        " μπορείτε να το αγνοήσετε.",
+        "Λάβατε αυτό το email επειδή κάποιος έδωσε αυτή τη διεύθυνση email κατά"
+        " τη διάρκεια τηλεφωνικής κλήσης. Αν δεν ήσασταν εσείς, μπορείτε να το"
+        " αγνοήσετε.",
     ),
     "es": CallerEmailLines(
         "De una llamada telefónica con {org}",
@@ -144,6 +190,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Recibe este correo porque alguien lo pidió durante una llamada"
         " telefónica, desde el número de teléfono guardado con esta dirección de"
         " correo. Si no fue usted, puede ignorarlo.",
+        "Recibe este correo porque alguien dio esta dirección de correo durante"
+        " una llamada telefónica con {org}. Si no fue usted, puede ignorarlo.",
+        "Recibe este correo porque alguien dio esta dirección de correo durante"
+        " una llamada telefónica. Si no fue usted, puede ignorarlo.",
     ),
     "fi": CallerEmailLines(
         "Puhelusta organisaation {org} kanssa",
@@ -157,6 +207,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Sait tämän sähköpostin, koska joku pyysi sitä puhelussa tähän"
         " sähköpostiosoitteeseen tallennetusta puhelinnumerosta. Jos pyyntö ei ollut"
         " sinun, voit jättää viestin huomiotta.",
+        "Sait tämän sähköpostin, koska joku antoi tämän sähköpostiosoitteen"
+        " organisaation {org} kanssa käydyssä puhelussa. Jos pyyntö ei ollut"
+        " sinun, voit jättää viestin huomiotta.",
+        "Sait tämän sähköpostin, koska joku antoi tämän sähköpostiosoitteen"
+        " puhelussa. Jos pyyntö ei ollut sinun, voit jättää viestin huomiotta.",
     ),
     "fr": CallerEmailLines(
         "Suite à un appel téléphonique avec {org}",
@@ -169,6 +224,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Vous recevez cet e-mail parce que quelqu'un l'a demandé lors d'un appel"
         " téléphonique, depuis le numéro de téléphone associé à cette adresse"
         " e-mail. Si ce n'était pas vous, vous pouvez l'ignorer.",
+        "Vous recevez cet e-mail parce que quelqu'un a indiqué cette adresse"
+        " e-mail lors d'un appel téléphonique avec {org}. Si ce n'était pas"
+        " vous, vous pouvez l'ignorer.",
+        "Vous recevez cet e-mail parce que quelqu'un a indiqué cette adresse"
+        " e-mail lors d'un appel téléphonique. Si ce n'était pas vous, vous"
+        " pouvez l'ignorer.",
     ),
     "gu": CallerEmailLines(
         "ફોન કૉલ પરથી ({org})",
@@ -181,6 +242,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "તમને આ ઇમેઇલ મળ્યો કારણ કે કોઈએ એક ફોન કૉલ દરમિયાન, આ ઇમેઇલ સરનામા"
         " સાથે સાચવેલા ફોન નંબર પરથી, તેની વિનંતી કરી હતી. જો આ વિનંતી તમારી"
         " ન હોય, તો આ ઇમેઇલને અવગણી શકાય છે.",
+        "તમને આ ઇમેઇલ મળ્યો કારણ કે કોઈએ {org} સાથેના ફોન કૉલ દરમિયાન આ ઇમેઇલ"
+        " સરનામું આપ્યું હતું. જો આ વિનંતી તમારી ન હોય, તો આ ઇમેઇલને અવગણી શકાય"
+        " છે.",
+        "તમને આ ઇમેઇલ મળ્યો કારણ કે કોઈએ એક ફોન કૉલ દરમિયાન આ ઇમેઇલ સરનામું"
+        " આપ્યું હતું. જો આ વિનંતી તમારી ન હોય, તો આ ઇમેઇલને અવગણી શકાય છે.",
     ),
     "he": CallerEmailLines(
         "בעקבות שיחת טלפון עם {org}",
@@ -192,6 +258,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         " ממנו.",
         "האימייל הזה נשלח כי מישהו ביקש אותו במהלך שיחת טלפון, ממספר הטלפון"
         " ששמור עם כתובת האימייל הזו. אם הבקשה לא הייתה שלך, אפשר להתעלם ממנו.",
+        "האימייל הזה נשלח כי מישהו מסר את כתובת האימייל הזו במהלך שיחת טלפון עם"
+        " {org}. אם הבקשה לא הייתה שלך, אפשר להתעלם ממנו.",
+        "האימייל הזה נשלח כי מישהו מסר את כתובת האימייל הזו במהלך שיחת טלפון."
+        " אם הבקשה לא הייתה שלך, אפשר להתעלם ממנו.",
     ),
     "hi": CallerEmailLines(
         "फ़ोन कॉल से ({org})",
@@ -204,6 +274,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "आपको यह ईमेल इसलिए मिला क्योंकि किसी ने एक फ़ोन कॉल के दौरान, इस ईमेल"
         " पते के साथ सहेजे गए फ़ोन नंबर से, इसका अनुरोध किया था। अगर यह अनुरोध"
         " आपका नहीं था, तो इस ईमेल को अनदेखा किया जा सकता है।",
+        "आपको यह ईमेल इसलिए मिला क्योंकि किसी ने {org} के साथ हुई फ़ोन कॉल के"
+        " दौरान यह ईमेल पता दिया था। अगर यह अनुरोध आपका नहीं था, तो इस ईमेल को"
+        " अनदेखा किया जा सकता है।",
+        "आपको यह ईमेल इसलिए मिला क्योंकि किसी ने एक फ़ोन कॉल के दौरान यह ईमेल"
+        " पता दिया था। अगर यह अनुरोध आपका नहीं था, तो इस ईमेल को अनदेखा किया जा"
+        " सकता है।",
     ),
     "hr": CallerEmailLines(
         "Iz telefonskog poziva s {org}",
@@ -216,6 +292,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Ovu e-poruku primate jer ju je netko zatražio tijekom telefonskog"
         " poziva, s telefonskog broja spremljenog uz ovu adresu e-pošte. Ako to"
         " nije bio vaš zahtjev, možete je zanemariti.",
+        "Ovu e-poruku primate jer je netko naveo ovu adresu e-pošte tijekom"
+        " telefonskog poziva s {org}. Ako to nije bio vaš zahtjev, možete je"
+        " zanemariti.",
+        "Ovu e-poruku primate jer je netko naveo ovu adresu e-pošte tijekom"
+        " telefonskog poziva. Ako to nije bio vaš zahtjev, možete je"
+        " zanemariti.",
     ),
     "hu": CallerEmailLines(
         "Telefonhívás alapján ({org})",
@@ -229,6 +311,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Azért kapta ezt az e-mailt, mert valaki kérte egy telefonhívás során, az"
         " ehhez az e-mail-címhez mentett telefonszámról. Ha nem Ön volt az,"
         " nyugodtan figyelmen kívül hagyhatja.",
+        "Azért kapta ezt az e-mailt, mert valaki megadta ezt az e-mail-címet"
+        " egy {org} szervezettel folytatott telefonhívás során. Ha nem Ön volt"
+        " az, nyugodtan figyelmen kívül hagyhatja.",
+        "Azért kapta ezt az e-mailt, mert valaki megadta ezt az e-mail-címet"
+        " egy telefonhívás során. Ha nem Ön volt az, nyugodtan figyelmen kívül"
+        " hagyhatja.",
     ),
     "id": CallerEmailLines(
         "Dari panggilan telepon dengan {org}",
@@ -241,6 +329,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Anda menerima email ini karena seseorang memintanya saat panggilan"
         " telepon, dari nomor telepon yang tersimpan dengan alamat email ini."
         " Jika itu bukan Anda, Anda dapat mengabaikannya.",
+        "Anda menerima email ini karena seseorang memberikan alamat email ini"
+        " saat panggilan telepon dengan {org}. Jika itu bukan Anda, Anda dapat"
+        " mengabaikannya.",
+        "Anda menerima email ini karena seseorang memberikan alamat email ini"
+        " saat panggilan telepon. Jika itu bukan Anda, Anda dapat"
+        " mengabaikannya.",
     ),
     "it": CallerEmailLines(
         "Da una telefonata con {org}",
@@ -253,6 +347,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Ha ricevuto questa email perché qualcuno l'ha richiesta durante una"
         " telefonata, dal numero di telefono associato a questo indirizzo email."
         " Se non ha fatto Lei questa richiesta, può ignorarla.",
+        "Ha ricevuto questa email perché qualcuno ha indicato questo indirizzo"
+        " email durante una telefonata con {org}. Se non ha fatto Lei questa"
+        " richiesta, può ignorarla.",
+        "Ha ricevuto questa email perché qualcuno ha indicato questo indirizzo"
+        " email durante una telefonata. Se non ha fatto Lei questa richiesta,"
+        " può ignorarla.",
     ),
     "ja": CallerEmailLines(
         "通話より（{org}）",
@@ -265,6 +365,8 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "このメールアドレスに登録された電話番号から、通話中にどなたかが送信を"
         "依頼したため、このメールをお送りしています。お心当たりがない場合は、"
         "このメールを無視してください。",
+        "{org}との通話中にどなたかがこのメールアドレスを伝えたため、このメールをお送りしています。お心当たりがない場合は、このメールを無視してください。",
+        "通話中にどなたかがこのメールアドレスを伝えたため、このメールをお送りしています。お心当たりがない場合は、このメールを無視してください。",
     ),
     "kn": CallerEmailLines(
         "ಫೋನ್ ಕರೆಯಿಂದ ({org})",
@@ -277,6 +379,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "ಯಾರೋ ಒಂದು ಫೋನ್ ಕರೆಯ ಸಮಯದಲ್ಲಿ, ಈ ಇಮೇಲ್ ವಿಳಾಸದೊಂದಿಗೆ ಉಳಿಸಲಾದ ಫೋನ್"
         " ಸಂಖ್ಯೆಯಿಂದ ಇದನ್ನು ಕೇಳಿದ್ದರಿಂದ ನಿಮಗೆ ಈ ಇಮೇಲ್ ಬಂದಿದೆ. ಆ ವಿನಂತಿ"
         " ನಿಮ್ಮದಲ್ಲದಿದ್ದರೆ, ಇದನ್ನು ನಿರ್ಲಕ್ಷಿಸಬಹುದು.",
+        "ಯಾರೋ {org} ಜೊತೆಗಿನ ಫೋನ್ ಕರೆಯ ಸಮಯದಲ್ಲಿ ಈ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನೀಡಿದ್ದರಿಂದ"
+        " ನಿಮಗೆ ಈ ಇಮೇಲ್ ಬಂದಿದೆ. ಆ ವಿನಂತಿ ನಿಮ್ಮದಲ್ಲದಿದ್ದರೆ, ಇದನ್ನು"
+        " ನಿರ್ಲಕ್ಷಿಸಬಹುದು.",
+        "ಯಾರೋ ಒಂದು ಫೋನ್ ಕರೆಯ ಸಮಯದಲ್ಲಿ ಈ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನೀಡಿದ್ದರಿಂದ ನಿಮಗೆ ಈ"
+        " ಇಮೇಲ್ ಬಂದಿದೆ. ಆ ವಿನಂತಿ ನಿಮ್ಮದಲ್ಲದಿದ್ದರೆ, ಇದನ್ನು ನಿರ್ಲಕ್ಷಿಸಬಹುದು.",
     ),
     "ko": CallerEmailLines(
         "전화 통화 관련 안내 ({org})",
@@ -288,6 +395,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         " 이메일을 무시하셔도 됩니다.",
         "이 이메일 주소에 저장된 전화번호로 연결된 통화 중에 누군가 요청하여 이"
         " 이메일이 발송되었습니다. 본인이 요청하지 않았다면 이 이메일을 무시하셔도"
+        " 됩니다.",
+        "{org}의 통화 중에 누군가 이 이메일 주소를 알려 주어 이 이메일이 발송되었습니다. 본인이 요청하지 않았다면 이 이메일을"
+        " 무시하셔도 됩니다.",
+        "통화 중에 누군가 이 이메일 주소를 알려 주어 이 이메일이 발송되었습니다. 본인이 요청하지 않았다면 이 이메일을 무시하셔도"
         " 됩니다.",
     ),
     "mr": CallerEmailLines(
@@ -301,6 +412,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "हा ईमेल तुम्हाला मिळाला कारण कोणीतरी एका फोन कॉलदरम्यान, या ईमेल"
         " पत्त्यासोबत जतन केलेल्या फोन नंबरवरून, याची विनंती केली. ही विनंती"
         " तुमची नसेल, तर हा ईमेल दुर्लक्षित करता येईल.",
+        "हा ईमेल तुम्हाला मिळाला कारण कोणीतरी {org} सोबतच्या फोन कॉलदरम्यान हा"
+        " ईमेल पत्ता दिला. ही विनंती तुमची नसेल, तर हा ईमेल दुर्लक्षित करता"
+        " येईल.",
+        "हा ईमेल तुम्हाला मिळाला कारण कोणीतरी एका फोन कॉलदरम्यान हा ईमेल पत्ता"
+        " दिला. ही विनंती तुमची नसेल, तर हा ईमेल दुर्लक्षित करता येईल.",
     ),
     "ms": CallerEmailLines(
         "Daripada panggilan telefon dengan {org}",
@@ -313,6 +429,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Anda menerima e-mel ini kerana seseorang memintanya semasa panggilan"
         " telefon, daripada nombor telefon yang disimpan bersama alamat e-mel"
         " ini. Jika itu bukan anda, anda boleh mengabaikannya.",
+        "Anda menerima e-mel ini kerana seseorang memberikan alamat e-mel ini"
+        " semasa panggilan telefon dengan {org}. Jika itu bukan anda, anda"
+        " boleh mengabaikannya.",
+        "Anda menerima e-mel ini kerana seseorang memberikan alamat e-mel ini"
+        " semasa panggilan telefon. Jika itu bukan anda, anda boleh"
+        " mengabaikannya.",
     ),
     "nl": CallerEmailLines(
         "Van een telefoongesprek met {org}",
@@ -327,6 +449,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "U ontvangt deze e-mail omdat iemand erom heeft gevraagd tijdens een"
         " telefoongesprek, vanaf het telefoonnummer dat bij dit e-mailadres is"
         " opgeslagen. Was u dat niet, dan kunt u deze e-mail negeren.",
+        "U ontvangt deze e-mail omdat iemand dit e-mailadres heeft opgegeven"
+        " tijdens een telefoongesprek met {org}. Was u dat niet, dan kunt u"
+        " deze e-mail negeren.",
+        "U ontvangt deze e-mail omdat iemand dit e-mailadres heeft opgegeven"
+        " tijdens een telefoongesprek. Was u dat niet, dan kunt u deze e-mail"
+        " negeren.",
     ),
     "no": CallerEmailLines(
         "Fra en telefonsamtale med {org}",
@@ -339,6 +467,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Du fikk denne e-posten fordi noen ba om den under en telefonsamtale, fra"
         " telefonnummeret som er lagret med denne e-postadressen. Hvis det ikke"
         " var deg, kan du se bort fra den.",
+        "Du fikk denne e-posten fordi noen oppga denne e-postadressen under en"
+        " telefonsamtale med {org}. Hvis det ikke var deg, kan du se bort fra"
+        " den.",
+        "Du fikk denne e-posten fordi noen oppga denne e-postadressen under en"
+        " telefonsamtale. Hvis det ikke var deg, kan du se bort fra den.",
     ),
     "pl": CallerEmailLines(
         "Po rozmowie telefonicznej z {org}",
@@ -351,6 +484,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Otrzymujesz ten e-mail, ponieważ ktoś poprosił o niego podczas rozmowy"
         " telefonicznej, z numeru telefonu zapisanego z tym adresem e-mail."
         " Jeśli to nie Ty, możesz go zignorować.",
+        "Otrzymujesz ten e-mail, ponieważ ktoś podał ten adres e-mail podczas"
+        " rozmowy telefonicznej z {org}. Jeśli to nie Ty, możesz go zignorować.",
+        "Otrzymujesz ten e-mail, ponieważ ktoś podał ten adres e-mail podczas"
+        " rozmowy telefonicznej. Jeśli to nie Ty, możesz go zignorować.",
     ),
     "pt": CallerEmailLines(
         "De uma chamada com {org}",
@@ -363,6 +500,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Você recebeu este e-mail porque alguém o pediu durante uma chamada, a"
         " partir do número de telefone associado a este endereço de e-mail. Se"
         " não foi você, pode ignorá-lo.",
+        "Você recebeu este e-mail porque alguém informou este endereço de"
+        " e-mail durante uma chamada com {org}. Se não foi você, pode"
+        " ignorá-lo.",
+        "Você recebeu este e-mail porque alguém informou este endereço de"
+        " e-mail durante uma chamada. Se não foi você, pode ignorá-lo.",
     ),
     "ro": CallerEmailLines(
         "În urma unui apel telefonic cu {org}",
@@ -375,6 +517,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Ați primit acest e-mail pentru că cineva l-a solicitat în timpul unui"
         " apel telefonic, de pe numărul de telefon salvat pentru această adresă"
         " de e-mail. Dacă nu ați fost dumneavoastră, îl puteți ignora.",
+        "Ați primit acest e-mail pentru că cineva a indicat această adresă de"
+        " e-mail în timpul unui apel telefonic cu {org}. Dacă nu ați fost"
+        " dumneavoastră, îl puteți ignora.",
+        "Ați primit acest e-mail pentru că cineva a indicat această adresă de"
+        " e-mail în timpul unui apel telefonic. Dacă nu ați fost dumneavoastră,"
+        " îl puteți ignora.",
     ),
     "ru": CallerEmailLines(
         "По телефонному звонку с {org}",
@@ -388,6 +536,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Вы получили это письмо, потому что кто-то запросил его во время"
         " телефонного звонка с номера телефона, сохранённого для этого адреса"
         " электронной почты. Если это были не вы, просто проигнорируйте его.",
+        "Вы получили это письмо, потому что кто-то назвал этот адрес"
+        " электронной почты во время телефонного звонка с {org}. Если это были"
+        " не вы, просто проигнорируйте его.",
+        "Вы получили это письмо, потому что кто-то назвал этот адрес"
+        " электронной почты во время телефонного звонка. Если это были не вы,"
+        " просто проигнорируйте его.",
     ),
     "sk": CallerEmailLines(
         "Z telefonátu s {org}",
@@ -400,6 +554,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Tento e-mail vám prišiel, pretože oň niekto požiadal počas telefonátu,"
         " z telefónneho čísla uloženého pri tejto e-mailovej adrese. Ak to"
         " nebola vaša žiadosť, môžete ho ignorovať.",
+        "Tento e-mail vám prišiel, pretože niekto uviedol túto e-mailovú adresu"
+        " počas telefonátu s {org}. Ak to nebola vaša žiadosť, môžete ho"
+        " ignorovať.",
+        "Tento e-mail vám prišiel, pretože niekto uviedol túto e-mailovú adresu"
+        " počas telefonátu. Ak to nebola vaša žiadosť, môžete ho ignorovať.",
     ),
     "sv": CallerEmailLines(
         "Från ett telefonsamtal med {org}",
@@ -412,6 +571,11 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Du fick det här mejlet eftersom någon bad om det under ett"
         " telefonsamtal, från telefonnumret som är sparat med den här"
         " e-postadressen. Om det inte var du kan du ignorera det.",
+        "Du fick det här mejlet eftersom någon uppgav den här e-postadressen"
+        " under ett telefonsamtal med {org}. Om det inte var du kan du ignorera"
+        " det.",
+        "Du fick det här mejlet eftersom någon uppgav den här e-postadressen"
+        " under ett telefonsamtal. Om det inte var du kan du ignorera det.",
     ),
     "ta": CallerEmailLines(
         "தொலைபேசி அழைப்பிலிருந்து ({org})",
@@ -426,6 +590,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         " சேமிக்கப்பட்ட தொலைபேசி எண்ணிலிருந்து கேட்டதால், இந்த மின்னஞ்சல்"
         " உங்களுக்கு வந்தது. அந்தக் கோரிக்கை உங்களுடையது இல்லையென்றால், இதைப்"
         " புறக்கணிக்கலாம்.",
+        "யாரோ ஒருவர் {org} உடனான தொலைபேசி அழைப்பின்போது இந்த மின்னஞ்சல்"
+        " முகவரியைக் கொடுத்ததால், இந்த மின்னஞ்சல் உங்களுக்கு வந்தது. அந்தக்"
+        " கோரிக்கை உங்களுடையது இல்லையென்றால், இதைப் புறக்கணிக்கலாம்.",
+        "யாரோ ஒருவர் ஒரு தொலைபேசி அழைப்பின்போது இந்த மின்னஞ்சல் முகவரியைக்"
+        " கொடுத்ததால், இந்த மின்னஞ்சல் உங்களுக்கு வந்தது. அந்தக் கோரிக்கை"
+        " உங்களுடையது இல்லையென்றால், இதைப் புறக்கணிக்கலாம்.",
     ),
     "te": CallerEmailLines(
         "ఫోన్ కాల్ నుండి ({org})",
@@ -438,6 +608,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "ఎవరో ఒక ఫోన్ కాల్ సమయంలో, ఈ ఈమెయిల్ చిరునామాతో సేవ్ చేసిన ఫోన్ నంబర్"
         " నుండి అడిగినందున మీకు ఈ ఈమెయిల్ వచ్చింది. ఆ అభ్యర్థన మీది కాకపోతే,"
         " దీన్ని పట్టించుకోనవసరం లేదు.",
+        "ఎవరో {org}తో జరిగిన ఫోన్ కాల్ సమయంలో ఈ ఈమెయిల్ చిరునామాను ఇచ్చినందున"
+        " మీకు ఈ ఈమెయిల్ వచ్చింది. ఆ అభ్యర్థన మీది కాకపోతే, దీన్ని"
+        " పట్టించుకోనవసరం లేదు.",
+        "ఎవరో ఒక ఫోన్ కాల్ సమయంలో ఈ ఈమెయిల్ చిరునామాను ఇచ్చినందున మీకు ఈ"
+        " ఈమెయిల్ వచ్చింది. ఆ అభ్యర్థన మీది కాకపోతే, దీన్ని పట్టించుకోనవసరం"
+        " లేదు.",
     ),
     "th": CallerEmailLines(
         "จากการโทรศัพท์กับ {org}",
@@ -450,6 +626,10 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "คุณได้รับอีเมลนี้เพราะมีผู้ขอระหว่างการโทรศัพท์"
         " จากหมายเลขโทรศัพท์ที่บันทึกไว้กับที่อยู่อีเมลนี้ หากไม่ใช่คุณ"
         " สามารถเพิกเฉยต่ออีเมลนี้ได้",
+        "คุณได้รับอีเมลนี้เพราะมีผู้ให้ที่อยู่อีเมลนี้ไว้ระหว่างการโทรศัพท์กับ"
+        " {org} หากไม่ใช่คุณ สามารถเพิกเฉยต่ออีเมลนี้ได้",
+        "คุณได้รับอีเมลนี้เพราะมีผู้ให้ที่อยู่อีเมลนี้ไว้ระหว่างการโทรศัพท์"
+        " หากไม่ใช่คุณ สามารถเพิกเฉยต่ออีเมลนี้ได้",
     ),
     "tl": CallerEmailLines(
         "Mula sa isang tawag sa telepono kasama ang {org}",
@@ -464,6 +644,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Natanggap mo ang email na ito dahil may humiling nito habang may tawag"
         " sa telepono, mula sa numero ng telepono na naka-save sa email address"
         " na ito. Kung hindi ikaw iyon, maaari mo itong balewalain.",
+        "Natanggap mo ang email na ito dahil may nagbigay ng email address na"
+        " ito habang may tawag sa telepono kasama ang {org}. Kung hindi ikaw"
+        " iyon, maaari mo itong balewalain.",
+        "Natanggap mo ang email na ito dahil may nagbigay ng email address na"
+        " ito habang may tawag sa telepono. Kung hindi ikaw iyon, maaari mo"
+        " itong balewalain.",
     ),
     "tr": CallerEmailLines(
         "Telefon görüşmesi üzerine ({org})",
@@ -476,6 +662,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Bu e-postayı, biri bir telefon görüşmesi sırasında bu e-posta adresiyle"
         " kayıtlı telefon numarasından istediği için aldınız. Bu siz"
         " değilseniz, e-postayı yok sayabilirsiniz.",
+        "Bu e-postayı, biri {org} ile yapılan bir telefon görüşmesi sırasında"
+        " bu e-posta adresini verdiği için aldınız. Bu siz değilseniz,"
+        " e-postayı yok sayabilirsiniz.",
+        "Bu e-postayı, biri bir telefon görüşmesi sırasında bu e-posta adresini"
+        " verdiği için aldınız. Bu siz değilseniz, e-postayı yok"
+        " sayabilirsiniz.",
     ),
     "uk": CallerEmailLines(
         "Після телефонного дзвінка з {org}",
@@ -488,6 +680,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Ви отримали цей лист, бо хтось попросив його під час телефонного"
         " дзвінка з номера телефону, збереженого для цієї адреси електронної"
         " пошти. Якщо це були не ви, можете його проігнорувати.",
+        "Ви отримали цей лист, бо хтось назвав цю адресу електронної пошти під"
+        " час телефонного дзвінка з {org}. Якщо це були не ви, можете його"
+        " проігнорувати.",
+        "Ви отримали цей лист, бо хтось назвав цю адресу електронної пошти під"
+        " час телефонного дзвінка. Якщо це були не ви, можете його"
+        " проігнорувати.",
     ),
     "vi": CallerEmailLines(
         "Từ cuộc gọi điện thoại với {org}",
@@ -500,6 +698,12 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "Bạn nhận được email này vì có người đã yêu cầu trong một cuộc gọi điện"
         " thoại, từ số điện thoại được lưu cùng địa chỉ email này. Nếu đó không"
         " phải là bạn, bạn có thể bỏ qua email này.",
+        "Bạn nhận được email này vì có người đã cung cấp địa chỉ email này"
+        " trong một cuộc gọi điện thoại với {org}. Nếu đó không phải là bạn,"
+        " bạn có thể bỏ qua email này.",
+        "Bạn nhận được email này vì có người đã cung cấp địa chỉ email này"
+        " trong một cuộc gọi điện thoại. Nếu đó không phải là bạn, bạn có thể"
+        " bỏ qua email này.",
     ),
     "zh": CallerEmailLines(
         "来自与{org}的通话",
@@ -510,6 +714,8 @@ CALLER_EMAIL_LINES: dict[str, CallerEmailLines] = {
         "提出了请求。如果不是您本人，请忽略此邮件。",
         "您收到此邮件，是因为有人在一次通话中，通过此邮箱地址关联的电话号码"
         "提出了请求。如果不是您本人，请忽略此邮件。",
+        "您收到此邮件，是因为有人在与{org}的通话中提供了此邮箱地址。如果不是您本人，请忽略此邮件。",
+        "您收到此邮件，是因为有人在一次通话中提供了此邮箱地址。如果不是您本人，请忽略此邮件。",
     ),
 }
 

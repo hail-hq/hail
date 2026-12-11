@@ -7,7 +7,7 @@ would reject or rewrite the caller ID) and vice versa.
 ``CARRIERS`` is the one place that names the carriers. Quotes, orders and
 release reach a carrier only through its ``Carrier`` entry. Adding a carrier
 is one adapter module in ``providers/voice/`` with the interface functions
-(``offers``, ``place_order``, ``order_outcome``, ``release``, ``leg_costs``
+(``offers``, ``stock``, ``place_order``, ``order_outcome``, ``release``, ``leg_costs``
 and, when it registers end users after the purchase, ``revoke``) plus one
 entry here.
 """
@@ -157,6 +157,17 @@ class Carrier:
         ],
         Awaitable[list[CarrierOffer]],
     ]
+    # Whether there is stock, from the inventory search and no per-number
+    # rules: the region of each number found, None for a number with no
+    # region. (country, number type, capabilities, city, US/CA state code,
+    # the most numbers to return). A carrier drops numbers it has no price
+    # to sell at, when it knows that without a request per number (Twilio
+    # asks for its country price, kept 10 minutes). ``offers`` can still
+    # drop a number for its rules.
+    stock: Callable[
+        [str, NumberType, list[str], str | None, str | None, int | None],
+        Awaitable[list[str | None]],
+    ]
     # Buy one quoted number once, never retried: (number id, offer). Returns
     # the carrier order id when ``async_orders``, else the owned resource id.
     place_order: Callable[[UUID, CarrierOffer], Awaitable[str]]
@@ -208,6 +219,7 @@ CARRIERS: dict[str, Carrier] = {
         "sms/status",
         async_orders=False,
         offers=twilio.offers,
+        stock=twilio.stock,
         place_order=twilio.place_order,
         order_outcome=twilio.order_outcome,
         release=twilio.release,
@@ -223,6 +235,7 @@ CARRIERS: dict[str, Carrier] = {
         "sms/telnyx",
         async_orders=True,
         offers=telnyx.offers,
+        stock=telnyx.stock,
         place_order=telnyx.place_order,
         order_outcome=telnyx.order_outcome,
         release=telnyx.release,
@@ -239,6 +252,7 @@ CARRIERS: dict[str, Carrier] = {
         None,
         async_orders=True,
         offers=didww.offers,
+        stock=didww.stock,
         place_order=didww.place_order,
         order_outcome=didww.order_outcome,
         release=didww.release,

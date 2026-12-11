@@ -89,8 +89,7 @@ Re-run the probe if LiveKit changes how trunks or caller IDs work.
 Before the first customer, place 6 calls at the same time on one connection. On a 3CX connection each agent call holds 2 of 3CX's simultaneous calls: the test needs a 3CX licence with at least 12, or place half the licence's count. Watch:
 
 - Voicebot CPU stays below 70%.
-- LiveKit project limits shared by every call. Past them a recording fails while the call continues, and interruption detection falls back to voice activity detection:
-  - Recordings (egress) running at once stay below the project's limit.
+- LiveKit project limits shared by every call. Past them interruption detection falls back to voice activity detection:
   - Adaptive interruption requests per minute stay below the project's limit.
   - Adaptive interruption concurrent connections stay below the project's limit.
 - Read the limits in the LiveKit Cloud console for the project.

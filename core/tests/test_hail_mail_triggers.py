@@ -7,7 +7,7 @@ import pytest
 from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.models import EmailDomain, RetiredHailMailAddress
 from hailhq.core.schemas import RESERVED_WORKSPACE_PREFIXES
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 
@@ -313,3 +313,133 @@ async def test_a_head_belongs_to_one_org(async_session) -> None:
 
     with pytest.raises(IntegrityError):
         await _add(async_session, _row(uuid.uuid4(), tail="globex"))
+
+
+# A hail-mail address without a name prefix: <workspace>@<base>.
+
+
+def _bare(org_id, head="alice") -> EmailDomain:
+    row = _row(org_id, head=head)
+    row.local_prefix_name = None
+    row.domain = f"{head}@mail.hail.so"
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_bare_address_records_an_empty_name_on_release(async_session) -> None:
+    org = uuid.uuid4()
+    row = await _add(async_session, _bare(org))
+    row_id = row.id
+
+    await _set_head(async_session, row_id, "bob")
+    assert await _retired(async_session) == [("alice", "", org)]
+
+    # Releasing the same bare address again updates that one record.
+    await async_session.execute(
+        update(EmailDomain)
+        .where(EmailDomain.id == row_id)
+        .values(
+            local_prefix_workspace="alice",
+            local_prefix_name=None,
+            domain="alice@mail.hail.so",
+        )
+    )
+    await async_session.commit()
+    await async_session.execute(delete(EmailDomain).where(EmailDomain.id == row_id))
+    await async_session.commit()
+
+    assert sorted(await _retired(async_session)) == [
+        ("alice", "", org),
+        ("bob", "", org),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_other_org_cannot_take_a_released_bare_address(async_session) -> None:
+    row = await _add(async_session, _bare(uuid.uuid4()))
+    await async_session.execute(delete(EmailDomain).where(EmailDomain.id == row.id))
+    await async_session.commit()
+
+    with pytest.raises(IntegrityError) as refused:
+        await _add(async_session, _bare(uuid.uuid4()))
+    assert _sqlstate(refused) == "23505"
+
+
+@pytest.mark.asyncio
+async def test_name_cannot_be_cleared_to_a_bare_address_another_org_retired(
+    async_session,
+) -> None:
+    row = await _add(async_session, _row(uuid.uuid4()))
+    row_id = row.id
+    await _retire(async_session, tail="")
+
+    with pytest.raises(IntegrityError) as refused:
+        await async_session.execute(
+            update(EmailDomain)
+            .where(EmailDomain.id == row_id)
+            .values(local_prefix_name=None, domain="alice@mail.hail.so")
+        )
+    assert _sqlstate(refused) == "23505"
+    assert "hail-mail address alice is retired" in str(refused.value.orig)
+    await async_session.rollback()
+
+    # A named address next to it is still free.
+    await _set_tail(async_session, row_id, "sales")
+
+
+@pytest.mark.asyncio
+async def test_name_can_be_cleared_when_no_other_org_retired_the_bare_address(
+    async_session,
+) -> None:
+    org = uuid.uuid4()
+    row = await _add(async_session, _row(org))
+    row_id = row.id
+    await _retire(async_session, tail="", org=org)
+
+    await async_session.execute(
+        update(EmailDomain)
+        .where(EmailDomain.id == row_id)
+        .values(local_prefix_name=None, domain="alice@mail.hail.so")
+    )
+    await async_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_name_is_refused(async_session) -> None:
+    row = _row(uuid.uuid4())
+    row.local_prefix_name = ""
+    with pytest.raises(IntegrityError) as refused:
+        await _add(async_session, row)
+    assert _sqlstate(refused) == "23514"
+
+
+@pytest.mark.asyncio
+async def test_an_older_role_name_head_cannot_go_bare(async_session) -> None:
+    await async_session.execute(
+        text(
+            "ALTER TABLE email_domains "
+            "DISABLE TRIGGER email_domains_guard_hail_mail_head"
+        )
+    )
+    row = _row(uuid.uuid4(), head="postmaster")
+    async_session.add(row)
+    await async_session.flush()
+    await async_session.execute(
+        text(
+            "ALTER TABLE email_domains "
+            "ENABLE TRIGGER email_domains_guard_hail_mail_head"
+        )
+    )
+    await async_session.commit()
+    row_id = row.id
+
+    with pytest.raises(IntegrityError) as refused:
+        await async_session.execute(
+            update(EmailDomain)
+            .where(EmailDomain.id == row_id)
+            .values(local_prefix_name=None, domain="postmaster@mail.hail.so")
+        )
+    assert _sqlstate(refused) == "23514"
+    await async_session.rollback()
+
+    await _set_tail(async_session, row_id, "sales")

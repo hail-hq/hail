@@ -14,8 +14,8 @@ Data only: no table or column changes. Columns: ``agents.first_message``,
 ``agents.ai_disclosure_line`` and ``organization_call_settings.ai_disclosure_line``.
 Idempotent. The downgrade does nothing: the spaces carried no meaning.
 
-Revision ID: 0101
-Revises: 0100
+Revision ID: 0105
+Revises: 0104
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ import sys
 
 from alembic import op
 
-revision: str = "0101"
-down_revision: str | None = "0100"
+revision: str = "0105"
+down_revision: str | None = "0104"
 branch_labels = None
 depends_on = None
 

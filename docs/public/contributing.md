@@ -28,6 +28,20 @@ Full stack in Docker:
 - Bundled Postgres: `docker compose -f docker-compose.yml -f docker-compose.local.yml up`
 - Managed Postgres (set `DATABASE_URL` to your hosted URL first): `docker compose up`
 
+## Costs website tests
+
+Run these commands from the repository root after `pnpm install --frozen-lockfile`:
+
+```bash
+pnpm --filter @hail-hq/web exec playwright install chromium
+pnpm --filter @hail-hq/web test
+```
+
+The first command installs the browser once. On Linux CI, use
+`playwright install --with-deps chromium` to install its system libraries too.
+The test command builds the site, then checks real pages in Chromium.
+Tests start their own local server and close it when they finish.
+
 ## Database migrations
 
 The schema lives in [`api/migrations/versions/`](https://github.com/hail-hq/hail/tree/main/api/migrations/versions). The Alembic config is in [`api/alembic.ini`](https://github.com/hail-hq/hail/blob/main/api/alembic.ini); `DATABASE_URL` overrides the config default.
@@ -66,6 +80,18 @@ From the repo root, run `uv run --package hailhq-mcp --extra dev pytest mcp/test
 
 - For tool additions, removals, or behavior changes, check the tool description, input descriptions, output schema, and behavior annotations against the implementation. Verify what clients receive through `tools/list` and check output schemas against actual structured results.
 - Update the [MCP guide](./mcp.md) wherever the tool catalog, examples, workflows, warnings, or client setup change. Link to the published tool schemas for exact field definitions and constraints.
+
+## Publishing ownership verification files
+
+Put the exact file the verifier requests in the app that owns the requested hostname and path.
+
+- For `https://api.hail.so/.well-known/<filename>`, add the file under `api/hailhq/api/public/.well-known/`.
+- For `https://mcp.hail.so/.well-known/<filename>`, add the file under `mcp/hailhq/mcp/public/.well-known/`.
+- For `https://hail.so/<path>`, add the file at the matching path under `hail-website/public/`. Root-level `/.well-known/` files belong to the website app even when verifying content under `/docs` or `/costs`.
+
+The API and MCP apps register files at startup on Hail Cloud. The directory can be absent until the first file is needed. API and MCP files ship through the normal VM rollout, and website files ship through Vercel. Keep generated responses such as OAuth discovery and the MCP registry manifest in their existing handlers.
+
+After rollout, request the exact HTTPS URL without credentials. Check for HTTP 200, the expected content type, and a response body that matches the file byte for byte.
 
 ## Commit style
 

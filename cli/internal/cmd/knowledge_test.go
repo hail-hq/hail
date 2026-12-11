@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hail-hq/hail/cli/internal/client"
 )
 
 func TestKnowledgeAdd_UploadsThenAdds(t *testing.T) {
@@ -116,5 +118,202 @@ func TestAgentsUpdate_Knowledge(t *testing.T) {
 	_ = json.Unmarshal(srv.lastBody, &body)
 	if body["knowledge"] != true {
 		t.Errorf("body: %s", srv.lastBody)
+	}
+}
+
+func taggedDocument() map[string]any {
+	return map[string]any{
+		"id": "66666666-6666-6666-6666-666666666666", "name": "Manual",
+		"content_type": "application/pdf", "size_bytes": 10, "status": "ready",
+		"error": nil, "piece_count": 3, "created_at": time.Now(), "updated_at": time.Now(),
+		"tags": []map[string]any{
+			{"type": "brand", "value": "Northgate Solar", "source": "auto"},
+			{"type": "serial_id", "value": "NX-3600", "source": "manual"},
+			{"type": "serial_id", "value": "NX-5000", "source": "manual"},
+		},
+	}
+}
+
+func TestKnowledgeTag_SendsEachTypeAsAList(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPatch || r.URL.Path != "/v1/knowledge/documents/66666666-6666-6666-6666-666666666666/tags" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var got map[string]any
+		_ = json.Unmarshal(body, &got)
+		bodies = append(bodies, got)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--serial-id", "NX-3600", "--serial-id", "NX-5000", "--clear-brands",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("requests: %v", bodies)
+	}
+	if bodies[0]["type"] != "brand" || len(bodies[0]["values"].([]any)) != 0 {
+		t.Errorf("brand body: %v", bodies[0])
+	}
+	if bodies[1]["type"] != "serial_id" || len(bodies[1]["values"].([]any)) != 2 {
+		t.Errorf("serial body: %v", bodies[1])
+	}
+	if !strings.Contains(stdout, "Brands:     Northgate Solar (found by Hail)") ||
+		!strings.Contains(stdout, "Serial IDs: NX-3600, NX-5000 (set by your team)") {
+		t.Errorf("stdout: %q", stdout)
+	}
+}
+
+func TestKnowledgeTag_NeedsAChange(t *testing.T) {
+	_, _, err := runRoot(t, map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": "http://127.0.0.1:1"},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666")
+	if err == nil || !strings.Contains(err.Error(), "--brand") {
+		t.Fatalf("err: %v", err)
+	}
+}
+
+func TestKnowledgeFindTags_And_ListBySerialID(t *testing.T) {
+	srv := newFakeServer(t, http.StatusAccepted, map[string]any{
+		"document_id": "66666666-6666-6666-6666-666666666666", "parts": 4,
+	})
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "find-tags", "66666666-6666-6666-6666-666666666666",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPost || srv.lastReq.URL.Path != "/v1/knowledge/documents/66666666-6666-6666-6666-666666666666/tags/find" {
+		t.Errorf("request: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	if !strings.Contains(stdout, "reading 4 part(s)") {
+		t.Errorf("stdout: %q", stdout)
+	}
+	list := newFakeServer(t, http.StatusOK, map[string]any{"items": []any{taggedDocument()}, "next_cursor": nil})
+	if _, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": list.URL},
+		"knowledge", "list", "--serial-id", "nx 3600",
+	); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	q := list.lastReq.URL.Query()
+	if q.Get("tag_type") != "serial_id" || q.Get("tag_value") != "nx 3600" {
+		t.Errorf("query: %v", q)
+	}
+}
+
+func TestKnowledgeTag_ChecksValuesBeforeAnyRequest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--brand", "Northgate Solar", "--serial-id=--/--",
+	)
+	if err == nil || !strings.Contains(err.Error(), "needs at least one letter or digit") || calls != 0 {
+		t.Fatalf("err: %v, calls: %d", err, calls)
+	}
+}
+
+func TestKnowledgeTag_SaysWhatWasSavedWhenTheSecondTypeFails(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--brand", "Northgate Solar", "--serial-id", "NX-3600",
+	)
+	if err == nil || !strings.Contains(err.Error(), "brands saved; serial IDs not saved") {
+		t.Fatalf("err: %v", err)
+	}
+}
+
+func TestCheckTagValue_MatchesTheAPIRules(t *testing.T) {
+	cases := []struct {
+		kind  string
+		value string
+		ok    bool
+	}{
+		{"serial_id", "NX-3600", true},
+		{"serial_id", "〇〇", true},
+		{"serial_id", "--/--", false},
+		{"serial_id", strings.Repeat("N", 65), false},
+		{"serial_id", "NX" + strings.Repeat(" ", 300) + "3600", false},
+		{"brand", strings.Repeat("a", 255), true},
+		{"brand", "  ", false},
+	}
+	for _, c := range cases {
+		kind := client.KnowledgeDocumentTagUpdateTypeBrand
+		if c.kind == "serial_id" {
+			kind = client.KnowledgeDocumentTagUpdateTypeSerialId
+		}
+		if err := checkTagValue(kind, c.value); (err == nil) != c.ok {
+			t.Errorf("%s %q: err %v", c.kind, c.value, err)
+		}
+	}
+}
+
+func TestKnowledgeTag_JSONPartialSaveAndClearedLines(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"detail":"try again"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(taggedDocument())
+	}))
+	t.Cleanup(srv.Close)
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"--json", "knowledge", "tag", "66666666-6666-6666-6666-666666666666",
+		"--brand", "Northgate Solar", "--serial-id", "NX-3600",
+	)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var out map[string]any
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("stdout is not one JSON object: %q", stdout)
+	}
+	if out["saved"].([]any)[0] != "brand" || out["not_saved"].([]any)[0] != "serial_id" || out["document"] == nil {
+		t.Errorf("out: %v", out)
+	}
+
+	calls = 0
+	stdout, _, err = runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"knowledge", "tag", "66666666-6666-6666-6666-666666666666", "--clear-brands",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(stdout, "Brands:     none (set by your team)") {
+		t.Errorf("stdout: %q", stdout)
 	}
 }

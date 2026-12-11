@@ -4,7 +4,7 @@ Run `uv run --directory core --extra dev pytest tests/test_prompts.py` after a p
 Run `uv run --directory api pytest tests/test_agents_api.py` against a local test database after an API change.
 
 [`core/prompts.py`](../../core/hailhq/core/prompts.py) owns the shared voice and SMS framing.
-`PLATFORM_PRIVACY` protects internal instructions. `VOICE_CONFIGURATION_HELP` owns spoken product guidance. Every voice call carries only a short `SETTINGS_HELP_STUB`; the guide itself is returned by the `hail_settings_help` tool (`core/hailhq/core/agent_tools/hail_help.py`), added to every call. `PRIVACY_REMINDER` repeats the privacy rule after the customer text. Send and history rules live in the tool descriptions.
+`PLATFORM_PRIVACY` protects internal instructions. `VOICE_CONFIGURATION_HELP` owns spoken product guidance. A voice call with a workspace member on the line carries a short `SETTINGS_HELP_STUB`; the guide itself is returned by the `hail_settings_help` tool (`core/hailhq/core/agent_tools/hail_help.py`). The tool is `members_only`: on any other call the voicebot leaves it out, and the stub's ToolLine swaps in `SETTINGS_HELP_OUTSIDER` (a one-sentence apology, no Hail, console or settings). `PRIVACY_REMINDER` repeats the privacy rule after the customer text. Send and history rules live in the tool descriptions.
 The voice and text workers compose this framing with customer-authored `system_prompt` instructions.
 Customer instructions remain visible and editable. Shared framing does not belong in customer responses.
 `GET /v1/agents/prompt-templates` is retired and returns 410, including for workspace administrators.
@@ -89,9 +89,14 @@ these rules; this is model guidance, not a new runtime permission check.
 Existing duration limits and interruption handling still apply.
 
 A tool spec with `on_every_call=True` stays on every call, whatever the
-`tools` list says, and is kept when building the other tools fails. Today
-that is `end_call`, `send_dtmf` and the settings guide. Such a tool must need no
-database or API.
+`tools` list says, and skips the availability check. Today that is
+`end_call`, `extend_call`, `send_dtmf`, `wait_for_other_party`, the
+settings guide and `search_knowledge` (which needs `search_knowledge`, set
+only when the agent uses the knowledge base). A tool that
+cannot run without part of the call's context names it in `needs`
+(`extend_call` needs `api` and `time_limit`): a call without it does not get
+the tool, and the fallback after a failed build keeps only every-call tools
+whose needs it has (no API there).
 
 A prompt sentence that names a tool, or relies on one, is a `ToolLine`:
 `TOOL_LINES` in `core/hailhq/core/prompts.py` for the call prompt, and
@@ -261,6 +266,49 @@ the caller's own address on file, with limits. Caller ID can be faked.
   `agent.email.blocked` audit row.
 - An unknown name and a name shared by several people get one answer, so a
   caller cannot probe the saved contacts.
+- No address in the contact book: the connected Zendesk user found by the
+  caller's number (`_keep_help_desk_email`, at most 4 s, before the call
+  row lock). A send the refusals that need no recipient would stop
+  (`_email_refusal`: funds, the per-call cap, the email and agent caps) or
+  a replay never waits for it. The call's `metadata.help_desk_email`
+  (`HELP_DESK_EMAIL_META`), committed at once, holds `none`, `failed`, or
+  `found:` and an HMAC-SHA256 of the call id and the address (key derived
+  from `HAIL_PROVIDER_SECRET_KEY`), never the address: call reads and
+  webhooks echo call metadata.
+  - `found:`: a spelled address is checked against the hash without a new
+    lookup and never replaces the help desk address; `me` without one
+    looks the address up again, and a failed lookup then keeps the hash.
+  - `failed` (an error or the 4 s wait ran out): `me` without an address
+    answers "could not be checked, try again" and looks again next time; a
+    spelled address takes the spoken path below, with its caps.
+  - No secret key (self-host): the address found is used for that send
+    and nothing is kept; a spelled address is compared with it in memory.
+- Still none: the caller may spell one (`email_address`, only with `me`).
+  This reverses the old "no spoken address" rule for the caller's own
+  follow-up only (owner decision, 2026-12-09). Caps: one per call, one per
+  address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a day. Its
+  own footer (`footer_spoken`). A different spoken address never replaces
+  one on file. Only when the workspace has an address to send from does
+  the refusal ask for one; otherwise it offers to take a message. Once the call's spelled address got its email, a new `me`
+  with nothing on file answers the limit, not "ask them to spell it".
+- An email to the caller goes out from the address routed to the call's
+  agent (`_routed_reply_domain`), and only then is it marked
+  `metadata.caller_follow_up = "true"` (a call email). Under `members`,
+  `sender_refusal` lets through a DMARC-proven reply that references a call
+  email (to the caller's own address, never to a contact named on the
+  call) sent from that address to that exact address alone (`reply_address`:
+  case and a trailing dot ignored, a `+tag` kept), within `FOLLOW_UP_REPLY_WINDOW` (14 days from the
+  call email). The agent's reply in that thread stores the call email's id
+  under `caller_follow_up` (`follow_up_root`), so a reply that references
+  only the agent's latest reply passes too, for as many rounds as the
+  thread cap allows. The run's history and thread include the call email
+  (`_call_email_to`), shown as the agent's own words. The "you answer"
+  tool line, first answer and retry alike, is only for a hail-mail sender:
+  a custom domain sends from `noreply@`. The run then treats them as an
+  outside sender (`sender_trust`), not a member.
+- Spoken addresses are counted as `spoken_address_key` (lowercase, no
+  trailing dot, no `+tag`: only these spam caps fold `+tag` aliases), stored in `metadata.spoken_address`, under a
+  per-workspace advisory lock (`spoken-email:<org>`).
 
 In an email run, `me` is the sender that DMARC proved. Like a name saved
 with their address, it sends its own email, and the run's reply still

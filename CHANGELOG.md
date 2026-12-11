@@ -4,13 +4,224 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- Number search by digits: `contains` and `ends_with` on `POST /numbers/quotes`, plus `e164` to quote one exact number again. A search returns a longer list of numbers. MCP `quote_numbers` takes the same fields.
+- Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
+- Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
+- Calls: most of your agent's turns go straight to the point, without an acknowledgement.
+- Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
+- Calls, texts and email: your agent mentions the other person's local time or where they are only when the task needs it.
 
 ### Fixed
 
 - A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+
+## [0.55.0] (2026-12-11)
+
+Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.
+Your agent keeps calls quick.
+Set up your own email domain, turn it on or off, and change your hail-mail address from your AI assistant.
+
+Component versions cut alongside this release:
+**`sdk-v0.33.0`** (PyPI), **`cli-v0.48.0`** (Homebrew + GitHub Releases), MCP registry **0.10.0**.
+One database migration: a hail-mail address may have no name after the `+`.
+
+### Added
+
+- Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a marketing call or text whose content shows the recipient did not agree to hear from you.
+- Texts your agent writes that look like sales or promotional messages are not sent.
+- Email: turn sending from a custom domain on or off from MCP (`set_email_domain_sending`), the CLI (`hail email domain sending`) and the SDK (`sends_enabled`).
+- MCP: set up your own email domain from your AI assistant: `check_email_domain`, `add_email_domain`, `get_email_domain`, `check_email_domain_dns`, `verify_email_domain` and `delete_email_domain`.
+- Email: the name after the `+` in a hail-mail address is optional. Send `local_prefix_name` as `null` or `""` for `<workspace>@<base>` (CLI: `--local-prefix-name ""`, SDK: `local_prefix_name=""`, or `clear_local_prefix_name=True` on `patch`). Change the address later from MCP (`set_hail_mail_address`) or the CLI (`hail email domain address`).
+
+### Changed
+
+- Calls: your agent keeps calls quick. It acknowledges in a word or two, reads back only details that are costly to get wrong, and files a help desk request without reading it all back.
+- Knowledge base: your agent reads the text around the best match in a document, so a data sheet whose tables are split across pages gives the right figure.
+- Calls: your agent reads product and model codes without saying "dash", and says it only when the caller asks to hear the code again.
+
+## [0.54.0] (2026-12-10)
+
+Your agent searches your documents during calls, texts, and email, understands product codes even when they are misheard, and offers the closest codes when none match exactly.
+On a call, your agent can send the answer by text or email, and it answers the caller when they reply.
+
+Component versions cut alongside this release:
+**`cli-v0.47.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Added
+
+- Knowledge base: your agent searches your documents again with other spellings when the first passages do not answer, and tells the caller it is checking.
+- Knowledge base: when a product code matches none in your files, your agent offers the closest codes.
+- Calls: the knowledge search reads the caller's last few sentences together, and spoken numbers are written as digits where speech recognition can.
+- Calls: your agent can follow up by email even when the caller's address is not saved, and answers their reply.
+
+### Changed
+
+- Call recordings are made by the voicebot itself and no longer use LiveKit recording minutes. Each is one stereo file, the agent on the left and everyone else on the right, including the person a call is handed over to and keypad tones.
+- Calls: long numbers and codes are read with a clear pause between groups, in every voice.
+- Calls: asked to say a number or code more slowly, the agent says it two characters at a time.
+
+### Fixed
+
+- Calls: every voice pauses between the groups of a long number without saying "point".
+
+## [0.53.0] (2026-12-09)
+
+Your agent waits quietly when someone asks it to hold, and reads long numbers and codes slowly, one group at a time.
+Give an agent an email address and it answers that email inbox right away.
+
+Component versions cut alongside this release:
+**`cli-v0.46.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Added
+
+- Agents with help desk tools on get default steps for them: check the person's tickets first, add to an open ticket instead of opening another, check a new request with them before filing it, and speak of their request, not of tickets. The agent's own instructions win when they differ.
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
+
+### Changed
+
+- Email: routing an address to an agent with Email off turns its Email on, instead of refusing. An agent that already answers another address keeps its Email setting.
+- Calls Hail places: the agent starts its greeting sooner after a person answers.
+- Calls: asked to say a number or code more slowly, the agent says it one group at a time and checks that you got it.
+- If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
+- Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+- Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
+- Calls: only workspace members on the line hear how to change the agent's setup; other callers get a short apology.
+- Calls: the agent stays in the call's language and says it cannot switch, instead of offering to.
+- A call with `agent_id` that sends only part of `voice_config` keeps the agent's other settings, and its voice while the language stays the same.
+
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long spelled numbers and codes are read in short groups, with a pause between them.
+- Calls: no voice reads the agent's spelling markup aloud when it spells out a code or number.
+- Calls: a word heard inside hold music no longer ends a hold, and music on the line no longer makes the agent ask whether it can be heard.
+- Calls: after a silent stretch the agent asks whether the other person is still there, not to repeat themselves.
+- Calls: the agent acknowledges a request to wait once.
+- Calls: the agent gives details when asked, not before.
+- Calls: the agent presses a menu key only after the menu offers it.
+- Calls: the agent confirms the result before it ends a business call.
+- Calls: a slow database no longer delays the start of a call.
+
+## [0.52.0] (2026-12-07)
+
+Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
+Your agent can add time to a call that needs it, and the call hangs up cleanly at its time limit.
+
+Component versions cut alongside this release:
+**`sdk-v0.32.0`** (PyPI), **`cli-v0.45.0`** (Homebrew + GitHub Releases), MCP registry **0.9.0**.
+No database migration.
+
+### Added
+
+- Find numbers by place: type a city, a nickname like NYC, or a borough. Nicknames need the optional `GOOGLE_CLOUD_API_KEY`, a Google Cloud key that can call Places API (New).
+- `GET /v1/numbers/places` turns what you typed into up to 5 places with local numbers in stock, each with the `city` and `region` to send to `POST /v1/numbers/quotes`.
+- MCP: `find_number_places`.
+- CLI: `hail numbers places <query> --country US`.
+- SDK: `client.numbers.places(country_code, query)`.
+- Your agent can add time to a call that needs it (`extend_call`, on every call), and is reminded to wrap up before the time limit.
+
+### Changed
+
+- `GOOGLE_API_KEY` is renamed `GEMINI_API_KEY`: move its value. Hail's key names now say which API each key calls.
+- At the time limit, the call really hangs up after the goodbye, also on calls without a handover.
+
+## [0.51.0] (2026-12-07)
+
+Hail tags each knowledge base file with its brands and serial IDs, and you can set them yourself from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**`sdk-v0.31.0`** (PyPI), **`cli-v0.44.0`** (Homebrew + GitHub Releases), MCP registry **0.8.0**.
+No database migration.
+
+### Added
+
+- Knowledge base: Hail finds the brands and serial IDs (model or product codes) in each file it reads and tags the file with them.
+- `POST /v1/knowledge/documents/{id}/tags/find` reads the whole file, not only its start, and replaces its automatic tags. For large files such as spreadsheets.
+- MCP: `set_knowledge_document_tags` and `find_knowledge_document_tags`. `list_knowledge_documents` filters by `tag_type` and `tag_value`.
+- CLI: `hail knowledge tag`, `hail knowledge find-tags`, and `hail knowledge list --brand` or `--serial-id`. `hail knowledge get` shows a document's tags.
+- SDK: `client.knowledge.set_document_tags`, `find_document_tags`, and `list_documents(tag_type=..., tag_value=...)`.
+
+### Changed
+
+- Tags you set on a document stay as you set them: Hail never changes that tag type on that document again.
+
+## [0.50.0] (2026-12-07)
+
+Gemini, xAI and AssemblyAI voices, Charon as the default voice, several tag values per
+knowledge base document, and call flows and phone checks in the API.
+
+Component versions cut alongside this release:
+**`cli-v0.43.2`** (Homebrew + GitHub Releases), MCP registry **0.7.2**. The SDK is unchanged.
+Two database migrations: knowledge base tags hold several values, and new call flow and phone check tables.
+
+### Added
+
+- Call flows: `GET`, `PUT` and `DELETE /v1/numbers/{id}/call-flow` set what happens to a number's incoming calls.
+- Phone checks: `POST /v1/phone-checks` confirms a phone with a 6-digit code, by text or by call.
+- Knowledge base: a document holds several values of each tag type, including the new `serial_id` type (a model or product code). `GET /v1/knowledge/documents` takes `tag_type` and `tag_value`.
+- Pick and preview Gemini, xAI, and AssemblyAI voices for your calls, in more languages.
+- Connect your own Gemini, xAI, or AssemblyAI API keys for speech.
+- `voice_config.voice_provider` names the provider of an agent's or call's voice. Hail fills it in when you save a voice.
+
+### Changed
+
+- `PATCH /v1/numbers/{id}` with `voice_agent_id` answers 409 when the number has a call flow with more steps than one agent.
+- Calls answered by Claude Sonnet 5.5 on Bedrock: the agent starts its reply sooner.
+- One Google key: `GOOGLE_API_KEY` now also serves knowledge base embeddings. `GEMINI_API_KEY` is removed; move its value to `GOOGLE_API_KEY`.
+- Charon is Hail's default voice in every language it speaks. Saved voices stay.
+- A voice that is not one of Hail's voices needs your own key for its voice provider.
+- If a voice stops working during a call, the agent goes on in another voice and says so once.
+- The voice picker shows Charon first, then Hail's other phone voices, chosen to stay available for years.
+- On Hail's speech key, calls use Hail's speech model. Choosing another model needs your own key.
+
+### Fixed
+
+- Calls through a phone menu: no extra turn right after the greeting.
+- Call recordings are saved and shown again.
+
+## [0.49.0] (2026-12-03)
+
+Excel files and long tables in the knowledge base are searchable, down to one row.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.1`** (PyPI), **`cli-v0.43.1`** (Homebrew + GitHub Releases), MCP registry **0.7.1**.
+One data migration: stored Excel files are read again.
+
+### Changed
+
+- Documents: the embedding key is read from `GEMINI_API_KEY` (empty: `GOOGLE_API_KEY`).
+- Documents: Excel files are read and searchable, sheet by sheet, and long tables are searchable down to one row.
+- Documents: after a rate limit from the embedding service, Hail sends fewer pieces per request and waits as long as the service asks.
+
+## [0.48.0] (2026-12-03)
+
+Search for a phone number by its digits, or quote one exact number again, in the API,
+MCP server, SDK and CLI. Calls answer sooner, call recording is part of the call price, and
+plan minutes can pay a call's per-call fee.
+
+Component versions cut alongside this release:
+**`sdk-v0.30.0`** (PyPI), **`cli-v0.43.0`** (Homebrew + GitHub Releases), MCP registry **0.7.0**.
+No database migration.
+
+### Added
+
+- Number catalogs: `in_stock` and `stock_checked_at` on each row, from the weekly carrier sync.
+- Number search by digits (`contains`, `ends_with`) and by exact number (`e164`) on `POST /numbers/quotes`, MCP `quote_numbers`, the SDK (`numbers.quotes()`, `numbers.acquire()`) and the CLI (`--contains`, `--ends-with`, `--e164` on `hail numbers quotes` and `hail numbers acquire`).
+
+### Changed
+
+- Calls: the agent answers sooner after the other party stops talking.
+- Plans: plan minutes pay a call's per-call fee before the balance, at call start, for inbound calls and on handover.
+- Call recording is included in the call price. The API and `hail call --recording` help say so.
+- Call rates: Telnyx rates from its 2026-11-30 rate update, and DIDWW outbound rates added to `costs/voice.json`.
+
+### Fixed
+
+- Voice: OpenAI reasoning models get tool requests that OpenAI accepts. The house chat model and pickup transcription read `OPENAI_API_BASE_URL` (blank: OpenAI's default).
+- A late recording update no longer undoes a failed, finished or unavailable recording, and an upload that ends after a recording was deleted is removed too.
 
 ## [0.47.0] (2026-12-02)
 

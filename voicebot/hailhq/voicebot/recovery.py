@@ -2,6 +2,8 @@
 
 VAD activity is deliberately not progress: otherwise continuous noise would
 keep resetting the timer. Interim STT protects legitimate long utterances.
+VAD does decide the words of the prompt: after a silent line the agent asks
+whether they are still there, never to repeat something nobody said.
 https://docs.livekit.io/reference/agents/events/
 """
 
@@ -16,6 +18,18 @@ from uuid import UUID
 from livekit.agents import AgentSession
 
 logger = logging.getLogger("hailhq.voicebot")
+
+# Audio was heard since the agent last spoke: noise, a lost transcript, or
+# words that never got a reply.
+CANT_HEAR = (
+    "In the conversation's language, briefly tell the caller you are having "
+    "trouble hearing them and ask them to repeat. One sentence."
+)
+# No audio at all since the last progress.
+STILL_THERE = (
+    "In the conversation's language, briefly ask whether they are still "
+    "there. One short sentence."
+)
 
 
 class ConversationRecovery:
@@ -37,8 +51,15 @@ class ConversationRecovery:
         self._call_id = call_id
         self._last_progress = clock()
         self._attempted = False
+        # Any audio from the other party since the last progress.
+        self._heard = False
         self._finished = False
         self._task: asyncio.Task | None = None
+
+        @session.on("user_state_changed")
+        def on_user_state(event) -> None:
+            if event.new_state == "speaking":
+                self._heard = True
 
         @session.on("user_input_transcribed")
         def on_transcript(event) -> None:
@@ -53,6 +74,7 @@ class ConversationRecovery:
         def on_agent_state(event) -> None:
             if event.new_state in ("speaking", "thinking"):
                 self._last_progress = clock()
+                self._heard = False
 
         @session.on("close")
         def on_close(_event) -> None:
@@ -74,10 +96,12 @@ class ConversationRecovery:
             "thinking",
         ):
             self._last_progress = self._clock()
+            self._heard = False
             return
         if self._clock() - self._last_progress < self._timeout:
             return
         self._last_progress = self._clock()
+        heard, self._heard = self._heard, False
         if self._attempted:
             self._finished = True
             logger.warning(
@@ -87,16 +111,15 @@ class ConversationRecovery:
             return
         self._attempted = True
         logger.warning(
-            "call_id=%s conversation stalled; asking caller to repeat", self._call_id
+            "call_id=%s conversation stalled; %s",
+            self._call_id,
+            "asking caller to repeat" if heard else "asking if anyone is there",
         )
         self._session.clear_user_turn()
         # No tools during a recovery prompt. Uninterruptible playout breaks a
         # repeated noise/false-interruption loop; the prompt uses the call language.
         self._session.generate_reply(
-            instructions=(
-                "In the conversation's language, briefly tell the caller you are "
-                "having trouble hearing them and ask them to repeat. One sentence."
-            ),
+            instructions=CANT_HEAR if heard else STILL_THERE,
             tool_choice="none",
             allow_interruptions=False,
         )

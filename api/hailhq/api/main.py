@@ -23,8 +23,10 @@ from hailhq.api.number_orders import (
     retry_unreleased_numbers,
     sync_sms_setup,
 )
+from hailhq.api.public_verification import register_verification_files
 from hailhq.api.ratelimit import GeneralRateLimitMiddleware
 from hailhq.api.routes import agents as agents_routes
+from hailhq.api.routes import call_flows as call_flows_routes
 from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import contacts as contacts_routes
 from hailhq.api.routes import email_attachments as email_attachments_routes
@@ -37,6 +39,7 @@ from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.api.routes import oauth_callback as oauth_callback_routes
+from hailhq.api.routes import phone_checks as phone_checks_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
 from hailhq.api.routes import sip_connections as sip_connections_routes
@@ -53,6 +56,7 @@ from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.internal import agent as internal_agent
 from hailhq.api.routes.internal import browser_sessions
 from hailhq.api.routes.internal import call_settings as internal_call_settings
+from hailhq.api.routes.internal import call_time as internal_call_time
 from hailhq.api.routes.internal import dsar as internal_dsar
 from hailhq.api.routes.internal import numbers as internal_numbers
 from hailhq.api.routes.internal import org_closures as internal_org_closures
@@ -79,6 +83,7 @@ from hailhq.core.pool import sweep_pool_reservations
 from hailhq.core.providers.email.ses import SesEmailProvider
 from hailhq.core.providers.telnyx import close_http_client
 from hailhq.core.reconcile import sweep_stale_calls
+from hailhq.core.recordings import sweep_stale_recordings
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.secret_cipher import SecretCipher, SecretKeyMissing
 from hailhq.core.telemetry import (
@@ -139,11 +144,22 @@ async def _backstop_sweeper_loop() -> None:
                 stale_calls = await sweep_stale_calls(session, grace_seconds=grace)
                 released = await sweep_pool_reservations(session, grace_seconds=grace)
                 await session.commit()
+            # Own transaction: it deletes storage objects while it holds row
+            # locks, and must not delay or roll back the two sweeps above.
+            async with session_scope() as session:
+                stale_recordings = await sweep_stale_recordings(session)
+                await session.commit()
             if stale_calls:
                 logger.warning(
                     "call reconciler force-closed %d stale call(s): %s",
                     len(stale_calls),
                     stale_calls,
+                )
+            if stale_recordings:
+                logger.warning(
+                    "recording sweeper failed %d unfinished recording(s): %s",
+                    len(stale_recordings),
+                    stale_recordings,
                 )
             if released:
                 logger.warning(
@@ -555,6 +571,8 @@ _CUSTOMER_ROUTERS = [
     email_domains_routes.router,
     forward_targets_routes.router,
     numbers_routes.router,
+    call_flows_routes.router,
+    phone_checks_routes.router,
     webhooks_routes.router,
     unsubscribe_routes.router,
     # Before sms_routes: GET /sms/{sms_id} would capture /sms/trial.
@@ -582,6 +600,7 @@ app.include_router(internal_call_settings.router)
 app.include_router(internal_voices.router)
 app.include_router(internal_dsar.router)
 app.include_router(internal_agent.router)
+app.include_router(internal_call_time.router)
 app.include_router(internal_numbers.router)
 app.include_router(verifications_routes.admin_router)
 
@@ -594,3 +613,4 @@ def healthz() -> dict[str, str]:
 
 app.include_router(browser_sessions.router)
 app.include_router(oauth_callback_routes.router)
+register_verification_files(app)

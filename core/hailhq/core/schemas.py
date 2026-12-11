@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,7 +17,14 @@ from hailhq.core.file_uploads import (
     valid_content_type,
 )
 from hailhq.core.hail_mail import ROLE_MAILBOXES
-from hailhq.core.languages import Language
+from hailhq.core.knowledge.tags import (
+    MAX_TAG_CHARS,
+    MAX_TAG_VALUES_PER_REQUEST,
+    TagType,
+    check_tag_value,
+    unique_tag_values,
+)
+from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
 from hailhq.core.telephony_catalog import catalog_countries
@@ -29,6 +36,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    StringConstraints,
     ValidationInfo,
     computed_field,
     field_validator,
@@ -139,9 +147,18 @@ class LLMConfig(BaseModel):
         )
     )
     api_key: str = Field(
-        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back."
+        min_length=1,
+        description="API key sent to the BYO LLM endpoint. Write-only — never echoed back.",
     )
     model: str = Field(description="Model name to request from the BYO LLM endpoint.")
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str) -> str:
+        # Refuse a blank key before the call is placed, not after it rings.
+        if not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
     @field_validator("base_url")
     @classmethod
@@ -184,8 +201,10 @@ class VoiceConfig(BaseModel):
         default=None,
         description=(
             "Per-call TTS voice override, applied to whichever TTS "
-            "provider serves the call. Omitted: the organization's or "
-            "environment's default voice."
+            "provider serves the call. Use one of Hail's voices, or a voice "
+            "from the provider of the workspace's own speech key; any other "
+            "voice returns 422. Omitted: the organization's or environment's "
+            "default voice."
         ),
     )
     language: Language | None = Field(
@@ -197,6 +216,22 @@ class VoiceConfig(BaseModel):
             "Omitted: the providers' defaults (English)."
         ),
     )
+    voice_provider: TTSProvider | None = Field(
+        default=None,
+        description=(
+            "Text-to-speech provider that owns voice_id. Omitted: Hail finds "
+            "it when the voice is saved, from the provider's voice list."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _provider_needs_a_voice(self) -> "VoiceConfig":
+        # Clearing the voice clears its provider. Clients that edit the saved
+        # config (CLI `--voice ""`) send the old provider without a voice.
+        # Only a value to clear: assigning marks the field as sent.
+        if not self.voice_id and self.voice_provider is not None:
+            self.voice_provider = None
+        return self
 
 
 class ConsentAttestationMixin(BaseModel):
@@ -235,17 +270,40 @@ class ConsentAttestationMixin(BaseModel):
     )
 
 
+def _phone_message_type(noun: str) -> Any:
+    """``message_type`` for calls and texts: the mixin's field, plus the
+    two refusals of the send intent check
+    (``compliance_gate._intent_refusal``). Email has no intent check."""
+    return Field(
+        default="informational",
+        description=(
+            "'marketing' additionally requires a non-empty consent_source. "
+            "Use 'informational' for transactional/service communications. "
+            f"Hail refuses a {noun} that reads like a sales or promotional "
+            "message with 403 when it is marked 'informational', or when its "
+            "content shows the recipient did not agree to hear from you."
+        ),
+    )
+
+
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
+# Call.metadata keys of a phone check code call (hailhq.core.phone_checks);
+# POST /calls rejects them too.
+PHONE_CHECK_METADATA_PREFIX = "phone_check_"
 # Call.metadata key Hail writes when it hides an inbound caller, read back as
 # ``CallResponse.caller_hidden_reason``; POST /calls rejects it.
 CALLER_HIDDEN_META = "caller_hidden_reason"
 # The phone system sent one of the workspace's own numbers as the caller.
 CALLER_HIDDEN_OWN_NUMBER = "phone_system_sent_own_number"
 CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
+# Call.metadata key the agent's send_email writes about the caller's help
+# desk email ("none", "failed", or "found:" and a keyed hash, never the
+# address); POST /calls rejects it.
+HELP_DESK_EMAIL_META = "help_desk_email"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -264,6 +322,8 @@ def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
 
 class CallCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("call")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."
@@ -306,7 +366,13 @@ class CallCreate(ConsentAttestationMixin):
     )
     recording_enabled: bool | None = Field(
         default=None,
-        description="Best-effort audio recording for this call. true records and false does not, whatever the workspace setting. Null inherits the agent, then the workspace. Recording failure never prevents the call. The recording-enabled call rate applies regardless of capture outcome.",
+        description=(
+            "Best-effort audio recording for this call. True enables recording "
+            "and false disables it, overriding the agent and workspace. "
+            "Null inherits the agent, then the workspace. "
+            "Recording failure never prevents the call. Recording is included "
+            "in the call price."
+        ),
     )
     ai_disclosure: bool = Field(
         default=True,
@@ -334,8 +400,9 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object attached to the call and echoed back on "
             "reads. Not interpreted by Hail. Keys starting with "
-            "'recording_' and the keys 'failure_code' and "
-            "'caller_hidden_reason' are reserved and rejected."
+            "'recording_' and the keys 'failure_code', "
+            "'caller_hidden_reason' and 'help_desk_email' are reserved and "
+            "rejected."
         ),
     )
 
@@ -344,15 +411,22 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership check calls are found by theirs. A caller
-        # must not be able to plant them.
+        # and retention. Ownership and phone code check calls are found by
+        # theirs. HELP_DESK_EMAIL_META says what the send route found of the
+        # caller's help desk email. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
             if isinstance(k, str)
             and (
-                k.startswith((RESERVED_CALL_METADATA_PREFIX, PBX_CHECK_METADATA_PREFIX))
-                or k in ("failure_code", CALLER_HIDDEN_META)
+                k.startswith(
+                    (
+                        RESERVED_CALL_METADATA_PREFIX,
+                        PBX_CHECK_METADATA_PREFIX,
+                        PHONE_CHECK_METADATA_PREFIX,
+                    )
+                )
+                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
             )
         )
         if bad:
@@ -365,7 +439,10 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide); a saved agent's "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus Hail's settings guide when a workspace member is on the "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base); a saved agent's "
             "HTTP tools stay on. "
             "Tool names are validated "
             "against the server's registry."
@@ -377,7 +454,9 @@ class CallCreate(ConsentAttestationMixin):
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
-            "explicitly on this request wins. Satisfies the system_prompt "
+            "explicitly on this request wins. voice_config merges key by "
+            "key: a request that keeps the agent's language and names no "
+            "voice keeps the agent's voice. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),
@@ -489,14 +568,17 @@ class CallResponse(BaseModel):
         description="The telephony provider's identifier for this call leg, if assigned."
     )
     livekit_room: str | None = Field(
-        description="Name of the LiveKit room hosting this call's media session, if one was created."
+        description="Name of the media room for this call, if one was created."
     )
     initial_prompt: str | None = Field(
         description="The system_prompt this call was created with, if any."
     )
     recording_enabled: bool = Field(
         default=False,
-        description="Whether the recording-enabled call rate applies, regardless of capture outcome.",
+        description=(
+            "Whether recording was enabled for this call. "
+            "See recording_status for the capture outcome."
+        ),
     )
     recording_status: str = Field(
         default="disabled",
@@ -545,6 +627,8 @@ class CallListResponse(BaseModel):
 
 class SmsCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("text")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."
@@ -765,6 +849,79 @@ class SmsTrialPhoneConfirm(BaseModel):
     )
 
 
+PhoneCheckStatus = Literal["pending", "verified", "stopped"]
+
+
+class PhoneCheckCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone_e164: str = Field(
+        description=(
+            "The phone to check, in E.164 (e.g. +12025550123). Hail sends a "
+            "6-digit code to it."
+        )
+    )
+    method: Literal["sms", "call"] = Field(
+        description=(
+            "How the code arrives: 'sms' texts it, 'call' places a short call "
+            "that reads it twice (for phones that cannot get texts)."
+        )
+    )
+    language: Language = Field(
+        default="en", description="The language the code call speaks."
+    )
+
+
+class PhoneCheckConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(
+        # ``[0-9]``: ``\d`` also matches non-ASCII digits.
+        pattern=r"^[0-9]{6}$",
+        description="The 6-digit code the phone received.",
+    )
+
+
+class PhoneCheckResponse(BaseModel):
+    id: UUID = Field(description="The phone check's id.")
+    phone_e164: str = Field(description="The checked phone in E.164.")
+    method: Literal["sms", "call", "existing"] = Field(
+        description=(
+            "How the last code was sent. 'existing': the phone was a handover "
+            "contact before phone checks, so it needed no code."
+        )
+    )
+    status: PhoneCheckStatus = Field(
+        description=(
+            "'verified': Hail may forward or hand calls to the phone. "
+            "'pending': waiting for the code. 'stopped': call flows do not "
+            "ring the phone until a new code is confirmed."
+        )
+    )
+    verified_at: datetime | None = Field(
+        description="When the phone was last verified. Null until then."
+    )
+    last_send: Literal["sent", "unconfirmed"] | None = Field(
+        description=(
+            "The last code send. 'sent': the carrier took the text, or the "
+            "call was placed. 'unconfirmed': the carrier did not answer in "
+            "time, so the code may still arrive; offer a new code if none "
+            "comes. Null when no code send is on record (method 'existing')."
+        )
+    )
+    created_at: datetime = Field(description="When the first code was sent.")
+
+
+class PhoneCheckListResponse(BaseModel):
+    items: list[PhoneCheckResponse] = Field(
+        description="The workspace's phone checks in this page, newest first."
+    )
+    next_cursor: str | None = Field(
+        default=None,
+        description="Opaque cursor for the next page. Null when there are no more results.",
+    )
+
+
 class NumberAcquireRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     quote_id: UUID = Field(
@@ -871,7 +1028,7 @@ class NumberQuoteRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=64,
-        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart.",
+        description="City name as the carriers list it, such as London or Phoenix. Each offer's locality and region tell same-named cities apart. For what a person typed (a nickname like NYC, a borough), GET /numbers/places first and send a place's city and region.",
     )
     region: str | None = Field(
         default=None,
@@ -1058,6 +1215,27 @@ class NumberQuoteRequest(BaseModel):
         return self
 
 
+class NumberPlace(BaseModel):
+    city: str = Field(
+        description="City name the carriers list numbers under. For a part of a city, such as Brooklyn, this is the city it belongs to (New York). Send it as city to POST /numbers/quotes."
+    )
+    region: str | None = Field(
+        description="US state or Canadian province code, such as NY, or null. Send it as region to POST /numbers/quotes."
+    )
+    label: str = Field(
+        description="The place in words, to show a person, such as Brooklyn, New York, NY, USA."
+    )
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace] = Field(
+        description="Up to 5 places with local numbers in stock, best match first. Empty when none has stock."
+    )
+    incomplete: bool = Field(
+        description="True when the place lookup or a carrier did not answer, or a place could not be checked in time: the list may be short. Try again in a moment."
+    )
+
+
 class PhoneNumberResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -1106,8 +1284,8 @@ class PhoneNumberResponse(BaseModel):
     inbound_registered: bool = Field(
         default=False,
         description=(
-            "True while the number is attached for inbound calls at the carrier "
-            "and on Hail's LiveKit inbound trunk. Set when voice_agent_id is set."
+            "True while the number is set up to take incoming calls: while its "
+            "call flow can answer a call."
         ),
     )
     subject_type: Literal["person", "business"] | None = Field(
@@ -1385,9 +1563,12 @@ class PhoneNumberRoutingUpdate(BaseModel):
     voice_agent_id: UUID | None = Field(
         default=None,
         description=(
-            "Agent that answers calls to this number. Setting it registers the "
-            "number for inbound calls at the carrier and at LiveKit; null "
-            "unregisters it. The number needs the voice capability."
+            "Agent that answers calls to this number. Setting it saves the call "
+            "flow where this agent answers and registers the number for inbound "
+            "calls; null deletes the call flow and unregisters it. Refused with "
+            "409 when the number's call flow is anything else, unless it is the "
+            "value the number already shows. The number needs the voice "
+            "capability."
         ),
     )
     sms_agent_id: UUID | None = Field(
@@ -1455,16 +1636,19 @@ RESERVED_TOOL_NAMES = frozenset(
     {
         "cancel_transfer",
         "end_call",
+        "extend_call",
         "hail_settings_help",
         "list_contacts",
         "read_browser_inbox",
         "read_browser_texts",
         "read_email",
+        "search_knowledge",
         "send_dtmf",
         "send_email",
         "send_sms",
         "thread_history",
         "transfer_call",
+        "wait_for_other_party",
         "zendesk_create_ticket",
         "zendesk_find_tickets",
         "zendesk_update_ticket",
@@ -1822,7 +2006,10 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, send_dtmf and Hail's settings guide). HTTP tools stay "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus Hail's settings guide when a workspace member is on the "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base). HTTP tools stay "
             "on."
         ),
     )
@@ -1830,7 +2017,7 @@ class AgentCreate(BaseModel):
         default=None,
         ge=60,
         le=3600,
-        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit.",
+        description="Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -1948,14 +2135,17 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, send_dtmf and Hail's settings guide."
+            "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
+            "Hail's settings guide when a workspace member is on the line, "
+            "and search_knowledge when the agent answers from the "
+            "knowledge base."
         ),
     )
     max_duration_seconds: int | None = Field(
         default=None,
         ge=60,
         le=3600,
-        description="New soft cap per call; null returns to the workspace limit.",
+        description="New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.",
     )
     handover_max_duration_seconds: int | None = Field(
         default=None,
@@ -2040,7 +2230,7 @@ class AgentResponse(BaseModel):
     voice_config: dict = Field(description="TTS voice and language settings.")
     tools: list[str] | None = Field(description="Allowed tools; null means all.")
     max_duration_seconds: int | None = Field(
-        description="Soft cap per call; null means the workspace limit."
+        description="Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it."
     )
     handover_max_duration_seconds: int | None = Field(
         description="Call limit after a handover contact answers; null means 1800 (30 minutes)."
@@ -2211,6 +2401,17 @@ _PREFIX_RULE = (
 )
 
 
+def _prefix_sent(model: BaseModel, field: str) -> bool:
+    """Did the caller send this prefix field?
+
+    A null workspace prefix means "not sent". A null (or empty) name prefix
+    is a value: it asks for the bare address, with no name.
+    """
+    if getattr(model, field) is not None:
+        return True
+    return field in NAME_PREFIX_FIELDS and field in model.model_fields_set
+
+
 def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """Read an old prefix field as its new name.
 
@@ -2223,14 +2424,16 @@ def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """
     sent: dict[str, str] = {}
     for old, new in DEPRECATED_PREFIX_FIELDS.items():
-        value = getattr(model, old)
-        sent[new] = new if value is None or getattr(model, new) is not None else old
-        if value is None:
+        old_sent = _prefix_sent(model, old)
+        new_sent = _prefix_sent(model, new)
+        sent[new] = old if old_sent and not new_sent else new
+        if not old_sent:
             continue
-        given = getattr(model, new)
-        if given is None:
+        value = getattr(model, old)
+        if not new_sent:
+            # setattr also marks the new field as sent (model_fields_set).
             setattr(model, new, value)
-        elif given != value:
+        elif getattr(model, new) != value:
             raise ValueError(f"{old} is the deprecated name of {new}; send only {new}")
     return sent
 
@@ -2244,6 +2447,19 @@ class _PrefixNames(BaseModel):
         """The name the caller used for ``new``: itself or its deprecated name."""
         return self._sent_prefix_names.get(new, new)
 
+    @property
+    def name_prefix_sent(self) -> bool:
+        """True when the caller sent a name prefix, null or empty included.
+
+        Read after validation: the deprecated name is merged in by then.
+        """
+        return _prefix_sent(self, "local_prefix_name")
+
+
+# The name-prefix fields, under both names. Null or empty means "no name":
+# the bare ``<workspace>@<base>`` address.
+NAME_PREFIX_FIELDS = frozenset({"local_prefix_name", "local_prefix_org"})
+
 
 def _normalize_local_prefix(v: str | None) -> str | None:
     if v is None:
@@ -2252,6 +2468,13 @@ def _normalize_local_prefix(v: str | None) -> str | None:
     if not LOCAL_PREFIX.match(v):
         raise ValueError(_PREFIX_RULE)
     return v
+
+
+def _normalize_name_prefix(v: str | None) -> str | None:
+    """A name prefix; empty means none (the console sends what was typed)."""
+    if v is None or not v.strip():
+        return None
+    return _normalize_local_prefix(v)
 
 
 def _workspace_prefix_not_reserved(v: str | None) -> str | None:
@@ -2265,8 +2488,9 @@ _WORKSPACE_PREFIX_DOC = (
     "may hold it."
 )
 _NAME_PREFIX_DOC = (
-    "the part after the '+'. A free name inside the workspace, such as a "
-    "person or team."
+    "the part after the '+'. An optional free name inside the workspace, "
+    "such as a person or team. Without one the address is "
+    "<workspace>@<base>."
 )
 
 
@@ -2335,11 +2559,13 @@ class EmailDomainCreate(_PrefixNames):
     """Request body for POST /email-domains.
 
     For ``kind='hail_mail'`` ``domain`` is omitted; the server composes
-    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``.
-    Both prefixes are optional in the body. The workspace prefix falls back
-    to ``HAIL_MAIL_FROM`` or ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server
-    returns 503 if none is set. For ``kind='custom'`` ``domain`` is required
-    and the prefix fields must be omitted. ``local_prefix_user`` and
+    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``,
+    or ``<local_prefix_workspace>@<base>`` when ``local_prefix_name`` is sent
+    as null or empty. Both prefixes are optional in the body. The workspace
+    prefix falls back to ``HAIL_MAIL_FROM`` or
+    ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server returns 503 if none is set.
+    For ``kind='custom'`` ``domain`` is required and the prefix fields must
+    be omitted. ``local_prefix_user`` and
     ``local_prefix_org`` are the deprecated names of the two prefix fields.
     """
 
@@ -2369,8 +2595,9 @@ class EmailDomainCreate(_PrefixNames):
         default=None,
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Only "
-            "valid for kind='hail_mail'. Falls back to a prefix derived from "
-            "the organization id if omitted."
+            "valid for kind='hail_mail'. Null or empty: no name. Omitted: "
+            "the name part of HAIL_MAIL_FROM if set, else a prefix derived "
+            "from the organization id."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2396,15 +2623,15 @@ class EmailDomainCreate(_PrefixNames):
             )
         return v
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2452,6 +2679,11 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         "reply_to_email_id",
         "inbound_email_id",
         "thread_sender",
+        # A call's email to the caller (email_agent.FOLLOW_UP_KEY and
+        # SPOKEN_ADDRESS_KEY): a planted key would let the recipient's reply
+        # pass the "members" scope, or count toward the spoken-address caps.
+        "caller_follow_up",
+        "spoken_address",
     }
 )
 
@@ -2463,7 +2695,8 @@ class EmailDomainPatch(_PrefixNames):
 
     * Hail-mail addressing — the workspace/name prefix pair (only valid on
       ``kind='hail_mail'`` rows; the handler returns 422 if a tenant tries
-      to PATCH these on a custom row).
+      to PATCH these on a custom row). A null or empty name prefix removes
+      the name; on a custom row, which has none, it changes nothing.
     * Send switch — ``sends_enabled`` (only valid on ``kind='custom'``
       rows; the handler returns 422 otherwise). ``false`` stops the
       domain from sending at all: skipped by sender selection, explicit
@@ -2474,11 +2707,9 @@ class EmailDomainPatch(_PrefixNames):
       inbound (MX delegation) is the next milestone.
 
     Every field is independently optional so ``PATCH`` semantics work the
-    way callers expect: send only what you want to change. The route
-    enforces the cross-field rules (the CHECK constraint on the table
-    requires an action when ``inbound_enabled`` is true) — we don't
-    re-implement it here because the patch may merge with existing row
-    state to satisfy the invariant.
+    way callers expect: send only what you want to change. Inbound mail
+    needs no forward address: it always lands in the workspace's email
+    list, and ``forward_to`` only adds copies.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2494,7 +2725,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             f"New name prefix: {_NAME_PREFIX_DOC} Only valid on "
-            "kind='hail_mail' rows. Omit to leave unchanged."
+            "kind='hail_mail' rows. Null or empty removes the name. Omit to "
+            "leave unchanged."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2509,7 +2741,7 @@ class EmailDomainPatch(_PrefixNames):
     )
     inbound_enabled: bool | None = Field(
         default=None,
-        description="Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.",
+        description="Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.",
     )
     forward_to: list[str] | None = Field(
         default=None,
@@ -2539,15 +2771,18 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             "The agent that answers mail to this address. The agent must be "
-            "live and answer email. A custom domain must be verified with "
-            "inbound and sending on. Null stops agent replies. Omit to leave unchanged."
+            "live; its first address turns on its email_enabled. A custom domain "
+            "must be verified with inbound and sending on. Null stops agent replies. "
+            "Omit to leave unchanged."
         ),
     )
     email_agent_scope: EmailAgentScope | None = Field(
         default=None,
         description=(
             "Who the agent answers. 'members': verified members of the "
-            "organization whose mail passes DMARC. 'anyone': every sender whose "
+            "organization whose mail passes DMARC, and a caller answering the "
+            "email their call sent them, who gets the same tools the agent has "
+            "on calls. 'anyone': every sender whose "
             "mail passes DMARC and the spam and header rules; such a sender can "
             "make the agent use its tools. Mail without a DMARC pass gets no "
             "reply. Omit to leave unchanged, except that a new agent starts at "
@@ -2555,15 +2790,15 @@ class EmailDomainPatch(_PrefixNames):
         ),
     )
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2586,7 +2821,7 @@ class EmailDomainPatch(_PrefixNames):
         self._sent_prefix_names = _merge_deprecated_prefix_fields(self)
         if (
             self.local_prefix_workspace is None
-            and self.local_prefix_name is None
+            and not self.name_prefix_sent
             and self.inbound_enabled is None
             and self.forward_to is None
             and self.forward_rate_per_hour is None
@@ -2642,7 +2877,7 @@ class EmailDomainResponse(BaseModel):
     local_prefix_name: str | None = Field(
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Null for "
-            "kind='custom'."
+            "kind='custom' and for a hail_mail address without a name."
         ),
     )
     verification_status: EmailDomainVerificationStatus = Field(
@@ -2691,7 +2926,11 @@ class EmailDomainResponse(BaseModel):
     )
     email_agent_scope: EmailAgentScope = Field(
         default="members",
-        description="Who the agent answers: 'members' or 'anyone'.",
+        description=(
+            "Who the agent answers: 'members' (members, and a caller answering "
+            "the email their call sent them, who gets the same tools the agent "
+            "has on calls) or 'anyone'."
+        ),
     )
     created_at: datetime = Field(
         description="When this domain was added, ISO 8601 timestamp."
@@ -2952,8 +3191,9 @@ class EmailCreate(ConsentAttestationMixin):
             "Free-form JSON object attached to the email and echoed back on "
             "reads. Not interpreted by Hail. The keys 'forwarded_from', "
             "'forward_headers', 'system_kind', 'reply_to_email_id', "
-            "'inbound_email_id' and 'thread_sender' are reserved for Hail's own "
-            "bookkeeping and are rejected."
+            "'inbound_email_id', 'thread_sender', 'caller_follow_up' and "
+            "'spoken_address' are reserved for Hail's own bookkeeping and are "
+            "rejected."
         ),
     )
     attachment_ids: list[UUID] | None = Field(
@@ -3340,7 +3580,7 @@ class FileUploadCreate(BaseModel):
             "`image/png` or `application/pdf` only. A `knowledge_document` takes "
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. This type is "
             "stored; the PUT request's own `Content-Type` header is not used."
         )
@@ -4195,6 +4435,7 @@ class ProviderConfigUpsert(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
+        min_length=1,
         description="API key for this provider. Omit to edit params without resending the key. Write-only — never echoed back.",
     )
     params: dict[str, Any] = Field(
@@ -4209,6 +4450,14 @@ class ProviderConfigUpsert(BaseModel):
         default=None,
         description="Whether to fall back to Hail's default provider on failure. Omit to leave unchanged; defaults to false on a new row.",
     )
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key_not_blank(cls, v: str | None) -> str | None:
+        # A blank key would be saved and then fail on every call.
+        if v is not None and not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
 
 
 class ProviderActivateRequest(BaseModel):
@@ -4579,7 +4828,7 @@ class KnowledgeUploadCreate(BaseModel):
         description=(
             "`application/pdf`, "
             "`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, "
-            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX, viewing only), "
+            "`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX), "
             "`text/plain`, `text/markdown` or `text/csv`. The upload must "
             "send this type."
         )
@@ -4711,34 +4960,77 @@ class KnowledgeUploadComplete(BaseModel):
 
 
 class KnowledgeDocumentTagUpdate(BaseModel):
-    """Set or clear one type of tag on a document."""
+    """Set the values of one type of tag on a document."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["brand"] = Field(description="Type of tag to set.")
-    value: str | None = Field(
-        min_length=1,
-        max_length=255,
+    type: TagType = Field(
         description=(
-            "Tag name. Existing tags reuse the workspace's display spelling regardless "
-            "of case. Send null to clear the tag. A manual choice overrides automatic tagging."
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a model "
+            "or product code, like `NX-3600`)."
+        )
+    )
+    values: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]]
+        | None
+    ) = Field(
+        default=None,
+        max_length=MAX_TAG_VALUES_PER_REQUEST,
+        description=(
+            "Every value of this type the document should have. "
+            "It replaces the document's values of this type. Send an empty "
+            "list (or null) to clear them: the type then stays empty, and Hail does "
+            "not add values of it to this document by itself. Existing values reuse the workspace's "
+            "display spelling: a brand regardless of case, a serial ID "
+            "regardless of case, spaces and separators (`NX 3600` is "
+            "`NX-3600`). Send `values` or `value`, not both."
+        ),
+    )
+    value: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_TAG_CHARS,
+        description=(
+            "One value: the same as `values` with just this value. Send null "
+            "to clear this type. Kept for older clients; prefer `values`."
         ),
     )
 
-    @field_validator("value")
-    @classmethod
-    def _value_printable(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value or not value.isprintable():
-            raise ValueError("tag value must be printable and not blank")
-        return value
+    @model_validator(mode="after")
+    def _one_field(self) -> "KnowledgeDocumentTagUpdate":
+        sent = {"value", "values"} & self.model_fields_set
+        if len(sent) != 1:
+            raise ValueError("send either values or value")
+        if "values" in sent and self.values is None:
+            # Null clears, like `value: null`.
+            self.values = []
+        return self
+
+    @model_validator(mode="after")
+    def _check_values(self) -> "KnowledgeDocumentTagUpdate":
+        if self.values is not None:
+            self.values = [check_tag_value(self.type, v) for v in self.values]
+        if self.value is not None:
+            self.value = check_tag_value(self.type, self.value)
+        return self
+
+    def tag_values(self) -> list[tuple[str, str]]:
+        """``(key, display value)`` for each value to set, first spelling of
+        each key only. Empty: clear the type."""
+        values = self.values if self.values is not None else [self.value]
+        return unique_tag_values(self.type, [v for v in values if v is not None])
 
 
 class KnowledgeDocumentTagResponse(BaseModel):
-    type: str = Field(description="Type of tag, for example `brand`.")
+    type: str = Field(description="Type of tag: `brand` or `serial_id`.")
     value: str = Field(description="The workspace's display spelling of the tag.")
+    source: Literal["auto", "manual"] = Field(
+        description=(
+            "`auto`: found by Hail. `manual`: this type was set in the "
+            "console or through the API. Hail never changes a type set "
+            "that way."
+        ),
+    )
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -4754,19 +5046,33 @@ class KnowledgeDocumentResponse(BaseModel):
         description=(
             "`pending`: waiting to be read. `processing`: being read and "
             "indexed. `ready`: available to open, and searchable if indexed. "
-            "XLSX is ready for viewing only. `failed`: see `error`."
+            "`failed`: see `error`."
         )
     )
     error: str | None = Field(
         description="Why the document failed, in plain words. Null otherwise."
     )
     piece_count: int = Field(
-        description="Searchable pieces made from the file (0 until indexed, always 0 for XLSX)."
+        description="Searchable pieces made from the file (0 until indexed)."
     )
     created_at: datetime = Field(description="ISO 8601 timestamp.")
     updated_at: datetime = Field(description="ISO 8601 timestamp.")
     tags: list[KnowledgeDocumentTagResponse] = Field(
-        default_factory=list, description="Assigned tags, ordered by type."
+        default_factory=list,
+        description="Assigned tags, ordered by type, then value. A document can have several values of one type.",
+    )
+
+
+class KnowledgeTagFindResponse(BaseModel):
+    """Answer of ``POST /knowledge/documents/{id}/tags/find``."""
+
+    document_id: UUID = Field(description="The document Hail is reading.")
+    parts: int = Field(
+        description=(
+            "How many parts of the file Hail reads. When it is done, the "
+            "document's automatic tags are replaced: poll "
+            "`GET /v1/knowledge/documents/{id}` to see them."
+        )
     )
 
 
@@ -4801,7 +5107,7 @@ class KnowledgeSearchResult(BaseModel):
     text: str = Field(description="The piece's text.")
     page: int | None = Field(description="The PDF page it starts on, or null.")
     row: int | None = Field(
-        description="The CSV data row (1 = first row under the header), or null."
+        description="Where the piece starts in a CSV or Excel table (a row number), or null."
     )
     score: float = Field(
         description="Fused rank score; higher is better. Compare within one response only."
@@ -4811,4 +5117,132 @@ class KnowledgeSearchResult(BaseModel):
 class KnowledgeSearchResponse(BaseModel):
     results: list[KnowledgeSearchResult] = Field(
         description="The best pieces, best first. Empty when nothing matches well."
+    )
+
+
+class FlowNodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, data: Any) -> Any:
+        # A GET body can be sent back as is: ``needs_targets`` is read only.
+        # FlowNodeOut declares it, so it keeps it.
+        if (
+            isinstance(data, dict)
+            and "needs_targets" in data
+            and "needs_targets" not in cls.model_fields
+        ):
+            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        return data
+
+    key: str = Field(
+        min_length=1,
+        max_length=64,
+        description="Name of this step. Unique in the flow. Edges and errors refer to it.",
+    )
+    kind: Literal["start", "agent", "ring", "end"] = Field(
+        description=(
+            "What the step does. `start` is where a call enters. `agent` hands the "
+            "call to a voice agent. `ring` rings phones. `end` hangs up. "
+            "`ring` steps are not available yet: a save with one is refused."
+        )
+    )
+    agent_id: UUID | None = Field(
+        default=None,
+        description="The voice agent that answers. Required on `agent` steps, not allowed on others.",
+    )
+    ring_seconds: int | None = Field(
+        default=None,
+        description="How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+    )
+    answer_check: Literal["press_1", "detect"] | None = Field(
+        default=None,
+        description=(
+            "How Hail knows a person picked up, not a voicemail box. `press_1` asks the "
+            "person to press 1. Only on `ring` steps. Defaults to `press_1`. "
+            "`detect` is not available yet: a save with it is refused."
+        ),
+    )
+    targets: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
+            "Only on `ring` steps, which need at least one."
+        ),
+    )
+
+
+class FlowEdgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    from_key: str = Field(max_length=64, description="The step this arrow leaves.")
+    to_key: str = Field(max_length=64, description="The step this arrow leads to.")
+    kind: Literal["next", "handover", "no_answer", "failed"] = Field(
+        description=(
+            "When the call takes this arrow. `next` leaves `start`. `handover` leaves an "
+            "`agent` to a `ring` the agent may hand over to. `no_answer` and `failed` "
+            "leave a ring that forwards the call."
+        )
+    )
+
+
+class FlowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    nodes: list[FlowNodeIn] = Field(max_length=64, description="The steps of the flow.")
+    edges: list[FlowEdgeIn] = Field(
+        max_length=256, description="The arrows between steps."
+    )
+    layout: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Where the console draws each step. Hail does not read it.",
+    )
+
+    @field_validator("layout")
+    @classmethod
+    def _layout_size(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v, default=str)) > 32 * 1024:
+            raise ValueError("The layout is too large. Send less drawing data.")
+        return v
+
+    show_caller_number: bool = Field(
+        default=False,
+        description=(
+            "Show the caller's number on the phones that ring, not the Hail number. "
+            "Not available yet: a save with `true` is refused."
+        ),
+    )
+    recording_enabled: bool = Field(
+        default=False,
+        description=(
+            "Record the whole call. The caller and each person who picks up hear a "
+            "notice first. Not available yet: a save with `true` is refused."
+        ),
+    )
+    language: Language = Field(
+        default="en",
+        description="The language of the lines the flow speaks itself, such as the answer check.",
+    )
+    version: int | None = Field(
+        default=None,
+        description="The version you last read. Hail refuses the save if the flow changed since.",
+    )
+
+
+class FlowNodeOut(FlowNodeIn):
+    needs_targets: bool = Field(
+        default=False,
+        description=(
+            "True on a `ring` step with no one Hail can ring: each person left the "
+            "workspace, or their phone is not checked. Add or check a person."
+        ),
+    )
+
+
+class FlowOut(FlowIn):
+    nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
+    version: int = Field(
+        description="The flow's version. Send it back with your next save."
     )
