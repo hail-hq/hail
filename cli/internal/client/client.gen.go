@@ -2835,7 +2835,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line the agent speaks first, after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted, empty or only spaces: the agent waits for the callee to speak first.
+	// FirstMessage Opening line the agent speaks first, after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Null, empty or only spaces: the agent waits for the callee to speak first. Omitted: the agent's greeting with agent_id, else the agent waits too.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.

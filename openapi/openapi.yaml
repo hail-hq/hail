@@ -9727,8 +9727,9 @@ components:
           description:
             "Opening line the agent speaks first, after the AI line. It
             is said as written, except that a hello the AI line already said is usually
-            left out (not on your own model). Omitted, empty or only spaces: the agent
-            waits for the callee to speak first."
+            left out (not on your own model). Null, empty or only spaces: the agent
+            waits for the callee to speak first. Omitted: the agent's greeting with
+            agent_id, else the agent waits too."
         recording_enabled:
           anyOf:
             - type: boolean

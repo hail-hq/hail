@@ -58,12 +58,14 @@ def _e164_or_error(v: str | None) -> str | None:
     return v
 
 
-def blank_to_none(v: str | None) -> str | None:
+def blank_to_none(v: Any) -> Any:
     """A spoken line that is empty or only spaces is not set. Shared by the
     greeting (``first_message``) and AI line (``ai_disclosure_line``) fields,
     and by the voicebot for values saved before this rule. Other text is kept
-    as written."""
-    if v is None or not v.strip():
+    as written. The fields run it before their length check, so a long run
+    of spaces clears the line too; a value that is not text is left for the
+    field's own type check."""
+    if isinstance(v, str) and not v.strip():
         return None
     return v
 
@@ -360,8 +362,9 @@ class CallCreate(ConsentAttestationMixin):
             "Opening line the agent speaks first, after the AI line. It is "
             "said as written, except that a hello the AI line already said is "
             "usually left out (not on your own model). "
-            "Omitted, empty or only spaces: the agent waits for the callee to "
-            "speak first."
+            "Null, empty or only spaces: the agent waits for the callee to "
+            "speak first. Omitted: the agent's greeting with agent_id, else "
+            "the agent waits too."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -463,7 +466,7 @@ class CallCreate(ConsentAttestationMixin):
     )
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)
-    _blank_lines = field_validator("first_message")(blank_to_none)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
 
     @model_validator(mode="after")
     def _prompt_or_llm(self):
@@ -2085,7 +2088,9 @@ class AgentCreate(BaseModel):
             raise ValueError("name must not be blank")
         return v
 
-    _blank_lines = field_validator("first_message", "ai_disclosure_line")(blank_to_none)
+    _blank_lines = field_validator(
+        "first_message", "ai_disclosure_line", mode="before"
+    )(blank_to_none)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2193,7 +2198,9 @@ class AgentUpdate(BaseModel):
         ),
     )
 
-    _blank_lines = field_validator("first_message", "ai_disclosure_line")(blank_to_none)
+    _blank_lines = field_validator(
+        "first_message", "ai_disclosure_line", mode="before"
+    )(blank_to_none)
 
     @model_validator(mode="after")
     def _http_tool_names(self):

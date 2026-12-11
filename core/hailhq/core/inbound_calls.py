@@ -815,7 +815,7 @@ async def _answer_or_refuse(
             "voice_config": dict(agent.voice_config),
             "system_prompt": agent.system_prompt,
             "llm": None,
-            "first_message": agent.first_message,
+            "first_message": blank_to_none(agent.first_message),
             "ai_disclosure": agent.ai_disclosure,
             "ai_disclosure_line": disclosure_line,
             "tools": agent.tools,

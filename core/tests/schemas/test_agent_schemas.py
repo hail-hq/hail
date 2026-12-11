@@ -102,6 +102,19 @@ def test_blank_greeting_is_null_on_call_create(blank):
     assert "first_message" in c.model_fields_set
 
 
+def test_a_long_run_of_spaces_clears_instead_of_failing_the_length_check():
+    spaces = " " * 5000
+    u = AgentUpdate(first_message=spaces, ai_disclosure_line=spaces)
+    assert u.model_dump(exclude_unset=True) == {
+        "first_message": None,
+        "ai_disclosure_line": None,
+    }
+    a = AgentCreate(
+        name="a", system_prompt="x", first_message=spaces, ai_disclosure_line=spaces
+    )
+    assert a.first_message is None and a.ai_disclosure_line is None
+
+
 def test_greeting_and_ai_line_text_is_kept_as_written():
     line = " This call uses an AI assistant for {org}. "
     a = AgentCreate(
