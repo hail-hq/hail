@@ -374,6 +374,63 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
     assert refreshed.end_reason == "provider_key_error"
 
 
+async def test_provider_key_exit_after_a_walk_stops_its_recording_first(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ring ran (and started the recording), then the agent's session
+    could not be built: the recording stops before the call row is closed,
+    and is saved after."""
+    call_id = await _make_call_row(async_session)
+    events: list[str] = []
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "hail")
+
+    class Recorder:
+        def stop_capture(self) -> None:
+            events.append("stop_capture")
+
+        async def finish(self) -> None:
+            events.append("finish")
+
+    async def walked(_ctx, metadata, bridge_state, *_a, **_k):
+        started = asyncio.get_running_loop().create_future()
+        started.set_result(Recorder())
+        bridge_state["recording_task"] = started
+        # The agent step's metadata: a language build_session cannot use.
+        return {**metadata, "voice_config": {"language": {"bad": "shape"}}}
+
+    real_end = agent_mod.on_call_end
+
+    async def on_end(*a, **k):
+        events.append("call_end")
+        await real_end(*a, **k)
+
+    monkeypatch.setattr(agent_mod, "_walk_flow", walked)
+    monkeypatch.setattr(agent_mod, "on_call_end", on_end)
+    flow = _ring_first_metadata()["flow"]
+    ctx = _FakeEntrypointCtx(
+        metadata=json.dumps(
+            {
+                "call_id": str(call_id),
+                "direction": "inbound",
+                "flow": flow,
+                "flow_step": "ring",
+            }
+        ),
+        room_name=f"hail-{call_id}",
+    )
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={},
+        )
+    }
+    ctx.api = SimpleNamespace(room=SimpleNamespace(delete_room=AsyncMock()))
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    assert ctx.shutdown_calls == ["provider_key_error"]
+    assert events == ["stop_capture", "call_end", "stop_capture", "finish"]
+
+
 async def test_entrypoint_build_session_type_error_finalizes_cleanly(
     async_session: AsyncSession,
 ) -> None:

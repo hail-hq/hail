@@ -3439,11 +3439,28 @@ async def start_call_recording(ctx: JobContext, call_id: UUID) -> CallRecorder |
 
 def stop_walk_capture(task: asyncio.Future | None) -> None:
     """The call ended: a recording the call flow walk started adds no more
-    audio. The upload comes later (:func:`finish_walk_recording`)."""
-    if task is not None and task.done() and not task.cancelled():
-        started = task.exception() is None and task.result()
+    audio, also one whose start is still running (it stops the moment the
+    start returns). The upload comes later (:func:`finish_walk_recording`)."""
+    if task is None:
+        return
+
+    def _stop(done: asyncio.Future) -> None:
+        if done.cancelled() or done.exception() is not None:
+            return
+        started = done.result()
         if started:
             started.stop_capture()
+
+    if task.done():
+        _stop(task)
+    else:
+        task.add_done_callback(_stop)
+
+
+def agent_stops_egress(walk_recording: asyncio.Future | None) -> bool:
+    """The agent's shutdown stops a LiveKit Egress it started itself; one the
+    call flow walk started is stopped once, by :func:`finish_walk_recording`."""
+    return call_recording.RECORDED_BY != "hail" and walk_recording is None
 
 
 async def finish_walk_recording(
@@ -3932,6 +3949,9 @@ async def _run_call(
         # This path ends the call itself: a call flow walk before it no
         # longer does.
         bridge_state["agent_started"] = True
+        # A recording the walk started ends with the call, not after the
+        # steps below.
+        stop_walk_capture(bridge_state.get("recording_task"))
         await on_call_end(
             call_id,
             ctx.room.name,
@@ -4216,7 +4236,7 @@ async def _run_call(
         # The hail upload runs after the room teardown (below). An Egress
         # is stopped even on a cancel: LiveKit may have started it, and the
         # row must not stay "starting".
-        if call_recording.RECORDED_BY != "hail":
+        if agent_stops_egress(walk_recording):
             await stop_recording(call_id, ctx.api, ctx.room.name)
         if own_cancel is not None:
             raise own_cancel

@@ -231,52 +231,52 @@ class _LazyActivity:
         self._make = make
         self._activity: _Activity | None = None
 
-    def feed(self, mono, at_ms: int) -> None:
+    def ensure(self) -> _Activity:
         if self._activity is None:
             self._activity = self._make()
-        self._activity.feed(mono, at_ms)
+        return self._activity
+
+    def feed(self, mono, at_ms: int) -> None:
+        self.ensure().feed(mono, at_ms)
 
 
 _ring_privacy: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def ring_privacy(room: rtc.Room) -> RingPrivacy:
-    """Keep a ring's legs out of ``room``'s recording until each is joined
-    (``RingPrivacy.joined``)."""
-    privacy = RingPrivacy()
+    """The legs ``room``'s recording leaves out until each is joined: one
+    set per room, which every ring of the call adds its legs to."""
     try:
-        _ring_privacy.setdefault(room, []).append(privacy)
+        privacy = _ring_privacy.get(room)
+        if privacy is None:
+            privacy = _ring_privacy[room] = RingPrivacy()
+        return privacy
     except TypeError:  # a room that cannot be weakly referenced (a test stub)
         logger.warning("recording cannot see the ring legs of this room")
-    return privacy
+        return RingPrivacy()
+
+
+def _privacy_of(room: rtc.Room) -> RingPrivacy | None:
+    try:
+        return _ring_privacy.get(room)
+    except TypeError:
+        return None
 
 
 def _covered(room: rtc.Room, identity: str | None) -> bool:
     """``identity`` is a leg some ring dialed or saw."""
-    if not identity:
-        return False
-    try:
-        return any(p.covers(identity) for p in _ring_privacy.get(room, ()))
-    except TypeError:
-        return False
+    privacy = _privacy_of(room)
+    return bool(identity) and privacy is not None and privacy.covers(identity)
 
 
 def _left_out(room: rtc.Room, identity: str | None) -> bool:
-    if not identity:
-        return False
-    try:
-        return any(p.left_out(identity) for p in _ring_privacy.get(room, ()))
-    except TypeError:  # a room that cannot be weakly referenced
-        return False
+    privacy = _privacy_of(room)
+    return bool(identity) and privacy is not None and privacy.left_out(identity)
 
 
 def _leg_track(room: rtc.Room, sid: str | None) -> bool:
-    if not sid:
-        return False
-    try:
-        return any(sid in p.leg_tracks for p in _ring_privacy.get(room, ()))
-    except TypeError:
-        return False
+    privacy = _privacy_of(room)
+    return bool(sid) and privacy is not None and sid in privacy.leg_tracks
 
 
 async def _claim_recording(call_id: UUID, status: str, **values) -> str | None:
@@ -637,12 +637,8 @@ class CallRecorder:
         room = self._room
         # A ring leg is named on the timeline at its first recorded sound, so
         # one never joined has no entry; everyone else has one from the start.
-        activity = (
-            _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL))
-            if _covered(room, identity)
-            else self._speaker(identity, role, OTHERS_CHANNEL)
-        )
-        self._add_track(
+        activity = _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL))
+        accepted = self._add_track(
             track,
             OTHERS_CHANNEL,
             activity,
@@ -650,6 +646,9 @@ class CallRecorder:
             # after it heard the recording notice.
             silent=lambda: _left_out(room, identity),
         )
+        if accepted and not _covered(room, identity):
+            # Everyone else is on the timeline from the start, even silent.
+            activity.ensure()
 
     def _on_unsubscribed(self, track, pub, participant) -> None:
         try:
@@ -696,16 +695,17 @@ class CallRecorder:
         self,
         track,
         channel: int,
-        activity: _Activity,
+        activity: _Activity | _LazyActivity,
         silent: Callable[[], bool] = lambda: False,
-    ) -> None:
+    ) -> bool:
+        """Mix ``track`` into the file. True when it was added."""
         try:
             if (
                 not self._capturing
                 or track.kind != rtc.TrackKind.KIND_AUDIO
                 or track.sid in self._tracks
             ):
-                return
+                return False
             stream = rtc.AudioStream.from_track(
                 track=track,
                 sample_rate=SAMPLE_RATE,
@@ -716,12 +716,14 @@ class CallRecorder:
             frames = self._track_frames(stream, channel, activity, silent)
             self._tracks[track.sid] = (stream, frames)
             self._mixer.add_stream(frames)
+            return True
         except Exception:
             logger.warning(
                 "recording could not add a track for call_id=%s",
                 self.call_id,
                 exc_info=True,
             )
+            return False
 
     async def _track_frames(
         self,

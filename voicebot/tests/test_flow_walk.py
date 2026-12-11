@@ -15,6 +15,7 @@ from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import answer_check, flow_walk, forward_ring
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.agent import (
+    agent_stops_egress,
     finish_recorders,
     finish_walk_recording,
     handle_sip_disconnect,
@@ -805,3 +806,32 @@ async def test_agent_shutdown_saves_the_walk_recording(monkeypatch):
     await finish_recorders(FakeJobContext(), CALL_ID, [own], task)
     assert own.events == ["finish"]
     assert walk_recorder.events == ["stop_capture", "finish"]
+
+
+async def test_capture_stops_when_a_slow_start_returns(monkeypatch):
+    """The call ended while the walk's recorder was still starting: its
+    capture stops the moment the start returns, not at the upload."""
+    recorder = FakeRecorder()
+    start = asyncio.get_running_loop().create_future()
+    stop_walk_capture(start)
+    assert recorder.events == []
+    start.set_result(recorder)
+    await asyncio.sleep(0)
+    assert recorder.events == ["stop_capture"]
+
+
+@pytest.mark.parametrize(
+    ("recorded_by", "walk_started", "agent_stops"),
+    [
+        ("livekit", False, True),
+        ("livekit", True, False),  # finish_walk_recording stops it, once
+        ("hail", False, False),
+        ("hail", True, False),
+    ],
+)
+def test_the_egress_is_stopped_once(
+    monkeypatch, recorded_by, walk_started, agent_stops
+):
+    monkeypatch.setattr(call_recording, "RECORDED_BY", recorded_by)
+    walk = object() if walk_started else None  # the walk's start task
+    assert agent_stops_egress(walk) is agent_stops

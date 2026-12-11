@@ -385,6 +385,39 @@ async def test_a_silent_person_still_has_a_timeline_entry(
     assert speakers == {"agent", "caller"}
 
 
+async def test_a_track_the_recorder_refuses_has_no_timeline_entry(
+    async_session, storage, tmp_path
+):
+    """A track that arrives after the capture stopped is not recorded, so
+    it is not named on the timeline either."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent, late = Source("agent", 24_000), Source("late")
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room, role_of=_role)
+    assert rec is not None
+    await agent.play(0.3, 700)
+    rec.stop_capture()
+    room.emit(
+        "track_subscribed", late.track, late.pub, SimpleNamespace(identity="human-x")
+    )
+    await rec.finish()
+    call = await _call(async_session, call_id)
+    speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
+    assert speakers == {"agent"}
+
+
+def test_every_ring_of_a_call_shares_one_privacy_set():
+    """One set per room: the recorder checks it on every frame, so it never
+    grows with the number of rings (or held-apart late legs) on a call."""
+    room = FakeRoom()
+    first, second = recording.ring_privacy(room), recording.ring_privacy(room)
+    assert first is second
+    first.seen.add("fwd-c-1")
+    assert recording._left_out(room, "fwd-c-1")
+    assert recording.ring_privacy(FakeRoom()) is not first
+
+
 @pytest.mark.parametrize(
     "limit,value",
     [
