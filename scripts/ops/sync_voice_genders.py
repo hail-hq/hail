@@ -17,8 +17,10 @@ Read-only: only GET requests. Merge rules:
 - A list far shorter than the one in the file is refused, and the file is
   left unchanged.
 - A list that drops a backup pick (PRESET_BACKUP_VOICES in
-  core/hailhq/core/voice_genders.py) or gives it another gender is refused
-  too: the weekly pull request runs no tests, so the sync checks the picks.
+  core/hailhq/core/voice_genders.py) or an accent's voice (ACCENTS in
+  core/hailhq/core/approved_voices.py), or gives it another gender, is
+  refused too: the weekly pull request runs no tests, so the sync checks the
+  picks.
 - The file has no timestamp, so a week with no change opens no pull request.
 """
 
@@ -32,6 +34,7 @@ import re
 import sys
 from pathlib import Path
 
+from hailhq.core.approved_voices import ACCENTS
 from hailhq.core.config import settings
 from hailhq.core.voice_catalog import _fetch_preset_voices
 from hailhq.core.voice_genders import PRESET_BACKUP_VOICES
@@ -91,6 +94,20 @@ def genders_from_rows(rows: list[dict]) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
+def kept_voices() -> dict[str, dict[str, tuple[str, ...]]]:
+    """The voices each list must keep, by provider and gender: the backup
+    picks, then every accent's voices."""
+    kept = {
+        provider: {gender: tuple(voices) for gender, voices in picks.items()}
+        for provider, picks in PRESET_BACKUP_VOICES.items()
+    }
+    for accent in ACCENTS:
+        for voice in accent.voices:
+            by_gender = kept.setdefault(voice.provider, {})
+            by_gender[voice.gender] = (*by_gender.get(voice.gender, ()), voice.voice_id)
+    return kept
+
+
 def merge(
     current: dict,
     provider: str,
@@ -99,21 +116,22 @@ def merge(
 ) -> dict:
     """The file with ``provider``'s voices replaced, or Refused.
 
-    ``picks`` defaults to PRESET_BACKUP_VOICES: each pick must keep its gender.
+    ``picks`` defaults to PRESET_BACKUP_VOICES and the accents' voices: each
+    pick must keep its gender.
     """
     old = current.get(provider) or {}
     if len(genders) < len(old) * SHRINK_FLOOR:
         raise VoicesShrunk(
             f"{provider}: {len(genders)} voices returned, {len(old)} in the file"
         )
-    picks = PRESET_BACKUP_VOICES if picks is None else picks
+    picks = kept_voices() if picks is None else picks
     for gender, voices in (picks.get(provider) or {}).items():
         for voice in voices:
             found = genders.get(voice.casefold())
             if found != gender:
                 raise BackupPickChanged(
                     f"{provider}: backup voice {voice} is {found or 'missing'}, "
-                    f"not {gender}. Change PRESET_BACKUP_VOICES first."
+                    f"not {gender}. Change PRESET_BACKUP_VOICES or ACCENTS first."
                 )
     merged = dict(current)
     merged[provider] = genders

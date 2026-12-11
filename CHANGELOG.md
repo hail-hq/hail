@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
+
 ### Changed
 
 - Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.

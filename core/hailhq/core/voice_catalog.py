@@ -21,7 +21,12 @@ from urllib.parse import quote
 
 import httpx
 from hailhq.core import google_cloud
-from hailhq.core.approved_voices import approved_voice_ids, approved_voices
+from hailhq.core.approved_voices import (
+    ACCENTS,
+    Accent,
+    approved_voice_ids,
+    approved_voices,
+)
 from hailhq.core.config import settings
 from hailhq.core.languages import (
     CARTESIA_MODEL_LANGUAGES,
@@ -55,13 +60,68 @@ SAMPLE_RATE = 24000
 
 
 def language_options() -> list[dict]:
-    """The pipeline registry, including languages with no house suggestions."""
+    """The pipeline registry, including languages with no house suggestions.
+
+    Each language lists its regional accents (approved_voices.ACCENTS): the
+    console shows each as its own entry, and finds a saved voice's entry by
+    its ``voice_ids``.
+    """
     return [
-        {"code": code, "name": caps.name}
+        {
+            "code": code,
+            "name": caps.name,
+            "accents": [
+                {
+                    "code": accent.region,
+                    "locale": accent.locale,
+                    "name": accent.name,
+                    "voice_ids": [v.voice_id for v in accent.voices],
+                }
+                for accent in ACCENTS
+                if accent.language == code
+            ],
+        }
         for code, caps in sorted(
             SUPPORTED_LANGUAGES.items(), key=lambda row: row[1].name
         )
     ]
+
+
+def language_accent(language: str, accent: str) -> Accent:
+    """The accent ``accent`` (a region code, GB) of ``language``."""
+    found = next(
+        (a for a in ACCENTS if a.language == language and a.region == accent), None
+    )
+    if found is None:
+        raise ValueError("Choose a supported accent")
+    return found
+
+
+async def _accent_voices(language: str, accent: Accent) -> list[dict]:
+    """The accent's voices, in the order listed; [] when Gemini cannot speak."""
+    if "gemini" not in SUPPORTED_LANGUAGES[language].tts:
+        return []
+    if not await preset_credentials_available("gemini"):
+        return []
+    rows = {row["id"].casefold(): row for row in await preset_voices("gemini")}
+    choices = []
+    for voice in accent.voices:
+        row = rows.get(voice.voice_id.casefold(), {})
+        choices.append(
+            {
+                "provider": voice.provider,
+                "model": TTS_PRESET_MODELS[voice.provider],
+                "id": voice.voice_id,
+                "name": row.get("name") or _voice_label(voice.voice_id),
+                "gender": voice.gender,
+                "language": language,
+                # Gemini's regional accent of the voice (Manchester English).
+                "description": row.get("accent") or "",
+                "accent": {"label": accent.name, "country_code": accent.region},
+                "multilingual": True,
+            }
+        )
+    return choices
 
 
 def _base(locale: str) -> str:
@@ -324,9 +384,29 @@ async def _provider_catalogue(provider: str, model: str, key: str) -> dict:
         return result
 
 
-async def voice_catalogue(language: str, *, include_direct: bool = False) -> dict:
+async def voice_catalogue(
+    language: str, *, include_direct: bool = False, accent: str | None = None
+) -> dict:
+    """The voices the picker offers for ``language``.
+
+    With ``accent`` (a region code), only that accent's voices, its first
+    voice the default.
+    """
     if language not in SUPPORTED_LANGUAGES:
         raise ValueError("Choose a supported language")
+    if accent is not None:
+        voices = await _accent_voices(language, language_accent(language, accent))
+        return {
+            "voices": voices,
+            "languages": language_options(),
+            # The accent's voices could not load: Retry, as for a provider.
+            "partial": not voices,
+            "default_voice": (
+                {"provider": voices[0]["provider"], "id": voices[0]["id"]}
+                if voices
+                else None
+            ),
+        }
     providers = [
         (p, model, key)
         for p, model, key in [
@@ -418,7 +498,8 @@ def _list_key(provider: str) -> str:
 
 
 async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
-    """One provider's voices as {id, name, gender, locale}; locale None = any.
+    """One provider's voices as {id, name, gender, locale, accent}; locale None
+    = any; accent is Gemini's regional accent (Manchester English), else "".
     ``key`` is xAI's key; Gemini's list signs in as the Google Cloud service
     account."""
     async with httpx.AsyncClient(timeout=15) as client:
@@ -440,6 +521,7 @@ async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
                     "name": row.get("name") or row["voice_id"],
                     "gender": "",
                     "locale": None,
+                    "accent": "",
                 }
                 for row in rows
                 if isinstance(row, dict) and isinstance(row.get("voice_id"), str)
@@ -467,6 +549,7 @@ async def _fetch_preset_voices(provider: str, key: str) -> list[dict]:
                     "name": row.get("display_name") or row["id"],
                     "gender": row.get("gender") or "",
                     "locale": row.get("language_code") or None,
+                    "accent": row.get("accent") or "",
                 }
                 for row in rows
                 if isinstance(row, dict) and isinstance(row.get("id"), str)

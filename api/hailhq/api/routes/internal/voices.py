@@ -30,8 +30,9 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from hailhq.api.routes.internal.auth import verify_internal_request
+from hailhq.core.approved_voices import ACCENTS
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.languages import (
@@ -48,6 +49,7 @@ from hailhq.core.voice_catalog import (
     HEADERS_VERSION,
     SAMPLE_RATE,
     PlaybackUnavailable,
+    language_accent,
     playback_voices,
     synthesize_preset,
     voice_catalogue,
@@ -126,9 +128,20 @@ _HELLO = {
 
 
 @router.get("")
-async def list_voices(language: Language = "en", include_direct: bool = False) -> dict:
+async def list_voices(
+    language: Language = "en",
+    include_direct: bool = False,
+    accent: Annotated[str | None, Query(pattern=r"^[A-Z]{2}$")] = None,
+) -> dict:
+    if accent is not None:
+        try:
+            language_accent(language, accent)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     try:
-        return await voice_catalogue(language, include_direct=include_direct)
+        return await voice_catalogue(
+            language, include_direct=include_direct, accent=accent
+        )
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(
             503, "Voice choices could not load. Try again or keep your current voice."
@@ -139,6 +152,8 @@ class PreviewIn(BaseModel):
     language: Language
     provider: TTSProvider
     voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    # The regional accent the voice is offered under (GB), as in the list.
+    accent: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
 
 
 def _one_line(text: str) -> str:
@@ -161,7 +176,9 @@ class LineIn(PreviewIn):
 
 async def _catalogue_model(body: PreviewIn) -> str:
     catalogue = await voice_catalogue(
-        body.language, include_direct=body.provider in TTS_PRESET_MODELS
+        body.language,
+        include_direct=body.provider in TTS_PRESET_MODELS,
+        accent=body.accent,
     )
     choice = next(
         (
@@ -189,7 +206,11 @@ async def preview_voice(body: PreviewIn) -> Response:
     try:
         model = await _catalogue_model(body)
         text = _HELLO[body.language]
-        cap = (3 + len(TTS_PRESET_MODELS)) * len(SUPPORTED_LANGUAGES)
+        # Every suggested voice's sample fits: 3 picks and each preset per
+        # language, plus each accent's own voices.
+        cap = (3 + len(TTS_PRESET_MODELS)) * len(SUPPORTED_LANGUAGES) + sum(
+            len(accent.voices) for accent in ACCENTS
+        )
         return _wav(await _audio(body, model, text, _samples, cap))
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(503, "This sample could not play. Try again.") from exc
