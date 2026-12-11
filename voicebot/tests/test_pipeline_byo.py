@@ -190,6 +190,24 @@ def test_bad_chat_location_drops_only_the_house_gemini_backup(
     assert not captured_plugins.get("google")
 
 
+def test_bad_chat_location_fails_a_workspace_gemini_cleanly(
+    captured_plugins, monkeypatch
+) -> None:
+    """A workspace Gemini on Hail's project fails like a missing key, which
+    texts and email catch, not with a raw ValueError."""
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
+    monkeypatch.setattr(settings, "google_cloud_chat_location", "europe-west3")
+    org = ResolvedLayer(
+        provider="google",
+        api_key=None,
+        params={"model": "gemini-3-flash"},
+        fallback_enabled=False,
+    )
+    with pytest.raises(ProviderKeyError, match="GOOGLE_CLOUD_CHAT_LOCATION"):
+        build_llm(None, org)
+    assert not captured_plugins.get("google")
+
+
 def test_per_call_llm_beats_org_config(captured_plugins) -> None:
     org = ResolvedLayer(
         provider="google",

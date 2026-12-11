@@ -55,7 +55,8 @@ class Settings(BaseSettings):
     google_application_credentials: str = ""
     google_cloud_project: str = ""
     # Vertex AI locations (hailhq.core.google_cloud): speech and the default,
-    # then chat models and embeddings. Empty: the default; its empty: global.
+    # then chat models and embeddings. An empty chat or embedding location
+    # takes google_cloud_location; an empty google_cloud_location is global.
     google_cloud_location: str = "global"
     google_cloud_chat_location: str = ""
     google_cloud_embedding_location: str = ""

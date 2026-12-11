@@ -89,8 +89,9 @@ Edit `/opt/hail/.env` and fill in:
 - `HAIL_DOMAIN`: your apex (for example, `hail.example.com`). Both `api.` and `mcp.` subdomains derive from it.
 
 For Gemini and place search, also put the Google Cloud service account key
-next to it ([Google Cloud](./operations.md#google-cloud)): `.env` names it, but
-the key itself is its own file.
+next to it ([Google Cloud](./operations.md#google-cloud)): `.env` names it
+(`GOOGLE_APPLICATION_CREDENTIALS=/opt/hail/google-credentials.json`), but the
+key itself is its own file.
 
 ```bash
 # from your machine

@@ -620,7 +620,13 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             return google_plugin.LLM(model=model, vertexai=False, api_key=org.api_key)
         if not google_cloud.configured():
             raise ProviderKeyError("no org or house google key available")
-        return google_plugin.LLM(**_house_gemini(model))
+        try:
+            house = _house_gemini(model)
+        except ValueError as exc:
+            # A bad GOOGLE_CLOUD_CHAT_LOCATION: the same clean failure as a
+            # missing key, for calls, texts and email alike.
+            raise ProviderKeyError(f"house google model unavailable: {exc}") from exc
+        return google_plugin.LLM(**house)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 
 
