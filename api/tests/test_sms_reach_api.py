@@ -122,6 +122,23 @@ async def test_named_from_that_cannot_text_the_country_names_one_that_can(
     sms_mock.send_sms.assert_not_awaited()
 
 
+async def test_named_from_that_cannot_text_a_sender_id_country_names_the_sender_id(
+    client, async_session, org_and_key, sms_mock
+) -> None:
+    """No number can text the UK, but without ``from`` the UK gets the sender
+    ID: the refusal says so instead of asking for a local number."""
+    org_id, _, key = org_and_key
+    await _number(async_session, org_id, "+14155550111", "US")
+
+    resp = await _send(client, key, "+447400123456", **{"from": "+14155550111"})
+
+    assert resp.status_code == 422
+    msg = resp.json()["detail"][0]["msg"]
+    assert msg.startswith("+14155550111 cannot text +44 numbers (United Kingdom).")
+    assert msg.endswith("Leave from out to send from your sender ID.")
+    sms_mock.send_sms.assert_not_awaited()
+
+
 async def test_unroutable_carrier_code_gets_a_failure_reason(
     client, async_session, org_and_key, sms_mock
 ) -> None:

@@ -6,7 +6,11 @@ import phonenumbers
 import pytest
 from hailhq.core.sms_failures import sms_failure_message, sms_failure_reason
 from hailhq.core.sms_number_reach import BLOCKED
-from hailhq.core.sms_reach import destination_label, number_can_text
+from hailhq.core.sms_reach import (
+    destination_label,
+    number_can_text,
+    unreachable_message,
+)
 
 
 def _mobile(region: str) -> str:
@@ -47,6 +51,14 @@ def test_blocked_regions_are_real_regions() -> None:
     for columns in BLOCKED.values():
         for regions in columns.values():
             assert regions <= phonenumbers.SUPPORTED_REGIONS
+
+
+def test_unreachable_message_names_foreign_numbers_when_only_they_can_text() -> None:
+    """Local numbers cannot text Luxembourg, foreign ones can: the refusal
+    says to send from another country, not to contact support."""
+    msg = unreachable_message(_mobile("LU"))
+    assert "another country" in msg
+    assert "Contact support" not in msg
 
 
 def test_destination_label() -> None:

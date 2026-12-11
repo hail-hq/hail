@@ -286,3 +286,34 @@ async def test_sms_sender_id_set_empty_string_clears(
         await c.sms.sender_id.set("")
     body = json.loads(route.calls.last.request.content)
     assert body == {"custom_sender_id": None}
+
+
+@respx.mock
+async def test_sms_create_exposes_the_failure_reason(
+    base_url: str, api_key: str
+) -> None:
+    payload = {
+        **make_sms_response(status="failed"),
+        "error_code": "21612",
+        "failure_reason": "sender_cannot_reach_destination",
+        "failure_message": "This number cannot text phones in that country.",
+    }
+    respx.post(f"{base_url}/sms").mock(return_value=httpx.Response(201, json=payload))
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        sms = await c.sms.create(to="+15555550123", body="hi", recipient_consent=True)
+    assert sms.failure_reason == "sender_cannot_reach_destination"
+    assert sms.failure_message == "This number cannot text phones in that country."
+
+
+@respx.mock
+async def test_sms_response_without_failure_fields_still_parses(
+    base_url: str, api_key: str
+) -> None:
+    """An older server sends no failure fields: both read as None."""
+    respx.post(f"{base_url}/sms").mock(
+        return_value=httpx.Response(201, json=make_sms_response())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        sms = await c.sms.create(to="+15555550123", body="hi", recipient_consent=True)
+    assert sms.failure_reason is None
+    assert sms.failure_message is None
