@@ -107,9 +107,13 @@ export type STTRow = CommonFields & {
 };
 
 export type TTSRow = CommonFields & {
+  api_endpoint?: string;
   price_per_1m_chars_usd?: string;
   price_per_1m_chars_eur?: string;
   price_per_second_usd?: string;
+  price_per_1m_text_tokens_usd?: string;
+  price_per_1m_audio_tokens_usd?: string;
+  promo_ends_at?: string;
   voice_quality: 'standard' | 'neural' | 'cloned';
   voice_count?: number;
   voices_count?: number;
@@ -156,6 +160,10 @@ export interface TelephonyNumberRow extends TelephonyProvenance {
   receive_only?: boolean;
   /** The carrier picks the number at order time. Hail's team orders it on request. */
   by_request?: boolean;
+  /** The carrier had a number of this type for sale at the last weekly check. */
+  in_stock?: boolean;
+  /** Date of that check (YYYY-MM-DD). */
+  stock_checked_at?: string;
   setup_usd?: string;
   notes?: string;
 }

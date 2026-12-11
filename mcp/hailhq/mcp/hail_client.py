@@ -46,7 +46,10 @@ from hailhq.core.schemas import (
     ContactCreate,
     ContactEntry,
     ContactListResponse,
+    DomainCheckResponse,
     EmailCreate,
+    EmailDomainCreate,
+    EmailDomainDnsCheck,
     EmailDomainListResponse,
     EmailDomainPatch,
     EmailDomainResponse,
@@ -57,7 +60,15 @@ from hailhq.core.schemas import (
     EventStreamResponse,
     FileUploadCreate,
     FileUploadLinkResponse,
+    KnowledgeDocumentCreate,
+    KnowledgeDocumentListResponse,
+    KnowledgeDocumentResponse,
+    KnowledgeDocumentTagUpdate,
+    KnowledgeSearchRequest,
+    KnowledgeSearchResponse,
+    KnowledgeTagFindResponse,
     NumberAcquireRequest,
+    NumberPlacesResponse,
     NumberQuoteRequest,
     PhoneNumberListResponse,
     PhoneNumberResponse,
@@ -275,11 +286,12 @@ class HailClient:
         name: str,
         phone_e164: str | None = None,
         email: str | None = None,
+        extension: str | None = None,
     ) -> dict[str, Any]:
         """POST /contacts — save a manual contact.
 
         Builds the body from :class:`ContactCreate` (which enforces a
-        non-empty name and phone_e164-or-email). Construction raises
+        non-empty name and one of phone_e164, email or extension). Construction raises
         ``pydantic.ValidationError`` before any HTTP on bad input.
         """
         fields: dict[str, Any] = {"name": name}
@@ -287,6 +299,8 @@ class HailClient:
             fields["phone_e164"] = phone_e164
         if email is not None:
             fields["email"] = email
+        if extension is not None:
+            fields["extension"] = extension
         body = ContactCreate.model_validate(fields).model_dump(
             mode="json", exclude_unset=True
         )
@@ -350,6 +364,37 @@ class HailClient:
         resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
         return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
 
+    async def set_email_domain_sending(
+        self, domain_id: str, *, sends_enabled: bool
+    ) -> dict[str, Any]:
+        """PATCH /email-domains/{id} — turn sending from a custom domain on or off."""
+        body: dict[str, Any] = {"sends_enabled": sends_enabled}
+        EmailDomainPatch.model_validate(body)
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def set_hail_mail_address(
+        self,
+        domain_id: str,
+        *,
+        workspace_prefix: str | None = None,
+        name_prefix: str | None = None,
+        remove_name: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /email-domains/{id} — change the hail-mail address prefixes."""
+        body: dict[str, Any] = {}
+        if workspace_prefix is not None:
+            body["local_prefix_workspace"] = workspace_prefix
+        if remove_name:
+            body["local_prefix_name"] = None
+        elif name_prefix is not None:
+            body["local_prefix_name"] = name_prefix
+        EmailDomainPatch.model_validate(body)
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
     async def get_agent(self, agent_id: str) -> dict[str, Any]:
         agent_id_ = _path_id(agent_id, name="agent_id")
         resp = await self._client.get(f"/agents/{agent_id_}")
@@ -373,6 +418,125 @@ class HailClient:
         """DELETE /agents/{id} — 204; the API clears routing on its numbers."""
         agent_id_ = _path_id(agent_id, name="agent_id")
         _decode_empty(await self._client.delete(f"/agents/{agent_id_}"))
+
+    async def check_email_domain(self, domain: str) -> dict[str, Any]:
+        """GET /email-domains/check-domain — does the domain already receive mail?"""
+        resp = await self._client.get(
+            "/email-domains/check-domain", params={"domain": domain}
+        )
+        return DomainCheckResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def add_email_domain(self, domain: str) -> dict[str, Any]:
+        """POST /email-domains with kind=custom — returns the DNS records to publish."""
+        body = EmailDomainCreate.model_validate(
+            {"kind": "custom", "domain": domain}
+        ).model_dump(mode="json", exclude_none=True)
+        resp = await self._client.post("/email-domains", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def get_email_domain(self, domain_id: str) -> dict[str, Any]:
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.get(f"/email-domains/{domain_id_}")
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def verify_email_domain(self, domain_id: str) -> dict[str, Any]:
+        """POST /email-domains/{id}/verify — re-reads the domain's DNS status."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.post(f"/email-domains/{domain_id_}/verify")
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def check_email_domain_dns(self, domain_id: str) -> dict[str, Any]:
+        """GET /email-domains/{id}/dns-check — the DNS host and each record's state."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.get(f"/email-domains/{domain_id_}/dns-check")
+        return EmailDomainDnsCheck.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def delete_email_domain(self, domain_id: str) -> None:
+        """DELETE /email-domains/{id} — 204; 409 once the domain has sent email."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        _decode_empty(await self._client.delete(f"/email-domains/{domain_id_}"))
+
+    # ------------------------------------------------------------------ #
+    # /knowledge
+    # ------------------------------------------------------------------ #
+
+    async def add_knowledge_document(
+        self, *, upload_id: str, name: str | None = None
+    ) -> dict[str, Any]:
+        """POST /knowledge/documents — validated by the shared model first."""
+        body = KnowledgeDocumentCreate.model_validate(
+            {"upload_id": upload_id, "name": name}
+        ).model_dump(mode="json", exclude_none=True)
+        resp = await self._client.post("/knowledge/documents", json=body)
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def list_knowledge_documents(
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        tag_type: str | None = None,
+        tag_value: str | None = None,
+    ) -> dict[str, Any]:
+        params = {
+            k: v
+            for k, v in (
+                ("cursor", cursor),
+                ("limit", limit),
+                ("tag_type", tag_type),
+                ("tag_value", tag_value),
+            )
+            if v is not None
+        }
+        resp = await self._client.get("/knowledge/documents", params=params)
+        return KnowledgeDocumentListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def get_knowledge_document(self, document_id: str) -> dict[str, Any]:
+        doc_id = _path_id(document_id, name="document_id")
+        resp = await self._client.get(f"/knowledge/documents/{doc_id}")
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def set_knowledge_document_tags(
+        self, document_id: str, *, type: str, values: list[str]
+    ) -> dict[str, Any]:
+        """PATCH /knowledge/documents/{id}/tags — validated by the shared
+        model first."""
+        doc_id = _path_id(document_id, name="document_id")
+        body = KnowledgeDocumentTagUpdate.model_validate(
+            {"type": type, "values": values}
+        ).model_dump(mode="json", include={"type", "values"})
+        resp = await self._client.patch(
+            f"/knowledge/documents/{doc_id}/tags", json=body
+        )
+        return KnowledgeDocumentResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def find_knowledge_document_tags(self, document_id: str) -> dict[str, Any]:
+        """POST /knowledge/documents/{id}/tags/find — 202, Hail reads in the
+        background."""
+        doc_id = _path_id(document_id, name="document_id")
+        resp = await self._client.post(f"/knowledge/documents/{doc_id}/tags/find")
+        return KnowledgeTagFindResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def delete_knowledge_document(self, document_id: str) -> None:
+        doc_id = _path_id(document_id, name="document_id")
+        _decode_empty(await self._client.delete(f"/knowledge/documents/{doc_id}"))
+
+    async def search_knowledge(self, *, query: str, limit: int = 5) -> dict[str, Any]:
+        body = KnowledgeSearchRequest(query=query, limit=limit).model_dump(mode="json")
+        resp = await self._client.post("/knowledge/search", json=body)
+        return KnowledgeSearchResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
 
     # ------------------------------------------------------------------ #
     # /numbers
@@ -412,6 +576,21 @@ class HailClient:
             params["cursor"] = cursor
         resp = await self._client.get("/numbers", params=params)
         return PhoneNumberListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def find_number_places(
+        self,
+        *,
+        country_code: str,
+        query: str,
+        capabilities: list[str] | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"country_code": country_code, "query": query}
+        if capabilities:
+            params["capabilities"] = list(dict.fromkeys(capabilities))
+        resp = await self._client.get("/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
 

@@ -19,20 +19,28 @@ from uuid import UUID
 
 from hailhq.core.browser_voice import browser_sms_number
 from hailhq.core.compliance_gate import (
+    SHARED_SMS_CHANNEL,
     add_suppression,
     is_suppressed,
     remove_suppression,
 )
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
-from hailhq.core.models import Call, PhoneNumber, Sms, SmsEvent
+from hailhq.core.models import (
+    Call,
+    PhoneNumber,
+    Sms,
+    SmsEvent,
+    SmsTrialPhone,
+)
 from hailhq.core.providers.sms import ProviderSmsResult, SmsProvider
+from hailhq.core.sms_trial import POOL_PURPOSE as TRIAL_POOL_PURPOSE
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.text_agent import should_queue_reply
 from hailhq.core.threads import ACTIVE_CALL_SKIP, active_call_for_thread
 from hailhq.core.webhook_fanout import fanout_sms_event
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -185,6 +193,77 @@ async def active_browser_sms_call(db, number, sender):
     return call if held is not None and held.id == number.id else None
 
 
+# ``suppressions.source`` of an opt-out made by STOP to a trial number.
+TRIAL_STOP_SOURCE = "trial_stop_keyword"
+# ``suppressions.source`` of the platform-wide ``shared_sms`` opt-out a STOP
+# to Hail's shared number adds.
+SHARED_STOP_SOURCE = "shared_stop_keyword"
+
+
+async def _trial_number_keyword(
+    db: AsyncSession, from_e164: str, body: str, opt_out_type: str | None
+) -> IngestResult:
+    """A text to a trial texting number (no workspace owns it). The number
+    also sends phone check codes to US and Canada phones.
+
+    STOP from any phone adds one platform-wide ``shared_sms`` opt-out
+    (``SHARED_STOP_SOURCE``): Hail's shared number then texts the phone no
+    more codes, for any workspace, while each workspace's own numbers may
+    still text it. It is not tied to a workspace, so deleting one never
+    drops it. STOP also opts the phone out in every workspace that holds it
+    as its trial phone (verified, waiting for its code, or the new phone
+    waiting beside a verified one), so the consent check refuses trial
+    texts. START removes only these opt-outs; a workspace's own STOP stays.
+    Every other text (HELP too) is dropped: Hail does not read replies."""
+    action = _opt_out_action(body, opt_out_type)
+    if action not in ("STOP", "START"):
+        return IngestResult(sms_id=None, dropped_reason="unknown_number")
+    if action == "STOP":
+        await add_suppression(
+            db,
+            organization_id=None,
+            recipient=from_e164,
+            channel=SHARED_SMS_CHANNEL,
+            reason="recipient replied STOP to Hail's shared number",
+            source=SHARED_STOP_SOURCE,
+        )
+    else:
+        await remove_suppression(
+            db,
+            organization_id=None,
+            recipient=from_e164,
+            channel=SHARED_SMS_CHANNEL,
+            source=SHARED_STOP_SOURCE,
+        )
+    trial = select(SmsTrialPhone.organization_id).where(
+        or_(
+            SmsTrialPhone.phone_e164 == from_e164,
+            SmsTrialPhone.pending_phone_e164 == from_e164,
+        )
+    )
+    for organization_id in sorted(set((await db.execute(trial)).scalars())):
+        if action == "STOP":
+            # Its own source: START to a trial number removes only these,
+            # never a STOP the phone sent to the workspace's own number.
+            await add_suppression(
+                db,
+                organization_id=organization_id,
+                recipient=from_e164,
+                channel="sms",
+                reason="recipient replied STOP to a trial number",
+                source=TRIAL_STOP_SOURCE,
+            )
+        else:
+            await remove_suppression(
+                db,
+                organization_id=organization_id,
+                recipient=from_e164,
+                channel="sms",
+                source=TRIAL_STOP_SOURCE,
+            )
+    return IngestResult(sms_id=None, dropped_reason="trial_number_keyword")
+
+
 async def ingest_inbound_sms(
     db: AsyncSession,
     *,
@@ -213,6 +292,8 @@ async def ingest_inbound_sms(
                 return IngestResult(
                     sms_id=None, dropped_reason="wrong_carrier_or_capability"
                 )
+            if number.pool_purpose == TRIAL_POOL_PURPOSE:
+                return await _trial_number_keyword(db, from_e164, body, opt_out_type)
             browser_call = await active_browser_sms_call(db, number, from_e164)
         if browser_call is None:
             return IngestResult(sms_id=None, dropped_reason="unknown_number")

@@ -28,7 +28,7 @@ Schemas are served at their `$id` URLs:
 
 ## How AI agents should use this
 
-Model files (llm/stt/tts) share a common envelope: `{ version, license, models[] }`. Every model row has `provider`, `model_id`, `display_name`, primary price fields (as decimal strings, e.g. `"5.0"`), `last_verified`, `last_changed_at`, `verification_method`, `verified_by`, and `source_url`. The number catalogs (`twilio.json`, `telnyx.json`, `didww.json`) instead carry `provider` and `numbers[]` (Twilio's also `a2p_10dlc[]`), since a phone number is not a model. Each number row has `verification_required`: the buyer must be verified (ID, address or regulatory bundle) before purchase. Refresh: `uv run python scripts/costs/sync_numbers.py --env-file .env`; the weekly workflow, secrets, merge rules and PR review steps are in [docs/operations/number-catalog-sync.md](../docs/operations/number-catalog-sync.md). See the JSON Schemas above for the exact shape per category.
+Model files (llm/stt/tts) share a common envelope: `{ version, license, models[] }`. Every model row has `provider`, `model_id`, `display_name`, primary price fields (as decimal strings, e.g. `"5.0"`), `last_verified`, `last_changed_at`, `verification_method`, `verified_by`, and `source_url`. The number catalogs (`twilio.json`, `telnyx.json`, `didww.json`) instead carry `provider` and `numbers[]` (Twilio's also `a2p_10dlc[]`), since a phone number is not a model. Each number row has `verification_required`: the buyer must be verified (ID, address or regulatory bundle) before purchase. `in_stock` and `stock_checked_at` say whether the carrier had a number of that type for sale at the last weekly check. Refresh: `uv run python scripts/costs/sync_numbers.py --env-file .env`; the weekly workflow, secrets, merge rules and PR review steps are in [docs/operations/number-catalog-sync.md](../docs/operations/number-catalog-sync.md). See the JSON Schemas above for the exact shape per category.
 
 `voice.json` holds carrier call rates in `rates[]`, one row per carrier rate, with `usd_per_minute`. An `outbound` row covers the numbers in `destination_prefixes`, for calls whose caller ID starts with one of `origination_prefixes` (`ALL`: any caller ID; `ROW`: caller IDs no other row of that destination lists; `LOCAL`: the caller ID's country, read from the number, equals the row's `country_code`). An outbound row can add a fixed `usd_per_call` fee. `exact_match: true` means the row applies only when the dialed number equals a listed prefix. To pick a row: take the longest matching destination prefix. Among those rows, the most specific caller ID wins: `LOCAL`, then a list with the longest matching caller prefix, then `ROW`, then `ALL`. If two rows still tie, the higher price wins. An `inbound` row prices calls to a number of that `number_type`. Refresh: `uv run python scripts/costs/sync_voice.py --env-file .env`; see [docs/operations/voice-rate-sync.md](../docs/operations/voice-rate-sync.md).
 
@@ -118,18 +118,21 @@ Release tags follow `costs-v0.X.Y`. The latest release is what `git tag --list '
 
 Every Monday these jobs run in this order (UTC). Each one writes its own files, so two jobs never edit the same file.
 
-| Time  | Workflow             | Writes                                         | Output                          |
-| ----- | -------------------- | ---------------------------------------------- | ------------------------------- |
-| 05:00 | `costs-refresh`      | `llm.json`, `stt.json`, `tts.json`, `sms.json` | PR `costs/weekly-refresh`       |
-| 08:00 | `costs-sync-numbers` | `twilio.json`, `telnyx.json`, `didww.json`     | PR `costs/numbers-sync`         |
-| 08:30 | `costs-sync-voice`   | `voice.json`                                   | PR `costs/voice-sync`           |
-| 09:00 | `costs-stale`        | nothing (reads `main`)                         | issue "Model costs: stale rows" |
+| Time  | Workflow              | Writes                                         | Output                                      |
+| ----- | --------------------- | ---------------------------------------------- | ------------------------------------------- |
+| 05:00 | `costs-refresh`       | `llm.json`, `stt.json`, `tts.json`, `sms.json` | PR `costs/weekly-refresh`                   |
+| 08:00 | `costs-sync-numbers`  | `twilio.json`, `telnyx.json`, `didww.json`     | PR `costs/numbers-sync`                     |
+| 08:30 | `costs-sync-voice`    | `voice.json`                                   | PR `costs/voice-sync`                       |
+| 09:00 | `costs-stale`         | nothing (reads `main`)                         | issue "Model costs: stale rows"             |
+| 09:30 | `sip-allowlist-check` | nothing (reads `main`)                         | issue "SIP allow-list: carrier IPs changed" |
+| 10:00 | `voices-sync-genders` | `core/hailhq/core/preset_voice_genders.json`   | PR `voices/genders-sync`                    |
 
 Rules:
 
-1. The stale check runs last. It reads `main` only, so a row refreshed in a sync PR that is not merged yet still shows as stale. Merge the Monday sync PRs, then rerun **Actions → costs-stale → Run workflow** if the issue lists rows those PRs fixed.
+1. The stale check runs after the syncs. It reads `main` only, so a row refreshed in a sync PR that is not merged yet still shows as stale. Merge the Monday sync PRs, then rerun **Actions → costs-stale → Run workflow** if the issue lists rows those PRs fixed.
 2. A new job gets its own time slot and its own files. Never let two jobs write the same file: their PRs would conflict.
-3. Moving a job's time? Update this table and the `cron` comment in each workflow file in the same PR.
+3. `sip-allowlist-check` compares the carriers' published SIP signaling IPs with `infra/livekit/inbound-trunks.json` ([runbook](../docs/operations/inbound-trunk-lockdown.md#when-the-weekly-check-fails)). It is its own job: when it fails, the cost jobs still run.
+4. Moving a job's time? Update this table and the `cron` comment in each workflow file in the same PR.
 
 ## Refresh cadence
 

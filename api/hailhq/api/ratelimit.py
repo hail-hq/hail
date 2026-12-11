@@ -46,6 +46,7 @@ import hashlib
 import time
 from typing import Any
 
+from fastapi import HTTPException
 from hailhq.api.route_prefixes import INTERNAL_PREFIX as _INTERNAL_PREFIX
 from hailhq.api.route_prefixes import V1_PREFIX as _V1_PREFIX
 from hailhq.core.config import settings
@@ -116,7 +117,7 @@ _DOCS_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/re
 # these routes would share buckets with unrelated anonymous traffic. Listed
 # unprefixed; dual-mounted at both /v1/... and the legacy path (main.py), so
 # matching strips a leading /v1 before comparing.
-_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types"}
+_EXEMPT_PATHS = {"/unsubscribe", "/webhooks/event-types", "/oauth/callback"}
 
 
 # Unprefixed path prefixes, for public GET routes with an id in the path.
@@ -200,10 +201,51 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         response = await call_next(request)
-        response.headers["RateLimit-Limit"] = str(item.amount)
-        response.headers["RateLimit-Remaining"] = str(remaining)
-        response.headers["RateLimit-Reset"] = str(reset_in)
+        # A route limit's 429 (enforce_route_limit) already names its own,
+        # stricter bucket: keep those numbers.
+        response.headers.setdefault("RateLimit-Limit", str(item.amount))
+        response.headers.setdefault("RateLimit-Remaining", str(remaining))
+        response.headers.setdefault("RateLimit-Reset", str(reset_in))
         return response
+
+
+_ROUTE_LIMIT_DETAIL = (
+    "Rate limit exceeded. Retry after the Retry-After header (seconds)."
+)
+
+
+def enforce_route_limit(
+    request: Request,
+    name: str,
+    per_minute: int,
+    *,
+    key: str | None = None,
+    detail: str = _ROUTE_LIMIT_DETAIL,
+) -> None:
+    """Stricter limit for one expensive route, on top of the general one.
+
+    Same in-memory storage as the middleware. The bucket is per caller (the
+    middleware's key) unless ``key`` names a wider one, such as the
+    workspace, so a workspace's many keys share it. Raises 429 with
+    ``detail``.
+    """
+    item: RateLimitItem = parse(f"{per_minute}/minute")
+    storage_key = item.key_for(name, key or _rate_limit_key(request))
+    count = limiter.limiter.storage.incr(storage_key, item.get_expiry())
+    if count > item.amount:
+        reset_in = max(
+            int(limiter.limiter.storage.get_expiry(storage_key) - time.time()), 1
+        )
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={
+                "Retry-After": str(reset_in),
+                "RateLimit-Limit": str(item.amount),
+                "RateLimit-Remaining": "0",
+                "RateLimit-Reset": str(reset_in),
+            },
+        )
 
 
 # OpenAPI doc for the 429 this middleware can return. FastAPI does not infer

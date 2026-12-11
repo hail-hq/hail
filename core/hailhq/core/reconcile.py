@@ -32,9 +32,10 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import call_failure_message
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
 from hailhq.core.models import Call, CallEvent
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
+from hailhq.core.schemas import CALLER_HIDDEN_META, TERMINAL_CALL_STATUSES
 from hailhq.core.threads import requeue_skipped_for_call
-from hailhq.core.webhook_fanout import fanout_call_event
+from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
 from sqlalchemy import bindparam, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,9 +85,39 @@ async def sweep_stale_calls(
                 session, call.id, failed=True, waive_paid_charge=True
             )
 
+    # A worker that died after /stop settled the call never writes its marker,
+    # so clients would poll forever. Past the call limit plus grace, close it
+    # as unconfirmed.
+    now = datetime.now(timezone.utc)
+    settled = (
+        (
+            await session.execute(
+                select(Call).where(
+                    Call.transport == "browser",
+                    Call.status.in_(TERMINAL_CALL_STATUSES),
+                    Call.ended_at.is_not(None),
+                    Call.ended_at > now - timedelta(days=1),
+                    Call.metadata_["browser_worker_finished"].as_boolean().is_not(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for call in settled:
+        ceiling = call.max_duration_seconds or SETUP_SECONDS
+        if now > call.ended_at + timedelta(seconds=ceiling + grace_seconds):
+            call.metadata_ = {
+                **call.metadata_,
+                "browser_worker_finished": True,
+                "browser_outcome_unconfirmed": True,
+            }
+
     select_stmt = text(f"""
         SELECT c.id, c.status, c.organization_id,
-               c.direction, c.from_e164, c.to_e164, c.agent_id
+               c.direction, c.from_e164, c.to_e164, c.agent_id,
+               jsonb_exists_any(c.metadata, CAST(:check_keys AS text[])) AS is_check,
+               c.metadata ->> :hidden_key AS caller_hidden
           FROM calls c
          WHERE c.transport = 'phone' AND c.status NOT IN :terminal_statuses
            AND c.max_duration_seconds IS NOT NULL
@@ -108,6 +139,8 @@ async def sweep_stale_calls(
                 "grace_s": grace_seconds,
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
+                "check_keys": list(CHECK_CALL_KEYS),
+                "hidden_key": CALLER_HIDDEN_META,
             },
         )
     ).fetchall()
@@ -132,6 +165,8 @@ async def sweep_stale_calls(
         from_e164,
         to_e164,
         agent_id,
+        is_check,
+        caller_hidden,
     ) in rows:
         session.add(
             CallEvent(
@@ -144,24 +179,30 @@ async def sweep_stale_calls(
                 },
             )
         )
-        await fanout_call_event(
-            session,
-            organization_id=organization_id,
-            event_type="call.failed",
-            event_id=call_id,
-            data={
-                "id": str(call_id),
-                "status": "failed",
-                "direction": direction,
-                "from": from_e164,
-                "to": to_e164,
-                "agent_id": str(agent_id) if agent_id else None,
-                "end_reason": CallEndReason.SWEEPER_TIMEOUT.value,
-                "failure_message": call_failure_message(
-                    "failed", {}, CallEndReason.SWEEPER_TIMEOUT.value
-                ),
-            },
-        )
+        # A check call (phone system ownership, phone code) is Hail's own:
+        # no customer webhook. Hail sets the keys; POST /calls refuses them.
+        if not is_check:
+            await fanout_call_event(
+                session,
+                organization_id=organization_id,
+                event_type="call.failed",
+                event_id=call_id,
+                data={
+                    "id": str(call_id),
+                    "status": "failed",
+                    "direction": direction,
+                    "from": from_e164,
+                    "to": to_e164,
+                    "agent_id": str(agent_id) if agent_id else None,
+                    "end_reason": CallEndReason.SWEEPER_TIMEOUT.value,
+                    **caller_hidden_data(
+                        direction, {CALLER_HIDDEN_META: caller_hidden}
+                    ),
+                    "failure_message": call_failure_message(
+                        "failed", {}, CallEndReason.SWEEPER_TIMEOUT.value
+                    ),
+                },
+            )
         if agent_id is not None:
             # Texts skipped for this call never reached the voice agent.
             call = await session.get(Call, call_id)

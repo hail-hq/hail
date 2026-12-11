@@ -7,7 +7,7 @@ would reject or rewrite the caller ID) and vice versa.
 ``CARRIERS`` is the one place that names the carriers. Quotes, orders and
 release reach a carrier only through its ``Carrier`` entry. Adding a carrier
 is one adapter module in ``providers/voice/`` with the interface functions
-(``offers``, ``place_order``, ``order_outcome``, ``release``, ``leg_costs``
+(``offers``, ``stock``, ``place_order``, ``order_outcome``, ``release``, ``leg_costs``
 and, when it registers end users after the purchase, ``revoke``) plus one
 entry here.
 """
@@ -23,6 +23,7 @@ import requests
 from didww.exceptions import DidwwApiError, DidwwClientError
 from hailhq.core.carrier_offer import Approval, CarrierOffer
 from hailhq.core.config import settings
+from hailhq.core.models import PhoneNumber
 from hailhq.core.providers.sms import twilio as twilio_sms
 from hailhq.core.providers.sms.base import SmsProvider
 from hailhq.core.providers.sms.telnyx import TelnyxSmsProvider
@@ -33,11 +34,14 @@ from hailhq.core.providers.voice.base import (
     LegCosts,
 )
 from hailhq.core.schemas import NumberType
+from hailhq.core.sip_connections import connection_of
+from sqlalchemy.ext.asyncio import AsyncSession
 from twilio.base.exceptions import TwilioRestException
 
 TWILIO = "twilio"
 TELNYX = "telnyx"
 DIDWW = "didww"
+PBX = "pbx"
 
 # LiveKit outbound SIP trunk id plus the SIP headers that trunk needs.
 VoiceRoute = tuple[str, dict[str, str]]
@@ -77,7 +81,8 @@ def _inbound(provider: str, setting: str) -> str:
     trunk_id = getattr(settings, setting)
     if not trunk_id:
         raise ValueError(
-            f"{provider} inbound is not configured (LIVEKIT_SIP_INBOUND_TRUNK_ID)"
+            f"{provider} inbound is not configured "
+            f"({setting.upper()} or LIVEKIT_SIP_INBOUND_TRUNK_ID)"
         )
     return trunk_id
 
@@ -131,9 +136,10 @@ class Carrier:
     async_orders: bool
     # Live inventory: (org, country, number type, capabilities, exact e164,
     # national digits the number starts with, city, US/CA state code, the
-    # org's approved Hail verifications for this carrier, newest first).
-    # The carrier only confirms each approval is still valid; it never finds
-    # one Hail has no row for.
+    # org's approved Hail verifications for this carrier, newest first,
+    # national digits the number contains, digits it ends with, the most
+    # offers to return). The carrier only confirms each approval is still
+    # valid; it never finds one Hail has no row for.
     offers: Callable[
         [
             UUID,
@@ -145,8 +151,22 @@ class Carrier:
             str | None,
             str | None,
             list[Approval],
+            str | None,
+            str | None,
+            int,
         ],
         Awaitable[list[CarrierOffer]],
+    ]
+    # Whether there is stock, from the inventory search and no per-number
+    # rules: the region of each number found, None for a number with no
+    # region. (country, number type, capabilities, city, US/CA state code,
+    # the most numbers to return). A carrier drops numbers it has no price
+    # to sell at, when it knows that without a request per number (Twilio
+    # asks for its country price, kept 10 minutes). ``offers`` can still
+    # drop a number for its rules.
+    stock: Callable[
+        [str, NumberType, list[str], str | None, str | None, int | None],
+        Awaitable[list[str | None]],
     ]
     # Buy one quoted number once, never retried: (number id, offer). Returns
     # the carrier order id when ``async_orders``, else the owned resource id.
@@ -169,9 +189,17 @@ class Carrier:
     # purchase, which takes days; the others answer within minutes.
     pending_timeout: timedelta = timedelta(hours=2)
     # How long the reconciler waits between two checks of one pending
-    # order. DIDWW answers "pending" for days while a person reviews the
-    # registration, so it is asked far less often.
-    poll_interval: timedelta = timedelta(seconds=15)
+    # order: once a minute, the pace of its loop (SWEEP_INTERVAL_SECONDS in
+    # hailhq.api.main). Every carrier finishes a plain order within minutes,
+    # and the load is one carrier lookup per pending order per minute.
+    poll_interval: timedelta = timedelta(minutes=1)
+    # The wait once the carrier holds the number, or the order is older
+    # than an hour (FAST_POLL_WINDOW in hailhq.api.number_orders). DIDWW
+    # answers "pending" for days while a person reviews the end-user
+    # registration, and its timeout is 7 days, so it is asked far less often
+    # then. Only DIDWW needs it today; the others fail an order after 2
+    # hours. None: keep ``poll_interval``.
+    slow_poll_interval: timedelta | None = None
     # Take back an approved end-user registration the carrier rejected after
     # the purchase: (offer, org). Returns the carrier's reason, if any. None
     # for a carrier that never rejects after the purchase.
@@ -191,6 +219,7 @@ CARRIERS: dict[str, Carrier] = {
         "sms/status",
         async_orders=False,
         offers=twilio.offers,
+        stock=twilio.stock,
         place_order=twilio.place_order,
         order_outcome=twilio.order_outcome,
         release=twilio.release,
@@ -206,6 +235,7 @@ CARRIERS: dict[str, Carrier] = {
         "sms/telnyx",
         async_orders=True,
         offers=telnyx.offers,
+        stock=telnyx.stock,
         place_order=telnyx.place_order,
         order_outcome=telnyx.order_outcome,
         release=telnyx.release,
@@ -222,6 +252,7 @@ CARRIERS: dict[str, Carrier] = {
         None,
         async_orders=True,
         offers=didww.offers,
+        stock=didww.stock,
         place_order=didww.place_order,
         order_outcome=didww.order_outcome,
         release=didww.release,
@@ -230,7 +261,7 @@ CARRIERS: dict[str, Carrier] = {
         detach_inbound=didww.detach_inbound_number,
         leg_costs=didww.leg_costs,
         pending_timeout=timedelta(days=7),
-        poll_interval=timedelta(minutes=15),
+        slow_poll_interval=timedelta(minutes=15),
         revoke_registration=didww.revoke,
     ),
 }
@@ -243,8 +274,14 @@ def carrier(provider: str) -> Carrier:
         raise ValueError(f"Unsupported number carrier: {provider!r}") from None
 
 
-def voice_route(provider: str) -> VoiceRoute:
-    return carrier(provider).voice_route()
+async def voice_route(db: AsyncSession, number: PhoneNumber) -> VoiceRoute:
+    """The LiveKit outbound trunk (and SIP headers) that dials from ``number``."""
+    if number.provider != PBX:
+        return carrier(number.provider).voice_route()
+    conn = await connection_of(db, number)
+    if conn.livekit_outbound_trunk_id is None:
+        raise ValueError("this phone system has no address for calls out")
+    return conn.livekit_outbound_trunk_id, {}
 
 
 def sms_route(provider: str) -> SmsProvider:
@@ -263,8 +300,14 @@ def sms_status_path(provider: str) -> str:
     return path
 
 
-def inbound_trunk(provider: str) -> str:
-    return carrier(provider).inbound_trunk()
+async def inbound_trunk(db: AsyncSession, number: PhoneNumber) -> str:
+    """The LiveKit inbound trunk an INVITE for ``number`` must arrive on."""
+    if number.provider != PBX:
+        return carrier(number.provider).inbound_trunk()
+    conn = await connection_of(db, number)
+    if conn.livekit_inbound_trunk_id is None:
+        raise ValueError("this phone system has no inbound trunk")
+    return conn.livekit_inbound_trunk_id
 
 
 # What a failed carrier request means for a delete (``failure_kind``):

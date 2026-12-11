@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.browser_messaging import lease_browser_sms
+from hailhq.api.routes.internal.agent import _SPOKEN_MARKETING_TEXT
+from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_BYTES
 from hailhq.core.hmac_signing import sign
@@ -21,6 +24,8 @@ from hailhq.core.models import (
     User,
 )
 from sqlalchemy import select
+
+from .test_send_intent_api import _answer
 
 SECRET = "browser-messaging-test"
 
@@ -82,8 +87,8 @@ async def seed(db):
         organization_id=org,
         kind="hail_mail",
         domain="demo+workspace@mail.example.test",
-        local_prefix_user="demo",
-        local_prefix_org="workspace",
+        local_prefix_workspace="demo",
+        local_prefix_name="workspace",
         verification_status="verified",
         dns_records=[],
     )
@@ -823,7 +828,7 @@ async def test_generated_inbox_mints_even_with_existing_custom_domain(
     ).scalar_one()
     assert caps["inboxAddress"] == generated.domain
     assert generated.domain == compose_hail_mail_address(
-        generated.local_prefix_user, generated.local_prefix_org
+        generated.local_prefix_workspace, generated.local_prefix_name
     )
     assert caps["inboundEmailReady"]
 
@@ -1135,3 +1140,66 @@ async def test_history_paginates_equal_timestamps_without_skipping_messages(
             client, "/internal/browser-sessions/history", {**body, "cursor": "bad"}
         )
     ).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", [False, True])
+async def test_browser_sms_never_sends_from_a_trial_texting_number(
+    async_session, claim
+):
+    """A trial texting pool number is never a browser sender, with or
+    without a claim."""
+    from hailhq.api.browser_messaging import sms_sender
+
+    call, _ = await seed(async_session)
+    async_session.add(
+        PhoneNumber(
+            organization_id=None,
+            is_pool=True,
+            pool_purpose="sms_trial",
+            e164="+18005550199",
+            country_code="US",
+            number_type="toll_free",
+            provider="twilio",
+            provider_resource_id="PN_trial",
+            provisioning_state="active",
+        )
+    )
+    await async_session.commit()
+    assert (
+        await sms_sender(
+            async_session, call.organization_id, "+46705550123", claim=claim
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_sales_test_text_is_refused_before_it_uses_the_budget(
+    client, async_session, add_phone_number, sms_mock, monkeypatch
+):
+    """A browser test text goes through the send intent check too. A refused
+    text uses none of the three test texts."""
+    call, _ = await seed(async_session)
+    await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
+    await lease_browser_sms(async_session, call)
+    await async_session.commit()
+    model = AsyncMock(return_value=_answer(is_marketing=True))
+    monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: True)
+    monkeypatch.setattr(compliance_gate, "read_text", model)
+
+    def payload(text):
+        return {
+            "call_id": str(call.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "body": text,
+        }
+
+    path = "/internal/agent/send-sms"
+    refused = (await post(client, path, payload("20% off today only"))).json()
+    assert refused == {"ok": False, "spoken": _SPOKEN_MARKETING_TEXT}
+    sms_mock.send_sms.assert_not_called()
+    model.return_value = _answer()
+    for _ in range(3):
+        assert (await post(client, path, payload("A short text"))).json()["ok"]
+    assert sms_mock.send_sms.call_count == 3

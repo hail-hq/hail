@@ -68,8 +68,8 @@ async def _seed(session, *, scope="members", member=MEMBER, verified=True, agent
         organization_id=org,
         kind="hail_mail",
         domain=ADDRESS,
-        local_prefix_user="amber-heron-42",
-        local_prefix_org="acme",
+        local_prefix_workspace="amber-heron-42",
+        local_prefix_name="acme",
         verification_status="verified",
         provider="ses",
         verified_at=NOW,
@@ -1051,7 +1051,7 @@ def test_html_only_mail_reaches_the_model_as_text():
         body_text=None,
         body_html="<style>x</style><script>y</script><p>Hi &amp; bye</p>",
     )
-    assert email_agent._plain_body(row) == "Hi & bye"
+    assert email_agent.plain_body(row) == "Hi & bye"
 
 
 # Named bodies: a long string as a parameter becomes the test id, and pytest -v
@@ -1071,14 +1071,14 @@ _CRAFTED_HTML = {
 def test_crafted_html_costs_bounded_time(name):
     row = Email(body_text=None, body_html=_CRAFTED_HTML[name])
     started = time.perf_counter()
-    text_out = email_agent._plain_body(row)
+    text_out = email_agent.plain_body(row)
     assert time.perf_counter() - started < 2
     assert len(text_out) <= email_agent.MAX_EMAIL_CHARS
 
 
 def test_html_past_the_cap_is_not_read():
     body = "<p>kept</p>" + " " * email_agent.MAX_HTML_CHARS + "<p>past</p>"
-    assert email_agent._plain_body(Email(body_text=None, body_html=body)) == "kept"
+    assert email_agent.plain_body(Email(body_text=None, body_html=body)) == "kept"
 
 
 @pytest.mark.parametrize(
@@ -1636,3 +1636,252 @@ async def test_a_failed_number_lookup_leaves_the_session_usable(
     assert clock is not None and "For this business: unknown." in clock
     # The caller's next query still runs.
     assert (await async_session.execute(text("select 1"))).scalar_one() == 1
+
+
+CALLER = "sam.lee@example.net"
+
+
+async def _sent_on_call(session, org, domain, **over) -> Email:
+    """An email a phone call sent the caller from the agent's address. SES
+    overrides Message-ID, so a reply references the provider id."""
+    fields = {
+        "organization_id": org,
+        "email_domain_id": domain.id,
+        "direction": "outbound",
+        "from_address": ADDRESS,
+        "to_addresses": [CALLER],
+        "subject": "From a phone call: Your answer",
+        "body_text": "Hello",
+        "status": "sent",
+        "provider": "ses",
+        "provider_message_id": f"call-{uuid.uuid4()}",
+        "metadata_": {
+            "call_id": str(uuid.uuid4()),
+            "tool_invocation_id": str(uuid.uuid4()),
+            email_agent.FOLLOW_UP_KEY: "true",
+        },
+    }
+    row = Email(**{**fields, **over})
+    session.add(row)
+    await session.commit()
+    return row
+
+
+def _reply_to(row: Email, *, sender: str = CALLER) -> bytes:
+    ref = f"<{row.provider_message_id}@eu-west-1.amazonses.com>"
+    return _raw(f"In-Reply-To: {ref}", f"References: {ref}", sender=sender)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_to_a_call_follow_up_is_answered_under_members(
+    async_session, monkeypatch
+):
+    """The caller is no member, but answers the email their call sent them:
+    the agent answers, and the run treats them as an outside sender."""
+    monkeypatch.setattr(email_agent, "has_funds", AsyncMock(return_value=True))
+    org, _agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(async_session, org, domain)
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    assert row.agent_reply_state == "pending"
+    assert await email_agent.run_refusal(async_session, domain, row) is None
+    assert await email_agent.sender_trust(async_session, row) == "outside"
+
+
+async def _agent_reply(session, org, agent, domain, inbound, root_id) -> Email:
+    """The agent's reply in a call email's thread: it names the call email
+    (``root_id``) under FOLLOW_UP_KEY, as the reply route writes it."""
+    in_reply_to, references = email_agent.reply_references(inbound)
+    return await _sent_on_call(
+        session,
+        org,
+        domain,
+        agent_id=agent.id,
+        in_reply_to=in_reply_to,
+        references_ids=references,
+        metadata_={
+            "reply_to_email_id": str(inbound.id),
+            email_agent.FOLLOW_UP_KEY: str(root_id),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reply_to_the_agents_reply_keeps_the_thread(async_session):
+    """Four rounds: each time the caller answers only the agent's latest
+    reply. The window counts from the call email, not the newest reply."""
+    org, agent, domain = await _seed(async_session)
+    first = await _sent_on_call(async_session, org, domain)
+    answering = first
+    for _ in range(4):
+        row = await _ingest(async_session, _reply_to(answering), envelope_from=CALLER)
+        assert row.agent_reply_state == "pending"
+        root = await email_agent.follow_up_root(async_session, domain, row)
+        assert root == first.id
+        answering = await _agent_reply(async_session, org, agent, domain, row, root)
+    first.requested_at -= email_agent.FOLLOW_UP_REPLY_WINDOW
+    await async_session.commit()
+    row = await _ingest(async_session, _reply_to(answering), envelope_from=CALLER)
+    assert row.metadata_["agent_skip_reason"] == "sender_not_member"
+
+
+@pytest.mark.asyncio
+async def test_an_agent_reply_naming_no_call_email_opens_nothing(async_session):
+    """The id under FOLLOW_UP_KEY must name a call email to this sender."""
+    org, agent, domain = await _seed(async_session)
+    team = await _sent_on_call(async_session, org, domain, metadata_={})
+    reply = await _agent_reply(
+        async_session,
+        org,
+        agent,
+        domain,
+        await _sent_on_call(async_session, org, domain, metadata_={}),
+        team.id,
+    )
+    row = await _ingest(async_session, _reply_to(reply), envelope_from=CALLER)
+    assert row.metadata_["agent_skip_reason"] == "sender_not_member"
+
+
+@pytest.mark.asyncio
+async def test_the_agent_sees_the_call_email_its_caller_answers(async_session):
+    """The call email's address was written in another case with a
+    trailing dot. The run's thread shows it as the agent's own words."""
+    org, agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(
+        async_session,
+        org,
+        domain,
+        to_addresses=["Sam.Lee@Example.net."],
+        body_text="The opening hours you asked about.",
+    )
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    thread = await email_agent.email_thread(async_session, row)
+    assert [r.id for r in thread] == [sent.id, row.id]
+    chat = email_agent.build_chat_messages(agent, thread, trust="outside")
+    assert chat[1] == {
+        "role": "assistant",
+        "content": "The opening hours you asked about.",
+    }
+    # Another sender does not see it.
+    stranger = select(Email.id).where(
+        Email.id == sent.id, email_agent.email_history_filter("alex.kim@example.net")
+    )
+    assert (await async_session.execute(stranger)).first() is None
+
+
+@pytest.mark.asyncio
+async def test_a_reply_to_an_agent_thread_not_from_a_call_is_refused(async_session):
+    """An agent reply to someone who was once let in another way (a member
+    since removed, or scope "anyone" before) does not open the door again
+    under "members": only a thread that a call started counts."""
+    org, agent, domain = await _seed(async_session)
+    reply = await _sent_on_call(
+        async_session,
+        org,
+        domain,
+        agent_id=agent.id,
+        in_reply_to=f"<{uuid.uuid4()}@example.net>",
+        references_ids=[f"<{uuid.uuid4()}@example.net>"],
+        metadata_={"reply_to_email_id": str(uuid.uuid4())},
+    )
+    row = await _ingest(async_session, _reply_to(reply), envelope_from=CALLER)
+    assert row.metadata_["agent_skip_reason"] == "sender_not_member"
+
+
+@pytest.mark.asyncio
+async def test_an_old_call_follow_up_no_longer_reaches_the_agent(async_session):
+    org, _agent, domain = await _seed(async_session)
+    old = datetime.now(timezone.utc) - email_agent.FOLLOW_UP_REPLY_WINDOW
+    sent = await _sent_on_call(
+        async_session, org, domain, requested_at=old - timedelta(hours=1)
+    )
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    assert row.metadata_["agent_skip_reason"] == "sender_not_member"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other_sender",
+        "api_send",
+        "named_contact",
+        "other_domain",
+        "handover",
+        "unverified",
+    ],
+)
+async def test_only_the_callers_own_verified_reply_passes(async_session, case):
+    org, _agent, domain = await _seed(async_session)
+    over: dict = {}
+    if case == "api_send":
+        over["metadata_"] = {}
+    if case == "named_contact":
+        # A call's email to a contact named on the call, not to the caller.
+        over["metadata_"] = {
+            "call_id": str(uuid.uuid4()),
+            "tool_invocation_id": str(uuid.uuid4()),
+        }
+    if case == "handover":
+        over["metadata_"] = {
+            "call_id": str(uuid.uuid4()),
+            "handover_contact_id": str(uuid.uuid4()),
+        }
+    if case == "other_domain":
+        other = EmailDomain(
+            organization_id=org,
+            kind="custom",
+            domain="mail.northgate.test",
+            verification_status="verified",
+            provider="ses",
+        )
+        async_session.add(other)
+        await async_session.flush()
+        over["email_domain_id"] = other.id
+    sent = await _sent_on_call(async_session, org, domain, **over)
+    sender = "alex.kim@example.net" if case == "other_sender" else CALLER
+    message = {"envelope_from": sender}
+    if case == "unverified":
+        message["dmarc_verdict"] = "GRAY"
+    row = await _ingest(async_session, _reply_to(sent, sender=sender), **message)
+    reason = "sender_not_verified" if case == "unverified" else "sender_not_member"
+    assert row.metadata_["agent_skip_reason"] == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender", "passes"),
+    [("sam.lee+calls@example.net", True), (CALLER, False)],
+)
+async def test_a_reply_must_come_from_the_address_the_call_email_went_to(
+    async_session, sender, passes
+):
+    """Case and a trailing dot do not matter, a +tag does: the main mailbox
+    cannot answer a follow-up sent to one of its aliases."""
+    org, _agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(
+        async_session, org, domain, to_addresses=["Sam.Lee+calls@Example.net."]
+    )
+    row = await _ingest(
+        async_session, _reply_to(sent, sender=sender), envelope_from=sender
+    )
+    if passes:
+        assert row.agent_reply_state == "pending"
+    else:
+        assert row.metadata_["agent_skip_reason"] == "sender_not_member"
+
+
+@pytest.mark.asyncio
+async def test_a_long_thread_keeps_its_root_follow_up(async_session):
+    """The follow-up that started the thread is the first reference; a long
+    thread keeps it however many newer ids follow."""
+    org, _agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(async_session, org, domain)
+    root = f"<{sent.provider_message_id}@eu-west-1.amazonses.com>"
+    newer = [f"<{uuid.uuid4()}@example.net>" for _ in range(150)]
+    raw = _raw(
+        f"In-Reply-To: {newer[-1]}",
+        f"References: {' '.join([root, *newer])}",
+        sender=CALLER,
+    )
+    row = await _ingest(async_session, raw, envelope_from=CALLER)
+    assert row.agent_reply_state == "pending"

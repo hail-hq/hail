@@ -17,11 +17,19 @@ One intentional deviation from core:
 from __future__ import annotations
 
 import re
+import warnings
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 E164 = re.compile(r"^\+[1-9][0-9]{1,14}$", re.ASCII)
 
@@ -102,7 +110,8 @@ class CallCreate(BaseModel):
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
-    # channels support; []: no tools. Names are validated server-side
+    # channels support; []: only the tools every call keeps (a saved agent's
+    # HTTP tools stay on). Names are validated server-side
     # against the registry (unknown names 422).
     tools: list[str] | None = None
     recipient_consent: bool
@@ -146,6 +155,9 @@ class CallResponse(BaseModel):
     organization_id: UUID
     from_e164: str
     to_e164: str
+    # Why Hail recorded an inbound caller as "anonymous", e.g.
+    # "phone_system_sent_own_number". None when the caller was kept as sent.
+    caller_hidden_reason: str | None = None
     direction: Literal["outbound", "inbound"]
     agent_id: UUID | None = None
     status: CallStatus
@@ -314,6 +326,21 @@ class NumberRegionsResponse(BaseModel):
     regions: list[NumberRegion]
 
 
+class NumberPlace(BaseModel):
+    # Send ``city`` and ``region`` as they are to ``numbers.quotes()``.
+    city: str
+    region: str | None = None
+    label: str
+
+
+class NumberPlacesResponse(BaseModel):
+    places: list[NumberPlace]
+    # True when the place lookup or a carrier did not answer, or a place
+    # could not be checked in time: the list may be short, so try again in a
+    # moment.
+    incomplete: bool = False
+
+
 class NumberQuotesResponse(BaseModel):
     offers: list[NumberOffer]
     recommended_quote_id: UUID | None
@@ -338,6 +365,10 @@ class PhoneNumberResponse(BaseModel):
     number_type: str
     capabilities: list[str]
     provisioning_state: str
+    # 'purchased' (bought through Hail) or 'connected' (on your own phone
+    # system, through a SIP connection). Older servers send neither.
+    source: str = "purchased"
+    sip_connection_id: UUID | None = None
     is_dedicated: bool
     # Who answers. None: calls ring out / texts reach webhooks only.
     voice_agent_id: UUID | None = None
@@ -391,6 +422,7 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
+    knowledge: bool = False
     status: AgentStatus = "live"
     http_tools: list[AgentHttpTool] = Field(default_factory=list)
     # Signs HTTP tool requests. Set only on the response that created or
@@ -665,22 +697,96 @@ class DnsRecord(BaseModel):
 DkimRecord = DnsRecord
 
 
+# Old names of the two hail-mail prefix fields. They had the meanings swapped
+# in the name: ``local_prefix_user`` held the workspace part (before the
+# ``+``), ``local_prefix_org`` the name part (after it).
+DEPRECATED_PREFIX_FIELDS = {
+    "local_prefix_user": "local_prefix_workspace",
+    "local_prefix_org": "local_prefix_name",
+}
+
+
+def fold_prefix(value: Any) -> Any:
+    """The server strips and lowercases a prefix before it compares one."""
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+def _validate_prefix(v: str | None, field: str | None) -> str | None:
+    """Mirror of the server's prefix rule. An empty name prefix means none."""
+    if v is None:
+        return v
+    v = v.strip().lower()
+    if not v and field == "local_prefix_name":
+        return None
+    if not LOCAL_PREFIX.match(v):
+        raise ValueError(
+            "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
+            "with no leading or trailing '-'"
+        )
+    return v
+
+
+def _move_deprecated_prefix_fields(data: Any) -> Any:
+    """Read an old prefix field name as its new name (request models)."""
+    if not isinstance(data, dict):
+        return data
+    data = dict(data)
+    for old, new in DEPRECATED_PREFIX_FIELDS.items():
+        value = data.pop(old, None)
+        if value is None:
+            continue
+        if data.get(new) is None:
+            data[new] = value
+        elif fold_prefix(data[new]) != fold_prefix(value):
+            raise ValueError(f"{old} is the deprecated name of {new}; send only {new}")
+    return data
+
+
 class EmailDomainCreate(BaseModel):
     """Body for ``POST /email-domains``.
 
     For ``kind='hail_mail'``, ``domain`` is omitted; the server composes
-    ``<local_prefix_user>+<local_prefix_org>@<HAIL_MAIL_BASE_DOMAIN>``.
+    ``<local_prefix_workspace>+<local_prefix_name>@<HAIL_MAIL_BASE_DOMAIN>``,
+    or ``<local_prefix_workspace>@<HAIL_MAIL_BASE_DOMAIN>`` when
+    ``local_prefix_name`` is null or empty.
     Prefixes are optional in the body — when omitted the server falls back
     to the operator's env-var defaults. For ``kind='custom'``, ``domain``
     is required and the prefix fields must be omitted.
+    ``local_prefix_user`` and ``local_prefix_org`` are accepted as the
+    deprecated names of ``local_prefix_workspace`` and ``local_prefix_name``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     kind: EmailDomainKind
     domain: str | None = None
-    local_prefix_user: str | None = None
-    local_prefix_org: str | None = None
+    local_prefix_workspace: str | None = None
+    local_prefix_name: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _deprecated_names(cls, data: Any) -> Any:
+        return _move_deprecated_prefix_fields(data)
+
+    @property
+    def local_prefix_user(self) -> str | None:
+        """Deprecated: use ``local_prefix_workspace``."""
+        warnings.warn(
+            "local_prefix_user is deprecated; use local_prefix_workspace",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.local_prefix_workspace
+
+    @property
+    def local_prefix_org(self) -> str | None:
+        """Deprecated: use ``local_prefix_name``."""
+        warnings.warn(
+            "local_prefix_org is deprecated; use local_prefix_name",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.local_prefix_name
 
     @field_validator("domain")
     @classmethod
@@ -694,33 +800,28 @@ class EmailDomainCreate(BaseModel):
             )
         return v
 
-    @field_validator("local_prefix_user", "local_prefix_org")
+    @field_validator("local_prefix_workspace", "local_prefix_name")
     @classmethod
-    def _validate_local_prefix(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        v = v.strip().lower()
-        if not LOCAL_PREFIX.match(v):
-            raise ValueError(
-                "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-                "with no leading or trailing '-'"
-            )
-        return v
+    def _validate_local_prefix(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _validate_prefix(v, info.field_name)
 
     @model_validator(mode="after")
     def _kind_field_consistency(self):
         if self.kind == "custom":
             if not self.domain:
                 raise ValueError("domain is required when kind='custom'")
-            if self.local_prefix_user is not None or self.local_prefix_org is not None:
+            if (
+                self.local_prefix_workspace is not None
+                or self.local_prefix_name is not None
+            ):
                 raise ValueError(
-                    "local_prefix_user/local_prefix_org are only valid when "
-                    "kind='hail_mail'"
+                    "local_prefix_workspace/local_prefix_name are only valid "
+                    "when kind='hail_mail'"
                 )
         if self.kind == "hail_mail" and self.domain is not None:
             raise ValueError(
                 "domain must be omitted when kind='hail_mail'; the server "
-                "composes it from local_prefix_user + local_prefix_org"
+                "composes it from local_prefix_workspace + local_prefix_name"
             )
         return self
 
@@ -733,11 +834,13 @@ class EmailDomainPatch(BaseModel):
 
     Two clusters of mutable fields, mirroring the server contract:
 
-    * Hail-mail addressing — ``local_prefix_user`` / ``local_prefix_org``
-      (``kind='hail_mail'`` rows only; the server 422s otherwise).
+    * Hail-mail addressing — ``local_prefix_workspace`` / ``local_prefix_name``
+      (``kind='hail_mail'`` rows only; the server 422s otherwise). The old
+      names ``local_prefix_user`` / ``local_prefix_org`` still work.
     * Inbound action — ``inbound_enabled``, ``forward_to``,
       ``webhook_url`` (empty string clears it; the server returns the new
       plaintext secret once when set), ``forward_rate_per_hour``.
+    * Send switch — ``sends_enabled`` (``kind='custom'`` rows only).
     * Agent route — ``email_agent_id`` (null stops replies) and
       ``email_agent_scope`` (``members`` or ``anyone``). A new agent starts
       at ``members`` unless the call names a scope.
@@ -745,27 +848,45 @@ class EmailDomainPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    local_prefix_user: str | None = None
-    local_prefix_org: str | None = None
+    local_prefix_workspace: str | None = None
+    local_prefix_name: str | None = None
     inbound_enabled: bool | None = None
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    sends_enabled: bool | None = None
     email_agent_id: UUID | None = None
     email_agent_scope: EmailAgentScope | None = None
 
-    @field_validator("local_prefix_user", "local_prefix_org")
+    @field_validator("local_prefix_workspace", "local_prefix_name")
     @classmethod
-    def _validate_local_prefix(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        v = v.strip().lower()
-        if not LOCAL_PREFIX.match(v):
-            raise ValueError(
-                "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-                "with no leading or trailing '-'"
-            )
-        return v
+    def _validate_local_prefix(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _validate_prefix(v, info.field_name)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _deprecated_names(cls, data: Any) -> Any:
+        return _move_deprecated_prefix_fields(data)
+
+    @property
+    def local_prefix_user(self) -> str | None:
+        """Deprecated: use ``local_prefix_workspace``."""
+        warnings.warn(
+            "local_prefix_user is deprecated; use local_prefix_workspace",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.local_prefix_workspace
+
+    @property
+    def local_prefix_org(self) -> str | None:
+        """Deprecated: use ``local_prefix_name``."""
+        warnings.warn(
+            "local_prefix_org is deprecated; use local_prefix_name",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.local_prefix_name
 
     @model_validator(mode="after")
     def _at_least_one_field(self):
@@ -777,10 +898,30 @@ class EmailDomainPatch(BaseModel):
 class EmailDomainResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_both_prefix_names(cls, data: Any) -> Any:
+        # Servers before the rename send only the old names, newer ones send
+        # both. Fill each pair from the other.
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for old, new in DEPRECATED_PREFIX_FIELDS.items():
+            if data.get(new) is None:
+                data[new] = data.get(old)
+            if data.get(old) is None:
+                data[old] = data.get(new)
+        return data
+
     id: UUID
     organization_id: UUID
     kind: EmailDomainKind
     domain: str
+    # ``<workspace>[+<name>]@<base>`` for a hail_mail row; None for custom.
+    # ``local_prefix_name`` is None for a bare ``<workspace>@<base>``.
+    local_prefix_workspace: str | None = None
+    local_prefix_name: str | None = None
+    # Deprecated: the same values under their old names.
     local_prefix_user: str | None = None
     local_prefix_org: str | None = None
     verification_status: EmailDomainVerificationStatus
@@ -795,6 +936,8 @@ class EmailDomainResponse(BaseModel):
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    # False: a custom domain turned off for sending. Always True for hail_mail.
+    sends_enabled: bool = True
     # Populated only by PATCH responses that minted or rotated a webhook
     # secret. The plaintext is returned once and never echoed on subsequent
     # GETs — the server stores only the encrypted form.
@@ -918,6 +1061,69 @@ class ProviderValidateResult(BaseModel):
     message: str | None
 
 
+KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
+
+
+KnowledgeTagType = Literal["brand", "serial_id"]
+
+
+class KnowledgeDocumentTagResponse(BaseModel):
+    """One tag of a document. ``type`` is ``brand`` or ``serial_id`` (a
+    model or product code). ``source``: ``auto`` when Hail found it,
+    ``manual`` when the type was set in the console or through the API
+    (Hail never changes it then); None from an older Hail. Kept as text so
+    a new value never breaks an older SDK."""
+
+    type: str
+    value: str
+    source: str | None = None
+
+
+class KnowledgeDocumentResponse(BaseModel):
+    """A knowledge base document (``/knowledge/documents``). Poll until
+    ``status`` is ``ready`` (agents answer from it) or ``failed`` (``error``
+    says why)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    content_type: str
+    size_bytes: int
+    status: KnowledgeDocumentStatus
+    error: str | None = None
+    piece_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+    tags: list[KnowledgeDocumentTagResponse] = Field(default_factory=list)
+
+
+class KnowledgeDocumentListResponse(BaseModel):
+    items: list[KnowledgeDocumentResponse]
+    next_cursor: str | None = None
+
+
+class KnowledgeTagFindResponse(BaseModel):
+    """Hail reads ``parts`` parts of the file in the background, then
+    replaces the document's automatic tags."""
+
+    document_id: UUID
+    parts: int
+
+
+class KnowledgeSearchResult(BaseModel):
+    document_id: UUID
+    document_name: str
+    text: str
+    page: int | None = None
+    row: int | None = None
+    score: float
+
+
+class KnowledgeSearchResponse(BaseModel):
+    results: list[KnowledgeSearchResult]
+
+
 __all__ = [
     "DOMAIN_NAME",
     "E164",
@@ -953,8 +1159,18 @@ __all__ = [
     "EmailStatus",
     "EmailSummary",
     "EventStreamResponse",
+    "KnowledgeDocumentListResponse",
+    "KnowledgeDocumentResponse",
+    "KnowledgeDocumentStatus",
+    "KnowledgeDocumentTagResponse",
+    "KnowledgeSearchResponse",
+    "KnowledgeSearchResult",
+    "KnowledgeTagFindResponse",
+    "KnowledgeTagType",
     "LLMConfig",
     "NumberOffer",
+    "NumberPlace",
+    "NumberPlacesResponse",
     "NumberQuotesResponse",
     "NumberRegion",
     "NumberRegionsResponse",
@@ -976,4 +1192,5 @@ __all__ = [
     "SuppressionResponse",
     "VoiceConfig",
     "WhoamiResponse",
+    "fold_prefix",
 ]

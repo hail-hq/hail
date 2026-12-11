@@ -28,8 +28,10 @@ identifying data is not written to disk or logs, except
 the name of the person or company (``subject_name``), which the
 database keeps so the customer can tell verifications apart. It is never
 logged. One more exception: when the carrier rejects a verification, its own reason is
-kept in the audit row (``payload.carrier_reason``), never in logs and never
-shown to the customer. That text can quote a value the customer sent.
+kept in the audit row (``payload.carrier_reason``) and never logged. A US
+texting reason (``rejection_reason``, ``Problem.message``) quotes it to the
+workspace after Hail's sentence, so never log those either. That text can
+quote a value the customer sent.
 The multipart body is parsed here with an in-memory parser and a hard size cap,
 so no part is ever spooled to a temporary file.
 """
@@ -47,7 +49,7 @@ from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Literal, NamedTuple
+from typing import Annotated, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 import phonenumbers
@@ -101,6 +103,7 @@ from hailhq.core.file_uploads import (
     keep_verification_files,
     kept_filename,
 )
+from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_sms_registration_changed,
     rate_sms_registration,
@@ -140,7 +143,11 @@ from hailhq.core.providers.verification.document_check import (
     document_cautions,
 )
 from hailhq.core.providers.verification.forms import validate_input
-from hailhq.core.providers.verification.sms_form import campaign_text
+from hailhq.core.providers.verification.sms_form import (
+    campaign_text,
+    faster_lane_ok,
+    low_volume,
+)
 from hailhq.core.providers.verification.sms_review import same_sender
 from hailhq.core.retention import (
     REGISTRATION_ANSWER_REFS,
@@ -162,6 +169,10 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretCipher
 from hailhq.core.sms_registration_gate import US_SMS_COUNTRY_CODES
+from hailhq.core.sms_trial import (
+    registration_trial_number,
+    registrations_kept_for_trial,
+)
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import (
     DateTime,
@@ -431,8 +442,9 @@ def _log_carrier_refusal(
     carrier: str,
 ) -> None:
     """Log which fields the carrier refused, for the operator. Never the
-    carrier's own text: it can quote the customer's personal data, and logs
-    leave this server. The customer gets ``Problem.message``."""
+    carrier's own text, nor ``Problem.message``, which can quote it: it can
+    hold the customer's personal data, and logs leave this server. The
+    customer gets ``Problem.message``."""
     for p in problems:
         logger.warning(
             "carrier %s refused verification details (org %s, verification %s, "
@@ -505,11 +517,19 @@ def _refusal_mark(
 def _wiped_refs(row: CarrierVerification, *, rejected: bool = False) -> dict:
     """``provider_refs`` once emptied. A filing that reused a brand keeps the
     mark: the fee rater reads it on every sweep, and without it would bill
-    the submission. A ``DISCARD_REFUSED`` mark stays: it names what the
+    the submission. So do a low-volume filing (``low_volume``; without it
+    the rater would bill a vetted brand) and its faster lane
+    (``faster_lane_at``). A ``DISCARD_REFUSED`` mark stays: it names what the
     carrier still holds. A number registration keeps its answers only when
     it is being ``rejected`` (for a resubmit), never on a cancel."""
     refs = row.provider_refs or {}
     kept = {"brand_reused": True} if refs.get("brand_reused") else {}
+    if refs.get("low_volume"):
+        # The rater prices a low-volume row's brand and monthly fees from it.
+        kept["low_volume"] = True
+    if refs.get("faster_lane_at"):
+        # And charges its faster lane (the brand's vetting) from this one.
+        kept["faster_lane_at"] = refs["faster_lane_at"]
     if DISCARD_REFUSED in refs:
         kept[DISCARD_REFUSED] = copy.deepcopy(refs[DISCARD_REFUSED])
     # Expired answers are not carried over: a dismissal stamps a new
@@ -593,18 +613,48 @@ def _refs_time(key: str):
     )
 
 
+class _SmsStep(NamedTuple):
+    """A US texting row's uncharged step, with what prices it."""
+
+    id: UUID
+    provider: str
+    subject_type: str
+    low_volume: bool
+    # The faster lane is allowed and not bought yet (``_lane_owed``).
+    lane_owed: bool
+
+
+def _lane_owed(refs: dict | None) -> bool:
+    """A low-volume row whose faster lane (the brand's vetting) may still be
+    bought: the box is ticked, no ``faster_lane_at`` yet, and the networks
+    have not verified the brand (``brand_verified``, which the plug-in
+    writes; once verified the lane is never bought). The credit checks
+    count it as the worst case."""
+    refs = refs or {}
+    return bool(
+        refs.get("low_volume")
+        and refs.get("faster_lane_ok")
+        and not refs.get("faster_lane_at")
+        and not refs.get("brand_verified")
+    )
+
+
 async def _uncharged_sms_steps(
     db: AsyncSession, organization_id: UUID, step: str
-) -> list[tuple[str, str]]:
-    """``(provider, subject_type)`` of the organization's US texting rows
-    whose ``step`` ('submission' or 'review') happened in the last day with
+) -> list[_SmsStep]:
+    """The organization's US texting rows whose ``step`` ('submission',
+    'review' or 'faster_lane') happened in the last day with
     no ledger row yet: the website's rater charges each one shortly after.
     A step is settled by its debit (``sms_registration:<id>:<step>``), or by
     the one-time debit of a filing made before fees were charged per step.
     A submission happens at filing, except for a filing that reused a brand
-    (never charged one); a review once the campaign is filed. Exact refs,
-    so the ledger's (organization, ref) index is used."""
-    if step == "submission":
+    (never charged one); a review once the campaign is filed; a faster lane
+    at ``faster_lane_at``. Exact refs, so the ledger's (organization, ref)
+    index is used."""
+    if step == "faster_lane":
+        lane = _refs_time("faster_lane_at")
+        happened = [lane > func.now() - text("interval '1 day'")]
+    elif step == "submission":
         happened = [
             CarrierVerification.created_at > func.now() - text("interval '1 day'"),
             CarrierVerification.provider_refs["brand_reused"].astext.is_distinct_from(
@@ -616,7 +666,13 @@ async def _uncharged_sms_steps(
         happened = [filed > func.now() - text("interval '1 day'")]
     ref = func.concat("sms_registration:", cast(CarrierVerification.id, String))
     found = await db.execute(
-        select(CarrierVerification.provider, CarrierVerification.subject_type).where(
+        select(
+            CarrierVerification.id,
+            CarrierVerification.provider,
+            CarrierVerification.subject_type,
+            CarrierVerification.provider_refs["low_volume"].astext == "true",
+            CarrierVerification.provider_refs,
+        ).where(
             CarrierVerification.organization_id == organization_id,
             CarrierVerification.purpose == "sms",
             CarrierVerification.number_type != "toll_free",
@@ -629,13 +685,39 @@ async def _uncharged_sms_steps(
             .exists(),
         )
     )
-    return [(provider, subject_type) for provider, subject_type in found]
+    return [
+        _SmsStep(i, str(p), str(t), bool(low), _lane_owed(refs))
+        for i, p, t, low, refs in found
+    ]
 
 
-async def _unsettled_sms_filings(db: AsyncSession, organization_id: UUID) -> int:
-    """US texting filings of the last day whose submission is not charged
-    yet (``_uncharged_sms_steps``)."""
-    return len(await _uncharged_sms_steps(db, organization_id, "submission"))
+# The longest US texting reason stored for a refused or held filing (billed
+# at filing, refused in the background pass or at an admin approve, or read
+# on a poll). It quotes the carrier; other purposes are not cut.
+_SMS_REASON_MAX = 2000
+
+
+def _cap_reason(reason: str, purpose: str) -> str:
+    """A US texting ``reason`` (it quotes the carrier) cut to the cap, with
+    an ellipsis where it was cut. Other purposes keep their reason whole."""
+    if purpose != "sms" or len(reason) <= _SMS_REASON_MAX:
+        return reason
+    return reason[: _SMS_REASON_MAX - 1].rstrip() + "\u2026"
+
+
+def _joined_problems(problems: list[Problem]) -> str:
+    """Every problem in one stored reason, each named by its field (a
+    refusal in the background pass or at an admin approve)."""
+    return "; ".join(
+        f"{p.field}: {p.message}" if p.field else p.message for p in problems
+    )
+
+
+def _billed_reason(reason: str, purpose: str) -> str:
+    """The stored reason of a refusal billed at filing. Only US texting
+    carriers bill at filing today; they get the US texting cap. Another
+    purpose, if one ever bills, is cut at 500 characters."""
+    return _cap_reason(reason, purpose) if purpose == "sms" else reason[:500]
 
 
 async def _record_billed_refusal(
@@ -661,7 +743,8 @@ async def _record_billed_refusal(
         subject_type=sub.subject_type,
         subject_name=subject_name,
         state="rejected",
-        rejection_reason=reason[:500],
+        # Each message caps the carrier's words, not their sum: cap it too.
+        rejection_reason=_billed_reason(reason, sub.purpose),
         provider_refs={**billed_refs, "refused_at_filing": True},
         requirements_version=requirements_version,
     )
@@ -686,8 +769,9 @@ def _problems_422(
     carrier: str,
     verification_id: UUID | None = None,
 ) -> HTTPException:
-    """422 with one entry per problem: the field as ``loc`` and Hail's own
-    wording as ``msg``. The carrier's text is neither returned nor logged."""
+    """422 with one entry per problem: the field as ``loc`` and
+    ``Problem.message`` as ``msg``: Hail's wording, which for US texting
+    quotes the carrier's words. Returned to the workspace, never logged."""
     _log_carrier_refusal(problems, organization_id, verification_id, carrier)
     return HTTPException(status_code=422, detail=_problem_details(problems))
 
@@ -736,10 +820,17 @@ async def _requirements(
 def _pollable(row: CarrierVerification) -> bool:
     """True when the carrier has something to say about this row: it is
     submitted, or was cut off while submitting long enough ago that no approve
-    can still be running."""
+    can still be running. An SMS row held for the customer is not, except
+    one held because its faster lane failed (``faster_lane_failed``): the
+    plug-in keeps reading its brand, and ends the hold if it is verified."""
     if row.state not in _POLLED_STATES:
         return False
-    if row.purpose == "sms" and (row.provider_refs or {}).get("needs_information"):
+    refs = row.provider_refs or {}
+    if (
+        row.purpose == "sms"
+        and refs.get("needs_information")
+        and not refs.get("faster_lane_failed")
+    ):
         return False
     if row.state == "submitting":
         return datetime.now(timezone.utc) - row.updated_at >= _SUBMITTING_STUCK_AFTER
@@ -804,24 +895,28 @@ def _apply_status(row: CarrierVerification, status: ProviderStatus | None) -> bo
         # right after the commit (_refresh).
         _drop_number_answers(row)
     elif status.state == "rejected":
-        row.state, row.rejection_reason, row.updated_at = "rejected", status.reason, now
+        row.state, row.updated_at = "rejected", now
+        row.rejection_reason = (
+            _cap_reason(status.reason, row.purpose) if status.reason else None
+        )
     elif row.state == "submitting" and status.state == "pending":
         row.state, row.submitted_at, row.updated_at = "submitted", now, now
         if status.reason and (row.provider_refs or {}).get("needs_information"):
-            # Held for answers on this same poll: a held row is not polled
-            # again, so keep the repair guidance now.
-            row.rejection_reason = status.reason
+            # Held for answers on this same poll: most held rows are not
+            # polled again, so keep the repair guidance now.
+            row.rejection_reason = _cap_reason(status.reason, row.purpose)
     elif row.state == "submitting" and status.state == "draft":
         row.state, row.approved_by, row.updated_at = "awaiting_review", None, now
     elif (
         status.state == "pending"
         and status.reason
         and (row.provider_refs or {}).get("needs_information")
-        and row.rejection_reason != status.reason
+        and row.rejection_reason != _cap_reason(status.reason, row.purpose)
     ):
         # A filing held for the customer's answers: say what to fix. The
         # amend route clears it.
-        row.rejection_reason, row.updated_at = status.reason, now
+        row.rejection_reason = _cap_reason(status.reason, row.purpose)
+        row.updated_at = now
     else:
         return False
     _last_polled.pop(row.id, None)
@@ -960,6 +1055,16 @@ async def _poll_and_apply(
     changes, so mark it)."""
     status = await _settle_sms_approval(db, row, status, registry)
     changed = _apply_status(row, status)
+    if (
+        (refs_before or {}).get("faster_lane_failed")
+        and not (row.provider_refs or {}).get("faster_lane_failed")
+        and row.state == "submitted"
+        and row.rejection_reason is not None
+    ):
+        # The carrier verified the company after the failed faster lane:
+        # the hold ended, so its guidance goes too.
+        row.rejection_reason, row.updated_at = None, datetime.now(timezone.utc)
+        changed = True
     if changed and status is not None and status.state == "rejected":
         await _audit_carrier_rejection(row, status.raw_reason)
         await _release_number_hold(db, row)
@@ -1081,29 +1186,112 @@ def _campaign_gated(row: CarrierVerification | Row, registry: Registry) -> bool:
     )
 
 
+class _FeeLookup(Protocol):
+    """A carrier fee from ``sms_registration_fees``, by carrier, subject and
+    the company's low-volume choice."""
+
+    def __call__(
+        self, provider: str, subject_type: str, *, low_volume: bool = ...
+    ) -> int: ...
+
+
 def _carrier_fee(
-    fee: Callable[[str, str], int], provider: str, subject_type: str
+    fee: _FeeLookup,
+    provider: str,
+    subject_type: str,
+    low_volume: bool = False,
 ) -> int | None:
-    """``fee(provider, subject_type)`` from ``sms_registration_fees``; None
-    for a carrier with no SMS registration fees."""
+    """``fee(provider, subject_type, low_volume=...)`` from
+    ``sms_registration_fees``; None for a carrier with no SMS registration
+    fees."""
     try:
-        return fee(provider, subject_type)
+        return fee(provider, subject_type, low_volume=low_volume)
     except KeyError:
         return None
 
 
-async def _uncharged_cents(db: AsyncSession, organization_id: UUID) -> int:
+async def _uncharged_cents(
+    db: AsyncSession, organization_id: UUID, *, filing_default: int | None = None
+) -> int:
     """Carrier costs of the organization's US texting steps not charged yet
-    (``_uncharged_sms_steps``): new brands and filed campaigns. They count
-    against the balance, as unsettled filings do at filing, so one credit
-    does not pay for two steps."""
-    brands = await _uncharged_sms_steps(db, organization_id, "submission")
-    campaigns = await _uncharged_sms_steps(db, organization_id, "review")
-    brand = sms_registration_fees.brand_fee_cents
-    campaign = sms_registration_fees.campaign_fee_cents
-    return sum(_carrier_fee(brand, p, t) or 0 for p, t in brands) + sum(
-        _carrier_fee(campaign, p, t) or 0 for p, t in campaigns
+    (``_uncharged_sms_steps``): new brands, filed campaigns and bought
+    faster lanes. They count against the balance, so one credit does not
+    pay for two steps.
+
+    ``filing_default`` given: the check before a new filing. Each uncharged
+    filing then counts whole, as the new one does (its brand, its campaign
+    review and, while it is owed, its faster lane: ``filing_fee_cents``); a
+    carrier with no fees counts ``filing_default``. A campaign review of a
+    row whose filing is already charged (filed over a day ago, or one that
+    reused a brand) counts on its own."""
+    filings = await _uncharged_sms_steps(db, organization_id, "submission")
+    lanes = sum(
+        _faster_lane_fee(s.provider)
+        for s in await _uncharged_sms_steps(db, organization_id, "faster_lane")
     )
+    campaigns = await _uncharged_sms_steps(db, organization_id, "review")
+    campaign = sms_registration_fees.campaign_fee_cents
+    if filing_default is not None:
+        whole = 0
+        for s in filings:
+            try:
+                whole += sms_registration_fees.filing_fee_cents(
+                    s.provider,
+                    s.subject_type,
+                    low_volume=s.low_volume,
+                    faster_lane=s.lane_owed,
+                )
+            except KeyError:
+                whole += filing_default
+        counted = {s.id for s in filings}
+        reviews = sum(
+            _carrier_fee(campaign, s.provider, s.subject_type, s.low_volume) or 0
+            for s in campaigns
+            if s.id not in counted
+        )
+        return whole + reviews + lanes
+    brand = sms_registration_fees.brand_fee_cents
+    return (
+        sum(
+            _carrier_fee(brand, s.provider, s.subject_type, s.low_volume) or 0
+            for s in filings
+        )
+        + sum(
+            _carrier_fee(campaign, s.provider, s.subject_type, s.low_volume) or 0
+            for s in campaigns
+        )
+        + lanes
+    )
+
+
+def _filed_daily_texts(refs: dict) -> str:
+    """The daily volume answer a filed row stands for: low volume, or more
+    than 2,000 a day (a vetted brand, and every row filed before the
+    question existed)."""
+    return "UP_TO_2000" if refs.get("low_volume") else "OVER_2000"
+
+
+def _carrier_daily_texts(
+    provider: str, fields: dict[str, str], subject_type: str
+) -> dict[str, str]:
+    """``fields`` as the carrier files them. A carrier with no low-volume
+    filing (``sms_registration_fees.has_low_volume``) files a company that
+    chose low volume as a vetted brand, so its answer becomes "more than
+    2,000": the fee check, the plug-in's brand and campaign, and the saved
+    answers then agree."""
+    if low_volume(fields, subject_type) and not sms_registration_fees.has_low_volume(
+        provider
+    ):
+        return {**fields, "daily_texts": "OVER_2000"}
+    return fields
+
+
+def _faster_lane_fee(provider: str) -> int:
+    """The carrier's faster lane fee; 0 for a carrier with none."""
+    try:
+        return sms_registration_fees.faster_lane_fee_cents(provider)
+    except KeyError:
+        return 0
 
 
 # What _campaign_gated and _campaign_unfunded read of a row.
@@ -1179,9 +1367,16 @@ async def _campaign_unfunded(
                 sms_registration_fees.campaign_fee_cents,
                 row.provider,
                 row.subject_type,
+                bool((row.provider_refs or {}).get("low_volume")),
             )
             if fee is None:
                 continue
+            if _lane_owed(row.provider_refs):
+                # The poll may buy the faster lane before the campaign: the
+                # worst case, as at filing. The plug-in buys neither unless
+                # this check lets it (``may_file_campaign``). Not once the
+                # brand is verified: the lane is no longer owed.
+                fee += _faster_lane_fee(row.provider)
             if left < fee:
                 waiting.append((row.id, fee))
             else:
@@ -1584,11 +1779,14 @@ def _out(
     model: type[VerificationResponse] = VerificationResponse,
     *,
     credit_needed_cents: int | None = None,
+    kept_for_trial: bool = False,
 ) -> VerificationResponse:
     """The response for a row, with ``confirmation``, ``step`` and
     ``identity_confirmed`` filled in. ``credit_needed_cents``: the row's
     credit need from ``_campaign_unfunded`` (the caller reads the balance),
-    None when it does not wait for credit."""
+    None when it does not wait for credit. ``kept_for_trial``: the row
+    covers a trial texting number (``registration_trial_number``), so it
+    cannot be cancelled."""
     refs = row.provider_refs or {}
     identity_confirmed = bool(refs.get("kept_brand_id"))
     if row.purpose == "sms" and row.state == "rejected":
@@ -1613,7 +1811,7 @@ def _out(
             "runtime_ready": (
                 refs.get("runtime_ready") if row.purpose == "sms" else None
             ),
-            "cancellable": _can_cancel(row),
+            "cancellable": _can_cancel(row) and not kept_for_trial,
             "kept_until": (row.created_at + REGISTRATION_KEPT_FOR) if kept else None,
             "resubmittable": kept and row.state == "rejected",
             "waiting_for_credit": credit_needed_cents is not None,
@@ -1631,7 +1829,13 @@ async def _out_checked(
     """``_out`` with ``waiting_for_credit`` and ``credit_needed_cents`` read
     from the balance."""
     waiting = await _campaign_unfunded(db, [row], registry)
-    return _out(row, registry, model, credit_needed_cents=waiting.get(row.id))
+    return _out(
+        row,
+        registry,
+        model,
+        credit_needed_cents=waiting.get(row.id),
+        kept_for_trial=await registration_trial_number(db, row) is not None,
+    )
 
 
 async def approved_handles(
@@ -1936,7 +2140,9 @@ async def _sms_mobile_problems(
             select(PhoneNumber.id)
             .where(
                 PhoneNumber.e164 == mobile,
-                PhoneNumber.provisioning_state != "released",
+                # A connected number before its ownership check proves
+                # nothing: it must not block the person's own mobile.
+                PhoneNumber.provisioning_state.not_in(("released", "unverified")),
             )
             .limit(1)
         )
@@ -2126,6 +2332,9 @@ class _Prepared(NamedTuple):
     # Resubmit: the kept file rows sent again, by slot. They move to the new
     # filing instead of being copied.
     reused: dict[str, UUID]
+    # US local texting: the markers the fee rater reads, from the same
+    # decision the credit check priced (``low_volume``, ``faster_lane_ok``).
+    sms_refs: dict
 
 
 async def _prepare_submission(
@@ -2359,6 +2568,7 @@ async def _prepare_submission(
             )
 
     draft_kwargs: dict = {}
+    sms_refs: dict = {}
     if sub.purpose == "sms" and sub.number_type == "toll_free":
         # Free TFV rows must never reach an older website's 10DLC sweep.
         if not await tollfree_verification_supported():
@@ -2377,12 +2587,32 @@ async def _prepare_submission(
         kept_brand_id = await _kept_brand(
             db, principal.organization_id, provider_name, sub.subject_type
         )
+        # A low-volume company files an unvetted brand: its own, lower
+        # carrier cost. With the faster lane allowed, the worst case adds
+        # the brand's vetting. One decision: it prices the filing, goes to
+        # the plug-in, and is written to the row (``sms_refs``). A carrier
+        # with no low-volume filing files the vetted brand.
+        sub.fields = _carrier_daily_texts(provider_name, sub.fields, sub.subject_type)
+        low = low_volume(sub.fields, sub.subject_type)
+        # Only a carrier with a faster lane reads the box; others ignore it.
+        lane = bool(getattr(provider, "faster_lane", False)) and faster_lane_ok(
+            sub.fields, sub.subject_type
+        )
+        if low:
+            sms_refs["low_volume"] = True
+            draft_kwargs["low_volume"] = True
+        if lane:
+            sms_refs["faster_lane_ok"] = True
         try:
             floor_cents = sms_registration_fees.filing_fee_cents(
-                provider_name, sub.subject_type, brand_kept=bool(kept_brand_id)
+                provider_name,
+                sub.subject_type,
+                brand_kept=bool(kept_brand_id),
+                low_volume=low,
+                faster_lane=lane,
             )
             full_cents = sms_registration_fees.filing_fee_cents(
-                provider_name, sub.subject_type
+                provider_name, sub.subject_type, low_volume=low, faster_lane=lane
             )
         except KeyError:
             raise HTTPException(
@@ -2395,13 +2625,16 @@ async def _prepare_submission(
             # Filings the website has not charged yet (it charges a moment
             # later) count too, or an account could file again and again on
             # the same credit.
-            unsettled = await _unsettled_sms_filings(db, principal.organization_id)
-            if balance < floor_cents + full_cents * unsettled:
+            # Each at its own carrier cost, its owed faster lane included.
+            unsettled = await _uncharged_cents(
+                db, principal.organization_id, filing_default=full_cents
+            )
+            if balance < floor_cents + unsettled:
                 raise HTTPException(
                     status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
                     detail="not enough credit to file; add credit first",
                 )
-            new_brand_funded = balance >= full_cents * (unsettled + 1)
+            new_brand_funded = balance >= full_cents + unsettled
         if kept_brand_id:
             draft_kwargs["kept_brand_id"] = kept_brand_id
             # The floor above assumes the brand is reused. Only the carrier
@@ -2428,6 +2661,7 @@ async def _prepare_submission(
         files=files,
         names=names,
         reused={slot: row.id for slot, row in reused.items()},
+        sms_refs=sms_refs,
     )
 
 
@@ -2568,6 +2802,10 @@ async def _file(
         if record is not None:
             draft.refs["application"] = record
 
+    # The rater's markers (a refused brand is billed too).
+    draft.refs.update(prepared.sms_refs)
+    if draft.billed_refs:
+        draft.billed_refs.update(prepared.sms_refs)
     _stamp_campaign_filed(prepared.provider, draft.refs)
     if draft.billed_refs:
         if prepared.sub.purpose == "sms":
@@ -2582,7 +2820,9 @@ async def _file(
                 prepared.sub,
                 prepared.subject_name,
                 draft.billed_refs,
-                "; ".join(p.message for p in draft.problems),
+                # The messages alone (each a full sentence, so a space between
+                # them): the form shows each field's problem.
+                " ".join(p.message for p in draft.problems),
                 prepared.requirements.version,
             )
         raise _problems_422(
@@ -3540,10 +3780,10 @@ async def _refuse_row(
         db,
         row,
         provider,
-        "; ".join(
-            f"{p.field}: {p.message}" if p.field else p.message for p in problems
-        ),
-        carrier_reason="; ".join(p.raw for p in problems if p.raw) or None,
+        _cap_reason(_joined_problems(problems), row.purpose),
+        # One separator: a problem's raw holds one carrier reason per line.
+        carrier_reason="; ".join(p.raw.replace("\n", "; ") for p in problems if p.raw)
+        or None,
         kept_state=kept_state,
     )
 
@@ -3701,6 +3941,16 @@ async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str,
     # Last: a refresh above may have written a closed org's answers back.
     closed = await clear_closed_org_registrations(db, now)
     kept_answers, kept_files = await forget_kept_registrations(db, now)
+    # Retry of the account-closing step that deletes help desk sign-ins.
+    try:
+        integrations = await delete_closed_org_connections(db, now)
+    except Exception as exc:
+        await db.rollback()
+        logger.warning(
+            "closed orgs: integration connection sweep failed (%s)",
+            type(exc).__name__,
+        )
+        integrations = 0
     return {
         "submitted": submitted,
         "refreshed": refreshed,
@@ -3708,6 +3958,7 @@ async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str,
         "closed": closed,
         "kept_answers_deleted": kept_answers,
         "kept_files_deleted": kept_files,
+        "integration_connections_deleted": integrations,
     }
 
 
@@ -3941,7 +4192,16 @@ async def list_verifications(
     for row in sorted(gated, key=lambda r: r.created_at):  # oldest first
         await _refresh(db, row, registry)
     waiting = await _campaign_unfunded(db, rows, registry)
-    return [_out(r, registry, credit_needed_cents=waiting.get(r.id)) for r in rows]
+    kept = await registrations_kept_for_trial(db, rows)
+    return [
+        _out(
+            r,
+            registry,
+            credit_needed_cents=waiting.get(r.id),
+            kept_for_trial=r.id in kept,
+        )
+        for r in rows
+    ]
 
 
 @router.get(
@@ -4189,14 +4449,68 @@ async def amend_sms_application(
     requirements = await _requirements(
         provider, row.country_code, row.number_type, row.subject_type, where="body"
     )
+    local = row.number_type != "toll_free"
+    if (
+        local
+        and row.subject_type == "business"
+        and not (body.fields.get("daily_texts") or "").strip()
+    ):
+        # No answer keeps the filed one (blank alone would mean low volume).
+        body = body.model_copy(
+            update={"fields": {**body.fields, "daily_texts": _filed_daily_texts(refs)}}
+        )
+    if local and not refs.get("low_volume"):
+        # A vetted brand filed at a carrier with no low-volume filing keeps
+        # its answer, as at filing.
+        body = body.model_copy(
+            update={
+                "fields": _carrier_daily_texts(
+                    row.provider, body.fields, row.subject_type
+                )
+            }
+        )
     problems = length_problems(requirements, body.fields, {})
     problems.extend(
         provider.validate_application(body.fields, body.address, row.subject_type)
     )
-    if row.number_type != "toll_free":
+    if local:
         problems.extend(await _sms_mobile_problems(db, row.subject_type, body.fields))
+        if not any(p.field == "daily_texts" for p in problems) and low_volume(
+            body.fields, row.subject_type
+        ) != bool(refs.get("low_volume")):
+            # The brand is filed as vetted or low volume; only a new
+            # registration can change that.
+            problems.append(
+                Problem(
+                    field="daily_texts",
+                    message="This cannot change after filing. Keep your first answer, or cancel this registration and register again.",
+                )
+            )
     if problems:
         raise _problems_422(problems, row.organization_id, row.provider)
+    lane = (
+        local
+        and bool(getattr(provider, "faster_lane", False))
+        and faster_lane_ok(body.fields, row.subject_type)
+    )
+    if (
+        lane
+        and not refs.get("faster_lane_ok")
+        and not refs.get("faster_lane_at")
+        and not refs.get("brand_verified")
+        and principal.auth_kind != "shared"
+    ):
+        # Turning the faster lane on may start a paid step: the brand's
+        # vetting, on the next pass. The credit must cover it, as at filing.
+        fee = _faster_lane_fee(row.provider)
+        balance = await get_balance_cents(db, principal.organization_id)
+        if fee and balance < fee + await _uncharged_cents(
+            db, principal.organization_id
+        ):
+            raise HTTPException(
+                status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
+                detail="not enough credit for the faster lane; add credit first",
+            )
     original = refs.get("application")
     try:
         if not isinstance(original, dict):
@@ -4237,12 +4551,18 @@ async def amend_sms_application(
             raise _carrier_unavailable() from exc
     else:
         refs["campaign"] = asdict(campaign_text(body.fields, row.subject_type))
+        if lane:
+            # The next pass asks for the vetting if the brand still needs it.
+            refs["faster_lane_ok"] = True
+        else:
+            refs.pop("faster_lane_ok", None)
     refs["application"] = _application_record(
         row.subject_type, requirements, body.fields, body.address
     )
     refs["application_amendment_hash"] = digest
     refs.pop("needs_information", None)
     refs.pop("campaign_needs_repair", None)
+    refs.pop("faster_lane_failed", None)
     row.provider_refs = refs
     row.requirements_version = requirements.version
     row.updated_at = datetime.now(timezone.utc)
@@ -4413,6 +4733,17 @@ def _can_cancel(row: CarrierVerification) -> bool:
             and refs.get("campaign_accepted") is True
             and refs.get("runtime_ready") is False
         )
+        # Held for the customer before any campaign (a low-volume brand the
+        # networks could not verify, answers to repair): no review is
+        # running. A failed faster lane may still end on its own (the
+        # brand is verified later), but the customer need not wait.
+        # Toll-free rows too: they never set ``campaign_filed_at``, so one
+        # held after a rejection the customer may edit can be cancelled.
+        or (
+            row.state == "submitted"
+            and bool(refs.get("needs_information"))
+            and not refs.get("campaign_filed_at")
+        )
     )
 
 
@@ -4431,7 +4762,10 @@ async def cancel_verification(
     a rejected one. The draft is discarded either way, except a person's
     confirmed brand on a rejected US SMS registration: it stays at the
     carrier for the next filing. One that is under review cannot be
-    cancelled: wait for the result; if it is rejected, dismiss it.
+    cancelled: wait for the result; if it is rejected, dismiss it. A US SMS
+    registration that waits for your answers before its campaign is filed
+    (`step: needs_information`) can be cancelled. So can a toll-free
+    registration that waits for your answers.
 
     An accepted campaign waiting on runtime setup can be cancelled, as can
     an approved US SMS registration (`purpose=sms`):
@@ -4452,6 +4786,13 @@ async def cancel_verification(
         raise HTTPException(
             status_code=409,
             detail="This verification is under review or cannot be cancelled in its current state.",
+        )
+    if await registration_trial_number(db, row) is not None:
+        # The number moved into Hail's trial texting pool: the cancel would
+        # delete its toll-free verification at the carrier.
+        raise HTTPException(
+            status_code=409,
+            detail="This registration covers a Hail trial texting number and cannot be cancelled.",
         )
     provider = registry(row.provider, row.purpose)
     # Billing releases the transaction so its own org lock can be acquired.
@@ -4723,8 +5064,15 @@ async def admin_list(
         .all()
     )
     waiting = await _campaign_unfunded(db, rows, registry)
+    kept = await registrations_kept_for_trial(db, rows)
     return [
-        _out(r, registry, AdminVerification, credit_needed_cents=waiting.get(r.id))
+        _out(
+            r,
+            registry,
+            AdminVerification,
+            credit_needed_cents=waiting.get(r.id),
+            kept_for_trial=r.id in kept,
+        )
         for r in rows
     ]
 
@@ -4783,7 +5131,7 @@ async def admin_approve(
             status_code=http_status.HTTP_409_CONFLICT,
             # Superadmin only: the carrier's own words help the review.
             detail="the carrier no longer accepts this draft: "
-            + "; ".join(p.raw or p.message for p in problems),
+            + "; ".join((p.raw or p.message).replace("\n", "; ") for p in problems),
         )
     try:
         submitted = await _submit_row(
@@ -4800,7 +5148,7 @@ async def admin_approve(
             status_code=http_status.HTTP_409_CONFLICT,
             # Superadmin only: the carrier's own words help the review.
             detail="the carrier refused the submission: "
-            + "; ".join(p.raw or p.message for p in exc.problems),
+            + "; ".join((p.raw or p.message).replace("\n", "; ") for p in exc.problems),
         ) from exc
     if not submitted and row.state == "awaiting_review":
         raise _carrier_unavailable()

@@ -1,0 +1,24 @@
+name: Manufact Leaderboard
+
+on:
+  workflow_run:
+    workflows: [Deploy]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rescan:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Set MANUFACT_API_KEY as a repository secret from the workspace that verified Hail.
+      - name: Manufact Leaderboard
+        uses: mcp-use/manufact-leaderboard@7be8df6cf631942674bdd3affb26bf234e86f67b # v1.0.0
+        with:
+          api-key: ${{ secrets.MANUFACT_API_KEY }}
+          url: "https://mcp.hail.so/"
+          api-url: https://cloud.manufact.com
+          site-url: https://manufact.com

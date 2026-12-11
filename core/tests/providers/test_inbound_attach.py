@@ -259,3 +259,138 @@ async def test_didww_attach_moves_a_did_out_of_an_empty_group(
     assert (
         body["data"]["relationships"]["shared_capacity_group"]["data"]["id"] == "grp-1"
     )
+
+
+def _sip_trunk(**attrs) -> dict:
+    return {
+        "data": {
+            "id": "trunk-1",
+            "type": "voice_in_trunks",
+            "attributes": {
+                "configuration": {"type": "sip_configurations", "attributes": attrs}
+            },
+        }
+    }
+
+
+async def test_didww_trunk_auth_keeps_the_rest_of_the_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "didww_api_key", "key")
+    monkeypatch.setattr(settings, "didww_voice_in_trunk_id", "trunk-1")
+    stored = {
+        "host": "example.sip.livekit.cloud",
+        "port": 5060,
+        "transport_protocol_id": 2,
+        "auth_enabled": False,
+        "incoming_auth_username": "server-made",
+        "incoming_auth_password": "server-made",
+    }
+    client = MagicMock()
+    patches: list[dict] = []
+
+    def fake_patch(path, body, **kwargs):
+        assert path == "voice_in_trunks/trunk-1"
+        patches.append(body)
+        stored.update(body["data"]["attributes"]["configuration"]["attributes"])
+        return {}
+
+    client.get.side_effect = lambda path, **kw: _sip_trunk(**stored)
+    client.patch.side_effect = fake_patch
+    monkeypatch.setattr(didww, "didww_client", lambda: client)
+
+    await didww.set_voice_in_trunk_auth("hail-didww", "s3cret")
+
+    sent = patches[0]["data"]["attributes"]["configuration"]["attributes"]
+    assert sent["auth_enabled"] is True
+    assert sent["auth_user"] == "hail-didww"
+    assert sent["auth_password"] == "s3cret"
+    # The whole configuration goes back, without the server-made fields.
+    assert sent["host"] == "example.sip.livekit.cloud"
+    assert sent["transport_protocol_id"] == 2
+    assert "incoming_auth_username" not in sent
+
+
+async def test_didww_trunk_auth_fails_when_the_trunk_lost_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "didww_api_key", "key")
+    monkeypatch.setattr(settings, "didww_voice_in_trunk_id", "trunk-1")
+    reads = iter(
+        [
+            _sip_trunk(host="example.sip.livekit.cloud", port=5060),
+            _sip_trunk(auth_enabled=True, auth_user="hail-didww", host=None),
+        ]
+    )
+    client = MagicMock()
+    client.get.side_effect = lambda path, **kw: next(reads)
+    monkeypatch.setattr(didww, "didww_client", lambda: client)
+    with pytest.raises(CarrierNotConfigured, match="host, port or transport"):
+        await didww.set_voice_in_trunk_auth("hail-didww", "s3cret")
+
+
+async def test_didww_trunk_check_reads_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sip_trunks.py apply runs this before any change: a read, no write."""
+    monkeypatch.setattr(settings, "didww_api_key", "key")
+    monkeypatch.setattr(settings, "didww_voice_in_trunk_id", "trunk-1")
+    client = MagicMock()
+    client.get.side_effect = lambda path, **kw: _sip_trunk(
+        host="example.sip.livekit.cloud", port=5060, incoming_auth_username="x"
+    )
+    monkeypatch.setattr(didww, "didww_client", lambda: client)
+
+    current = await didww.check_voice_in_trunk("hail-didww", "s3cret")
+
+    assert current == {"host": "example.sip.livekit.cloud", "port": 5060}
+    client.patch.assert_not_called()
+
+    client.get.side_effect = lambda path, **kw: {
+        "data": {
+            "id": "trunk-1",
+            "attributes": {"configuration": {"type": "pstn_configurations"}},
+        }
+    }
+    with pytest.raises(CarrierNotConfigured, match="not a SIP trunk"):
+        await didww.check_voice_in_trunk("hail-didww", "s3cret")
+    client.patch.assert_not_called()
+
+
+async def test_didww_trunk_auth_needs_a_trunk_and_a_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "didww_voice_in_trunk_id", "")
+    with pytest.raises(CarrierNotConfigured, match="DIDWW_VOICE_IN_TRUNK_ID"):
+        await didww.set_voice_in_trunk_auth("hail-didww", "s3cret")
+    monkeypatch.setattr(settings, "didww_voice_in_trunk_id", "trunk-1")
+    with pytest.raises(CarrierNotConfigured, match="password"):
+        await didww.set_voice_in_trunk_auth("hail-didww", "")
+    with pytest.raises(CarrierNotConfigured, match="password"):
+        await didww.check_voice_in_trunk("hail-didww", "")
+
+
+async def test_twilio_origination_urls_are_read_and_only_the_url_changes(
+    twilio_trunk: MagicMock,
+) -> None:
+    url = MagicMock(
+        sid="OU1", sip_url="sip:lk.example.test", priority=10, weight=20, enabled=True
+    )
+    twilio_trunk.origination_urls.list.return_value = [url]
+    assert await twilio.origination_urls() == [
+        twilio.OriginationUrl("OU1", "sip:lk.example.test", 10, 20, True)
+    ]
+    await twilio.set_origination_sip_url("OU1", "sip:lk.example.test?X-A=b")
+    twilio_trunk.origination_urls.assert_called_once_with("OU1")
+    twilio_trunk.origination_urls.return_value.update.assert_called_once_with(
+        sip_url="sip:lk.example.test?X-A=b"
+    )
+
+
+async def test_twilio_origination_url_errors_are_carrier_errors(
+    twilio_trunk: MagicMock,
+) -> None:
+    twilio_trunk.origination_urls.list.side_effect = _twilio_exc(401)
+    with pytest.raises(CarrierRequestError):
+        await twilio.origination_urls()
+    twilio_trunk.origination_urls.return_value.update.side_effect = _twilio_exc(404)
+    with pytest.raises(CarrierRequestError):
+        await twilio.set_origination_sip_url("OU1", "sip:x")

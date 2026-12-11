@@ -423,3 +423,104 @@ async def test_mixed_empty_inventory_codes_are_not_called_no_coverage(caplog):
     record = next(r for r in caplog.records if hasattr(r, "number_search_outcome"))
     assert record.number_search_outcome == "mixed"
     assert record.carrier_error_codes == ["10015", "10031"]
+
+
+@pytest.mark.parametrize(
+    ("country", "search", "expected"),
+    [
+        # US/CA: the area code goes in the national destination code and the
+        # digits match the 7 subscriber digits after it.
+        (
+            "US",
+            {"area_code": "415", "ends_with": "2026"},
+            {
+                "filter[national_destination_code]": "415",
+                "filter[phone_number][ends_with]": "2026",
+            },
+        ),
+        (
+            "US",
+            {"area_code": "415", "contains": "777"},
+            {
+                "filter[national_destination_code]": "415",
+                "filter[phone_number][contains]": "777",
+            },
+        ),
+        # Longer than the subscriber digits: no destination code, the area
+        # code is checked on the results.
+        (
+            "US",
+            {"area_code": "415", "ends_with": "45550123"},
+            {"filter[phone_number][ends_with]": "45550123"},
+        ),
+        # Elsewhere the digits win the one pattern; the area code is checked
+        # on the results.
+        (
+            "GB",
+            {"area_code": "20", "contains": "777"},
+            {"filter[phone_number][contains]": "777"},
+        ),
+        ("PT", {"ends_with": "2026"}, {"filter[phone_number][ends_with]": "2026"}),
+    ],
+)
+async def test_digit_search_params(country, search, expected):
+    seen = {}
+
+    def handler(request):
+        seen.update(
+            {
+                k: v
+                for k, v in request.url.params.items()
+                if k.startswith("filter[phone_number]")
+                or k == "filter[national_destination_code]"
+            }
+        )
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await TelnyxNumberDiscovery("key", client).search(
+            country, "local", ["voice"], **search
+        )
+    assert seen == expected
+
+
+async def test_digit_search_keeps_only_numbers_that_really_match():
+    """A pattern may match across the country code or miss the area code:
+    every returned quote has the digits after the country code."""
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    offer(phone_number="+442077770001"),  # area 20, has 777
+                    offer(phone_number="+441617770002"),  # has 777, area 161
+                    offer(phone_number="+442012345678"),  # area 20, no 777
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        quotes = await TelnyxNumberDiscovery("key", client).search(
+            "GB", "local", ["voice"], area_code="20", contains="777"
+        )
+    assert [q.e164 for q in quotes] == ["+442077770001"]
+
+
+async def test_ends_with_matches_the_end_of_the_national_number():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    offer(phone_number="+351300002026"),
+                    offer(phone_number="+351320260001"),
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        quotes = await TelnyxNumberDiscovery("key", client).search(
+            "PT", "local", ["voice"], ends_with="2026"
+        )
+    assert [q.e164 for q in quotes] == ["+351300002026"]

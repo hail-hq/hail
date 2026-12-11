@@ -28,6 +28,7 @@ from hailhq.core.agent_tools.spec import (
     SPOKEN_FALLBACK,
     BridgeOutcome,
     BridgeRoute,
+    Refusal,
     ToolContext,
     ToolSpec,
 )
@@ -38,7 +39,7 @@ MAX_REASON_CHARS = 200
 
 _log = logging.getLogger("hailhq.core.agent_tools")
 
-_UNAVAILABLE = "I can't connect you to anyone right now."
+_UNAVAILABLE = Refusal("I can't connect you to anyone right now.")
 # Instruction to the agent when the dial ends without a connect.
 _NO_ANSWER = "{name} could not pick up. Tell the caller and offer to take a message."
 # How long a new transfer waits for a ring that is ending (a cancel in the
@@ -174,9 +175,9 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         label = str(args.get("contact", ""))
         contact_id = by_label.get(label)
         if contact_id is None:
-            return "I can only connect you to: " + ", ".join(by_label) + "."
+            return Refusal("I can only connect you to: " + ", ".join(by_label) + ".")
         if label in on_call:
-            return ON_CALL_LINE.format(name=_spoken(label))
+            return Refusal(ON_CALL_LINE.format(name=_spoken(label)))
         if ringing[0] is not None:
             # "Never mind, get Bob": a cancel_transfer in the same turn ends
             # the ring in a moment.
@@ -185,7 +186,7 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
             except TimeoutError:
                 pass
         if ringing[0] is not None:
-            return _STILL_RINGING.format(name=_spoken(ringing[0]))
+            return Refusal(_STILL_RINGING.format(name=_spoken(ringing[0])))
         ringing[0] = label
         ring_over.clear()
         try:
@@ -258,7 +259,7 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         if not route.get("ok"):
             ringing[0] = None
             ring_over.set()
-            return str(route.get("spoken") or SPOKEN_FALLBACK)
+            return Refusal(str(route.get("spoken") or SPOKEN_FALLBACK))
         notice = {
             "tool_invocation_id": invocation_id,
             "call_id": str(ctx.call_id),
@@ -353,7 +354,7 @@ async def _cancel(ctx: ToolContext, _args: dict[str, Any]) -> str:
         return _UNAVAILABLE
     if await ctx.cancel_bridge():
         return "The ring is stopped. Ask the caller what they would like instead."
-    return "Nothing is ringing, so there is nothing to stop."
+    return Refusal("Nothing is ringing, so there is nothing to stop.")
 
 
 # Bound next to transfer_call (never on its own, see voicebot tools.py).

@@ -36,8 +36,10 @@ tools the save check here is a first filter, and the real guard is the
 resolver check in ``agent_tools/http_tool.py``, which judges every address
 aiohttp is about to connect to.
 
-Not covered: httpx resolves the host again when it connects, so a DNS
-rebind between the two lookups is still possible.
+Webhook deliveries connect to an address ``assert_public_host`` returned,
+so a DNS rebind after the check cannot move them. ``assert_public_https_url``
+callers (the LLM ``base_url``) still let httpx resolve the host again when it
+connects, so a rebind between the two lookups is possible there.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ __all__ = [
     "assert_public_host",
     "assert_public_https_url",
     "connect_target",
+    "dns_name",
     "httpx_url",
     "ip_is_public",
 ]
@@ -126,6 +129,13 @@ def connect_target(url: str) -> tuple[httpx.URL, str, int]:
     return parsed, host, port
 
 
+def dns_name(host: str) -> str:
+    """``API.Example.com.`` -> ``api.example.com``: the name DNS resolves.
+    A trailing dot (fully qualified name) names the same host, so compare
+    host names in this form."""
+    return host.rstrip(".").lower()
+
+
 def ip_is_public(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """False for every range listed in the module docstring."""
     addr = ipaddress.ip_address(ip)
@@ -160,8 +170,11 @@ def ip_is_public(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     )
 
 
-def assert_public_host(host: str, port: int) -> None:
+def assert_public_host(host: str, port: int) -> list[str]:
     """Raise UnsafeUrlError unless ``host`` resolves and every address is public.
+
+    Returns the checked addresses, so a caller can connect to one of them
+    instead of resolving again (a second lookup can answer differently).
 
     ``localhost`` and ``*.localhost`` are refused before any lookup.
     ``host`` is the ASCII host from ``connect_target``. Blocking (DNS):
@@ -170,9 +183,9 @@ def assert_public_host(host: str, port: int) -> None:
     # RFC 6761: localhost and *.localhost are loopback by definition. Refuse
     # them before DNS, so for these names the result does not depend on
     # /etc/hosts or search domains. Other names (``ip6-localhost``) go to DNS
-    # and the address check below. Strip trailing dots so ``localhost.`` is
-    # caught too.
-    name = host.rstrip(".").lower()
+    # and the address check below. ``dns_name`` strips trailing dots so
+    # ``localhost.`` is caught too.
+    name = dns_name(host)
     if name == "localhost" or name.endswith(".localhost"):
         logger.info("url guard: refused %s (localhost)", host)
         raise UnsafeUrlError(NOT_PUBLIC)
@@ -201,6 +214,7 @@ def assert_public_host(host: str, port: int) -> None:
             # must not reveal what our resolver answers for internal names.
             logger.info("url guard: %s resolves to non-public %s", host, ip)
             raise UnsafeUrlError(NOT_PUBLIC)
+    return [info[4][0] for info in infos]
 
 
 def assert_public_https_url(url: str) -> str:

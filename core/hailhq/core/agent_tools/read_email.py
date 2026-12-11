@@ -1,9 +1,7 @@
 """Read only the email conversation whose person the server authenticated."""
 
-import json
-
 from hailhq.core.agent_tools.send_email import _is_available
-from hailhq.core.agent_tools.spec import NO_CALL, ToolSpec
+from hailhq.core.agent_tools.spec import NO_CALL, ToolSpec, json_answer
 
 
 async def _execute(ctx, args):
@@ -48,7 +46,7 @@ async def read_inbox(api, path, source, args):
     )
     if args.get("question") and "attachment_data" in result:
         result["attachment_data"]["question"] = str(args["question"])[:500]
-    return json.dumps(result)
+    return json_answer(result)
 
 
 SPEC = ToolSpec(

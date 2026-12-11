@@ -15,13 +15,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
+from hailhq.core.prompts import ToolLine, fit_to_tools
 from hailhq.voicebot.classify import (
     CLASSIFIER_REQUEST_TIMEOUT_SECONDS,
     CLASSIFY_TIMEOUT_SECONDS,
@@ -174,15 +175,15 @@ class AMDModels:
     async def aclose_transcription(self) -> None:
         # Never close the session's conversation layers.
         owned, self.owned = self.owned, []
-        await _close_all(owned)
+        await close_models(owned)
 
     async def aclose(self) -> None:
         await self.aclose_transcription()
         classifiers, self.classifiers = self.classifiers, []
-        await _close_all(classifiers)
+        await close_models(classifiers)
 
 
-async def _close_all(models: list) -> None:
+async def close_models(models: list) -> None:
     for model in models:
         try:
             await model.aclose()
@@ -212,8 +213,9 @@ def build_classifier(
     is never used: an org's fallback chain also holds Sonnet 5.5.
     ``ANTHROPIC_MODEL`` is the checker only when no other one can be built.
     A per-call LLM, or an org LLM without fallback, is the customer's choice
-    and is used alone. An org LLM with fallback goes first, then the house
-    checkers. Every usable one is built.
+    and is used alone (the hold check uses the house checkers instead, see
+    ``build_hold_classifier`` in agent.py). An org LLM with fallback goes
+    first, then the house checkers. Every usable one is built.
     With no classifier, this returns None and the checks are skipped
     (docs/operations/voice-llm.md). Independent clients: closing them must
     not close the conversation's providers.
@@ -222,13 +224,22 @@ def build_classifier(
     if llm_override or (org is not None and not org.fallback_enabled):
         # run_amd skips AMD when this is not a plain LLM.
         return session.llm, []  # type: ignore[return-value]
+    return house_classifier(first=(lambda: org_llm(org)) if org is not None else None)
+
+
+def house_classifier(
+    first: Callable[[], LLM | None] | None = None,
+) -> tuple[LLM | None, list[LLM]]:
+    """The house checkers (see :func:`build_classifier`), after ``first``
+    when given, and the clients to close. ``(None, [])`` when none has a
+    model and a key."""
     builders: list[Callable[[], LLM | None]] = [
         lambda: house_llm("anthropic", settings.anthropic_backup_model),
         lambda: house_llm("openai", settings.openai_model),
         lambda: house_llm("google", settings.google_amd_model),
     ]
-    if org is not None:
-        builders.insert(0, lambda: org_llm(org))
+    if first is not None:
+        builders.insert(0, first)
     classifiers = [llm for build in builders if (llm := _try_build(build)) is not None]
     # Last resort: ANTHROPIC_MODEL may be Sonnet 5.5, which rejects a
     # forced tool, so it checks only when nothing else can.
@@ -285,6 +296,7 @@ def build_amd_models(
                 model=settings.openai_transcribe_model,
                 detect_language=True,
                 api_key=settings.openai_api_key,
+                base_url=settings.openai_api_base_url,
                 **({"vad": session.vad} if session.vad is not None else {}),
             )
             models.owned.append(models.stt)
@@ -341,10 +353,22 @@ _END_REASON_BY_CATEGORY: dict[str, CallEndReason] = {
 # before hearing anything. Classification uncertainty must not mean dead air.
 NO_SPEECH_THRESHOLD_SECONDS = 3.0
 
+# A one-word pickup ("Hello?") followed by silence is a person: greet without
+# waiting for the greeting transcript and the classifier, which took about
+# 2.5 s on real calls. This is LiveKit's own rule for short greetings, with a
+# much stricter length and a longer silence than its defaults (2.5 s and
+# 0.5 s): one second of speech fits a word or two, not "Hi, this is Sam" or a
+# company welcome. It applies only while no greeting transcript has arrived;
+# with one, the classifier decides as before. Not covered: a recording that
+# says one short word and then pauses for the silence below.
+# https://docs.livekit.io/telephony/features/answering-machine-detection/#parameters
+SHORT_PICKUP_SPEECH_SECONDS = 1.0
+SHORT_PICKUP_SILENCE_SECONDS = 1.0
+
 # Starts at SIP answer, unlike the dispatch-wide backstop below. Keep the
 # SDK's standard 20s budget so a recorded greeting can finish and be
-# transcribed before fallback. Silence still releases at 3s above; short
-# human greetings release as soon as classified. Keep wait_until_finished
+# transcribed before fallback. Silence still releases at 3s above; a one-word
+# pickup releases by the rule above, other human greetings once classified. Keep wait_until_finished
 # false so continuous noise or a failed classifier cannot hold indefinitely.
 # https://docs.livekit.io/telephony/features/answering-machine-detection/#parameters
 POST_ANSWER_TIMEOUT_SECONDS = 20.0
@@ -381,7 +405,8 @@ You have reached an automated phone menu, not a person. This was the menu:
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
-option that matches the call's goal. An extension option is only useful \
+option that matches the call's goal. Press a key only after the menu has \
+said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
@@ -393,10 +418,45 @@ the line. A hold announcement is still a recording. If a post-call survey \
 starts, end the call without selecting a rating."""
 
 
-def ivr_navigation_instructions(transcript: str | None) -> str:
-    """The prompt handed to the LLM when AMD reports a phone tree."""
+# The menu prompt's sentences that name a tool (see ToolLine).
+IVR_TOOL_LINES: tuple[ToolLine, ...] = (
+    ToolLine(
+        "Use the send_dtmf tool to press the option that best advances the "
+        "reason for your call. Wait for the complete menu before choosing. A "
+        "pause or one offered digit does not mean the list has finished. Only "
+        "choose an offered option that matches the call's goal. Press a key "
+        "only after the menu has said that option, even when your instructions "
+        "name the key. An extension "
+        "option is only useful when you know the requested extension. Never "
+        "invent a zero/operator option. If the full menu offers no relevant "
+        "option, wait for a repeat.",
+        frozenset({"send_dtmf"}),
+        # A hold queue plays different recordings for minutes before a person
+        # answers: keep waiting. Only the same menu, repeated, means no one is
+        # coming.
+        "You cannot press keys on this call. Wait for a person. A hold message "
+        "is not a reason to leave. If the same menu has played three times "
+        "with no person and nothing new, end the call.",
+    ),
+    ToolLine(
+        "Press keys, do not speak your choice, the menu cannot hear you. Key "
+        "presses happen only through the send_dtmf tool, never write JSON, "
+        "code, or tool-call syntax in your reply.",
+        frozenset({"send_dtmf"}),
+        "Do not speak to the menu, it cannot hear you. Never write JSON, code, "
+        "or tool-call syntax in your reply.",
+    ),
+)
+
+
+def ivr_navigation_instructions(
+    transcript: str | None, tool_names: Collection[str] | None = None
+) -> str:
+    """The prompt handed to the LLM when AMD reports a phone tree.
+    ``tool_names`` as in :func:`hailhq.core.prompts.fit_to_tools`."""
     menu = (transcript or "").strip() or "(the menu text was not captured)"
-    return IVR_NAVIGATION_INSTRUCTIONS.format(transcript=menu)
+    text = IVR_NAVIGATION_INSTRUCTIONS.format(transcript=menu)
+    return fit_to_tools(text, tool_names, IVR_TOOL_LINES)
 
 
 def amd_end_reason(category: str) -> str:
@@ -463,7 +523,8 @@ async def run_amd(
             detection_options={
                 "timeout": POST_ANSWER_TIMEOUT_SECONDS,
                 "no_speech_threshold": NO_SPEECH_THRESHOLD_SECONDS,
-                "human_speech_threshold": 0.0,
+                "human_speech_threshold": SHORT_PICKUP_SPEECH_SECONDS,
+                "human_silence_threshold": SHORT_PICKUP_SILENCE_SECONDS,
                 "prompt": GREETING_CLASSIFICATION_PROMPT,
             },
         ) as detector:
@@ -541,6 +602,7 @@ async def run_amd(
 __all__ = [
     "DETECTION_TIMEOUT_SECONDS",
     "IVR_NAVIGATION_INSTRUCTIONS",
+    "IVR_TOOL_LINES",
     "MACHINE_HANGUP_CATEGORIES",
     "MACHINE_IVR_CATEGORY",
     "NO_SPEECH_THRESHOLD_SECONDS",

@@ -15,8 +15,8 @@ Cartesia does not provide a model-capability discovery endpoint. The registry
 therefore records reviewed Sonic 3.5 and 3.6 model IDs and their intersection
 with Hail's pipeline languages. Unknown models get no automatic suggestions.
 Operators can declare another model's capabilities through
-`CARTESIA_MODEL_LANGUAGES`. Advanced provider editing can still use other model
-IDs. Review the model documentation before adding a capability override.
+`CARTESIA_MODEL_LANGUAGES`. With the workspace's own key, Advanced provider
+editing can still use other model IDs. Review the model documentation before adding a capability override.
 
 ElevenLabs capabilities come from `GET /v1/models`. A voice must also list the
 requested language and the configured model in `verified_languages`.
@@ -34,14 +34,15 @@ without accents. Additional multilingual accents count as support.
 `is_native` identifies the original accent. It does not describe the complete
 set of languages a voice can speak.
 
-ElevenLabs discovery includes default premade voices. Private house-account
-clones and saved community voices are excluded. A recommendation should remain
-accessible when a workspace retains its own provider key.
+ElevenLabs discovery lists the voices saved on Hail's ElevenLabs account. It
+keeps only Hail's approved voices. Default premade voices, private clones and
+other saved voices are excluded.
 
 Selection applies these rules in order:
 
-1. Keep eligible operator preferences in their configured order.
-2. Include eligible voices from Hail's existing default voice configuration.
+1. A language with approved voices offers only those, in their listed order.
+2. Otherwise, include eligible voices from Hail's existing default voice
+   configuration.
 3. Fill remaining places with original-language voices first. Prefer a gender,
    provider and accent region not already represented. Break ties by name,
    provider and voice ID for stable results.
@@ -57,50 +58,59 @@ One failed provider does not remove choices from another provider. The response
 marks partial discovery so the website can offer Retry. All pipeline language
 options remain available, including those without house suggestions.
 
-## Optional editorial preferences
+## Approved voices
 
-`VOICE_SHORTLIST_PREFERENCES` is JSON configuration. No voice IDs are embedded
-in the selection algorithm. An example configuration shape is:
+Charon (Gemini) is Hail's default voice in every language Gemini speaks. The
+picker shows it first and calls with no saved voice speak it.
 
-```json
-{
-  "fr": [
-    {
-      "provider": "cartesia",
-      "voice_id": "reviewed-voice-id",
-      "reason": "French listening review: pronunciation and conversational pacing."
-    }
-  ]
-}
-```
+Each preset voice (Gemini, xAI, AssemblyAI) carries `multilingual: true` in
+the catalogue: one voice speaks every language its provider supports. Cartesia
+and ElevenLabs choices leave the key out.
 
-The example ID is a placeholder. Default configuration is empty. Each entry
-requires a reason for future review. Unavailable or incompatible preferences
-are ignored. Configuration changes follow the normal service configuration
-process; this PR does not change production configuration.
+`core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
+language, each listened to at phone quality and approved by the owner. Each
+entry has a provider, a voice ID, a gender and a reason.
 
-## Listening and saving
+An approved voice must fit phone calls, have a stated lifetime and not be
+named after a real person. Only ElevenLabs' own Infinity voices qualify: they
+state a notice period of about 11 years. Library voices recorded and shared by
+people are not approved. Cartesia states no lifetime, so no Cartesia voice is
+approved yet. ElevenLabs' default voices are not offered: ElevenLabs retires
+them on December 31, 2026.
 
-Samples use fixed translated greetings. Discovery does not synthesize audio.
-The first listen requests the chosen provider and configured model. Both
-providers return a WAV sample to the website. The sample cache includes
-provider, model, language and voice ID. The browser URL also includes the model.
-No customer text or key reaches the browser.
+ElevenLabs keeps a voice's notice period only for accounts that saved or used
+it. Save a new approved voice on Hail's ElevenLabs account before adding it:
+one test request with the voice ID saves it.
 
-Picker saves validate language support with the actual key, model and voice
-that will run. This includes retaining a custom voice while changing language.
-A failed check leaves saved settings intact. Advanced provider editing remains
-available when an operator needs a model or voice outside the suggestion policy.
-Selecting a suggestion stores its validated provider and model while retaining
-that provider's stored key and fallback choice.
+Without the workspace's own key, an agent, a call or a workspace voice setting
+can use only Hail's voices: the approved voices, the picker's voices and the
+configured default voices.
 
-## Provider references
+## Backup voices during a call
 
-Reviewed on 2026-10-19:
+A call speaks its own voice first, then backups
+(`_CallTTSFallbackAdapter` in `voicebot/hailhq/voicebot/pipeline.py`). A
+failed voice of Hail's stays out for the rest of the call, and the agent says
+nothing about the change. A workspace's voice on its own key comes back once
+it works again. When every voice failed with nothing spoken in between, every
+voice is tried again, the call's own voice first.
 
-- [Cartesia voice catalogue](https://docs.cartesia.ai/api-reference/voices/list)
-- [Cartesia multilingual voices](https://docs.cartesia.ai/build-with-cartesia/capability-guides/multilingual-voices)
-- [Cartesia Sonic 3.5](https://docs.cartesia.ai/build-with-cartesia/tts-models/sonic-3-5)
-- [Cartesia Sonic 3.6](https://docs.cartesia.ai/build-with-cartesia/tts-models/latest)
-- [ElevenLabs voice catalogue](https://elevenlabs.io/docs/api-reference/voices/search)
-- [ElevenLabs model capabilities](https://elevenlabs.io/docs/api-reference/models/list)
+Each backup has the call's voice gender when Hail knows it
+(`core/hailhq/core/voice_genders.py`). Per provider, the backup is the first
+of:
+
+1. An approved voice of that gender made for the call's language.
+2. The default voice (`ELEVENLABS_VOICE_ID`, `CARTESIA_VOICE_ID`, Gemini's
+   Charon), when it has that gender.
+3. An approved voice of that gender made for another language.
+4. For Gemini, `PRESET_BACKUP_VOICES` (Charon male, Kore female).
+
+The Cartesia and ElevenLabs default voices stay as the last backup either
+way. On Hail's keys,
+backups on another provider come first, since an outage takes down a whole
+provider; within each group, same-gender backups come first.
+
+Gemini genders come from `core/hailhq/core/preset_voice_genders.json`, which
+the `voices-sync-genders` job rewrites every Monday
+(`scripts/ops/sync_voice_genders.py`). The sync refuses a list that drops a
+`PRESET_BACKUP_VOICES` pick or changes its gender.

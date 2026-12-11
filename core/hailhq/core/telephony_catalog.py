@@ -96,8 +96,10 @@ def _capability_fees(path: Path) -> tuple[dict, ...]:
 
 
 def _sms_route_exists(provider: str) -> bool:
-    from hailhq.core.carrier_routing import CARRIERS
+    from hailhq.core.carrier_routing import CARRIERS, PBX
 
+    if provider == PBX:
+        return False
     return provider not in CARRIERS or CARRIERS[provider].sms_route is not None
 
 
@@ -187,6 +189,15 @@ def sells_in(country_code: str, provider: str = "auto") -> bool:
         if caps is not None and caps["voice"]:
             return True
     return False
+
+
+def catalog_countries() -> frozenset[str]:
+    """Every country with a catalog row at any carrier the API buys from:
+    the countries Hail sells numbers in as their own country. Built from
+    ``_load``, so its cache (and a test's ``cache_clear``) applies."""
+    from hailhq.core.number_offers import PROVIDERS
+
+    return frozenset(cc for name in PROVIDERS for cc, _ in _load(name))
 
 
 def by_request_row(country_code: str, number_type: str, provider: str) -> dict | None:

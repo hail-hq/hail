@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.core import recordings
 from hailhq.core.models import (
     Call,
     CallEvent,
@@ -20,6 +21,7 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.reconcile import sweep_stale_calls
 from sqlalchemy import select, update
 
@@ -32,6 +34,7 @@ async def _make_call(
     requested_at: datetime | None = None,
     max_duration_seconds: int | None = 300,
     end_reason: str | None = None,
+    metadata: dict | None = None,
 ) -> Call:
     pn = PhoneNumber(
         organization_id=uuid.uuid4(),
@@ -54,6 +57,7 @@ async def _make_call(
         status=status,
         max_duration_seconds=max_duration_seconds,
         end_reason=end_reason,
+        metadata_=metadata or {},
     )
     session.add(call)
     await session.commit()
@@ -244,6 +248,48 @@ async def test_sweep_emits_call_failed_webhook(async_session):
 
 
 @pytest.mark.asyncio
+async def test_sweep_webhook_says_why_the_caller_was_hidden(async_session):
+    now = datetime.now(timezone.utc)
+    call = await _make_call(
+        async_session,
+        status="ringing",
+        started_at=now - timedelta(seconds=600),
+        max_duration_seconds=300,
+        metadata={"caller_hidden_reason": "phone_system_sent_own_number"},
+    )
+    # An inbound call links the number it reached, not the one it came from.
+    call.direction = "inbound"
+    call.to_number_id, call.from_number_id = call.from_number_id, None
+    async_session.add(
+        WebhookSubscription(
+            organization_id=call.organization_id,
+            target_url="https://example.com/firehose",
+            secret_encrypted="hash",
+            event_types=["call.failed"],
+        )
+    )
+    await async_session.commit()
+
+    await sweep_stale_calls(async_session, grace_seconds=120)
+    await async_session.commit()
+
+    (row,) = (
+        (
+            await async_session.execute(
+                select(WebhookDelivery).where(
+                    WebhookDelivery.event_type == "call.failed"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert row.payload["data"]["caller_hidden_reason"] == (
+        "phone_system_sent_own_number"
+    )
+
+
+@pytest.mark.asyncio
 async def test_sweep_handles_multiple_calls_in_one_pass(async_session):
     now = datetime.now(timezone.utc)
     a = await _make_call(
@@ -334,3 +380,157 @@ async def test_sweep_closes_unanswered_handover_past_max_duration(async_session)
     await async_session.commit()
 
     assert call.id in swept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("check_key", CHECK_CALL_KEYS)
+async def test_sweep_closes_a_check_call_without_a_webhook(async_session, check_key):
+    """A check call (phone system ownership, phone code) is Hail's own:
+    closed, but no customer webhook. A normal stuck call in the same pass
+    still gets call.failed."""
+    now = datetime.now(timezone.utc)
+    check = await _make_call(
+        async_session,
+        status="ringing",
+        requested_at=now - timedelta(seconds=600),
+        max_duration_seconds=90,
+        metadata={check_key: str(uuid.uuid4())},
+    )
+    normal = await _make_call(
+        async_session,
+        status="dialing",
+        started_at=now - timedelta(seconds=600),
+        max_duration_seconds=300,
+    )
+    for org in (check.organization_id, normal.organization_id):
+        async_session.add(
+            WebhookSubscription(
+                organization_id=org,
+                target_url="https://example.com/firehose",
+                secret_encrypted="hash",
+                event_types=["call.failed"],
+            )
+        )
+    await async_session.commit()
+
+    swept = await sweep_stale_calls(async_session, grace_seconds=120)
+    await async_session.commit()
+
+    assert set(swept) == {check.id, normal.id}
+    await async_session.refresh(check)
+    assert (check.status, check.end_reason) == ("failed", "sweeper_timeout")
+    assert len(await _state_change_events(async_session, check.id)) == 1
+    rows = (
+        (
+            await async_session.execute(
+                select(WebhookDelivery).where(
+                    WebhookDelivery.event_type == "call.failed"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [r.payload["data"]["id"] for r in rows] == [str(normal.id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age_seconds, closed", [(10, False), (10_000, True)])
+async def test_sweep_closes_unconfirmed_settled_browser_call(
+    async_session, age_seconds, closed
+):
+    now = datetime.now(timezone.utc)
+    call = Call(
+        organization_id=uuid.uuid4(),
+        transport="browser",
+        direction="inbound",
+        provider="browser",
+        voice_config={},
+        max_duration_seconds=60,
+        metadata_={"browser_trial": True},
+        status="completed",
+        end_reason="normal_hangup",
+        ended_at=now - timedelta(seconds=age_seconds),
+    )
+    async_session.add(call)
+    await async_session.commit()
+    await sweep_stale_calls(async_session, grace_seconds=30)
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.status == "completed"
+    assert call.metadata_.get("browser_worker_finished") is (True if closed else None)
+    assert call.metadata_.get("browser_outcome_unconfirmed") is (
+        True if closed else None
+    )
+
+
+# --- sweep_stale_recordings ---------------------------------------------------
+
+
+async def _ended_call(session, minutes_ago: int, meta: dict) -> Call:
+    call = await _make_call(
+        session, status="completed", end_reason="normal_hangup", metadata=meta
+    )
+    ended = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    await session.execute(update(Call).where(Call.id == call.id).values(ended_at=ended))
+    await session.commit()
+    return call
+
+
+async def test_unfinished_voicebot_recordings_are_failed_and_their_files_removed(
+    async_session, monkeypatch
+) -> None:
+    deleted: list[str] = []
+
+    async def delete(key: str) -> None:
+        deleted.append(key)
+
+    monkeypatch.setattr(recordings, "_delete_object", delete)
+    key = "recordings/30d/org/call/audio.ogg"
+    stuck = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "processing", "recording_object_key": key},
+    )
+    dead = await _ended_call(async_session, 30, {"recording_status": "recording"})
+    # Still in its upload window, made by LiveKit, or already done: untouched.
+    recent = await _ended_call(async_session, 1, {"recording_status": "processing"})
+    egress = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "recording", "recording_egress_id": "EG_1"},
+    )
+    ready = await _ended_call(async_session, 30, {"recording_status": "ready"})
+
+    swept = await recordings.sweep_stale_recordings(async_session)
+    await async_session.commit()
+
+    assert set(swept) == {stuck.id, dead.id}
+    assert deleted == [key]
+    for call, status in [
+        (stuck, "failed"),
+        (dead, "failed"),
+        (recent, "processing"),
+        (egress, "recording"),
+        (ready, "ready"),
+    ]:
+        await async_session.refresh(call)
+        assert call.metadata_["recording_status"] == status
+
+
+async def test_a_storage_error_leaves_the_recording_for_the_next_sweep(
+    async_session, monkeypatch
+) -> None:
+    async def delete(key: str) -> None:
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(recordings, "_delete_object", delete)
+    call = await _ended_call(
+        async_session,
+        30,
+        {"recording_status": "processing", "recording_object_key": "k"},
+    )
+    assert await recordings.sweep_stale_recordings(async_session) == []
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.metadata_["recording_status"] == "processing"

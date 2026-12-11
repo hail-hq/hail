@@ -68,6 +68,10 @@ paths:
           description:
             An agent with this name already exists, or a handover contact
             changed while saving.
+        "403":
+          description:
+            "`knowledge` is true but the knowledge base is not turned on
+            for this workspace."
         "422":
           description: Validation Error
           content:
@@ -250,6 +254,10 @@ paths:
           description:
             An agent with this name already exists, or a handover contact
             changed while saving.
+        "403":
+          description:
+            "`knowledge` is true but the knowledge base is not turned on
+            for this workspace."
         "422":
           description: Validation Error
           content:
@@ -261,9 +269,12 @@ paths:
         - agents
       summary: Delete Agent
       description:
-        "Delete an agent. Numbers that routed calls to it are unregistered
+        "Delete an agent. Its steps in call flows lose their agent, and
+        a
 
-        for inbound and ring out again; numbers that routed texts to it go back
+        number whose call flow can no longer answer is unregistered for inbound
+
+        calls first and rings out again. Numbers that routed texts to it go back
 
         to webhooks only. Addresses it answered stop getting replies."
       operationId: delete_agent_v1_agents__agent_id__delete
@@ -309,12 +320,12 @@ paths:
                 type: integer
         "502":
           description:
-            A number could not be taken off the inbound trunk; nothing
-            was deleted.
+            A number could not be taken off incoming calls; the agent was
+            not deleted. Try again in a few minutes.
         "503":
           description:
-            A number is registered for inbound calls and this server is
-            not configured for them; nothing was deleted.
+            A number must be taken off incoming calls and this server is
+            not set up for them; nothing was deleted.
         "422":
           description: Validation Error
           content:
@@ -397,7 +408,10 @@ paths:
         \ subscribe to webhooks: call.completed (and\nthe other call.* events) for\
         \ the status, call.summarized for the transcript\nand a short summary. Requires\
         \ recipient_consent=true on the request body;\nHail does not verify lawful\
-        \ basis to contact the recipient, the caller\nwarrants it."
+        \ basis to contact the recipient, the caller\nwarrants it. If a call's instructions\
+        \ read like a sales or promotional\npitch, set message_type to marketing;\
+        \ otherwise Hail refuses the call\nwith 403. Hail also refuses a marketing\
+        \ call whose instructions show the\nrecipient did not agree to hear from you."
       operationId: create_call_v1_calls_post
       parameters:
         - name: authorization
@@ -434,7 +448,9 @@ paths:
             Rate limited. The agent-origin workspace exceeded a per-channel
             velocity cap, or the platform kill switch is on. Retry after the Retry-After
             header (seconds). Rate limited. This caller exceeded the general request-rate
-            ceiling. Retry after the Retry-After header (seconds).
+            ceiling. Retry after the Retry-After header (seconds). Also returned,
+            without a Retry-After header, when the workspace already has the most
+            calls at once its plan allows; try again when a call ends.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -757,7 +773,18 @@ paths:
 
         The PUT answers with `size_bytes` and `sha256` of what was stored. An
 
-        organization may hold at most 50 unused, unexpired links."
+        organization may hold at most 50 unused, unexpired links. A
+
+        `knowledge_document` needs the knowledge base turned on for the
+
+        workspace (403), and `max_bytes` is the workspace's file limit.
+
+
+        For `sms_evidence` the PUT also answers with `url`, the public link for
+
+        an `*_evidence_url` field of a US texting registration. It works like
+
+        `POST /v1/verifications/sms/evidence`."
       operationId: create_file_upload
       parameters:
         - name: authorization
@@ -803,8 +830,20 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "403":
+          description:
+            A `knowledge_document` while the knowledge base is not turned
+            on for this workspace.
+        "409":
+          description:
+            An `sms_evidence` link for an organization that keeps 100 evidence
+            files, the most allowed. Or a `knowledge_document` while Hail's knowledge
+            storage is full.
         "503":
-          description: File uploads are not configured on this server.
+          description:
+            "File uploads are not configured on this server. For `sms_evidence`,
+            also when the server has no public https URL carrier reviewers can open,
+            or when storage failed for a moment: try again."
         "422":
           description: Validation Error
           content:
@@ -830,11 +869,26 @@ paths:
 
         are all 404 with one message: make a new link if the file is not
 
-        stored. A second upload of the same file is harmless.
+        stored. A second upload of the same file is harmless. For `sms_evidence`
 
-        Empty body: 422. A verification document whose first bytes are not the
+        a lost answer cannot be read again: make a new link and send the file
 
-        declared JPEG, PNG or PDF: 422."
+        again. The file stored first stays, and counts toward the 100.
+
+        Empty body: 422. A verification document or SMS evidence file whose
+
+        first bytes are not the declared JPEG, PNG or PDF, or a knowledge
+
+        document that does not match its declared PDF, DOCX, UTF-8 text or
+
+        XLSX type: 422. Hail checks the package metadata for XLSX.
+
+
+        For `sms_evidence` the answer also has `url`, the public link to put in
+
+        an `*_evidence_url` field. An organization that already keeps 100
+
+        evidence files gets 409."
       operationId: put_file_upload
       parameters:
         - name: upload_id
@@ -892,8 +946,19 @@ paths:
             10 minutes. The link is not used up.
         "410":
           description: The link had expired when the PUT started. Make a new link.
+        "403":
+          description:
+            A `knowledge_document` link whose workspace no longer has the
+            knowledge base turned on.
+        "409":
+          description:
+            An `sms_evidence` link for an organization that keeps 100 evidence
+            files, the most allowed. Or a `knowledge_document` link while Hail's knowledge
+            storage is full.
         "413":
-          description: The file is larger than the link's `max_bytes`.
+          description:
+            The file is larger than the link's `max_bytes` (for a `knowledge_document`,
+            the workspace's file limit now).
         "503":
           description:
             File uploads are not configured on this server, storage failed,
@@ -1939,16 +2004,16 @@ paths:
       summary: Patch Email Domain
       description:
         "Edit hail-mail prefixes, the send switch, and/or inbound action.\n\
-        \nFour modes, mutually compatible:\n\n* **Prefix edit** (``local_prefix_user``\
-        \ / ``local_prefix_org``):\n  hail_mail rows only. The managed-cloud console\
+        \nFour modes, mutually compatible:\n\n* **Prefix edit** (``local_prefix_workspace``\
+        \ / ``local_prefix_name``):\n  hail_mail rows only. The managed-cloud console\
         \ writes here when\n  an org admin changes the visible hail-mail address.\n\
         * **Send switch** (``sends_enabled``): custom rows only. ``false``\n  stops\
         \ the domain from sending at all \u2014 it is skipped by sender\n  selection\
         \ and a send that names it explicitly is refused with 422.\n* **Inbound action\
         \ edit** (``inbound_enabled`` / ``forward_to`` /\n  ``forward_rate_per_hour``):\
         \ any row kind.\n* **Agent route** (``email_agent_id`` / ``email_agent_scope``):\
-        \ any row\n  kind. The agent must be in the organization, live, and answer\
-        \ email."
+        \ any row\n  kind. The agent must be in the organization and live; its first\n\
+        \  address turns on its Email."
       operationId: patch_email_domain_v1_email_domains__domain_id__patch
       parameters:
         - name: domain_id
@@ -2403,7 +2468,8 @@ paths:
             expected_total_cents differs from the quoted total, or the carrier rejected
             or failed the order. In the last case the credit hold is refunded and
             the detail gives the reason. Also returned when the quote's number was
-            released since it was bought.
+            released since it was bought, and while another workspace runs the ownership
+            check on that number as a connected number.
         "503":
           description:
             The carrier lookup or number price is unavailable, or no inventory
@@ -2540,8 +2606,14 @@ paths:
             The order is still pending (refresh its status first) or the
             number's carrier is unsupported. A failed order is dismissed with 204
             and no carrier call.
+        "502":
+          description:
+            A connected phone system's number could not be taken off its
+            inbound trunk; the number stays as it was.
         "503":
-          description: The number's carrier is not configured on this server.
+          description:
+            The number's carrier is not configured on this server, or,
+            for a connected phone system's number, inbound calls are not.
         "422":
           description: Validation Error
           content:
@@ -2552,18 +2624,24 @@ paths:
       tags:
         - numbers
       summary: Route Number
-      description: "Choose which agent answers this number.
+      description: 'Choose which agent answers this number.
 
 
-        Setting ``voice_agent_id`` registers the number for inbound calls at the
+        Setting ``voice_agent_id`` saves the call flow "the agent answers" and
 
-        carrier and on Hail's LiveKit inbound trunk; ``null`` unregisters it, and
+        registers the number for inbound calls; ``null`` deletes the call flow
 
-        calls ring out again. ``sms_agent_id`` needs the sms capability and sets the
+        and unregisters the number. A number whose call flow is anything other
 
-        number up for SMS at the carrier if that has not happened yet. A field left
+        than one agent answering gets 409 (unless ``voice_agent_id`` is the
 
-        out keeps its value."
+        value the number already shows, which changes nothing): change it
+
+        with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
+
+        capability and sets the number up for SMS at the carrier if that has not
+
+        happened yet. A field left out keeps its value.'
       operationId: route_number_v1_numbers__number_id__patch
       parameters:
         - name: number_id
@@ -2617,10 +2695,16 @@ paths:
                 type: integer
         "404":
           description: The number or the agent does not exist for this organization.
+        "409":
+          description:
+            The number has a call flow other than one agent answering.
+            Change it with PUT /numbers/{number_id}/call-flow.
         "422":
           description: The number lacks the capability the agent would answer on.
         "502":
-          description: The carrier or LiveKit refused to register the number for inbound.
+          description:
+            The number could not be set up or taken off for incoming calls.
+            Try again in a few minutes.
         "503":
           description:
             This server is not configured for inbound calls, or not on
@@ -2721,6 +2805,137 @@ paths:
           description:
             Rate limited. This caller exceeded the general request-rate
             ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/places:
+    get:
+      tags:
+        - numbers
+      summary: Find Number Places
+      description:
+        'Places that match what a person typed and have local numbers in
+        stock.
+
+
+        Turns a city, a nickname (NYC) or a part of a city (Brooklyn) into up to
+
+        5 places, best match first, each with a local number that has
+
+        `capabilities` (default voice and SMS) in stock now. Only local numbers
+
+        belong to a city. Send a place''s `city` and `region` to POST
+
+        /numbers/quotes with `number_type: local` and the same `capabilities`.
+
+        When the place lookup names the city a part of a city belongs to, the
+
+        place comes back with that city (`city` "New York" for Brooklyn), and
+
+        `label` still names the part. In the US and Canada a place has a
+
+        `region` when its numbers name one. When none of the matching places has stock,
+        the
+
+        text as typed is checked as an exact city name too, since a carrier can
+
+        list a city under another spelling. No match is an empty `places` list,
+
+        not an error. `incomplete: true` means the place lookup or a carrier did
+
+        not answer, so the list may be short: try again in a moment.
+
+        Answers are kept for 10 minutes. Too many searches in a short time
+
+        return 429: wait a moment, then try again.'
+      operationId: find_number_places_v1_numbers_places_get
+      parameters:
+        - name: country_code
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 2
+            pattern: ^[A-Za-z]{2}$
+            description: ISO alpha-2 country code, such as US. Case-insensitive.
+            title: Country Code
+          description: ISO alpha-2 country code, such as US. Case-insensitive.
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 64
+            description:
+              "What the person typed, 2 to 64 characters: a city, a nickname
+              such as NYC, or a part of a city such as Brooklyn."
+            title: Query
+          description:
+            "What the person typed, 2 to 64 characters: a city, a nickname
+            such as NYC, or a part of a city such as Brooklyn."
+        - name: capabilities
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              enum:
+                - voice
+                - sms
+              type: string
+            minItems: 1
+            maxItems: 2
+            description:
+              "Channels the number must support: voice, sms, or both (repeat
+              the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+            default:
+              - voice
+              - sms
+            title: Capabilities
+          description:
+            "Channels the number must support: voice, sms, or both (repeat
+            the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberPlacesResponse"
+        "429":
+          description:
+            Too many place searches. Wait a moment, then try again. The
+            Retry-After header gives the seconds to wait.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -2945,9 +3160,27 @@ paths:
 
         recommended and POST /numbers refuses it: ask support. Its `quote_id`
 
-        works for GET /verifications/requirements and POST /verifications. Without
+        works for GET /verifications/requirements and POST /verifications. Only
 
-        `area_code` or `city` only.
+        without `area_code`, `city`, `contains`, `ends_with` and `e164`.
+
+
+        Search by digits with `contains` (such as 777) or `ends_with` (such as
+
+        2026): every offer has those digits after the country code. A search
+
+        (digits, `area_code`, `city` or one `number_type`) returns a longer list
+
+        than a plain look. No match is an empty `offers` list, not an error.
+
+
+        Send `e164` to quote one exact number again, for example after its quote
+
+        expired, with the same `capabilities` and `number_type` as before. The
+
+        answer holds its offer while it is still free, or no offers once it is no
+
+        longer available.
 
 
         Each offer lists `subject_types` (who may verify for it: a person, a
@@ -3016,6 +3249,513 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/{number_id}/call-flow:
+    get:
+      tags:
+        - numbers
+      summary: Get Call Flow
+      description:
+        "The number's call flow: its steps, arrows, people to ring, layout,
+
+        settings and version. Send the version back with your next save."
+      operationId: get_call_flow_v1_numbers__number_id__call_flow_get
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlowOut"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number, or its call flow, does not exist.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    put:
+      tags:
+        - numbers
+      summary: Put Call Flow
+      description: "Replace the number's whole call flow.
+
+
+        Send ``version`` as you last read it, or leave it out to create the
+
+        first flow. A 422 lists every broken rule at once, each with the step's
+
+        key. Saving registers the number for inbound calls while the flow can
+
+        answer, and unregisters it when it cannot. The agent of the
+
+        ``start -> agent`` arrow becomes the number's ``voice_agent_id``."
+      operationId: put_call_flow_v1_numbers__number_id__call_flow_put
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlowIn"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlowOut"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number, or its call flow, does not exist.
+        "409":
+          description:
+            The call flow changed since you read it. Read it again and
+            send its version.
+        "422":
+          description:
+            The flow breaks one or more rules. Each error names the step
+            (its key) in `loc`.
+        "502":
+          description:
+            The number could not be registered or unregistered for inbound
+            calls.
+        "503":
+          description: This server is not configured for inbound calls.
+    delete:
+      tags:
+        - numbers
+      summary: Delete Call Flow
+      description:
+        "Remove the number's call flow. The number is unregistered for
+
+        inbound calls and loses its ``voice_agent_id``. A number with no flow
+
+        and no agent returns 204 and is not changed."
+      operationId: delete_call_flow_v1_numbers__number_id__call_flow_delete
+      parameters:
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The number does not exist.
+        "502":
+          description:
+            The number could not be registered or unregistered for inbound
+            calls.
+        "503":
+          description: This server is not configured for inbound calls.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/phone-checks:
+    post:
+      tags:
+        - phone-checks
+      summary: Start Phone Check
+      description:
+        "Send a 6-digit code to a phone the workspace wants to forward
+        or hand
+
+        calls to.
+
+
+        `sms` texts the code. `call` places a short call that reads the code
+
+        twice, in `language`, for phones that cannot get texts. It returns
+
+        before the phone rings. If the call fails before the phone can ring,
+
+        and no one has tried the new code yet, the new code is cancelled and
+
+        this send does not count. Any earlier code keeps working.
+
+
+        The code expires in 10 minutes. A new code replaces the old one. Code
+
+        texts and calls are free, but the workspace needs credits or a plan to
+
+        send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+
+
+        `last_send` is `unconfirmed` when the carrier did not answer in time:
+
+        the code may still arrive. Show the code screen as usual, and offer a
+
+        new code if none comes."
+      operationId: start_phone_check_v1_phone_checks_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneCheckCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Too many codes sent, or a code call is already ringing. Try
+            again later. Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "402":
+          description: insufficient credits; top up at https://hail.so/console/billing
+        "403":
+          description:
+            The phone asked not to be contacted, is on a do-not-call list,
+            or is a blocked kind of number, or the workspace cannot send texts or
+            place calls now.
+        "422":
+          description:
+            The phone is not a valid number, is a Hail number, is in a
+            country Hail does not serve, could not be texted, or a text cannot carry
+            a code there (use a call).
+        "502":
+          description: Hail could not send the code text. Any earlier code still works.
+        "503":
+          description:
+            Hail could not place the code call now, or phone checks are
+            not set up on this server.
+    get:
+      tags:
+        - phone-checks
+      summary: List Phone Checks
+      description: "List the workspace's phone checks, newest first.
+
+
+        Cursor-paginated: pass the returned next_cursor to fetch the next page;
+
+        a null next_cursor means there are no more results."
+      operationId: list_phone_checks_v1_phone_checks_get
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Cursor
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/phone-checks/{check_id}/confirm:
+    post:
+      tags:
+        - phone-checks
+      summary: Confirm Phone Check
+      description: "Confirm a phone with the code it received. The phone is then
+
+        verified: Hail may forward or hand calls to it."
+      operationId: confirm_phone_check_v1_phone_checks__check_id__confirm_post
+      parameters:
+        - name: check_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Check Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneCheckConfirm"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: Phone check not found.
+        "422":
+          description:
+            The code is wrong (the message says how many tries are left),
+            or it expired. Ask for a new code.
+  /v1/phone-checks/{check_id}:
+    delete:
+      tags:
+        - phone-checks
+      summary: Stop Phone Check
+      description: "Stop a phone: call flows do not ring it until a new code is
+
+        confirmed. Any open code ends. A number whose call flow can no longer
+
+        answer without this phone stops taking calls."
+      operationId: stop_phone_check_v1_phone_checks__check_id__delete
+      parameters:
+        - name: check_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Check Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: Phone check not found.
         "422":
           description: Validation Error
           content:
@@ -3194,6 +3934,78 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+  /v1/webhooks/test:
+    post:
+      tags:
+        - webhooks
+      summary: Test Subscription
+      description:
+        "Send one ``webhook.test`` event to a URL and return the receiver's
+        answer.
+
+
+        Use it before saving a subscription or a change to one. It sends the
+
+        same headers as a real delivery. Nothing is stored or retried, and a
+
+        failed test does not count toward auto-disable.
+
+
+        With ``subscription_id`` the subscription's secret signs the test, and an
+
+        omitted ``authorization`` sends the saved header. Without it the test is
+
+        not signed: a new subscription gets its secret when it is created."
+      operationId: test_subscription_v1_webhooks_test_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookTestRequest"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookTestResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/webhooks/{sub_id}:
     get:
       tags:
@@ -3688,7 +4500,7 @@ paths:
 
         Shows whether trial texting is set up and can send now, the workspace's
 
-        trial phone and its status, and how many of the 25 trial texts are left."
+        trial phone and its status, and how many trial texts are left."
       operationId: get_sms_trial_v1_sms_trial_get
       parameters:
         - name: authorization
@@ -3751,7 +4563,7 @@ paths:
 
         workspace or a phone gets at most 5 codes in 24 hours. Code texts are
 
-        free and do not count toward the 25 trial texts. Console sessions only."
+        free and do not count as trial texts. Console sessions only."
       operationId: start_sms_trial_phone_v1_sms_trial_phone_post
       parameters:
         - name: authorization
@@ -3891,10 +4703,13 @@ paths:
         \ otherwise Hail\npicks an alphanumeric sender ID where the destination corridor\
         \ allows\nit, or requires a dedicated SMS-capable number otherwise. Requires\n\
         recipient_consent=true on the request body; Hail does not verify\nlawful basis\
-        \ to contact the recipient, the caller warrants it.\n\nTrial texts (up to\
-        \ 25, only to the workspace's verified trial phone):\nwith no from, Hail uses\
-        \ one when the workspace's own number cannot text\nthat US phone; set from\
-        \ to the trial number to use one directly."
+        \ to contact the recipient, the caller warrants it. If a\ntext is a sales\
+        \ or promotional message, set message_type to marketing;\notherwise Hail refuses\
+        \ the text with 403. Hail also refuses a marketing\ntext whose content shows\
+        \ the recipient did not agree to hear from you.\n\nTrial texts (only to the\
+        \ workspace's verified trial phone):\nwith no from, Hail uses one when the\
+        \ workspace's own number cannot text\nthat US phone; set from to the trial\
+        \ number to use one directly."
       operationId: create_sms_v1_sms_post
       parameters:
         - name: authorization
@@ -4444,10 +5259,13 @@ paths:
       tags:
         - contacts
       summary: Create Contact
-      description: "Create a manual contact with a phone and/or an email.
+      description:
+        "Create a manual contact with a phone, an email or an extension.
 
 
-        Requires at least one of phone_e164 or email. Fails with 409 if a
+        Requires at least one of phone_e164, email or extension (an extension
+
+        on your connected phone system, for handover). Fails with 409 if a
 
         contact with the same phone or email already exists in this
 
@@ -4511,8 +5329,8 @@ paths:
         "Update a manual contact's fields. Only fields present in the body\
         \ change.\n\nManual contacts only \u2014 a member: id (org members synced\
         \ from\nmembership) returns 422; edit those via the membership APIs instead.\n\
-        The contact must still have at least one of phone_e164 or email after\nthe\
-        \ update. Fails with 409 on a duplicate phone/email."
+        The contact must still have at least one of phone_e164, email or\nextension\
+        \ after the update. Fails with 409 on a duplicate phone/email."
       operationId: patch_contact_v1_contacts__contact_id__patch
       parameters:
         - name: contact_id
@@ -4741,6 +5559,933 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents:
+    post:
+      tags:
+        - knowledge
+      summary: Create Knowledge Document
+      description: "Add an uploaded file to the knowledge base.
+
+
+        Send the bytes using a `knowledge_document` upload (`POST /v1/uploads`)
+
+        before calling this endpoint. Hail reads PDFs with text, DOCX, TXT,
+
+        Markdown, CSV and XLSX in the background (a table is cut into pieces
+
+        of up to 25 rows, each with its column names). Poll
+
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+
+        `failed` (`error` says why)."
+      operationId: create_knowledge_document
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeDocumentCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
+        "404":
+          description: No stored `knowledge_document` upload with this id.
+        "409":
+          description:
+            The upload is already a document, the workspace holds its limit
+            of documents, or Hail's knowledge storage is full.
+        "413":
+          description: The file is larger than the workspace's file limit.
+        "503":
+          description:
+            Another request or the upload sweep holds this upload; try
+            again in a few seconds.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    get:
+      tags:
+        - knowledge
+      summary: List Knowledge Documents
+      description:
+        "List the workspace's knowledge documents, newest first. Works
+        while
+
+        the knowledge base is off too, so a workspace can see and remove its
+
+        files. Send `tag_type` and `tag_value` to list only the documents with
+
+        that tag."
+      operationId: list_knowledge_documents
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Cursor
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 100
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: tag_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - brand
+                  - serial_id
+                type: string
+              - type: "null"
+            description: Only documents with this tag. Send it with `tag_value`.
+            title: Tag Type
+          description: Only documents with this tag. Send it with `tag_value`.
+        - name: tag_value
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                minLength: 1
+                maxLength: 255
+              - type: "null"
+            description:
+              "The tag's value, for example `Northgate Solar` or `NX-3600`.
+              Matches any spelling of it: a brand regardless of case, a serial ID regardless
+              of case, spaces and separators."
+            title: Tag Value
+          description:
+            "The tag's value, for example `Northgate Solar` or `NX-3600`.
+            Matches any spelling of it: a brand regardless of case, a serial ID regardless
+            of case, spaces and separators."
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}:
+    get:
+      tags:
+        - knowledge
+      summary: Get Knowledge Document
+      description:
+        "One knowledge document and its reading status. Works while the
+
+        knowledge base is off too."
+      operationId: get_knowledge_document
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such document in this workspace.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    delete:
+      tags:
+        - knowledge
+      summary: Delete Knowledge Document
+      description:
+        "Delete a document: its file in storage, then its pieces. Agents
+        stop
+
+        using it for new calls and messages at once. Works while the knowledge
+
+        base is off too, so a workspace can always remove its files."
+      operationId: delete_knowledge_document
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such document in this workspace.
+        "503":
+          description: The file could not be deleted from storage; try again.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/file:
+    get:
+      tags:
+        - knowledge
+      summary: Get Knowledge Document File
+      description:
+        Open a document's original file. PDFs open inline. Other files
+        download.
+      operationId: get_knowledge_document_file
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "302":
+          description: Redirect to the original file. The URL expires in 5 minutes.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No stored file for this document in this workspace.
+        "503":
+          description: Original file storage is unavailable.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/tags:
+    patch:
+      tags:
+        - knowledge
+      summary: Update Knowledge Document Tag
+      description:
+        "Set every value of one tag type on a document, without changing
+        its
+
+        other types. An empty list clears the type. From then on Hail never
+
+        changes that type on this document by itself."
+      operationId: update_knowledge_document_tag
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeDocumentTagUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            User credentials need workspace owner or admin access to edit
+            tags.
+        "404":
+          description: No such document in this workspace.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/documents/{document_id}/tags/find:
+    post:
+      tags:
+        - knowledge
+      summary: Find Knowledge Document Tags
+      description:
+        "Find tags in the whole file: Hail reads every part of the document,
+
+        not only its start, and replaces its automatic tags with what it finds.
+
+        For very large files, such as spreadsheets with codes all the way to
+
+        the end. Types a person set on the document stay as they are. A column
+
+        with a different value on almost every row (such as unit serial
+
+        numbers) still gives no tags. Hail reads in the background: poll
+
+        `GET /v1/knowledge/documents/{id}`."
+      operationId: find_knowledge_document_tags
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Document Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "202":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeTagFindResponse"
+        "429":
+          description: Hail has searched as many files as it can today.
+        "403":
+          description:
+            User credentials need workspace owner or admin access, or the
+            knowledge base is not turned on for this workspace.
+        "404":
+          description: No such document in this workspace.
+        "409":
+          description:
+            The file is not ready yet, has no text, is too large to read
+            in full, its stored file is gone, both tag types were set by hand, or
+            Hail is already reading it.
+        "503":
+          description: Finding tags is not available right now; try again.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/search:
+    post:
+      tags:
+        - knowledge
+      summary: Search Knowledge
+      description:
+        "Search the workspace's indexed content by meaning and by words,
+
+        the same way its agents do. A multilingual model matches across
+
+        languages. Keyword search matches IDs and part numbers across spacing
+
+        and dashes. Returns the best pieces after merging the ranks."
+      operationId: search_knowledge
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeSearchRequest"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSearchResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/uploads:
+    post:
+      tags:
+        - knowledge
+      summary: Create Knowledge Upload
+      description: "Reserve a storage key for one knowledge file a browser sends
+
+        straight to storage.
+
+
+        Then sign each storage request with `POST /v1/knowledge/uploads/{id}/sign`,
+
+        send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
+
+        Sign requests until `expires_at` (15 minutes). Without a browser, use
+
+        an upload link (`POST /v1/uploads`) instead."
+      operationId: create_knowledge_upload
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeUploadCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeUploadResponse"
+        "429":
+          description:
+            "Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds). Or: the organization
+            already holds 50 unused, unexpired uploads. Use or let some expire."
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
+        "409":
+          description:
+            The workspace holds its limit of documents, or Hail's knowledge
+            storage is full.
+        "413":
+          description: "`size_bytes` is over the workspace's file limit."
+        "503":
+          description: File uploads are not configured on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/knowledge/uploads/{upload_id}/sign:
+    post:
+      tags:
+        - knowledge
+      summary: Sign Knowledge Upload
+      description: "Presign one storage request for the upload's own key.
+
+
+        Six requests only: `PUT` (the whole file), `POST` (start a multipart
+
+        upload), `PUT` with `s3_upload_id` and `part_number` (one part), `GET`
+
+        with `s3_upload_id` (list parts), `POST` with `s3_upload_id` (finish)
+
+        and `DELETE` with `s3_upload_id` (cancel). Send the request to `url`
+
+        with `headers`, exactly. A whole-file `PUT` must send exactly
+
+        `size_bytes`; each part exactly 5 MiB (5242880 bytes), the last part
+
+        the rest: storage refuses any other size. The URL works for 5 minutes
+
+        at most, never past the upload's `expires_at`."
+      operationId: sign_knowledge_upload
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Upload Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeUploadSign"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeUploadSignResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
+        "404":
+          description: No such upload in this workspace, or completed.
+        "410":
+          description: The upload expired. Start a new one.
+        "422":
+          description:
+            Not one of the six storage requests, or a part number past
+            the file's size.
+        "503":
+          description: File uploads are not configured on this server.
+  /v1/knowledge/uploads/{upload_id}/complete:
+    post:
+      tags:
+        - knowledge
+      summary: Complete Knowledge Upload
+      description:
+        "Check the file the browser stored and add it to the knowledge
+        base.
+
+
+        Call it after the upload (for a multipart upload, after it finished),
+
+        at most 15 minutes after `expires_at`. Hail checks the size and type,
+
+        including the package metadata for XLSX. On a mismatch the file
+
+        is deleted (422 or 413). Without room (409) the upload is kept: call
+
+        again after making room. A multipart upload still open on the key is
+
+        cancelled once the file is found. Poll
+
+        `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
+
+        `failed`."
+      operationId: complete_knowledge_upload
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Upload Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: "#/components/schemas/KnowledgeUploadComplete"
+                - type: "null"
+              title: Body
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocumentResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description:
+            The knowledge base is not turned on for this workspace. On
+            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
+            a self-hosted Hail, the operator turns it on.
+        "404":
+          description: No such upload in this workspace, or completed.
+        "409":
+          description:
+            "The file is not in storage yet (finish the upload, then call
+            again), the workspace holds its limit of documents, or Hail's knowledge
+            storage is full. The upload is kept: call again after making room."
+        "410":
+          description: The upload expired more than 15 minutes ago. Start a new one.
+        "413":
+          description: The file is larger than the workspace's file limit.
+        "422":
+          description:
+            The stored file's size is not `size_bytes`, or it is not its
+            declared type. The file is deleted; start a new upload.
+        "503":
+          description:
+            "File uploads are not configured on this server, storage failed,
+            or the upload is busy for a moment: try again."
+  /v1/knowledge/uploads/{upload_id}:
+    delete:
+      tags:
+        - knowledge
+      summary: Delete Knowledge Upload
+      description:
+        "Cancel an upload not completed yet and delete what it stored.
+        A
+
+        completed upload is a document: delete it with
+
+        `DELETE /v1/knowledge/documents/{id}`. Uploads never completed are
+
+        deleted by themselves after they expire."
+      operationId: delete_knowledge_upload
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Upload Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such upload in this workspace, or completed.
+        "503":
+          description: File uploads are not configured on this server.
         "422":
           description: Validation Error
           content:
@@ -5179,6 +6924,10 @@ paths:
                 type: integer
         "409":
           description: The account keeps the most files allowed.
+        "503":
+          description:
+            "This server cannot store files for carrier reviewers (no mail
+            bucket or no public https URL), or storage failed for a moment: try again."
         "422":
           description: Validation Error
           content:
@@ -6076,7 +7825,13 @@ paths:
 
         carrier for the next filing. One that is under review cannot be
 
-        cancelled: wait for the result; if it is rejected, dismiss it.
+        cancelled: wait for the result; if it is rejected, dismiss it. A US SMS
+
+        registration that waits for your answers before its campaign is filed
+
+        (`step: needs_information`) can be cancelled. So can a toll-free
+
+        registration that waits for your answers.
 
 
         An accepted campaign waiting on runtime setup can be cancelled, as can
@@ -6486,6 +8241,853 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/sip-connections:
+    post:
+      tags:
+        - sip-connections
+      summary: Create Sip Connection
+      description:
+        "Connect your phone system (PBX). Add the returned SIP server,
+        username
+
+        and password to it as a generic SIP trunk. Read the password again with
+
+        GET /sip-connections/{id}/password, or rotate it to get a new one. With ``pbx_host``,
+        agents can
+
+        also call out and hand calls over through your phone system."
+      operationId: create_sip_connection_v1_sip_connections_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SipConnectionCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionCreated"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+        "403":
+          description: The workspace's plan does not include it.
+    get:
+      tags:
+        - sip-connections
+      summary: List Sip Connections
+      description:
+        "List your connected phone systems, newest first. Passwords show
+        only
+
+        their last 4 characters."
+      operationId: list_sip_connections_v1_sip_connections_get
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Cursor
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 100
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/sip-connections/{connection_id}:
+    get:
+      tags:
+        - sip-connections
+      summary: Get Sip Connection
+      description: Read one connected phone system.
+      operationId: get_sip_connection_v1_sip_connections__connection_id__get
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionResponse"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+    patch:
+      tags:
+        - sip-connections
+      summary: Update Sip Connection
+      description:
+        "Change the label, or where and how Hail dials your phone system.
+
+        Fields left out stay as they are. ``pbx_host: null`` stops calls out and
+
+        handover through it; calls in keep working."
+      operationId: update_sip_connection_v1_sip_connections__connection_id__patch
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SipConnectionPatch"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionResponse"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+    delete:
+      tags:
+        - sip-connections
+      summary: Delete Sip Connection
+      description: Delete a connected phone system. Remove its numbers first.
+      operationId: delete_sip_connection_v1_sip_connections__connection_id__delete
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+  /v1/sip-connections/{connection_id}/rotate-password:
+    post:
+      tags:
+        - sip-connections
+      summary: Rotate Sip Connection Password
+      description:
+        "Make a new password for your phone system to send. The old one
+        stops
+
+        working at once: put the new one in your phone system's trunk."
+      operationId: rotate_sip_connection_password_v1_sip_connections__connection_id__rotate_password_post
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionPassword"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+  /v1/sip-connections/{connection_id}/password:
+    get:
+      tags:
+        - sip-connections
+      summary: Read Sip Connection Password
+      description:
+        "The password your phone system sends to Hail, to copy into its
+        trunk
+
+        again. Every read is recorded in the workspace's audit log."
+      operationId: read_sip_connection_password_v1_sip_connections__connection_id__password_get
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SipConnectionPassword"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: This password cannot be read. Make a new one.
+        "503":
+          description:
+            Connected phone systems are not set up on this server, or the
+            read could not be recorded. No password is returned.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/sip-connections/{connection_id}/numbers:
+    post:
+      tags:
+        - sip-connections
+      summary: Add Sip Connection Number
+      description:
+        "Add a number your phone system holds. It starts ``unverified``:
+        send
+
+        its incoming calls to Hail, then run the ownership check (verify) soon:
+
+        until it passes, someone else can buy or connect the number, and Hail
+
+        removes numbers left unchecked."
+      operationId: add_sip_connection_number_v1_sip_connections__connection_id__numbers_post
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectedNumberCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneNumberResponse"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+  /v1/sip-connections/{connection_id}/numbers/{number_id}/verify:
+    post:
+      tags:
+        - sip-connections
+      summary: Verify Sip Connection Number
+      description:
+        "Prove you own the number: Hail calls it over the phone network,
+        and
+
+        the call must come back through this connection with a code sent as key
+
+        presses. Takes up to 2 minutes. Billed as a normal outbound call. A
+
+        failed check is a 200 with ``state: unverified`` and a ``reason``."
+      operationId: verify_sip_connection_number_v1_sip_connections__connection_id__numbers__number_id__verify_post
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectedNumberCheck"
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+  /v1/sip-connections/{connection_id}/numbers/{number_id}:
+    delete:
+      tags:
+        - sip-connections
+      summary: Remove Sip Connection Number
+      description:
+        "Remove a number from Hail. It stays with your phone system and
+        your
+
+        provider; calls stop reaching Hail agents."
+      operationId: remove_sip_connection_number_v1_sip_connections__connection_id__numbers__number_id__delete
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: number_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Number Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description: The number used all its checks for today.
+        "402":
+          description: Not enough credit for the check call.
+        "404":
+          description: The connection or number does not exist here.
+        "409":
+          description: The request conflicts with the current state.
+        "422":
+          description: A field is not valid.
+        "502":
+          description: Hail could not reach its call service.
+        "503":
+          description: Connected phone systems are not set up on this server.
+  /v1/integrations/catalog:
+    get:
+      tags:
+        - integrations
+      summary: Search Integrations
+      description: Integrations whose name starts with ``q`` (at least 2 characters).
+      operationId: searchIntegrations
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+            description: Name of the tool.
+            default: ""
+            title: Q
+          description: Name of the tool.
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationCatalogResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/{provider}/connect-session:
+    post:
+      tags:
+        - integrations
+      summary: Create Connect Session
+      description:
+        "A short-lived token for the sign-in window, where you sign in
+        to the
+
+        tool (with the tool, or with an API token). Then save the connection it
+
+        made with POST /integrations/{provider}/connections."
+      operationId: createIntegrationConnectSession
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Provider
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectSession"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not include it.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/{provider}/connections:
+    post:
+      tags:
+        - integrations
+      summary: Create Connection
+      description: "Save the connection the sign-in window made. It replaces the
+
+        workspace's earlier connection to the same tool."
+      operationId: createIntegrationConnection
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Provider
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IntegrationConnectionCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not include it.
+        "409":
+          description: The connection is saved elsewhere.
+        "422":
+          description: The connection is not this workspace's.
+  /v1/integrations/connections:
+    get:
+      tags:
+        - integrations
+      summary: List Connections
+      description: The workspace's connections, newest first.
+      operationId: listIntegrationConnections
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/connections/{connection_id}:
+    delete:
+      tags:
+        - integrations
+      summary: Disconnect
+      description:
+        "Disconnect: the stored sign-in is deleted and agents stop using
+        the
+
+        tool's tools."
+      operationId: deleteIntegrationConnection
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /healthz:
     get:
       summary: Healthz
@@ -6560,8 +9162,11 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line spoken after the AI line. Omitted: the agent
-            waits for the other side to speak first."
+            "Opening line spoken after the AI line. It is said as written,
+            except that a hello the AI line already said is usually left out (not
+            on your own model). On inbound calls with the default AI line, that line
+            goes after its first sentence. Omitted: the agent waits for the other
+            side to speak first."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -6601,7 +9206,10 @@ components:
           title: Tools
           description:
             "Agent tools to allow. Omitted: every tool the organization's
-            channels support. Empty list: none."
+            channels support. Empty list: only the tools every call keeps (end_call,
+            extend_call, send_dtmf and wait_for_other_party, plus Hail's settings
+            guide when a workspace member is on the line, and search_knowledge when
+            the agent answers from the knowledge base). HTTP tools stay on."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -6611,7 +9219,8 @@ components:
           title: Max Duration Seconds
           description:
             "Soft cap per call in seconds (60..3600). Omitted: the workspace
-            limit."
+            limit. The agent can add time with the extend_call tool when a task needs
+            it."
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -6637,6 +9246,25 @@ components:
           title: Email Enabled
           description: Answer email on addresses that route email to this agent.
           default: true
+        knowledge:
+          type: boolean
+          title: Knowledge
+          description:
+            Answer from the workspace's knowledge base (POST /v1/knowledge/documents)
+            on calls, texts and email. Needs the knowledge base turned on for the
+            workspace (403 otherwise).
+          default: false
+        integration_tools:
+          items:
+            type: string
+          type: array
+          title: Integration Tools
+          description:
+            Tools of the workspace's connected tools to turn on, for example
+            zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate
+            from `tools`, which lists built-in tools only. Each needs the integration
+            connected (GET /v1/integrations/connections); until then the agent answers
+            without it.
         status:
           type: string
           enum:
@@ -6751,7 +9379,9 @@ components:
             - type: integer
             - type: "null"
           title: Max Duration Seconds
-          description: Soft cap per call; null means the workspace limit.
+          description:
+            Soft cap per call; null means the workspace limit. The agent
+            can add time with the extend_call tool when a task needs it.
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -6773,6 +9403,17 @@ components:
           title: Email Enabled
           description: Whether the agent answers email.
           default: true
+        knowledge:
+          type: boolean
+          title: Knowledge
+          description: Whether the agent answers from the workspace's knowledge base.
+          default: false
+        integration_tools:
+          items:
+            type: string
+          type: array
+          title: Integration Tools
+          description: Integration tools turned on for this agent.
         status:
           type: string
           enum:
@@ -6853,7 +9494,10 @@ components:
               maxLength: 1000
             - type: "null"
           title: First Message
-          description: New opening line; null makes the agent wait for the other side.
+          description:
+            New opening line; null makes the agent wait for the other side.
+            A hello the AI line already said is usually left out (not on your own
+            model).
         recording_enabled:
           anyOf:
             - type: boolean
@@ -6889,7 +9533,11 @@ components:
               type: array
             - type: "null"
           title: Tools
-          description: New allowed tools; null allows every tool.
+          description:
+            New allowed tools; null allows every tool. Calls always keep
+            end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's
+            settings guide when a workspace member is on the line, and search_knowledge
+            when the agent answers from the knowledge base.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -6897,7 +9545,9 @@ components:
               minimum: 60.0
             - type: "null"
           title: Max Duration Seconds
-          description: New soft cap per call; null returns to the workspace limit.
+          description:
+            New soft cap per call; null returns to the workspace limit.
+            The agent can add time with the extend_call tool when a task needs it.
         handover_max_duration_seconds:
           anyOf:
             - type: integer
@@ -6926,6 +9576,25 @@ components:
             - type: "null"
           title: Email Enabled
           description: Whether the agent answers email.
+        knowledge:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Knowledge
+          description:
+            Whether the agent answers from the workspace's knowledge base.
+            Turning it on needs the knowledge base turned on for the workspace (403
+            otherwise).
+        integration_tools:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: "null"
+          title: Integration Tools
+          description:
+            Integration tools to turn on (replaces the list; [] turns them
+            all off; null leaves it). See POST /v1/agents.
         status:
           anyOf:
             - type: string
@@ -7014,7 +9683,10 @@ components:
           title: Message Type
           description:
             "'marketing' additionally requires a non-empty consent_source.
-            Use 'informational' for transactional/service communications."
+            Use 'informational' for transactional/service communications. Hail refuses
+            a call that reads like a sales or promotional message with 403 when it
+            is marked 'informational', or when its content shows the recipient did
+            not agree to hear from you."
           default: informational
         to:
           type: string
@@ -7053,18 +9725,20 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line the agent speaks first. Omitted: the agent waits
-            for the callee to speak first."
+            "Opening line the agent speaks first, after the AI line. It
+            is said as written, except that a hello the AI line already said is usually
+            left out (not on your own model). Omitted: the agent waits for the callee
+            to speak first."
         recording_enabled:
           anyOf:
             - type: boolean
             - type: "null"
           title: Recording Enabled
           description:
-            Best-effort audio recording for this call. true records and
-            false does not, whatever the workspace setting. Null inherits the agent,
-            then the workspace. Recording failure never prevents the call. The recording-enabled
-            call rate applies regardless of capture outcome.
+            Best-effort audio recording for this call. True enables recording
+            and false disables it, overriding the agent and workspace. Null inherits
+            the agent, then the workspace. Recording failure never prevents the call.
+            Recording is included in the call price.
         ai_disclosure:
           type: boolean
           title: Ai Disclosure
@@ -7089,7 +9763,8 @@ components:
           description:
             Free-form JSON object attached to the call and echoed back
             on reads. Not interpreted by Hail. Keys starting with 'recording_' and
-            the key 'failure_code' are reserved and rejected.
+            the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email'
+            are reserved and rejected.
         tools:
           anyOf:
             - items:
@@ -7100,7 +9775,11 @@ components:
           description:
             "Agent tools to allow on this call. Omitted: every tool the
             organization's configured channels support (new channels appear automatically).
-            Empty list: no tools. Tool names are validated against the server's registry."
+            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
+            and wait_for_other_party, plus Hail's settings guide when a workspace
+            member is on the line, and search_knowledge when the agent answers from
+            the knowledge base); a saved agent's HTTP tools stay on. Tool names are
+            validated against the server's registry."
         agent_id:
           anyOf:
             - type: string
@@ -7108,11 +9787,13 @@ components:
             - type: "null"
           title: Agent Id
           description:
-            Place the call with a saved agent (POST /agents). The agent
+            "Place the call with a saved agent (POST /agents). The agent
             supplies system_prompt, first_message, ai_disclosure, recording_enabled,
             voice_config, tools and max duration; any of those given explicitly on
-            this request wins. Satisfies the system_prompt or llm requirement on its
-            own. A paused agent is refused with 409.
+            this request wins. voice_config merges key by key: a request that keeps
+            the agent's language and names no voice keeps the agent's voice. Satisfies
+            the system_prompt or llm requirement on its own. A paused agent is refused
+            with 409."
       additionalProperties: false
       type: object
       required:
@@ -7159,6 +9840,18 @@ components:
           type: string
           title: To E164
           description: Recipient phone number, E.164 format.
+        caller_hidden_reason:
+          anyOf:
+            - type: string
+              const: phone_system_sent_own_number
+            - type: "null"
+          title: Caller Hidden Reason
+          description:
+            "Why Hail recorded an inbound caller as 'anonymous'. 'phone_system_sent_own_number':
+            the connected phone system sent one of your own numbers as the caller,
+            not the real caller's number. Set your phone system to pass the caller's
+            number. Null when Hail kept the caller as sent, including a caller who
+            withheld their number."
         direction:
           type: string
           enum:
@@ -7213,9 +9906,7 @@ components:
             - type: string
             - type: "null"
           title: Livekit Room
-          description:
-            Name of the LiveKit room hosting this call's media session,
-            if one was created.
+          description: Name of the media room for this call, if one was created.
         initial_prompt:
           anyOf:
             - type: string
@@ -7226,8 +9917,8 @@ components:
           type: boolean
           title: Recording Enabled
           description:
-            Whether the recording-enabled call rate applies, regardless
-            of capture outcome.
+            Whether recording was enabled for this call. See recording_status
+            for the capture outcome.
           default: false
         recording_status:
           type: string
@@ -7358,6 +10049,52 @@ components:
       required:
         - code
       title: ConfirmRequest
+    ConnectedNumberCheck:
+      properties:
+        state:
+          type: string
+          enum:
+            - active
+            - unverified
+          title: State
+          description: "'active': the number passed and can be routed to an agent."
+        reason:
+          anyOf:
+            - type: string
+              enum:
+                - no_call_arrived
+                - not_authenticated
+                - code_not_received
+            - type: "null"
+          title: Reason
+          description: "Why the check failed. 'no_call_arrived': no call reached
+            this connection; check the trunk and its username and password, and that
+            a routing rule sends this number to Hail with + and the country code.
+            'not_authenticated': the call came in on another connection's trunk,
+            for example with another connection's username and password. 'code_not_received':
+            the check code did not come through; turn on RFC 2833 key presses."
+        call_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Call Id
+          description: The check call, billed as an outbound call.
+      type: object
+      required:
+        - state
+      title: ConnectedNumberCheck
+    ConnectedNumberCreate:
+      properties:
+        e164:
+          type: string
+          title: E164
+          description: Your number with its country code, such as +14155550100.
+      additionalProperties: false
+      type: object
+      required:
+        - e164
+      title: ConnectedNumberCreate
     ContactCreate:
       properties:
         name:
@@ -7372,16 +10109,26 @@ components:
             - type: "null"
           title: Phone E164
           description:
-            Phone number, E.164 format. At least one of phone_e164 or email
-            is required.
+            Phone number, E.164 format. At least one of phone_e164, email
+            or extension is required.
         email:
           anyOf:
             - type: string
             - type: "null"
           title: Email
           description:
-            Email address, stored lowercased. At least one of phone_e164
-            or email is required.
+            Email address, stored lowercased. At least one of phone_e164,
+            email or extension is required.
+        extension:
+          anyOf:
+            - type: string
+              pattern: ^[0-9*#]{1,6}$
+            - type: "null"
+          title: Extension
+          description:
+            "Extension on your connected phone system (1 to 6 digits, *
+            or #), for handover on calls to a connected number. At least one of phone_e164,
+            email or extension is required."
       additionalProperties: false
       type: object
       required:
@@ -7420,6 +10167,12 @@ components:
             - type: "null"
           title: Email
           description: Email address. Null if none on file.
+        extension:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Extension
+          description: Extension on your connected phone system. Null if none on file.
         role:
           anyOf:
             - type: string
@@ -7477,7 +10230,8 @@ components:
           title: Phone E164
           description:
             New phone number, E.164 format. Omit to leave unchanged; explicit
-            null clears it. The contact must keep at least one of phone_e164 or email.
+            null clears it. The contact must keep at least one of phone_e164, email
+            or extension.
         email:
           anyOf:
             - type: string
@@ -7485,8 +10239,18 @@ components:
           title: Email
           description:
             New email address, stored lowercased. Omit to leave unchanged;
-            explicit null clears it. The contact must keep at least one of phone_e164
-            or email.
+            explicit null clears it. The contact must keep at least one of phone_e164,
+            email or extension.
+        extension:
+          anyOf:
+            - type: string
+              pattern: ^[0-9*#]{1,6}$
+            - type: "null"
+          title: Extension
+          description:
+            "New extension on your connected phone system (1 to 6 digits,
+            * or #). Omit to leave unchanged; explicit null clears it. The contact
+            must keep at least one of phone_e164, email or extension."
       additionalProperties: false
       type: object
       title: ContactPatch
@@ -7891,8 +10655,9 @@ components:
           description:
             Free-form JSON object attached to the email and echoed back
             on reads. Not interpreted by Hail. The keys 'forwarded_from', 'forward_headers',
-            'system_kind', 'reply_to_email_id', 'inbound_email_id' and 'thread_sender'
-            are reserved for Hail's own bookkeeping and are rejected.
+            'system_kind', 'reply_to_email_id', 'inbound_email_id', 'thread_sender',
+            'caller_follow_up' and 'spoken_address' are reserved for Hail's own bookkeeping
+            and are rejected.
         attachment_ids:
           anyOf:
             - items:
@@ -7931,25 +10696,41 @@ components:
           description:
             DNS domain to send from (e.g. 'acme.com'). Required for kind='custom';
             must be omitted for kind='hail_mail'.
+        local_prefix_workspace:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix Workspace
+          description:
+            "Workspace prefix of a hail_mail address: the part before the
+            '+'. It names the workspace, and one workspace only may hold it. A taken
+            prefix returns 409. Only valid for kind='hail_mail'. Falls back to HAIL_MAIL_DEFAULT_USER_PREFIX
+            plus a per-organization token if omitted."
+        local_prefix_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix Name
+          description:
+            "Name prefix of a hail_mail address: the part after the '+'.
+            An optional free name inside the workspace, such as a person or team.
+            Without one the address is <workspace>@<base>. Only valid for
+            kind='hail_mail'. Null or empty: no name. Omitted: the name part of
+            HAIL_MAIL_FROM if set, else a prefix derived from the organization id."
         local_prefix_user:
           anyOf:
             - type: string
             - type: "null"
           title: Local Prefix User
-          description:
-            User-chosen local-part prefix for a hail_mail address. One
-            organization only may hold it; a taken prefix returns 409. Only valid
-            for kind='hail_mail'. Falls back to HAIL_MAIL_DEFAULT_USER_PREFIX plus
-            a per-organization token if omitted.
+          description: "Deprecated: use local_prefix_workspace. Same meaning."
+          deprecated: true
         local_prefix_org:
           anyOf:
             - type: string
             - type: "null"
           title: Local Prefix Org
-          description:
-            Org-chosen local-part prefix for a hail_mail address. Only
-            valid for kind='hail_mail'. Falls back to a prefix derived from the organization
-            id if omitted.
+          description: "Deprecated: use local_prefix_name. Same meaning."
+          deprecated: true
       additionalProperties: false
       type: object
       required:
@@ -7960,15 +10741,21 @@ components:
 
         For ``kind='hail_mail'`` ``domain`` is omitted; the server composes
 
-        the full address as ``<local_prefix_user>+<local_prefix_org>@<base>``.
+        the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``,
 
-        Both prefixes are optional in the body and fall back to the
+        or ``<local_prefix_workspace>@<base>`` when ``local_prefix_name`` is sent
 
-        ``HAIL_MAIL_DEFAULT_*_PREFIX`` env vars; the server returns 503 if
+        as null or empty. Both prefixes are optional in the body. The workspace
 
-        neither is supplied. For ``kind='custom'`` ``domain`` is required and
+        prefix falls back to ``HAIL_MAIL_FROM`` or
 
-        the prefix fields must be omitted."
+        ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server returns 503 if none is set.
+
+        For ``kind='custom'`` ``domain`` is required and the prefix fields must
+
+        be omitted. ``local_prefix_user`` and
+
+        ``local_prefix_org`` are the deprecated names of the two prefix fields."
     EmailDomainDnsCheck:
       properties:
         kind:
@@ -8063,31 +10850,46 @@ components:
       title: EmailDomainListResponse
     EmailDomainPatch:
       properties:
+        local_prefix_workspace:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix Workspace
+          description: "New workspace prefix: the part before the '+'. It names
+            the workspace, and one workspace only may hold it. A taken prefix returns
+            409. Only valid on kind='hail_mail' rows. Omit to leave unchanged."
+        local_prefix_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix Name
+          description:
+            "New name prefix: the part after the '+'. An optional free name
+            inside the workspace, such as a person or team. Without one the address
+            is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or
+            empty removes the name. Omit to leave unchanged."
         local_prefix_user:
           anyOf:
             - type: string
             - type: "null"
           title: Local Prefix User
-          description:
-            New user local-part prefix. One organization only may hold
-            it; a taken prefix returns 409. Only valid on kind='hail_mail' rows. Omit
-            to leave unchanged.
+          description: "Deprecated: use local_prefix_workspace. Same meaning."
+          deprecated: true
         local_prefix_org:
           anyOf:
             - type: string
             - type: "null"
           title: Local Prefix Org
-          description:
-            New org local-part prefix. Only valid on kind='hail_mail' rows.
-            Omit to leave unchanged.
+          description: "Deprecated: use local_prefix_name. Same meaning."
+          deprecated: true
         inbound_enabled:
           anyOf:
             - type: boolean
             - type: "null"
           title: Inbound Enabled
           description:
-            Whether to accept inbound mail on this domain. Requires forward_to
-            (or an existing one) when true. Omit to leave unchanged.
+            Whether to accept inbound mail on this domain. Forward addresses are
+            optional. Omit to leave unchanged.
         forward_to:
           anyOf:
             - items:
@@ -8125,8 +10927,9 @@ components:
           title: Email Agent Id
           description:
             The agent that answers mail to this address. The agent must
-            be live and answer email. A custom domain must be verified with inbound
-            and sending on. Null stops agent replies. Omit to leave unchanged.
+            be live; its first address turns on its email_enabled. A custom domain
+            must be verified with inbound and sending on. Null stops agent replies.
+            Omit to leave unchanged.
         email_agent_scope:
           anyOf:
             - type: string
@@ -8137,29 +10940,32 @@ components:
           title: Email Agent Scope
           description:
             "Who the agent answers. 'members': verified members of the
-            organization whose mail passes DMARC. 'anyone': every sender whose mail
-            passes DMARC and the spam and header rules; such a sender can make the
-            agent use its tools. Mail without a DMARC pass gets no reply. Omit to
-            leave unchanged, except that a new agent starts at 'members'."
+            organization whose mail passes DMARC, and a caller answering the email
+            their call sent them, who gets the same tools the agent has on calls.
+            'anyone': every sender whose mail passes DMARC and the spam and header
+            rules; such a sender can make the agent use its tools. Mail without a
+            DMARC pass gets no reply. Omit to leave unchanged, except that a new agent
+            starts at 'members'."
       additionalProperties: false
       type: object
       title: EmailDomainPatch
       description:
         "Body for PATCH /email-domains/{id}.\n\nTwo clusters of mutable\
-        \ fields:\n\n* Hail-mail addressing \u2014 the user/org prefix pair (only\
-        \ valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if a tenant\
-        \ tries\n  to PATCH these on a custom row).\n* Send switch \u2014 ``sends_enabled``\
-        \ (only valid on ``kind='custom'``\n  rows; the handler returns 422 otherwise).\
-        \ ``false`` stops the\n  domain from sending at all: skipped by sender selection,\
-        \ explicit\n  ``from`` refused.\n* Inbound action \u2014 ``inbound_enabled``\
-        \ + ``forward_to`` + the optional\n  ``forward_rate_per_hour`` cap. These\
-        \ apply to either kind, but this\n  milestone routes inbound only to ``hail_mail``\
-        \ rows; custom-domain\n  inbound (MX delegation) is the next milestone.\n\n\
-        Every field is independently optional so ``PATCH`` semantics work the\nway\
-        \ callers expect: send only what you want to change. The route\nenforces the\
-        \ cross-field rules (the CHECK constraint on the table\nrequires an action\
-        \ when ``inbound_enabled`` is true) \u2014 we don't\nre-implement it here\
-        \ because the patch may merge with existing row\nstate to satisfy the invariant."
+        \ fields:\n\n* Hail-mail addressing \u2014 the workspace/name prefix pair\
+        \ (only valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if\
+        \ a tenant tries\n  to PATCH these on a custom row). A null or empty name\
+        \ prefix removes\n  the name; on a custom row, which has none, it changes\
+        \ nothing.\n* Send switch \u2014\
+        \ ``sends_enabled`` (only valid on ``kind='custom'``\n  rows; the handler\
+        \ returns 422 otherwise). ``false`` stops the\n  domain from sending at all:\
+        \ skipped by sender selection, explicit\n  ``from`` refused.\n* Inbound action\
+        \ \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n  ``forward_rate_per_hour``\
+        \ cap. These apply to either kind, but this\n  milestone routes inbound only\
+        \ to ``hail_mail`` rows; custom-domain\n  inbound (MX delegation) is the next\
+        \ milestone.\n\nEvery field is independently optional so ``PATCH`` semantics\
+        \ work the\nway callers expect: send only what you want to change. Inbound mail\n\
+        needs no forward address: it always lands in the workspace's email\nlist,\
+        \ and ``forward_to`` only adds copies."
     EmailDomainResponse:
       properties:
         id:
@@ -8184,18 +10990,25 @@ components:
           type: string
           title: Domain
           description: The DNS domain mail is sent from.
-        local_prefix_user:
+        local_prefix_workspace:
           anyOf:
             - type: string
             - type: "null"
-          title: Local Prefix User
-          description: User local-part prefix for a hail_mail address. Null for kind='custom'.
-        local_prefix_org:
+          title: Local Prefix Workspace
+          description:
+            "Workspace prefix of a hail_mail address: the part before the
+            '+'. It names the workspace, and one workspace only may hold it. Null
+            for kind='custom'."
+        local_prefix_name:
           anyOf:
             - type: string
             - type: "null"
-          title: Local Prefix Org
-          description: Org local-part prefix for a hail_mail address. Null for kind='custom'.
+          title: Local Prefix Name
+          description:
+            "Name prefix of a hail_mail address: the part after the '+'.
+            An optional free name inside the workspace, such as a person or team.
+            Without one the address is <workspace>@<base>. Null for kind='custom'
+            and for a hail_mail address without a name."
         verification_status:
           type: string
           enum:
@@ -8287,7 +11100,9 @@ components:
             - members
             - anyone
           title: Email Agent Scope
-          description: "Who the agent answers: 'members' or 'anyone'."
+          description: "Who the agent answers: 'members' (members, and a caller
+            answering the email their call sent them, who gets the same tools the
+            agent has on calls) or 'anyone'."
           default: members
         created_at:
           type: string
@@ -8308,14 +11123,30 @@ components:
             True when the domain's published MX points at Hail's inbound
             host. Only populated by POST /{id}/verify on custom domains; null everywhere
             else.
+        local_prefix_user:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix User
+          description: "Deprecated: use local_prefix_workspace. Same value."
+          deprecated: true
+          readOnly: true
+        local_prefix_org:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Local Prefix Org
+          description: "Deprecated: use local_prefix_name. Same value."
+          deprecated: true
+          readOnly: true
       type: object
       required:
         - id
         - organization_id
         - kind
         - domain
-        - local_prefix_user
-        - local_prefix_org
+        - local_prefix_workspace
+        - local_prefix_name
         - verification_status
         - dns_records
         - mail_from_domain
@@ -8323,6 +11154,8 @@ components:
         - verified_at
         - created_at
         - updated_at
+        - local_prefix_user
+        - local_prefix_org
       title: EmailDomainResponse
       description: "Read view for an email domain.
 
@@ -9303,11 +12136,17 @@ components:
           enum:
             - email_attachment
             - verification_document
+            - sms_evidence
+            - knowledge_document
           title: Purpose
           description:
             "What the file is for. `email_attachment`: the id works in
             `POST /v1/emails` `attachment_ids`. `verification_document`: the id works
-            as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`."
+            as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`.
+            `sms_evidence`: a US texting consent screenshot; the PUT returns a public
+            `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`.
+            `knowledge_document`: the id works in `POST /v1/knowledge/documents`;
+            needs the knowledge base turned on for the workspace."
         filename:
           type: string
           maxLength: 255
@@ -9319,8 +12158,11 @@ components:
           title: Content Type
           description:
             MIME type, `type/subtype` with no parameters. A `verification_document`
-            takes `image/jpeg`, `image/png` or `application/pdf` only. This type is
-            stored; the PUT request's own `Content-Type` header is not used.
+            or `sms_evidence` takes `image/jpeg`, `image/png` or `application/pdf`
+            only. A `knowledge_document` takes `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. This type is stored; the
+            PUT request's own `Content-Type` header is not used.
       type: object
       required:
         - purpose
@@ -9342,6 +12184,8 @@ components:
           enum:
             - email_attachment
             - verification_document
+            - sms_evidence
+            - knowledge_document
           title: Purpose
           description: What the file is for.
         upload_url:
@@ -9394,6 +12238,8 @@ components:
           enum:
             - email_attachment
             - verification_document
+            - sms_evidence
+            - knowledge_document
           title: Purpose
           description: What the file is for.
         filename:
@@ -9412,6 +12258,15 @@ components:
           type: string
           title: Sha256
           description: sha256 of the bytes stored, hex. Compare with the local file.
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Url
+          description:
+            "For `sms_evidence`: the public link to the file. Put it in
+            an `*_evidence_url` field. Carrier reviewers open it without signing in.
+            Null for other purposes."
       type: object
       required:
         - id
@@ -9422,6 +12277,364 @@ components:
         - sha256
       title: FileUploadResponse
       description: "Returned by ``PUT /uploads/{id}``: what Hail stored."
+    FlowEdgeIn:
+      properties:
+        from_key:
+          type: string
+          maxLength: 64
+          title: From Key
+          description: The step this arrow leaves.
+        to_key:
+          type: string
+          maxLength: 64
+          title: To Key
+          description: The step this arrow leads to.
+        kind:
+          type: string
+          enum:
+            - next
+            - handover
+            - no_answer
+            - failed
+          title: Kind
+          description:
+            When the call takes this arrow. `next` leaves `start`. `handover`
+            leaves an `agent` to a `ring` the agent may hand over to. `no_answer`
+            and `failed` leave a ring that forwards the call.
+      additionalProperties: false
+      type: object
+      required:
+        - from_key
+        - to_key
+        - kind
+      title: FlowEdgeIn
+    FlowIn:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeIn"
+          type: array
+          maxItems: 64
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            "Show the caller's number on the phones that ring, not the
+            Hail number. Not available yet: a save with `true` is refused."
+          default: false
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            "Record the whole call. The caller and each person who picks
+            up hear a notice first. Not available yet: a save with `true` is refused."
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Version
+          description:
+            The version you last read. Hail refuses the save if the flow
+            changed since.
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+      title: FlowIn
+    FlowNodeIn:
+      properties:
+        key:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Key
+          description:
+            Name of this step. Unique in the flow. Edges and errors refer
+            to it.
+        kind:
+          type: string
+          enum:
+            - start
+            - agent
+            - ring
+            - end
+          title: Kind
+          description:
+            "What the step does. `start` is where a call enters. `agent`
+            hands the call to a voice agent. `ring` rings phones. `end` hangs up.
+            `ring` steps are not available yet: a save with one is refused."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            The voice agent that answers. Required on `agent` steps, not
+            allowed on others.
+        ring_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Ring Seconds
+          description:
+            How long the phones ring before the call counts as not answered.
+            Only on `ring` steps.
+        answer_check:
+          anyOf:
+            - type: string
+              enum:
+                - press_1
+                - detect
+            - type: "null"
+          title: Answer Check
+          description:
+            "How Hail knows a person picked up, not a voicemail box. `press_1`
+            asks the person to press 1. Only on `ring` steps. Defaults to `press_1`.
+            `detect` is not available yet: a save with it is refused."
+        targets:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Targets
+          description:
+            Who to ring. Each is a contact id, or `member:<id>` for a workspace
+            member. Only on `ring` steps, which need at least one.
+      additionalProperties: false
+      type: object
+      required:
+        - key
+        - kind
+      title: FlowNodeIn
+    FlowNodeOut:
+      properties:
+        key:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Key
+          description:
+            Name of this step. Unique in the flow. Edges and errors refer
+            to it.
+        kind:
+          type: string
+          enum:
+            - start
+            - agent
+            - ring
+            - end
+          title: Kind
+          description:
+            "What the step does. `start` is where a call enters. `agent`
+            hands the call to a voice agent. `ring` rings phones. `end` hangs up.
+            `ring` steps are not available yet: a save with one is refused."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            The voice agent that answers. Required on `agent` steps, not
+            allowed on others.
+        ring_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Ring Seconds
+          description:
+            How long the phones ring before the call counts as not answered.
+            Only on `ring` steps.
+        answer_check:
+          anyOf:
+            - type: string
+              enum:
+                - press_1
+                - detect
+            - type: "null"
+          title: Answer Check
+          description:
+            "How Hail knows a person picked up, not a voicemail box. `press_1`
+            asks the person to press 1. Only on `ring` steps. Defaults to `press_1`.
+            `detect` is not available yet: a save with it is refused."
+        targets:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Targets
+          description:
+            Who to ring. Each is a contact id, or `member:<id>` for a workspace
+            member. Only on `ring` steps, which need at least one.
+        needs_targets:
+          type: boolean
+          title: Needs Targets
+          description:
+            "True on a `ring` step with no one Hail can ring: each person
+            left the workspace, or their phone is not checked. Add or check a person."
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+        - key
+        - kind
+      title: FlowNodeOut
+    FlowOut:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeOut"
+          type: array
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            "Show the caller's number on the phones that ring, not the
+            Hail number. Not available yet: a save with `true` is refused."
+          default: false
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            "Record the whole call. The caller and each person who picks
+            up hear a notice first. Not available yet: a save with `true` is refused."
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          type: integer
+          title: Version
+          description: The flow's version. Send it back with your next save.
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+        - version
+      title: FlowOut
     ForwardTargetListResponse:
       properties:
         items:
@@ -9698,6 +12911,148 @@ components:
         - timeout_seconds
         - wait_message
       title: HttpToolOut
+    IntegrationCatalogItem:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Integration id, used in the other /integrations routes.
+        name:
+          type: string
+          title: Name
+          description: Name of the tool.
+        category:
+          type: string
+          title: Category
+          description: Kind of tool, for example 'Help desk'.
+        description:
+          type: string
+          title: Description
+          description: What your agents can do with it.
+        connected:
+          type: boolean
+          title: Connected
+          description: True when this workspace is connected.
+      type: object
+      required:
+        - id
+        - name
+        - category
+        - description
+        - connected
+      title: IntegrationCatalogItem
+    IntegrationCatalogResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationCatalogItem"
+          type: array
+          title: Items
+          description: Integrations whose name starts with the search text.
+      type: object
+      required:
+        - items
+      title: IntegrationCatalogResponse
+    IntegrationConnectSession:
+      properties:
+        token:
+          type: string
+          title: Token
+          description:
+            Short-lived token that opens the sign-in window for one tool
+            (the console opens it for you).
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description: When the token stops working.
+      type: object
+      required:
+        - token
+        - expires_at
+      title: IntegrationConnectSession
+    IntegrationConnectionCreate:
+      properties:
+        connection_id:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Connection Id
+          description: connectionId from the sign-in window's connect event.
+        integration_key:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Integration Key
+          description: providerConfigKey from the sign-in window's connect event.
+      additionalProperties: false
+      type: object
+      required:
+        - connection_id
+        - integration_key
+      title: IntegrationConnectionCreate
+    IntegrationConnectionListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationConnectionResponse"
+          type: array
+          title: Items
+          description: The workspace's connections, newest first.
+      type: object
+      required:
+        - items
+      title: IntegrationConnectionListResponse
+    IntegrationConnectionResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this connection.
+        provider:
+          type: string
+          title: Provider
+          description: Integration id, for example 'zendesk'.
+        provider_name:
+          type: string
+          title: Provider Name
+          description: Name of the tool.
+        auth_method:
+          type: string
+          enum:
+            - oauth
+            - api_token
+          title: Auth Method
+          description: "'oauth': signed in with the tool. 'api_token': an API
+            token."
+        account:
+          type: string
+          title: Account
+          description: The tool's account, for example the Zendesk subdomain.
+        tools:
+          items:
+            type: string
+          type: array
+          title: Tools
+          description:
+            Agent tool names this integration adds. Turn them on per agent
+            in the agent's integration_tools list.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the workspace connected.
+      type: object
+      required:
+        - id
+        - provider
+        - provider_name
+        - auth_method
+        - account
+        - tools
+        - created_at
+      title: IntegrationConnectionResponse
     KeptDocumentAnswer:
       properties:
         option:
@@ -9740,6 +13095,453 @@ components:
         - size_bytes
       title: KeptFileInfo
       description: A file Hail keeps for a resubmit. The bytes are never returned.
+    KnowledgeDocumentCreate:
+      properties:
+        upload_id:
+          type: string
+          format: uuid
+          title: Upload Id
+          description:
+            A `knowledge_document` upload (`POST /v1/uploads`, then the
+            PUT), stored and not yet used by another document.
+        name:
+          anyOf:
+            - type: string
+              maxLength: 255
+              minLength: 1
+            - type: "null"
+          title: Name
+          description: "Display name. Omitted: the upload's filename."
+      additionalProperties: false
+      type: object
+      required:
+        - upload_id
+      title: KnowledgeDocumentCreate
+      description: "Body of ``POST /knowledge/documents``: an uploaded file to add."
+    KnowledgeDocumentListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/KnowledgeDocumentResponse"
+          type: array
+          title: Items
+          description: Documents in this page, newest first.
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Next Cursor
+          description:
+            Opaque cursor for the next page. Null when there are no more
+            results.
+      type: object
+      required:
+        - items
+      title: KnowledgeDocumentListResponse
+    KnowledgeDocumentResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The document's id.
+        name:
+          type: string
+          title: Name
+          description: Display name.
+        content_type:
+          type: string
+          title: Content Type
+          description: The file's MIME type.
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          description: The file's size in bytes.
+        status:
+          type: string
+          enum:
+            - pending
+            - processing
+            - ready
+            - failed
+          title: Status
+          description:
+            "`pending`: waiting to be read. `processing`: being read and
+            indexed. `ready`: available to open, and searchable if indexed. `failed`:
+            see `error`."
+        error:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Error
+          description: Why the document failed, in plain words. Null otherwise.
+        piece_count:
+          type: integer
+          title: Piece Count
+          description: Searchable pieces made from the file (0 until indexed).
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: ISO 8601 timestamp.
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+          description: ISO 8601 timestamp.
+        tags:
+          items:
+            $ref: "#/components/schemas/KnowledgeDocumentTagResponse"
+          type: array
+          title: Tags
+          description:
+            Assigned tags, ordered by type, then value. A document can
+            have several values of one type.
+      type: object
+      required:
+        - id
+        - name
+        - content_type
+        - size_bytes
+        - status
+        - error
+        - piece_count
+        - created_at
+        - updated_at
+      title: KnowledgeDocumentResponse
+      description: One knowledge base document and how far its reading got.
+    KnowledgeDocumentTagResponse:
+      properties:
+        type:
+          type: string
+          title: Type
+          description: "Type of tag: `brand` or `serial_id`."
+        value:
+          type: string
+          title: Value
+          description: The workspace's display spelling of the tag.
+        source:
+          type: string
+          enum:
+            - auto
+            - manual
+          title: Source
+          description:
+            "`auto`: found by Hail. `manual`: this type was set in the
+            console or through the API. Hail never changes a type set that way."
+      type: object
+      required:
+        - type
+        - value
+        - source
+      title: KnowledgeDocumentTagResponse
+    KnowledgeDocumentTagUpdate:
+      properties:
+        type:
+          type: string
+          enum:
+            - brand
+            - serial_id
+          title: Type
+          description:
+            "Type of tag to set: `brand` (the maker) or `serial_id` (a
+            model or product code, like `NX-3600`)."
+        values:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 255
+                minLength: 1
+              type: array
+              maxItems: 20000
+            - type: "null"
+          title: Values
+          description:
+            "Every value of this type the document should have. It replaces
+            the document's values of this type. Send an empty list (or null) to clear
+            them: the type then stays empty, and Hail does not add values of it to
+            this document by itself. Existing values reuse the workspace's display
+            spelling: a brand regardless of case, a serial ID regardless of case,
+            spaces and separators (`NX 3600` is `NX-3600`). Send `values` or `value`,
+            not both."
+        value:
+          anyOf:
+            - type: string
+              maxLength: 255
+              minLength: 1
+            - type: "null"
+          title: Value
+          description:
+            "One value: the same as `values` with just this value. Send
+            null to clear this type. Kept for older clients; prefer `values`."
+      additionalProperties: false
+      type: object
+      required:
+        - type
+      title: KnowledgeDocumentTagUpdate
+      description: Set the values of one type of tag on a document.
+    KnowledgeSearchRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Query
+          description: A question or keywords, in any supported language.
+        limit:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Limit
+          description: How many pieces to return (1 to 10).
+          default: 5
+      additionalProperties: false
+      type: object
+      required:
+        - query
+      title: KnowledgeSearchRequest
+      description: Body of ``POST /knowledge/search``.
+    KnowledgeSearchResponse:
+      properties:
+        results:
+          items:
+            $ref: "#/components/schemas/KnowledgeSearchResult"
+          type: array
+          title: Results
+          description: The best pieces, best first. Empty when nothing matches well.
+      type: object
+      required:
+        - results
+      title: KnowledgeSearchResponse
+    KnowledgeSearchResult:
+      properties:
+        document_id:
+          type: string
+          format: uuid
+          title: Document Id
+          description: The document the piece comes from.
+        document_name:
+          type: string
+          title: Document Name
+          description: That document's name.
+        text:
+          type: string
+          title: Text
+          description: The piece's text.
+        page:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Page
+          description: The PDF page it starts on, or null.
+        row:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Row
+          description:
+            Where the piece starts in a CSV or Excel table (a row number),
+            or null.
+        score:
+          type: number
+          title: Score
+          description:
+            Fused rank score; higher is better. Compare within one response
+            only.
+      type: object
+      required:
+        - document_id
+        - document_name
+        - text
+        - page
+        - row
+        - score
+      title: KnowledgeSearchResult
+    KnowledgeTagFindResponse:
+      properties:
+        document_id:
+          type: string
+          format: uuid
+          title: Document Id
+          description: The document Hail is reading.
+        parts:
+          type: integer
+          title: Parts
+          description:
+            "How many parts of the file Hail reads. When it is done, the
+            document's automatic tags are replaced: poll `GET /v1/knowledge/documents/{id}`
+            to see them."
+      type: object
+      required:
+        - document_id
+        - parts
+      title: KnowledgeTagFindResponse
+      description: Answer of ``POST /knowledge/documents/{id}/tags/find``.
+    KnowledgeUploadComplete:
+      properties:
+        name:
+          anyOf:
+            - type: string
+              maxLength: 255
+              minLength: 1
+            - type: "null"
+          title: Name
+          description: "Display name. Omitted: the upload's filename."
+      additionalProperties: false
+      type: object
+      title: KnowledgeUploadComplete
+      description: Body of ``POST /knowledge/uploads/{id}/complete``.
+    KnowledgeUploadCreate:
+      properties:
+        filename:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Filename
+          description: The file's name, 1 to 255 chars, no control characters.
+        content_type:
+          type: string
+          title: Content Type
+          description:
+            "`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
+            `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (XLSX),
+            `text/plain`, `text/markdown` or `text/csv`. The upload must send this
+            type."
+        size_bytes:
+          type: integer
+          minimum: 1.0
+          title: Size Bytes
+          description:
+            "The file's size in bytes. At most the workspace's file limit
+            (413). Every signed upload request is bound to it: storage refuses a body
+            of any other size."
+      additionalProperties: false
+      type: object
+      required:
+        - filename
+        - content_type
+        - size_bytes
+      title: KnowledgeUploadCreate
+      description:
+        "Body of ``POST /knowledge/uploads``: the file a browser will send
+
+        straight to storage."
+    KnowledgeUploadResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The upload's id, for `/sign` and `/complete`.
+        key:
+          type: string
+          title: Key
+          description:
+            The storage key Hail chose for the file. Every signed request
+            is for this key.
+        content_type:
+          type: string
+          title: Content Type
+          description: The type the upload must send.
+        max_bytes:
+          type: integer
+          title: Max Bytes
+          description: The workspace's file limit in bytes.
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description:
+            Sign requests until then. Call `/complete` at most 15 minutes
+            later.
+      type: object
+      required:
+        - id
+        - key
+        - content_type
+        - max_bytes
+        - expires_at
+      title: KnowledgeUploadResponse
+      description: "Returned by ``POST /knowledge/uploads``: a reserved storage key."
+    KnowledgeUploadSign:
+      properties:
+        method:
+          type: string
+          enum:
+            - PUT
+            - POST
+            - GET
+            - DELETE
+          title: Method
+          description: The HTTP method of the storage request.
+        s3_upload_id:
+          anyOf:
+            - type: string
+              maxLength: 1024
+              minLength: 1
+              pattern: ^[A-Za-z0-9._~-]+$
+            - type: "null"
+          title: S3 Upload Id
+          description:
+            The multipart upload id storage returned. Multipart requests
+            only.
+        part_number:
+          anyOf:
+            - type: integer
+              maximum: 10000.0
+              minimum: 1.0
+            - type: "null"
+          title: Part Number
+          description:
+            The part number, from 1. Part uploads only. Parts are 5 MiB
+            (5242880 bytes), the last one the rest of the file.
+      additionalProperties: false
+      type: object
+      required:
+        - method
+      title: KnowledgeUploadSign
+      description:
+        "Body of ``POST /knowledge/uploads/{id}/sign``: one storage request
+        to
+
+        sign. The six allowed shapes are `PUT` (put the whole file), `POST`
+
+        (start a multipart upload), `PUT` with `s3_upload_id` and `part_number`
+
+        (one part), `GET` with `s3_upload_id` (list parts), `POST` with
+
+        `s3_upload_id` (finish the multipart upload) and `DELETE` with
+
+        `s3_upload_id` (cancel it)."
+    KnowledgeUploadSignResponse:
+      properties:
+        url:
+          type: string
+          title: Url
+          description: Send the request to this URL.
+        key:
+          type: string
+          title: Key
+          description: The upload's storage key.
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          title: Headers
+          description: Send these headers with the request, exactly.
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description: The URL works until then.
+      type: object
+      required:
+        - url
+        - key
+        - headers
+        - expires_at
+      title: KnowledgeUploadSignResponse
+      description: A presigned storage URL for one request.
     LLMConfig:
       properties:
         base_url:
@@ -9751,6 +13553,7 @@ components:
             \ rejected."
         api_key:
           type: string
+          minLength: 1
           title: Api Key
           description:
             "API key sent to the BYO LLM endpoint. Write-only \u2014 never\
@@ -9877,6 +13680,57 @@ components:
         - needs_paperwork
         - types
       title: NumberOptionsResponse
+    NumberPlace:
+      properties:
+        city:
+          type: string
+          title: City
+          description:
+            City name the carriers list numbers under. For a part of a
+            city, such as Brooklyn, this is the city it belongs to (New York). Send
+            it as city to POST /numbers/quotes.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description:
+            US state or Canadian province code, such as NY, or null. Send
+            it as region to POST /numbers/quotes.
+        label:
+          type: string
+          title: Label
+          description:
+            The place in words, to show a person, such as Brooklyn, New
+            York, NY, USA.
+      type: object
+      required:
+        - city
+        - region
+        - label
+      title: NumberPlace
+    NumberPlacesResponse:
+      properties:
+        places:
+          items:
+            $ref: "#/components/schemas/NumberPlace"
+          type: array
+          title: Places
+          description:
+            Up to 5 places with local numbers in stock, best match first.
+            Empty when none has stock.
+        incomplete:
+          type: boolean
+          title: Incomplete
+          description:
+            "True when the place lookup or a carrier did not answer, or
+            a place could not be checked in time: the list may be short. Try again
+            in a moment."
+      type: object
+      required:
+        - places
+        - incomplete
+      title: NumberPlacesResponse
     NumberQuoteRequest:
       properties:
         country_code:
@@ -9937,7 +13791,9 @@ components:
           title: City
           description:
             City name as the carriers list it, such as London or Phoenix.
-            Each offer's locality and region tell same-named cities apart.
+            Each offer's locality and region tell same-named cities apart. For what
+            a person typed (a nickname like NYC, a borough), GET /numbers/places first
+            and send a place's city and region.
         region:
           anyOf:
             - type: string
@@ -9947,6 +13803,38 @@ components:
           description:
             "Optional, with city: a US state or Canadian province code,
             such as AZ. GET /numbers/regions lists the codes."
+        e164:
+          anyOf:
+            - type: string
+              pattern: ^\+[1-9][0-9]{1,14}$
+            - type: "null"
+          title: E164
+          description:
+            One exact number to quote again, E.164 format, such as a number
+            from an earlier quote that has expired. It must be a number of country_code.
+            Send the same capabilities and number_type as the first quote, and no
+            area_code, city, contains or ends_with. The answer holds that number's
+            offer while it is still free, or no offers once it is no longer available.
+        contains:
+          anyOf:
+            - type: string
+              pattern: ^[0-9]{2,10}$
+            - type: "null"
+          title: Contains
+          description:
+            2 to 10 digits the number has anywhere after the country code,
+            such as 777. Works with city, and in the US and Canada with a 3-digit
+            area_code. Send contains or ends_with, not both.
+        ends_with:
+          anyOf:
+            - type: string
+              pattern: ^[0-9]{2,10}$
+            - type: "null"
+          title: Ends With
+          description:
+            2 to 10 digits the number ends with, such as 2026. Works with
+            city, and in the US and Canada with a 3-digit area_code. Send contains
+            or ends_with, not both.
         subject_type:
           anyOf:
             - type: string
@@ -10173,6 +14061,170 @@ components:
         - key
         - label
       title: PaperworkItem
+    PhoneCheckConfirm:
+      properties:
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+          title: Code
+          description: The 6-digit code the phone received.
+      additionalProperties: false
+      type: object
+      required:
+        - code
+      title: PhoneCheckConfirm
+    PhoneCheckCreate:
+      properties:
+        phone_e164:
+          type: string
+          title: Phone E164
+          description:
+            The phone to check, in E.164 (e.g. +12025550123). Hail sends
+            a 6-digit code to it.
+        method:
+          type: string
+          enum:
+            - sms
+            - call
+          title: Method
+          description: "How the code arrives: 'sms' texts it, 'call' places a
+            short call that reads it twice (for phones that cannot get texts)."
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description: The language the code call speaks.
+          default: en
+      additionalProperties: false
+      type: object
+      required:
+        - phone_e164
+        - method
+      title: PhoneCheckCreate
+    PhoneCheckListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PhoneCheckResponse"
+          type: array
+          title: Items
+          description: The workspace's phone checks in this page, newest first.
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Next Cursor
+          description:
+            Opaque cursor for the next page. Null when there are no more
+            results.
+      type: object
+      required:
+        - items
+      title: PhoneCheckListResponse
+    PhoneCheckResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The phone check's id.
+        phone_e164:
+          type: string
+          title: Phone E164
+          description: The checked phone in E.164.
+        method:
+          type: string
+          enum:
+            - sms
+            - call
+            - existing
+          title: Method
+          description: "How the last code was sent. 'existing': the phone was a
+            handover contact before phone checks, so it needed no code."
+        status:
+          type: string
+          enum:
+            - pending
+            - verified
+            - stopped
+          title: Status
+          description: "'verified': Hail may forward or hand calls to the phone.
+            'pending': waiting for the code. 'stopped': call flows do not ring
+            the phone until a new code is confirmed."
+        verified_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+          title: Verified At
+          description: When the phone was last verified. Null until then.
+        last_send:
+          anyOf:
+            - type: string
+              enum:
+                - sent
+                - unconfirmed
+            - type: "null"
+          title: Last Send
+          description:
+            "The last code send. 'sent': the carrier took the text, or
+            the call was placed. 'unconfirmed': the carrier did not answer in time,
+            so the code may still arrive; offer a new code if none comes. Null when
+            no code send is on record (method 'existing')."
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the first code was sent.
+      type: object
+      required:
+        - id
+        - phone_e164
+        - method
+        - status
+        - verified_at
+        - last_send
+        - created_at
+      title: PhoneCheckResponse
     PhoneNumberListResponse:
       properties:
         items:
@@ -10223,7 +14275,29 @@ components:
         provisioning_state:
           type: string
           title: Provisioning State
-          description: "'pending', 'active', 'failed', or 'released'."
+          description:
+            "'pending', 'active', 'failed', or 'released'. A connected
+            number is 'unverified' until it passes its ownership check (POST /sip-connections/{id}/numbers/{number_id}/verify)."
+        source:
+          type: string
+          enum:
+            - purchased
+            - connected
+          title: Source
+          description: "'purchased': bought through Hail. 'connected': a number
+            on your own phone system, connected with POST /sip-connections/{id}/numbers.
+            Removing a connected number takes it off Hail only; it stays with your
+            phone system and provider."
+          default: purchased
+        sip_connection_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Sip Connection Id
+          description:
+            The phone system connection of a connected number. Null for
+            a purchased number.
         is_dedicated:
           type: boolean
           title: Is Dedicated
@@ -10252,9 +14326,8 @@ components:
           type: boolean
           title: Inbound Registered
           description:
-            True while the number is attached for inbound calls at the
-            carrier and on Hail's LiveKit inbound trunk. Set when voice_agent_id is
-            set.
+            "True while the number is set up to take incoming calls: while
+            its call flow can answer a call."
           default: false
         subject_type:
           anyOf:
@@ -10304,9 +14377,11 @@ components:
             - type: "null"
           title: Voice Agent Id
           description:
-            Agent that answers calls to this number. Setting it registers
-            the number for inbound calls at the carrier and at LiveKit; null unregisters
-            it. The number needs the voice capability.
+            Agent that answers calls to this number. Setting it saves the
+            call flow where this agent answers and registers the number for inbound
+            calls; null deletes the call flow and unregisters it. Refused with 409
+            when the number's call flow is anything else, unless it is the value the
+            number already shows. The number needs the voice capability.
         sms_agent_id:
           anyOf:
             - type: string
@@ -10424,6 +14499,7 @@ components:
         api_key:
           anyOf:
             - type: string
+              minLength: 1
             - type: "null"
           title: Api Key
           description:
@@ -10715,6 +14791,341 @@ components:
       required:
         - custom_sender_id
       title: SenderIdResponse
+    SipConnectionCreate:
+      properties:
+        label:
+          type: string
+          maxLength: 80
+          minLength: 1
+          title: Label
+          description: A name, such as 'Main office'.
+        default_region:
+          anyOf:
+            - type: string
+              pattern: ^[A-Z]{2}$
+            - type: "null"
+          title: Default Region
+          description:
+            "Optional ISO alpha-2 country of the phone system; most connections
+            leave it out. Set: Hail reads callers with it first. Left out: with the
+            country of the number that was called, then of the connection's other
+            numbers."
+        pbx_host:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Host
+          description:
+            "Public host name or IP address where Hail dials your phone
+            system for outbound calls and handover. Null: Hail only answers calls."
+        pbx_port:
+          type: integer
+          maximum: 65535.0
+          minimum: 1.0
+          title: Pbx Port
+          description: SIP port.
+          default: 5060
+        pbx_transport:
+          type: string
+          enum:
+            - auto
+            - udp
+            - tcp
+            - tls
+          title: Pbx Transport
+          description: SIP transport.
+          default: auto
+        pbx_username:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Username
+          description: Username Hail sends when your phone system asks for one.
+        pbx_password:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Password
+          description: Password Hail sends with pbx_username. Stored encrypted.
+      additionalProperties: false
+      type: object
+      required:
+        - label
+      title: SipConnectionCreate
+    SipConnectionCreated:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this connection.
+        label:
+          type: string
+          title: Label
+          description: Name of the connection.
+        default_region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Default Region
+          description:
+            Optional country of the phone system, tried first to read callers
+            (see create). Null for most connections.
+        sip_host:
+          type: string
+          title: Sip Host
+          description:
+            "SIP server your phone system sends calls to (the trunk's host).\
+            \ When sip_host_masked is true it shows only its first characters, followed\
+            \ by '\u2022' characters that are not part of the host."
+        sip_host_masked:
+          type: boolean
+          title: Sip Host Masked
+          description:
+            "True: sip_host shows only its first characters. Support sends
+            you the full address."
+        username:
+          type: string
+          title: Username
+          description: Username your phone system sends to Hail.
+        password_last4:
+          type: string
+          title: Password Last4
+          description:
+            Last 4 characters of the password. Read the full one with GET
+            /sip-connections/{id}/password.
+        pbx_host:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Host
+          description:
+            "Where Hail dials your phone system. Null: Hail only answers
+            calls."
+        pbx_port:
+          type: integer
+          title: Pbx Port
+          description: SIP port of your phone system.
+        pbx_transport:
+          type: string
+          title: Pbx Transport
+          description: "'auto', 'udp', 'tcp' or 'tls'."
+        pbx_username:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Username
+          description: "Username Hail sends to your phone system. Null: none."
+        pbx_password_set:
+          type: boolean
+          title: Pbx Password Set
+          description: True when Hail has a password to send to your phone system.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the connection was created.
+        password:
+          type: string
+          title: Password
+          description: Password your phone system sends to Hail.
+      type: object
+      required:
+        - id
+        - label
+        - default_region
+        - sip_host
+        - sip_host_masked
+        - username
+        - password_last4
+        - pbx_host
+        - pbx_port
+        - pbx_transport
+        - pbx_username
+        - pbx_password_set
+        - created_at
+        - password
+      title: SipConnectionCreated
+    SipConnectionListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/SipConnectionResponse"
+          type: array
+          title: Items
+          description: Connections in this page, newest first.
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Next Cursor
+          description: Pass as cursor for the next page. Null at the end.
+      type: object
+      required:
+        - items
+      title: SipConnectionListResponse
+    SipConnectionPassword:
+      properties:
+        password:
+          type: string
+          title: Password
+          description: The password your phone system sends to Hail.
+      type: object
+      required:
+        - password
+      title: SipConnectionPassword
+    SipConnectionPatch:
+      properties:
+        label:
+          anyOf:
+            - type: string
+              maxLength: 80
+              minLength: 1
+            - type: "null"
+          title: Label
+          description: New name.
+        pbx_host:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Host
+          description:
+            "New host. Null removes it: Hail then only answers calls. A
+            new host, port or transport needs pbx_password again when a pbx_username
+            is set."
+        pbx_port:
+          anyOf:
+            - type: integer
+              maximum: 65535.0
+              minimum: 1.0
+            - type: "null"
+          title: Pbx Port
+          description: New SIP port.
+        pbx_transport:
+          anyOf:
+            - type: string
+              enum:
+                - auto
+                - udp
+                - tcp
+                - tls
+            - type: "null"
+          title: Pbx Transport
+          description: New SIP transport.
+        pbx_username:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Username
+          description: New username Hail sends. Null removes it and the password.
+        pbx_password:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Password
+          description: New password Hail sends. Stored encrypted.
+        default_region:
+          anyOf:
+            - type: string
+              pattern: ^[A-Z]{2}$
+            - type: "null"
+          title: Default Region
+          description:
+            "New country of the phone system, tried first to read callers.
+            Null clears it: Hail then uses the country of the number called."
+      additionalProperties: false
+      type: object
+      title: SipConnectionPatch
+      description: Fields left out stay as they are; ``null`` clears a nullable field.
+    SipConnectionResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this connection.
+        label:
+          type: string
+          title: Label
+          description: Name of the connection.
+        default_region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Default Region
+          description:
+            Optional country of the phone system, tried first to read callers
+            (see create). Null for most connections.
+        sip_host:
+          type: string
+          title: Sip Host
+          description:
+            "SIP server your phone system sends calls to (the trunk's host).\
+            \ When sip_host_masked is true it shows only its first characters, followed\
+            \ by '\u2022' characters that are not part of the host."
+        sip_host_masked:
+          type: boolean
+          title: Sip Host Masked
+          description:
+            "True: sip_host shows only its first characters. Support sends
+            you the full address."
+        username:
+          type: string
+          title: Username
+          description: Username your phone system sends to Hail.
+        password_last4:
+          type: string
+          title: Password Last4
+          description:
+            Last 4 characters of the password. Read the full one with GET
+            /sip-connections/{id}/password.
+        pbx_host:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Host
+          description:
+            "Where Hail dials your phone system. Null: Hail only answers
+            calls."
+        pbx_port:
+          type: integer
+          title: Pbx Port
+          description: SIP port of your phone system.
+        pbx_transport:
+          type: string
+          title: Pbx Transport
+          description: "'auto', 'udp', 'tcp' or 'tls'."
+        pbx_username:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Pbx Username
+          description: "Username Hail sends to your phone system. Null: none."
+        pbx_password_set:
+          type: boolean
+          title: Pbx Password Set
+          description: True when Hail has a password to send to your phone system.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the connection was created.
+      type: object
+      required:
+        - id
+        - label
+        - default_region
+        - sip_host
+        - sip_host_masked
+        - username
+        - password_last4
+        - pbx_host
+        - pbx_port
+        - pbx_transport
+        - pbx_username
+        - pbx_password_set
+        - created_at
+      title: SipConnectionResponse
     SmsApplicationAmendRequest:
       properties:
         fields:
@@ -10853,7 +15264,10 @@ components:
           title: Message Type
           description:
             "'marketing' additionally requires a non-empty consent_source.
-            Use 'informational' for transactional/service communications."
+            Use 'informational' for transactional/service communications. Hail refuses
+            a text that reads like a sales or promotional message with 403 when it
+            is marked 'informational', or when its content shows the recipient did
+            not agree to hear from you."
           default: informational
         to:
           type: string
@@ -10874,10 +15288,10 @@ components:
             none is set; Australia (+61) may always use 'HAIL', depending on the
             carrier. Every other destination, including the US and Canada, uses the
             organization's oldest active SMS-capable number; if none exists the request
-            fails with 422. SMS never uses the shared pool. Trial texts (up to 25,
-            only to the workspace's verified trial phone): with no from, Hail uses
-            one when the workspace's own number cannot text that US phone; set from
-            to the trial number to use one directly."
+            fails with 422. SMS never uses the shared pool. Trial texts (only to the
+            workspace's verified trial phone): with no from, Hail uses one when the
+            workspace's own number cannot text that US phone; set from to the trial
+            number to use one directly."
         body:
           type: string
           maxLength: 1600
@@ -11149,7 +15563,7 @@ components:
         texts_limit:
           type: integer
           title: Texts Limit
-          description: Trial texts a workspace can send, ever.
+          description: All the trial texts the workspace gets.
         texts_left:
           type: integer
           title: Texts Left
@@ -11301,9 +15715,10 @@ components:
           title: Source
           description:
             "How this entry was created: 'unsubscribe_link' (email unsubscribe
-            link) or 'stop_keyword' (recipient replied STOP by SMS). 'manual'
-            (operator action) and 'bounce' (bounce handler) are reserved; nothing
-            writes them yet."
+            link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword'
+            (your trial phone replied STOP to Hail's trial number). 'manual' (operator
+            action) and 'bounce' (bounce handler) are reserved; nothing writes them
+            yet."
         created_at:
           type: string
           format: date-time
@@ -12039,8 +16454,9 @@ components:
           title: Voice Id
           description:
             "Per-call TTS voice override, applied to whichever TTS provider
-            serves the call. Omitted: the organization's or environment's default
-            voice."
+            serves the call. Use one of Hail's voices, or a voice from the provider
+            of the workspace's own speech key; any other voice returns 422. Omitted:
+            the organization's or environment's default voice."
         language:
           anyOf:
             - type: string
@@ -12091,6 +16507,20 @@ components:
             \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
             \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
             \ (English)."
+        voice_provider:
+          anyOf:
+            - type: string
+              enum:
+                - cartesia
+                - elevenlabs
+                - gemini
+                - xai
+                - assemblyai
+            - type: "null"
+          title: Voice Provider
+          description:
+            "Text-to-speech provider that owns voice_id. Omitted: Hail
+            finds it when the voice is saved, from the provider's voice list."
       additionalProperties: false
       type: object
       title: VoiceConfig
@@ -12268,6 +16698,16 @@ components:
       title: WebhookEventType
     WebhookSubscriptionCreate:
       properties:
+        authorization:
+          anyOf:
+            - type: string
+              format: password
+              writeOnly: true
+            - type: "null"
+          title: Authorization
+          description:
+            Optional Authorization header, e.g. Bearer <receiver key>.
+            Write-only; encrypted at rest. Use printable ASCII, at most 2000 characters.
         target_url:
           type: string
           minLength: 1
@@ -12309,6 +16749,17 @@ components:
       title: WebhookSubscriptionListResponse
     WebhookSubscriptionPatch:
       properties:
+        authorization:
+          anyOf:
+            - type: string
+              format: password
+              writeOnly: true
+            - type: "null"
+          title: Authorization
+          description:
+            Replacement Authorization header. Omit or null to keep it;
+            empty string removes it. A changed target URL requires replacement or
+            removal when a header is saved.
         target_url:
           anyOf:
             - type: string
@@ -12343,6 +16794,13 @@ components:
           format: uuid
           title: Id
           description: Unique identifier for this subscription.
+        has_authorization:
+          type: boolean
+          title: Has Authorization
+          description:
+            Whether an Authorization header is saved. Its value is never
+            returned.
+          default: false
         organization_id:
           type: string
           format: uuid
@@ -12423,6 +16881,80 @@ components:
         ``secret`` is populated **only** by create + rotate-secret responses;
 
         later GETs return ``None`` so the plaintext never round-trips."
+    WebhookTestRequest:
+      properties:
+        target_url:
+          type: string
+          minLength: 1
+          title: Target Url
+          description: HTTPS URL to send the test event to.
+        authorization:
+          anyOf:
+            - type: string
+              format: password
+              writeOnly: true
+            - type: "null"
+          title: Authorization
+          description:
+            Authorization header to send, e.g. Bearer <receiver key>. With
+            subscription_id, omit or null to send the saved header (only when target_url
+            is the saved URL); an empty string sends none.
+        subscription_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Subscription Id
+          description:
+            Saved subscription to test. Its secret signs the test. Without
+            it the test is not signed, because a new subscription has no secret yet.
+      type: object
+      required:
+        - target_url
+      title: WebhookTestRequest
+    WebhookTestResponse:
+      properties:
+        ok:
+          type: boolean
+          title: Ok
+          description: True when the receiver answered with a 2xx status.
+        status_code:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Status Code
+          description:
+            HTTP status the receiver answered with. Null when no answer
+            came.
+        duration_ms:
+          type: integer
+          title: Duration Ms
+          description: Time from sending to the answer or error.
+        response_body:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Response Body
+          description:
+            Start of the receiver's answer (at most 4096 characters), with
+            the Authorization header removed.
+        error:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Error
+          description: Why no answer came (timeout, connection refused).
+        signed:
+          type: boolean
+          title: Signed
+          description: Whether the test carried an X-Hail-Signature header.
+      type: object
+      required:
+        - ok
+        - duration_ms
+        - signed
+      title: WebhookTestResponse
+      description: Result of one test POST. Nothing is stored or retried.
     WhoamiResponse:
       properties:
         auth_kind:

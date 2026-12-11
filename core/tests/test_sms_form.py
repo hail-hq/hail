@@ -1,4 +1,7 @@
+from dataclasses import asdict
+
 import pytest
+from hailhq.core.providers.verification import telnyx_sms, twilio_sms
 from hailhq.core.providers.verification.forms import length_problems, text_length
 from hailhq.core.providers.verification.sms_form import (
     campaign_text,
@@ -67,6 +70,7 @@ BUSINESS = {
     "rep_email": "ada@acme.org",
     "rep_phone": "+15125550199",
     "rep_title": "Owner",
+    "daily_texts": "OVER_2000",
 }
 
 
@@ -515,6 +519,8 @@ def test_legacy_saved_application_compiles_without_invented_claims():
         "has_links": "NO",
         "privacy_policy_url": "https://acme.example/privacy",
         "terms_url": "https://acme.example/terms",
+        # A vetted filing: an amend keeps the filed answer (blank is low volume).
+        "daily_texts": "OVER_2000",
     }
     text = campaign_text(data, "business")
     assert text.schema_version == 1
@@ -734,3 +740,248 @@ def test_tax_number_help_names_the_vat_countries():
     assert all(code in help_text for code in VAT_COUNTRIES)
     assert "GB, DE and FR, use their company registration number" in help_text
     assert "GB" not in VAT_COUNTRIES and "DE" not in VAT_COUNTRIES
+
+
+@pytest.mark.parametrize("provider", [TELNYX, TWILIO])
+def test_companies_say_their_daily_texts_and_persons_never_see_it(provider):
+    specs = {f.name: f for f in sms_requirements(provider, "business").fields}
+    daily = specs["daily_texts"]
+    assert not daily.required
+    assert daily.label == "How many texts do you expect to send each day?"
+    assert [(o.key, o.label) for o in daily.options] == [
+        ("NOT_SURE", "Not sure yet"),
+        ("UP_TO_2000", "Up to 2,000"),
+        ("OVER_2000", "More than 2,000"),
+    ]
+    assert "$" not in daily.help
+    for carrier in ("Twilio", "Telnyx", "TCR", "T-Mobile"):
+        assert carrier not in daily.help
+    assert "Sending more later needs a carrier check." in daily.help
+    person = {f.name for f in sms_requirements(provider, "person").fields}
+    assert not {"daily_texts", "faster_lane_ok"} & person
+
+
+def test_only_a_carrier_with_a_faster_lane_asks_for_it():
+    lane = {f.name: f for f in sms_requirements(TELNYX, "business").fields}[
+        "faster_lane_ok"
+    ]
+    assert not lane.required and lane.kind == "choices"
+    assert lane.label == (
+        "Move me to the faster lane automatically if the networks need more "
+        "details about my company."
+    )
+    assert [o.key for o in lane.options] == ["YES"] and lane.max_choices == 1
+    assert "$" not in lane.help and "Telnyx" not in lane.help
+    assert TELNYX.faster_lane and not TWILIO.faster_lane
+    twilio = {f.name for f in sms_requirements(TWILIO, "business").fields}
+    assert "faster_lane_ok" not in twilio
+
+
+def test_daily_texts_and_faster_lane_are_optional_but_checked():
+    blank = {
+        k: v for k, v in BUSINESS.items() if k not in ("daily_texts", "faster_lane_ok")
+    }
+    assert not errors(blank, "business")
+    assert "daily_texts" in error_fields(
+        {**BUSINESS, "daily_texts": "MAYBE"}, "business"
+    )
+    assert "faster_lane_ok" in error_fields(
+        {**BUSINESS, "faster_lane_ok": "NO"}, "business"
+    )
+    assert not errors({**BUSINESS, "faster_lane_ok": "YES"}, "business")
+    # A person's form has neither field: an answer there is ignored.
+    assert not errors({**GOOD, "daily_texts": "MAYBE", "faster_lane_ok": "YES"})
+
+
+@pytest.mark.parametrize("answer", [None, "", "NOT_SURE", "UP_TO_2000"])
+def test_blank_not_sure_and_up_to_2000_are_low_volume(answer):
+    from hailhq.core.providers.verification.sms_form import faster_lane_ok, low_volume
+
+    fields = {k: v for k, v in BUSINESS.items() if k != "daily_texts"}
+    if answer is not None:
+        fields["daily_texts"] = answer
+    assert low_volume(fields, "business") is True
+    one = campaign_text(fields, "business")
+    assert one.use_case == "LOW_VOLUME" and one.text_types == ["CUSTOMER_CARE"]
+    two = campaign_text({**fields, "text_types": "CUSTOMER_CARE,MARKETING"}, "business")
+    assert two.use_case == "LOW_VOLUME"
+    assert two.text_types == ["CUSTOMER_CARE", "MARKETING"]
+    assert faster_lane_ok(fields, "business") is False
+    # Read as a choices value, like its check: repeats and commas are fine.
+    for ticked in ("YES", "YES,", "YES, YES", " YES "):
+        assert faster_lane_ok({**fields, "faster_lane_ok": ticked}, "business")
+    assert not errors({**BUSINESS, "faster_lane_ok": "YES, YES"}, "business")
+
+
+def test_over_2000_and_persons_are_never_low_volume():
+    from hailhq.core.providers.verification.sms_form import faster_lane_ok, low_volume
+
+    assert low_volume(BUSINESS, "business") is False
+    assert campaign_text(BUSINESS, "business").use_case == "CUSTOMER_CARE"
+    # The box means nothing on the vetted path.
+    assert faster_lane_ok({**BUSINESS, "faster_lane_ok": "YES"}, "business") is False
+    person = {**GOOD, "daily_texts": "UP_TO_2000", "faster_lane_ok": "YES"}
+    assert low_volume(person, "person") is False
+    assert faster_lane_ok(person, "person") is False
+    assert campaign_text(person, "person").use_case == "SOLE_PROPRIETOR"
+
+
+# The consent disclosure names the two policies
+
+
+LINKED = (
+    "Get Acme appointment reminders, once per appointment. Message and data "
+    "rates may apply. Reply STOP to opt out or HELP for help. See our {privacy} "
+    "and {terms}."
+)
+
+
+def test_disclosure_accepts_the_policy_web_addresses():
+    assert "consent_disclosure" not in error_fields(GOOD)
+
+
+@pytest.mark.parametrize(
+    "terms", ["SMS Terms", "Terms", "Terms of Service", "terms and conditions"]
+)
+def test_disclosure_accepts_policies_named_by_their_link_words(terms):
+    # A real checkbox links the words, so a true copy has no web address.
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(privacy="Privacy Policy", terms=terms),
+    }
+    assert "consent_disclosure" not in error_fields(data)
+
+
+@pytest.mark.parametrize(
+    "privacy,terms,missing,present",
+    [
+        ("Privacy Policy", "rules", "SMS terms", "privacy policy"),
+        ("notice", "SMS Terms", "privacy policy", "SMS terms"),
+    ],
+)
+def test_disclosure_names_the_one_missing_policy(privacy, terms, missing, present):
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(privacy=privacy, terms=terms),
+    }
+    (message,) = [m for f, m in errors(data) if f == "consent_disclosure"]
+    assert missing in message
+    assert present not in message
+    # Only what is missing, not every part.
+    for part in ("program name", "frequency", "message and data rates", "STOP"):
+        assert part not in message
+
+
+def test_disclosure_word_match_needs_a_whole_word():
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(
+            privacy="Privacy Policy", terms="what determines your plan"
+        ),
+    }
+    (message,) = [m for f, m in errors(data) if f == "consent_disclosure"]
+    assert "SMS terms" in message
+
+
+def test_disclosure_error_lists_every_missing_part():
+    data = {**GOOD, "consent_disclosure": "Sign up for texts."}
+    (message,) = [m for f, m in errors(data) if f == "consent_disclosure"]
+    assert message.startswith('The disclosure is missing your program name "Acme", ')
+    for part in (
+        '"once per appointment"',
+        "message and data rates",
+        "STOP",
+        "HELP",
+        "privacy policy",
+        "SMS terms",
+    ):
+        assert part in message
+
+
+def test_compiled_text_carries_both_policy_urls_to_each_carrier():
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(
+            privacy="Privacy Policy", terms="SMS Terms"
+        ),
+    }
+    assert not errors(data)
+    text = asdict(campaign_text(data, "person"))
+    assert text["privacy_policy_url"] == "https://acme.org/privacy"
+    assert text["terms_url"] == "https://acme.org/terms"
+    # Reviewers read these carrier fields, so the disclosure need not repeat them.
+    assert twilio_sms._policy_links(text) == {
+        "privacy_policy_url": "https://acme.org/privacy",
+        "terms_and_conditions_url": "https://acme.org/terms",
+    }
+    assert telnyx_sms._policy_links(text) == {
+        "privacyPolicyLink": "https://acme.org/privacy",
+        "termsAndConditionsLink": "https://acme.org/terms",
+    }
+
+
+@pytest.mark.parametrize(
+    "privacy,terms,missing",
+    [
+        ("how we respect your privacy", "SMS Terms", "privacy policy"),
+        ("Privacy Policy", "rules, in terms of frequency,", "SMS terms"),
+        ("Privacy Policy", "rules. Terms apply", "SMS terms"),
+        ("Privacy Policy", "rules on our terms", "SMS terms"),
+        ("Privacy Policy", "rules. By texting terms like HELP", "SMS terms"),
+        ("Privacy Policy", "rules. Our refund policy and terms apply", "SMS terms"),
+        ("Privacy Policy and terms apply. See", "rules", "SMS terms"),
+    ],
+)
+def test_disclosure_words_must_name_a_policy(privacy, terms, missing):
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(privacy=privacy, terms=terms),
+    }
+    (message,) = [m for f, m in errors(data) if f == "consent_disclosure"]
+    assert missing in message
+
+
+def test_policy_words_still_need_the_policy_web_addresses():
+    # The words pass the disclosure, and the addresses go to the carrier.
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(
+            privacy="Privacy Policy", terms="SMS Terms"
+        ),
+        "terms_url": "",
+    }
+    fields = error_fields(data)
+    assert "terms_url" in fields
+    assert "consent_disclosure" not in fields
+
+
+@pytest.mark.parametrize(
+    "privacy,terms",
+    [
+        ("Privacy & Cookie Policy", "SMS Terms"),
+        ("Privacy Policy", "SMS T&Cs"),
+        ("Privacy Policy", "Terms&Conditions"),
+        ("Privacy Policy &", "Terms"),
+        ("T&Cs and", "Privacy Policy"),
+        ("Privacy Policy, Terms and", "rules"),
+        ("Privacy Policy | Terms and", "rules"),
+    ],
+)
+def test_disclosure_accepts_common_policy_spellings(privacy, terms):
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(privacy=privacy, terms=terms).replace(
+            "& and", "&"
+        ),
+    }
+    assert "consent_disclosure" not in error_fields(data)
+
+
+def test_disclosure_accepts_terms_named_before_the_privacy_policy():
+    data = {
+        **GOOD,
+        "consent_disclosure": LINKED.format(
+            privacy="Terms and Privacy Policy", terms="rules"
+        ),
+    }
+    assert "consent_disclosure" not in error_fields(data)

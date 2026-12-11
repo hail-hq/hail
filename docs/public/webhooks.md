@@ -60,6 +60,23 @@ those bytes, not `await req.json()`.
 
 ## Headers
 
+For a receiver that requires its own credentials, send `authorization` when
+creating or updating a subscription:
+
+```bash
+curl https://api.hail.so/v1/webhooks \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target_url":"https://receiver.example.com/hooks","event_types":["call.completed"],"authorization":"Bearer YOUR_RECEIVER_KEY"}'
+```
+
+Hail encrypts this header with the webhook secret key. Responses return only
+`has_authorization`, never the value. It is separate from Hail's signing secret.
+Use one line of printable ASCII, up to 2000 characters. On PATCH, omit the field
+or send `null` to keep it; send `""` to remove it. When changing a target URL
+with a saved header, provide the replacement or explicitly remove it. Redirects
+are not followed. Receiver responses redact the saved header and its credential.
+
 Every delivery carries these headers (refer to
 [`core/hailhq/core/webhook_worker.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/webhook_worker.py)):
 
@@ -119,8 +136,8 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 - **`call.answered`** — the other side is on the line (call entered in-progress).
 - **`call.completed`** — the call ended normally.
 - **`call.failed`** — the call failed (setup error, trunk/media failure,
-  force-closed, or an inbound call Hail refused: `end_reason` `no_agent` or
-  `insufficient_funds`).
+  force-closed, or an inbound call Hail refused: `end_reason` `no_agent`,
+  `insufficient_funds`, `too_many_calls` or `too_many_calls_from_caller`).
 - **`call.busy`** — the callee was busy or rejected the call.
 - **`call.no_answer`** — the callee did not answer.
 - **`call.transferred`** — the agent handed the live call to a person
@@ -134,7 +151,8 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 
 Every `call.*` payload's `data` carries `id`, `status`, `direction`
 (`inbound` or `outbound`), `from`, `to`, `agent_id` (null for calls placed
-with an inline prompt) and, once terminal, `end_reason`
+with an inline prompt), once terminal, `end_reason`, and, when Hail recorded
+the caller as `anonymous` for a reason, `caller_hidden_reason`
 ([`call_event_data`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/webhook_fanout.py)):
 
 Failed call responses and `call.failed` events also carry `failure_message`.
@@ -361,6 +379,37 @@ The `event_types` enum and request/response schemas are in
 [`openapi/openapi.yaml`](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml) (`WebhookSubscriptionCreate`).
 The CLI has no `webhooks` command group — for the full endpoint list, refer to
 [the CLI reference](./cli.md#webhooks).
+
+## Test an endpoint
+
+Send one `webhook.test` event before you save a subscription, and see your
+receiver's answer:
+
+```bash
+curl https://api.hail.so/v1/webhooks/test \
+  -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target_url":"https://receiver.example.com/hooks","authorization":"Bearer YOUR_RECEIVER_KEY"}'
+```
+
+```json
+{
+  "ok": true,
+  "status_code": 200,
+  "duration_ms": 182,
+  "response_body": "ok",
+  "error": null,
+  "signed": false
+}
+```
+
+It sends the same headers as a delivery, with `X-Hail-Event: webhook.test`.
+Nothing is stored or retried, and a failed test does not count toward
+auto-disable. A new endpoint has no signing secret yet, so its test carries no
+`X-Hail-Signature`. Pass `subscription_id` to test a saved subscription: its
+secret signs the test, and an omitted `authorization` sends the saved header to
+the saved URL. Schemas: `WebhookTestRequest` and `WebhookTestResponse` in
+[`openapi/openapi.yaml`](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml).
 
 ## Chat SDK
 
