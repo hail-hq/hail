@@ -19,10 +19,12 @@ import pytest
 from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    Agent,
     ApiKey,
     AuditLog,
     Call,
     CallEvent,
+    OrganizationCallSettings,
     OrgProviderConfig,
     PhoneNumber,
     SipConnection,
@@ -1644,8 +1646,6 @@ async def test_workspace_language_defaults_and_per_call_override(
     explicit,
     expected,
 ) -> None:
-    from hailhq.core.models import OrgProviderConfig
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     async_session.add(
@@ -1827,8 +1827,6 @@ async def test_workspace_call_duration_is_snapshotted_and_dispatched(
     livekit_mock,
     add_phone_number,
 ):
-    from hailhq.core.models import OrganizationCallSettings
-
     org, _, key = org_and_key
     async_session.add(
         OrganizationCallSettings(organization_id=org, max_duration_seconds=720)
@@ -1980,8 +1978,6 @@ async def test_post_calls_with_agent_id_fills_defaults(
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    from hailhq.core.models import Agent
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     agent = Agent(
@@ -2254,8 +2250,6 @@ async def test_post_calls_rejects_a_paused_agent(
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    from hailhq.core.models import Agent
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     agent = Agent(
@@ -2288,8 +2282,6 @@ async def test_post_calls_rejects_an_agent_with_voice_off(
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    from hailhq.core.models import Agent
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     agent = Agent(
@@ -2315,11 +2307,71 @@ async def test_post_calls_rejects_an_agent_with_voice_off(
     livekit_mock.create_room.assert_not_awaited()
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_agent_line_falls_back_to_workspace_line(
+    client, async_session, org_and_key, livekit_mock, add_phone_number, blank
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Recruiter",
+        system_prompt="Screen the candidate.",
+        ai_disclosure_line=blank,
+    )
+    async_session.add(agent)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org_id, ai_disclosure_line="WS.")
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["ai_disclosure_line"] == "WS."
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])
+async def test_blank_workspace_line_counts_as_not_set(
+    client, async_session, org_and_key, livekit_mock, add_phone_number, blank
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Recruiter",
+        system_prompt="Screen the candidate.",
+        ai_disclosure_line="  ",
+    )
+    async_session.add(agent)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org_id, ai_disclosure_line=blank)
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["ai_disclosure_line"] is None
+
+
 async def test_call_snapshots_workspace_recording_retention(
     client, async_session, org_and_key, livekit_mock, add_phone_number
 ):
-    from hailhq.core.models import OrganizationCallSettings
-
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     preference = OrganizationCallSettings(

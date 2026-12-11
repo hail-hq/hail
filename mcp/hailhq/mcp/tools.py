@@ -2515,8 +2515,8 @@ _AGENT_PROMPT = _d(
 _AGENT_FIRST_MESSAGE = _d(
     "Greeting spoken after the AI disclosure, as written, except that a hello "
     "the disclosure already said is usually left out (not on a customer's "
-    "own model, workspace or per call). Without one, an inbound agent waits "
-    "for the caller."
+    "own model, workspace or per call). Without one (empty or only spaces "
+    "counts as none), an inbound agent waits for the caller."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_RECORDING = _d(
@@ -2524,7 +2524,7 @@ _AGENT_RECORDING = _d(
 )
 _AGENT_DISCLOSURE_LINE = _d(
     "Custom AI disclosure line replacing the workspace line. ``{org}`` expands "
-    "to the organization name."
+    "to the organization name. Empty or only spaces: the workspace line."
 )
 _AGENT_LANGUAGE = _d("Spoken language on calls, such as ``es`` for Spanish.")
 _AGENT_VOICE_ID = _d(

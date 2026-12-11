@@ -81,7 +81,11 @@ from hailhq.core.models import (
 )
 from hailhq.core.plans import call_limit_reached
 from hailhq.core.recordings import recording_call_metadata
-from hailhq.core.schemas import CALLER_HIDDEN_META, CALLER_HIDDEN_OWN_NUMBER
+from hailhq.core.schemas import (
+    CALLER_HIDDEN_META,
+    CALLER_HIDDEN_OWN_NUMBER,
+    blank_to_none,
+)
 from hailhq.core.sip_connections import (
     CHECK_CODE_META,
     CHECK_EVENT_KIND,
@@ -699,7 +703,9 @@ async def _answer_or_refuse(
         or (workspace.max_duration_seconds if workspace else None)
         or default_call_limit_seconds()
     )
-    disclosure_line = agent.ai_disclosure_line or (
+    # A blank line (agent or workspace) counts as not set, so a blank agent
+    # line never hides the workspace line.
+    disclosure_line = blank_to_none(agent.ai_disclosure_line) or blank_to_none(
         workspace.ai_disclosure_line if workspace else None
     )
     recording_meta = recording_call_metadata(
@@ -809,7 +815,7 @@ async def _answer_or_refuse(
             "voice_config": dict(agent.voice_config),
             "system_prompt": agent.system_prompt,
             "llm": None,
-            "first_message": agent.first_message,
+            "first_message": blank_to_none(agent.first_message),
             "ai_disclosure": agent.ai_disclosure,
             "ai_disclosure_line": disclosure_line,
             "tools": agent.tools,

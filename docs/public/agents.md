@@ -69,6 +69,9 @@ SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 Schemas: `AgentCreate`, `AgentUpdate`, `AgentResponse`, `PhoneNumberRoutingUpdate`
 in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 
+Fields you can set per call, how a call ends, and the events your app gets:
+[Call controls](call-controls.md).
+
 ## Who the agent can email
 
 `send_email` reaches addresses you have on file, by name: your team members and
