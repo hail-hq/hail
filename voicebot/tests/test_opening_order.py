@@ -241,3 +241,19 @@ async def test_a_person_on_the_line_stops_the_menu_silence_prompts():
 
 async def test_stop_menu_prompts_without_a_helper_is_a_no_op():
     await stop_menu_prompts(Mock(spec=[]), call_id=None)
+
+
+async def test_answer_or_timeout_returns_on_held_words_or_after_the_wait() -> None:
+    """The silent-pickup wait ends on words held for the opening (see
+    on_user_turn_completed), or after its time."""
+    agent = SpeechSanitizingAgent(instructions="test", opening_pending=True)
+    started = asyncio.get_running_loop().time()
+    await agent.answer_or_timeout(0.05)
+    assert asyncio.get_running_loop().time() - started >= 0.05
+    waiting = asyncio.create_task(agent.answer_or_timeout(5))
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello?"])
+        )
+    await asyncio.wait_for(waiting, 1)
+    assert agent.release_opening() == "Hello?"
