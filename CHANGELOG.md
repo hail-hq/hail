@@ -4,6 +4,16 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.55.0] (2026-12-11)
+
+Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.
+Your agent keeps calls quick.
+Set up your own email domain, turn it on or off, and change your hail-mail address from your AI assistant.
+
+Component versions cut alongside this release:
+**`sdk-v0.33.0`** (PyPI), **`cli-v0.48.0`** (Homebrew + GitHub Releases), MCP registry **0.10.0**.
+One database migration: a hail-mail address may have no name after the `+`.
+
 ### Added
 
 - Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a marketing call or text whose content shows the recipient did not agree to hear from you.
