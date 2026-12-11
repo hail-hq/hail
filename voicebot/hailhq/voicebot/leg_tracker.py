@@ -48,6 +48,11 @@ class LegTracker:
             return
         attrs = participant.attributes or {}
         leg = self._legs.get(participant.identity)
+        if leg is not None and leg["left_at"] is not None:
+            # The same identity joined again: a forward ring redials a target
+            # the carrier refused under that identity. The refused leg was
+            # never answered; the new one is the leg that rings now.
+            leg = None
         if leg is None:
             identity = participant.identity
             forward = self._is_forward(identity)

@@ -35,7 +35,12 @@ from hailhq.core.forwards import record_forward
 from hailhq.voicebot import answer_check
 from hailhq.voicebot.answer_check import HoldError, LegAudio
 from hailhq.voicebot.handover_watch import contact_speaks
-from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, remove_leg, sip_outcome
+from hailhq.voicebot.sip_legs import (
+    HANDOVER_SILENCE_SECONDS,
+    remove_leg,
+    sip_outcome,
+    start_room_teardown,
+)
 from livekit import rtc
 from livekit.api import CreateSIPParticipantRequest, Destination, SipCallError
 
@@ -139,11 +144,9 @@ async def _end_call(ctx: Any, state: dict[str, Any], call_id: UUID) -> None:
     """A leg could not be hung up: end the whole call."""
     if state.get("ending"):
         return
-    state["ending"] = True
-    try:
-        await ctx.delete_room()
-    except Exception:
-        logger.exception("call_id=%s delete_room failed after a stuck leg", call_id)
+    # Published before the shutdown: the shutdown joins this teardown and
+    # retries it when the hang-up is unconfirmed.
+    start_room_teardown(ctx, state, call_id)
     ctx.shutdown(reason="forward_leg_stuck")
 
 
@@ -343,6 +346,9 @@ async def run_forward_ring(
             )
         if identity in ctx.room.remote_participants:
             await remove_leg(ctx, identity, call_id)
+        # The refused leg's disconnect took it out of the open legs; this
+        # dial rings under the same identity.
+        fw["open"].add(identity)
         await ctx.api.sip.create_sip_participant(
             _request(identity, route, left, show=False)
         )

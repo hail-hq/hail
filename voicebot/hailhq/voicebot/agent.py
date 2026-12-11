@@ -113,7 +113,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
-from hailhq.voicebot import answer_check, text_watch
+from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
@@ -185,11 +185,7 @@ from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
-    DeleteRoomRequest,
     Destination,
-    RoomParticipantIdentity,
-    ServerError,
-    ServerErrorCode,
     SipCallError,
 )
 from livekit.plugins import silero
@@ -2047,7 +2043,6 @@ async def reconcile_sip_rejection(
     )
 
 
-_ROOM_DELETE_TIMEOUT_SECONDS = 2.0
 # The limit keeps SAFETY_SECONDS of paid time for the goodbye and the
 # hang-up together. The goodbye gets all but this reserve; the room
 # teardown aims to end by the same deadline. A teardown that starts late
@@ -2055,112 +2050,13 @@ _ROOM_DELETE_TIMEOUT_SECONDS = 2.0
 # up matters more than those seconds.
 _SOFT_CAP_TEARDOWN_RESERVE_SECONDS = 3.0
 _SOFT_CAP_ANNOUNCEMENT_SECONDS = SAFETY_SECONDS - _SOFT_CAP_TEARDOWN_RESERVE_SECONDS
-# Under a deadline, room deletion stops this early so removing the phone
-# legs still has time.
-_SIP_REMOVE_RESERVE_SECONDS = 1.0
-
-
-async def _drop_room(
-    ctx: JobContext, call_id: UUID, deadline: float | None = None
-) -> bool:
-    """Bound room teardown, with SIP removal as a fallback.
-
-    Use RoomService directly: JobContext.delete_room in Agents 1.8.8
-    suppresses API errors, so awaiting it does not confirm disconnection.
-    A missing room/participant already satisfies the requested teardown.
-
-    ``deadline`` (event loop time) shortens the tries so teardown ends by
-    it when it can. The first delete try and the phone leg removal each
-    get at least ``_SIP_REMOVE_RESERVE_SECONDS``, so a teardown that
-    starts late can end up to about 2 s past the deadline.
-    """
-    loop = asyncio.get_running_loop()
-
-    def budget(reserve: float) -> float:
-        if deadline is None:
-            return _ROOM_DELETE_TIMEOUT_SECONDS
-        return min(_ROOM_DELETE_TIMEOUT_SECONDS, deadline - loop.time() - reserve)
-
-    for attempt in range(3):
-        timeout = budget(_SIP_REMOVE_RESERVE_SECONDS)
-        if attempt == 0 and deadline is not None:
-            # At or past the deadline: one real try still beats the budget.
-            timeout = max(timeout, _SIP_REMOVE_RESERVE_SECONDS)
-        elif timeout <= 0:
-            break
-        try:
-            async with asyncio.timeout(timeout):
-                await ctx.api.room.delete_room(DeleteRoomRequest(room=ctx.room.name))
-            return True
-        except ServerError as exc:
-            if exc.code == ServerErrorCode.NOT_FOUND:
-                return True
-        except Exception:
-            pass
-        logger.warning(
-            "call_id=%s room deletion attempt %d failed", call_id, attempt + 1
-        )
-
-    remove_timeout = max(budget(0), _SIP_REMOVE_RESERVE_SECONDS)
-
-    async def remove_sip(identity: str) -> bool:
-        try:
-            async with asyncio.timeout(remove_timeout):
-                await ctx.api.room.remove_participant(
-                    RoomParticipantIdentity(room=ctx.room.name, identity=identity)
-                )
-            return True
-        except ServerError as exc:
-            if exc.code == ServerErrorCode.NOT_FOUND:
-                return True
-        except Exception:
-            pass
-        return False
-
-    # Remove only this job's phone legs; leave non-phone participants alone.
-    identities = _phone_leg_identities(ctx)
-    if not identities:
-        # No phone leg in view: most likely gone already, but the room API
-        # never confirmed it.
-        logger.warning(
-            "call_id=%s room deletion unconfirmed; no phone legs in view", call_id
-        )
-        return False
-    if all(await asyncio.gather(*(remove_sip(i) for i in identities))):
-        return True
-    logger.error(
-        "call_id=%s could not disconnect phone legs after room teardown", call_id
-    )
-    return False
-
-
-def _phone_leg_identities(ctx: JobContext) -> list[str]:
-    return [
-        p.identity
-        for p in ctx.room.remote_participants.values()
-        if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-    ]
-
-
-def _start_room_teardown(
-    ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
-) -> asyncio.Task[bool]:
-    """Publish the task before yielding or requesting job shutdown."""
-    task = bridge_state.get("room_delete_task")
-    if task is None:
-        bridge_state["ending"] = True
-        task = asyncio.create_task(
-            _drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
-        )
-        bridge_state["room_delete_task"] = task
-    return task
 
 
 async def _drop_call_room(
     ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
 ) -> None:
     """Share teardown with shutdown, which can cancel the cap mid-request."""
-    task = _start_room_teardown(ctx, bridge_state, call_id)
+    task = sip_legs.start_room_teardown(ctx, bridge_state, call_id)
     bridge_state["room_disconnected"] = await asyncio.shield(task)
 
 
@@ -2202,7 +2098,7 @@ async def drop_handover_leg(
 
     async def join() -> bool:
         """True once the hang-up is confirmed or still being tried."""
-        task = _start_room_teardown(ctx, bridge_state, call_id)
+        task = sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         try:
             ok = await asyncio.wait_for(
                 asyncio.shield(task), max(0.0, deadline - loop.time())
@@ -2225,7 +2121,7 @@ async def drop_handover_leg(
         if await join() or not leg_up():
             return
         # A retry needs time for one delete try and the phone leg removal.
-        if deadline - loop.time() < 2 * _SIP_REMOVE_RESERVE_SECONDS:
+        if deadline - loop.time() < 2 * sip_legs.SIP_REMOVE_RESERVE_SECONDS:
             logger.error("call_id=%s no time left to retry room teardown", call_id)
             return
         # The earlier teardown could not confirm the hang-up: one more try
@@ -2307,8 +2203,9 @@ def handle_sip_disconnect(
         logger.info("call_id=%s forwarded person hung up, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        bridge_state["ending"] = True
-        asyncio.ensure_future(_drop_room(ctx, call_id))
+        # Published before the shutdown, as for a handover: the shutdown
+        # joins this teardown and retries it when the hang-up is unconfirmed.
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="forward_ended")
         return
     # Match the contact's leg by its fixed identity, not by
@@ -2326,7 +2223,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s handover contact hung up, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        _start_room_teardown(ctx, bridge_state, call_id)
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="handover_ended")
         return
     leg_open = handover_leg_open(bridge_state)
@@ -2355,7 +2252,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s caller left, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        _start_room_teardown(ctx, bridge_state, call_id)
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="caller_left")
         return
     if status is None:

@@ -620,3 +620,15 @@ async def test_late_leg_is_held_apart_before_it_is_removed(world):
     )
     assert ("subs", CALLER, ["TR_b"], False) in held
     assert ("subs", leg_a, ["TR_b"], False) in held
+
+
+async def test_stuck_leg_ends_call_with_a_teardown_shutdown_can_join():
+    # A leg that cannot be hung up ends the whole call. The teardown is
+    # published before the shutdown, so the shutdown joins and retries it.
+    ctx = FakeJobContext()
+    state: dict = {}
+    await forward_ring._end_call(ctx, state, CALL_ID)
+    assert state["ending"] is True
+    assert await state["room_delete_task"] is True
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == ["forward_leg_stuck"]

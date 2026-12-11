@@ -37,6 +37,7 @@ from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
 from hailhq.core.inbound_calls import start_agent_step
 from hailhq.voicebot.call_time import call_limit_seconds
 from hailhq.voicebot.forward_ring import RingResult, run_forward_ring
+from hailhq.voicebot.sip_legs import start_room_teardown
 from hailhq.voicebot.spoken_lines import spoken_lines
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -65,12 +66,10 @@ async def _hang_up(
             captured["status"] = status
     if state.get("ending"):
         return
-    state["ending"] = True
     logger.info("call_id=%s call flow ends the call: %s", call_id, end_reason)
-    try:
-        await ctx.delete_room()
-    except Exception:
-        logger.exception("call_id=%s delete_room failed in the call flow", call_id)
+    # Published before the shutdown: the shutdown joins this teardown and
+    # retries it when the hang-up is unconfirmed.
+    start_room_teardown(ctx, state, call_id)
     ctx.shutdown(reason=end_reason)
 
 

@@ -160,6 +160,8 @@ async def test_ring_failed_then_end_hangs_up():
     )
     assert out is None
     assert captured["end_reason"] == "normal_hangup"
+    # The shutdown can join (and retry) this teardown.
+    assert await state["room_delete_task"] is True
     assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == ["normal_hangup"]
     await _drain(state)
@@ -352,6 +354,9 @@ async def test_bridged_target_hangup_ends_normal_hangup():
     assert captured["end_reason"] == "normal_hangup"
     assert ctx.shutdown_calls == ["forward_ended"]
     assert ctx.delete_room_calls == 1
+    # The shutdown can join (and retry) this teardown.
+    assert state["room_delete_task"] is not None
+    assert state["ending"] is True
 
 
 async def test_ringing_target_leaving_is_left_to_the_ring():
