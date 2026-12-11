@@ -354,7 +354,7 @@ def _house_gemini(model: str) -> dict[str, Any]:
         "model": model,
         "vertexai": True,
         "project": google_cloud.project(),
-        "location": google_cloud.location(),
+        "location": google_cloud.chat_location(),
     }
 
 
@@ -381,7 +381,14 @@ def house_llm(
         )
     if not google_cloud.configured():
         return None
-    return google_plugin.LLM(**_house_gemini(model), **kwargs)
+    try:
+        house = _house_gemini(model)
+    except ValueError as exc:
+        # A bad GOOGLE_CLOUD_CHAT_LOCATION drops only the Gemini backup, not
+        # the whole chain.
+        logger.warning("house Gemini skipped: %s", exc)
+        return None
+    return google_plugin.LLM(**house, **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
@@ -613,7 +620,15 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             return google_plugin.LLM(model=model, vertexai=False, api_key=org.api_key)
         if not google_cloud.configured():
             raise ProviderKeyError("no org or house google key available")
-        return google_plugin.LLM(**_house_gemini(model))
+        try:
+            house = _house_gemini(model)
+        except ValueError as exc:
+            # A bad GOOGLE_CLOUD_CHAT_LOCATION: the same clean failure as a
+            # missing key, for calls, texts and email alike. The setting name
+            # stays in the log: the error text reaches the workspace's events.
+            logger.warning("workspace Gemini unavailable: %s", exc)
+            raise ProviderKeyError("house google model unavailable") from exc
+        return google_plugin.LLM(**house)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 
 
