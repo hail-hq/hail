@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from google.auth.exceptions import GoogleAuthError
@@ -37,14 +38,13 @@ _VOICE_FIELD = {
 
 @pytest.fixture()
 def prod_like(monkeypatch):
-    """Gemini on an API key, Cartesia and ElevenLabs with default voices.
+    """Gemini on Vertex AI, Cartesia and ElevenLabs with default voices.
 
     Each built voice keeps its provider and voice, so a test reads the chain.
     Returns every voice set up, in order.
     """
     built: list = []
-    monkeypatch.setattr(settings, "gemini_api_key", "house-google")
-    monkeypatch.setattr(settings, "google_cloud_project", "")
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     monkeypatch.setattr(settings, "gemini_voice_id", "Charon")
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
@@ -65,6 +65,8 @@ def prod_like(monkeypatch):
                 aligned_transcript = False
 
             label = provider
+            # No pause mark of its own.
+            markup = SimpleNamespace(convert=lambda text: text)
 
             def __init__(self, **kwargs):
                 self.provider = provider
@@ -276,7 +278,9 @@ def _assert_only_chain_voices_were_set_up(chain, built) -> None:
     # the chain would never be closed.
     instances = getattr(chain, "_tts_instances", [chain])
     # Each voice is set up once, in the order of the chain.
-    assert [id(i) for i in built] == [id(i) for i in instances]
+    # A voice that cannot read spelling tags is set up inside a wrapper.
+    inner = [getattr(i, "_wrapped", i) for i in instances]
+    assert [id(i) for i in built] == [id(i) for i in inner]
 
 
 @pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import hailhq.voicebot.tools as tools_mod
 import pytest
 from hailhq.core.agent_tools import http_tool
+from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
 from hailhq.core.models import Agent, AgentHttpTool
@@ -21,11 +22,17 @@ from hailhq.voicebot.tools import (
     _make_handler,
     build_agent_tools,
     drop_stale_tool_outcomes,
+    every_call_tools,
     pop_tool_outcome,
 )
 
 # The tools every call keeps, in build order.
-EVERY_CALL = ["end_call", "send_dtmf", "hail_settings_help"]
+EVERY_CALL = [
+    "end_call",
+    "send_dtmf",
+    "hail_settings_help",
+    "wait_for_other_party",
+]
 
 
 class FakeRunContext:
@@ -85,6 +92,28 @@ async def test_empty_opt_out_keeps_only_every_call_tools():
     finally:
         if api is not None:
             await api.aclose()
+
+
+async def test_search_knowledge_only_with_the_calls_search():
+    """The document search is on every call whose agent uses the knowledge
+    base (the voicebot passes its search), whatever the tools list says."""
+
+    async def search(queries: list[str]) -> str:
+        return "found: " + "; ".join(queries)
+
+    meta = {"organization_id": str(uuid.uuid4()), "tools": []}
+    tools, _ = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    assert "search_knowledge" not in [t.info.name for t in tools]
+    tools, _ = await build_agent_tools(
+        meta,
+        call_id=uuid.uuid4(),
+        hangup=None,
+        send_dtmf=None,
+        search_knowledge=search,
+    )
+    assert "search_knowledge" in [t.info.name for t in tools]
 
 
 async def test_a_tools_list_keeps_every_call_tools(db):
@@ -770,3 +799,54 @@ async def test_failed_availability_check_closes_the_api_client(monkeypatch):
             send_dtmf=None,
         )
     assert closed == [True]
+
+
+async def test_an_http_tool_with_a_built_in_name_is_skipped(monkeypatch):
+    """A tool saved before Hail took its name must not put two tools with
+    one name on the call: Hail's own tool wins."""
+    clash = dataclasses.replace(
+        call_tools()[0], name="wait_for_other_party", description="Old."
+    )
+    monkeypatch.setattr(tools_mod, "_http_tools", AsyncMock(return_value=[clash]))
+    meta = {"organization_id": str(uuid.uuid4()), "tools": []}
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    assert [t.info.name for t in tools] == EVERY_CALL
+    assert tools[-1].info.raw_schema["description"] != "Old."
+    assert api is None
+
+
+async def test_two_http_tools_with_one_name_keep_only_the_first(monkeypatch):
+    first = dataclasses.replace(
+        call_tools()[0], name="lookup_order", description="First."
+    )
+    second = dataclasses.replace(first, description="Second.")
+    monkeypatch.setattr(
+        tools_mod, "_http_tools", AsyncMock(return_value=[first, second])
+    )
+    meta = {"organization_id": str(uuid.uuid4()), "tools": []}
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    assert [t.info.name for t in tools] == [*EVERY_CALL, "lookup_order"]
+    assert tools[-1].info.raw_schema["description"] == "First."
+    assert api is None
+
+
+async def test_members_only_tools_reach_workspace_members_only():
+    """Settings help is for the workspace's own members: a business's
+    customers on the line never get it (ToolSpec.members_only)."""
+    members_only = {s.name for s in tools_mod.call_tools() if s.members_only}
+    assert "hail_settings_help" in members_only
+    tools = every_call_tools(
+        {"organization_id": str(uuid.uuid4())}, call_id=uuid.uuid4(), hangup=None
+    )
+    names = [t.info.name for t in tools]
+    assert names == EVERY_CALL
+    member = tools_mod.for_other_party(tools, member=True)
+    assert [t.info.name for t in member] == EVERY_CALL
+    outsider = tools_mod.for_other_party(tools, member=False)
+    assert [t.info.name for t in outsider] == [
+        n for n in EVERY_CALL if n not in members_only
+    ]

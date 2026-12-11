@@ -3,16 +3,16 @@
 Only the column default changes: flows saved before keep their value.
 No table is added or removed.
 
-Revision ID: 0104
-Revises: 0103
+Revision ID: 0105
+Revises: 0104
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0104"
-down_revision: str | None = "0103"
+revision: str = "0105"
+down_revision: str | None = "0104"
 branch_labels = None
 depends_on = None
 

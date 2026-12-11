@@ -1,7 +1,7 @@
 """`.env.example` stays clear: each API key names the API it calls, says
 what Hail uses it for, and maps to a setting the code reads.
 
-The rule lives in CLAUDE.md ("One key per API, named after that API").
+The rule lives in AGENTS.md ("One key per API, named after that API").
 """
 
 import re
@@ -26,6 +26,7 @@ READ_OUTSIDE_PYTHON = {
     "HAIL_TERRAFORM_STATE_BUCKET",
     "HAIL_TERRAFORM_STATE_REGION",
     "HAIL_TRACKING_DOMAIN",
+    "OPENROUTER_API_KEY",  # scripts/ops/reply_model_eval.py and hail-website marketing scripts
 }
 
 # Vendor-only names that do not say which API the key calls. Google's SDKs
@@ -62,7 +63,7 @@ def test_api_keys_name_their_api() -> None:
     vague = [k for k in _keys() if k in VENDOR_ONLY_NAMES]
     assert not vague, (
         f"{vague} names a vendor, not an API: name the key after the API it "
-        "calls (GEMINI_API_KEY, GOOGLE_CLOUD_API_KEY)"
+        "calls (OPENAI_API_KEY, DEEPGRAM_API_KEY)"
     )
 
 

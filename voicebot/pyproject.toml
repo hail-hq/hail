@@ -9,9 +9,14 @@ dependencies = [
     "hailhq-core[knowledge]",
     "asyncpg>=0.30",
     "sqlalchemy[asyncio]>=2.1.5",
+    # Spelled phone numbers keep their country code apart (spell.py).
+    "phonenumbers>=9.0.39",
     # google-auth needs post-quantum TLS support from grpcio 1.83 (April 2027).
     "grpcio>=1.83",
     "livekit==1.1.21",
+    # Call recordings: Opus encoding (recording.py). BSD-3-Clause; its wheels
+    # bundle an LGPL FFmpeg build. Already installed by livekit-agents.
+    "av>=17.0.1",
     "livekit-agents~=1.8.9",
     "livekit-plugins-assemblyai>=1.8.9",
     "livekit-plugins-openai~=1.8.8",

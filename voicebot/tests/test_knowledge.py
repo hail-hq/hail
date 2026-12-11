@@ -5,30 +5,37 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
+from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
     Agent,
     FileUpload,
     KnowledgeDocument,
+    KnowledgeDocumentTag,
+    KnowledgeTagValue,
     OrganizationKnowledge,
 )
-from hailhq.core.prompts import KNOWLEDGE_NO_MATCH
+from hailhq.core.prompts import KNOWLEDGE_CODES_HEADING, KNOWLEDGE_NO_MATCH
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import SpeechSanitizingAgent, _add_search_tool
 from hailhq.voicebot.knowledge import (
     CallKnowledge,
-    last_user_text,
+    ReplySearch,
+    fold_old_searches,
+    recent_user_text,
     reply_knowledge,
     with_knowledge,
     worth_searching,
 )
 from livekit.agents import Agent as LiveKitAgent
-from livekit.agents.llm import ChatContext
+from livekit.agents.llm import ChatContext, FunctionCall, FunctionCallOutput
 from sqlalchemy import text
 
 
@@ -181,6 +188,18 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
     assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
     # No caller text (a turn the agent leads, such as the greeting): nothing.
     assert await knowledge.context_for("") is None
+    # With the search tool: a question that finds nothing gets the search
+    # rule, a filler turn does not (it would only add a model round).
+    assert await knowledge.searcher() is not None
+    # Not before the agent has the tool (``search_on``).
+    assert await knowledge.context_for("do you sell garden furniture") == (
+        KNOWLEDGE_NO_MATCH
+    )
+    knowledge.search_on()
+    assert await knowledge.context_for("do you sell garden furniture") != (
+        KNOWLEDGE_NO_MATCH
+    )
+    assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
 
 
 async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
@@ -272,6 +291,9 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "¿Qué?",
         "I'm busy",
         "Hold on a sec",
+        "1 second",
+        # Punctuation of any script around the lone digit.
+        "«1» second",
         "Hang on",
         "Just a moment",
     ):
@@ -285,6 +307,8 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "Is it refundable",
         "I have a leak",
         "Price?",
+        "error 5",
+        "Page 4",
         "It's leaking again",
         "Wait times",
         "What price",
@@ -295,6 +319,8 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
         "ساعات العمل؟",
         "E204",
         "how long is the warranty",
+        "4 7 2 9",
+        "It is 3 0 5.",
     ):
         assert worth_searching(question, call=True), question
     assert worth_searching("opening hours", call=True)
@@ -313,16 +339,6 @@ def test_texts_and_email_search_two_words() -> None:
     assert worth_searching("价格？")
     assert not worth_searching("What?")
     assert not worth_searching("Thanks?")
-
-
-def test_last_user_text() -> None:
-    items = [
-        SimpleNamespace(type="message", role="user", text_content="first"),
-        SimpleNamespace(type="message", role="assistant", text_content="reply"),
-        SimpleNamespace(type="message", role="user", text_content=" second "),
-        SimpleNamespace(type="function_call", role=None, text_content=None),
-    ]
-    assert last_user_text(SimpleNamespace(items=items)) == "second"
 
 
 async def test_reply_knowledge_for_texts_and_email(async_session) -> None:
@@ -380,7 +396,7 @@ async def test_llm_node_adds_pieces_to_a_copy_only(async_session, monkeypatch) -
         seen.append(chat_ctx)
 
     monkeypatch.setattr(LiveKitAgent.default, "llm_node", fake_default)
-    assert last_user_text(history) == "what does error E 204 mean"
+    assert recent_user_text(history) == "what does error E 204 mean"
     await agent.llm_node(history, [], None)
     sent = seen[0]
     assert sent is not history
@@ -502,3 +518,405 @@ async def test_any_embedding_error_fails_open(async_session, monkeypatch) -> Non
     assert section and "E-204" in section
     section = await reply_knowledge(org, agent_id, "What does error E-204 mean?")
     assert section and "E-204" in section
+
+
+# An invented catalogue (no real company or product): one data sheet per
+# model, each with the same words, so only the code tells them apart.
+CATALOGUE = {
+    "NG-K4000-LV": "Data sheet NG-K4000-LV. Maximum input voltage: 550 V.",
+    "NG-K8000-LV": "Data sheet NG-K8000-LV. Maximum input voltage: 600 V.",
+    "NG-M2R4000-TS": "Data sheet NG-M2R4000-TS. Maximum input voltage: 450 V.",
+    "NG-M4T12000-LV": "Data sheet NG-M4T12000-LV. Maximum input voltage: 1000 V.",
+}
+
+
+async def seed_catalogue(session) -> tuple[uuid.UUID, uuid.UUID]:
+    """A workspace with one piece per ``CATALOGUE`` sheet, each file tagged
+    with its serial ID, as the automatic tagging step leaves it."""
+    org, agent_id = await seed(session, body="Opening hours: 9 to 17.")
+    doc_id = (
+        await session.execute(
+            text("SELECT id FROM knowledge_documents WHERE organization_id = :o"),
+            {"o": org},
+        )
+    ).scalar_one()
+    for ordinal, (code, body) in enumerate(CATALOGUE.items(), start=1):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, text, embedding, embedding_model, terms) VALUES (:d, "
+                ":o, :n, :t, CAST(:e AS halfvec), 'fake-embedding', "
+                "array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc_id,
+                "o": org,
+                "n": ordinal,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+        key = tag_key("serial_id", code)
+        session.add(
+            KnowledgeTagValue(
+                organization_id=org, type="serial_id", value_key=key, value=code
+            )
+        )
+        await session.flush()
+        session.add(
+            KnowledgeDocumentTag(
+                organization_id=org,
+                document_id=doc_id,
+                type="serial_id",
+                value_key=key,
+                is_manual=False,
+            )
+        )
+    await session.commit()
+    return org, agent_id
+
+
+def chat(*turns: tuple[str, str], at: float = 1_000.0) -> ChatContext:
+    """A chat with ``(role, text)`` turns, a second apart."""
+    ctx = ChatContext.empty()
+    for i, (role, said) in enumerate(turns):
+        ctx.add_message(role=role, content=said, created_at=at + i)
+    return ctx
+
+
+def test_old_search_results_leave_later_model_requests() -> None:
+    ctx = chat(("user", "NG K4000 LV voltage?"))
+    ctx.insert(
+        [
+            FunctionCall(call_id="a", name="search_knowledge", arguments="{}"),
+            FunctionCallOutput(
+                call_id="a", name="search_knowledge", output="long", is_error=False
+            ),
+        ]
+    )
+    ctx.add_message(role="assistant", content="550 V.")
+    # The current turn's results stay whole.
+    assert fold_old_searches(ctx) is ctx
+    ctx.add_message(role="user", content="And the K8000?")
+    folded = fold_old_searches(ctx)
+    outputs = [i for i in folded.items if i.type == "function_call_output"]
+    assert outputs[0].output != "long"
+    # The call's own history is not changed.
+    original = next(i for i in ctx.items if i.type == "function_call_output")
+    assert original.output == "long"
+
+
+def test_search_results_stay_whole_before_the_caller_speaks() -> None:
+    # The agent leads (an outbound call) and searches twice in its turn.
+    ctx = chat(("assistant", "Hello, about your order."))
+    ctx.insert(
+        [
+            FunctionCall(call_id=n, name="search_knowledge", arguments="{}")
+            for n in ("a", "b")
+        ]
+    )
+    ctx.insert(
+        [
+            FunctionCallOutput(
+                call_id=n, name="search_knowledge", output="long", is_error=False
+            )
+            for n in ("a", "b")
+        ]
+    )
+    assert fold_old_searches(ctx) is ctx
+
+
+async def test_a_yes_to_the_closest_code_gets_its_sheet(async_session) -> None:
+    """The agent asked "Do you mean NG-K4000-LV?" and the caller says "Yes":
+    a filler answer, but the sentences before it hold the code, so the turn
+    still brings its data sheet."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    asked = "NGT\n400, l v, what is the highest voltage it takes?"
+    assert "- NG-K4000-LV" in (await knowledge.context_for(asked) or "")
+    section = await knowledge.context_for(asked + "\nYes")
+    assert section is not None and "550 V" in section
+    # A filler turn with no code offered before it is not searched.
+    fresh = await loaded(org, agent_id)
+    assert "550 V" not in (await fresh.context_for("hello\nYes") or "")
+
+
+async def test_replay_a_split_misheard_code_finds_its_sheet(async_session) -> None:
+    """The caller says "NG K4000 LV" with a pause. Speech recognition writes
+    "NGT", then "400, l v": neither sentence holds the code. The turn
+    searches both sentences together, offers the closest code, and leads
+    with its data sheet."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    history = chat(
+        ("assistant", "Which model do you need?"),
+        ("user", "NGT"),
+        ("user", "400, l v, what is the highest voltage it takes?"),
+    )
+    section = await knowledge.context_for(recent_user_text(history))
+    assert section is not None
+    assert KNOWLEDGE_CODES_HEADING in section
+    assert "- NG-K4000-LV" in section
+    # The sheet of the closest code comes first.
+    first = section.index("<reference")
+    assert "550 V" in section[first : section.index("</reference>", first)]
+    # The first sentence alone is not even searched.
+    assert not worth_searching("NGT", call=True)
+
+
+def test_recent_user_text_joins_the_last_sentences() -> None:
+    history = chat(
+        ("user", "one"),
+        ("user", "two"),
+        ("assistant", "reply"),
+        ("user", "three"),
+        ("user", "four"),
+    )
+    assert recent_user_text(history) == "two\nthree\nfour"
+    assert recent_user_text(history, turns=1) == "four"
+    # Sentences said long before the latest one are left out.
+    old = chat(("user", "old"), at=0.0)
+    for item in chat(("user", "new"), at=500.0).items:
+        old.insert(item)
+    assert recent_user_text(old) == "new"
+    # The window counts from the latest sentence, not from the oldest kept.
+    spread = chat(("user", "a"), at=0.0)
+    for item in chat(("user", "b"), at=50.0).items:
+        spread.insert(item)
+    for item in chat(("user", "c"), at=100.0).items:
+        spread.insert(item)
+    assert recent_user_text(spread) == "b\nc"
+    # A turn the agent leads (the latest caller message is empty): nothing.
+    assert recent_user_text(chat(("user", "hi"), ("user", ""))) == ""
+    assert recent_user_text(ChatContext.empty()) == ""
+
+
+async def test_search_tool_finds_with_variations(async_session) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    answer = await search(["NG K8000 LV voltage", "NGK8000LV"])
+    assert "600 V" in answer
+    assert not isinstance(answer, Refusal)
+    # Nothing found: a plain answer that names the queries.
+    nothing = await search(["garden furniture"])
+    assert "garden furniture" in nothing
+    # Once the agent has the tool, the turn's rules say when to use it.
+    knowledge.search_on()
+    section = await knowledge.context_for("what does error E 204 mean")
+    assert "search_knowledge" in (section or "")
+
+
+# A data sheet split over four pieces: the question's words are in the
+# back-up table, the grid figure in a piece three places before it, with
+# none of the question's words (neither search finds it on its own).
+DATA_SHEET = [
+    "Grid side | rated AC figure | 21.7 A",
+    "Battery | voltage range | 180 to 800 V | charge limit | 30 A",
+    "Battery | cells | lithium | warranty | 10 years",
+    "Back-up output NG-H8000 continuous current 18.3 A",
+]
+
+
+async def seed_data_sheet(session) -> tuple[uuid.UUID, uuid.UUID]:
+    org, agent_id = await seed(session, body="Opening hours: 9 to 17.")
+    doc_id = (
+        await session.execute(
+            text("SELECT id FROM knowledge_documents WHERE organization_id = :o"),
+            {"o": org},
+        )
+    ).scalar_one()
+    for ordinal, body in enumerate(DATA_SHEET, start=1):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, text, embedding, embedding_model, terms) VALUES (:d, "
+                ":o, :n, :t, CAST(:e AS halfvec), 'fake-embedding', "
+                "array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc_id,
+                "o": org,
+                "n": ordinal,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    await session.commit()
+    return org, agent_id
+
+
+async def test_a_split_data_sheet_is_read_around_the_best_piece(
+    async_session,
+) -> None:
+    org, agent_id = await seed_data_sheet(async_session)
+    question = ["back-up continuous current NG-H8000"]
+    # On a call (in memory) and in a text or email reply (SQL).
+    knowledge = await loaded(org, agent_id)
+    call_answer = await knowledge.search(question)
+    reply_answer = await ReplySearch(org)(question)
+    for answer in (call_answer, reply_answer):
+        assert "18.3 A" in answer and "21.7 A" in answer
+        # The best piece leads, then the rest in document order.
+        assert answer.index("18.3 A") < answer.index("21.7 A")
+
+
+async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> None:
+    doc = uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[0], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, hits = await knowledge._arrange("AB12", [Hit(sheet[1], 1.0)], 5)
+    ids = [h.piece.id for h in hits]
+    assert len(ids) == len(set(ids)) == 3
+
+
+async def test_the_window_stays_on_a_best_hit_the_code_search_found(
+    monkeypatch,
+) -> None:
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    elsewhere = [
+        Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i * 10)
+        for i in range(5)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
+    )
+
+    async def closest(_text):
+        return ["AB12"], [Hit(sheet[3], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(sheet[3], 1.0), *(Hit(p, 0.5) for p in elsewhere)]
+    _, got = await knowledge._arrange("AB12", hits, 5)
+    # The code's piece first, then the text around it, then the 4 other
+    # hits that fit: nothing is read twice.
+    assert [h.piece for h in got] == [sheet[3], *sheet[:3], *elsewhere[:4]]
+
+
+async def test_search_tool_limits(async_session, monkeypatch) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    monkeypatch.setattr(module, "TURN_MAX_SEARCHES", 2)
+    await knowledge.context_for("which voltage")
+    assert not isinstance(await search(["NG K4000 LV", "NG K8000 LV"]), Refusal)
+    # The same queries again are answered from memory, not counted.
+    assert not isinstance(await search(["ng k4000 lv"]), Refusal)
+    assert isinstance(await search(["NG M2R4000 TS"]), Refusal)
+    # A new caller turn has its own count, under the call's.
+    await knowledge.context_for("another question")
+    assert not isinstance(await search(["NG M2R4000 TS"]), Refusal)
+    monkeypatch.setattr(module, "CALL_MAX_SEARCHES", 3)
+    assert isinstance(await search(["NG M4T12000 LV"]), Refusal)
+
+
+async def test_parallel_searches_run_a_shared_query_once(
+    async_session, monkeypatch
+) -> None:
+    """Two tool calls in one model response: the query both name is
+    searched and counted once."""
+    org, agent_id = await seed_catalogue(async_session)
+    knowledge = await loaded(org, agent_id)
+    search = await knowledge.searcher()
+    assert search is not None
+    await knowledge.context_for("which voltage")
+    run = knowledge._search
+    searched: list[str] = []
+
+    async def counting(text, vector, limit):
+        searched.append(text)
+        await asyncio.sleep(0)
+        return await run(text, vector, limit)
+
+    monkeypatch.setattr(knowledge, "_search", counting)
+    await asyncio.gather(
+        search(["NG K4000 LV", "NG K8000 LV"]), search(["NG K4000 LV"])
+    )
+    assert searched.count("NG K4000 LV") == 1
+    assert knowledge._searches == 2
+
+
+def test_nothing_found_names_queries_past_the_limit() -> None:
+    # A query never run must not read as "not in the documents".
+    text = module._nothing_found(["NG K4000 LV"], ["NG M2R4000 TS"])
+    assert "matches: NG K4000 LV." in text
+    assert "Not searched (search limit reached): NG M2R4000 TS." in text
+    assert "Not searched" not in module._nothing_found(["a"], [])
+
+
+async def test_search_tool_says_when_nothing_can_be_searched(async_session) -> None:
+    """A workspace with no pieces: the load ends without an index, and the
+    tool says so instead of asking the model to try again."""
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge.start()
+    await knowledge._task
+    answer = await knowledge.search(["anything"])
+    assert isinstance(answer, Refusal)
+    assert answer == module._UNAVAILABLE
+
+
+class _ToolAgent:
+    """The part of a LiveKit agent ``_add_search_tool`` uses."""
+
+    def __init__(self) -> None:
+        self.tools: list = ["end_call"]
+
+    async def update_tools(self, tools: list) -> None:
+        self.tools = tools
+
+
+async def test_the_search_tool_joins_the_call_after_the_access_check(
+    async_session,
+) -> None:
+    """The call starts without the tool (the greeting never waits for the
+    check); the agent gets it, and the rules name it, once the check says
+    the agent uses the knowledge base."""
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    agent = _ToolAgent()
+    await _add_search_tool(agent, knowledge, "search_knowledge")
+    assert agent.tools == ["end_call", "search_knowledge"]
+    assert knowledge._tool
+
+    org, agent_id = await seed(async_session, agent_knowledge=False)
+    knowledge = await loaded(org, agent_id)
+    agent = _ToolAgent()
+    await _add_search_tool(agent, knowledge, "search_knowledge")
+    assert agent.tools == ["end_call"]
+    assert not knowledge._tool
+
+
+async def test_no_search_tool_without_the_knowledge_base(async_session) -> None:
+    org, agent_id = await seed(async_session, agent_knowledge=False)
+    knowledge = await loaded(org, agent_id)
+    assert await knowledge.searcher() is None
+
+
+async def test_reply_search_for_texts_and_email(async_session) -> None:
+    org, agent_id = await seed_catalogue(async_session)
+    search = ReplySearch(org)
+    section = await reply_knowledge(
+        org, agent_id, "Max voltage of the NGT 400 LV?", search=search
+    )
+    assert section is not None and "- NG-K4000-LV" in section
+    assert "search_knowledge" in section
+    answer = await search(["NG M2R4000 TS"])
+    assert "450 V" in answer

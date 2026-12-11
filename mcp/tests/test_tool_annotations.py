@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from pathlib import Path
 
 import pytest
 from hailhq.core.agent_tools.registry import all_tools
@@ -45,6 +46,9 @@ _READ_ONLY = {
     "list_knowledge_documents",
     "get_knowledge_document",
     "search_knowledge",
+    "check_email_domain",
+    "get_email_domain",
+    "check_email_domain_dns",
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
@@ -57,6 +61,9 @@ _READ_ONLY_OPEN_WORLD = {
     "get_verification_requirements",
     "list_verifications",
     "get_verification",
+    # Look up the domain's public DNS.
+    "check_email_domain",
+    "check_email_domain_dns",
 }
 
 # Destructive tools. acquire_number spends money, so clients ask a human.
@@ -65,6 +72,12 @@ _DESTRUCTIVE = {
     # Replace active settings or routing and can stop subsequent replies.
     "route_number",
     "route_email_domain",
+    # Stops a domain sending and its agent replying.
+    "set_email_domain_sending",
+    # Changes the address mail arrives at.
+    "set_hail_mail_address",
+    # Removes the domain and its sending identity.
+    "delete_email_domain",
     "update_agent",
     "release_number",
     "delete_knowledge_document",
@@ -82,6 +95,10 @@ _DESTRUCTIVE = {
 
 # Tools that reach people or carriers outside Hail.
 _OPEN_WORLD_WRITES = {
+    # Register, re-check or remove the domain with the email provider.
+    "add_email_domain",
+    "verify_email_domain",
+    "delete_email_domain",
     # Registers or unregisters inbound routing with the carrier and LiveKit.
     "route_number",
     "place_call",
@@ -100,11 +117,37 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 54
+_EXPECTED_COUNT = 62
 
 
 async def test_tool_count(tools_by_name) -> None:
     assert len(tools_by_name) == _EXPECTED_COUNT
+
+
+_DOCS = Path(__file__).resolve().parents[2] / "docs"
+# Pages that list every tool: the MCP guide and the directory submissions.
+_TOOL_LIST_DOCS = [
+    _DOCS / "public" / "mcp.md",
+    _DOCS / "submissions" / "claude-ai-connectors-directory.md",
+    _DOCS / "submissions" / "muse-connector-platform.md",
+]
+
+
+@pytest.mark.parametrize("doc", _TOOL_LIST_DOCS, ids=lambda p: p.name)
+async def test_tool_list_docs_name_every_tool(tools_by_name, doc: Path) -> None:
+    text = doc.read_text()
+    missing = sorted(n for n in tools_by_name if f"`{n}`" not in text)
+    assert not missing, f"{doc.name} does not list {missing}"
+    for count in re.findall(r"server has (\d+) tools", text):
+        assert int(count) == len(tools_by_name), doc.name
+
+
+async def test_muse_class_counts_match_their_lists() -> None:
+    text = (_DOCS / "submissions" / "muse-connector-platform.md").read_text()
+    classes = re.findall(r"^- \*\*([^*]+)\*\* \((\d+)\): (.+)$", text, re.MULTILINE)
+    assert classes
+    for name, count, tools in classes:
+        assert len(re.findall(r"`([a-z_]+)`", tools)) == int(count), name
 
 
 async def test_every_tool_has_explicit_hints_and_title(tools_by_name) -> None:

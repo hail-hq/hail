@@ -27,6 +27,7 @@ from typing import Any
 from hailhq.core.agent_tools import zendesk
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
+from hailhq.core.agent_tools.search_knowledge import SPEC as SEARCH_KNOWLEDGE
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
 from hailhq.core.agent_tools.thread_history import SPEC as THREAD_HISTORY
 from hailhq.core.config import settings
@@ -62,7 +63,12 @@ from hailhq.voicebot.chat_loop import (
     run_chat,
     tool_args,
 )
-from hailhq.voicebot.knowledge import reply_knowledge, with_knowledge
+from hailhq.voicebot.knowledge import (
+    ReplySearch,
+    reply_knowledge,
+    with_knowledge,
+    worth_searching,
+)
 from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
@@ -82,9 +88,12 @@ __all__ = [
 ]
 
 
-def _tool_context(claimed: ClaimedReply) -> ToolContext:
+def _tool_context(
+    claimed: ClaimedReply, search: ReplySearch | None = None
+) -> ToolContext:
     """``thread_history`` reads this caller's thread, fixed by the inbound
-    text, never by the model's arguments."""
+    text, never by the model's arguments. ``search`` is the reply's
+    knowledge search, when the agent uses the knowledge base."""
     org = claimed.agent.organization_id
     sms = claimed.sms
     return ToolContext(
@@ -94,6 +103,7 @@ def _tool_context(claimed: ClaimedReply) -> ToolContext:
         hangup=None,
         send_dtmf=None,
         thread=ThreadScope(org, claimed.agent.id, sms.from_e164, sms.to_e164),
+        search_knowledge=search,
     )
 
 
@@ -125,20 +135,41 @@ async def _http_tools(claimed: ClaimedReply) -> list[ToolSpec]:
     )
 
 
-async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) -> str:
-    """The model's reply over the chat, trimmed to the SMS cap. The model may
-    call ``thread_history``, the agent's HTTP tools and its integration
-    tools (``integration_tools``); each call's result
-    goes back into the chat and the model is asked again, for at most
-    ``MAX_TOOL_ROUNDS`` model calls."""
-    integration = await zendesk.load_integration_tool_specs(
+async def _integration_specs(claimed: ClaimedReply) -> list[ToolSpec]:
+    """The agent's connected-tool tools (``integration_tools``) this reply can use."""
+    return await zendesk.load_integration_tool_specs(
         zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
         claimed.agent.integration_tools,
     )
+
+
+async def generate_reply(
+    claimed: ClaimedReply,
+    messages: list[dict[str, Any]],
+    integration: list[ToolSpec] | None = None,
+    search: ReplySearch | None = None,
+) -> str:
+    """The model's reply over the chat, trimmed to the SMS cap. The model may
+    call ``thread_history``, the agent's HTTP tools and its integration
+    tools (``integration_tools``), and ``search_knowledge`` when ``search``
+    is set (the agent uses the knowledge base); each call's result
+    goes back into the chat and the model is asked again, for at most
+    ``MAX_TOOL_ROUNDS`` model calls. ``integration``: those tools, already
+    loaded; None loads them."""
+    if integration is None:
+        # Its own limit: it ran under the reply's timeout before it moved here.
+        integration = await asyncio.wait_for(
+            _integration_specs(claimed), timeout=LLM_TIMEOUT_SECONDS
+        )
     specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
+    if search is not None:
+        # An HTTP tool saved before Hail took the name loses to it, as on
+        # calls: two tools with one name would fail the model request.
+        specs = [s for s in specs if s.name != SEARCH_KNOWLEDGE.name]
+        specs.append(SEARCH_KNOWLEDGE)
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
     llm = build_llm(None, org_cfgs.get("llm"))
-    tctx = _tool_context(claimed)
+    tctx = _tool_context(claimed, search)
     by_name = {s.name: s for s in specs}
     tool_time = HttpToolTime()
 
@@ -158,20 +189,35 @@ async def generate_reply(claimed: ClaimedReply, messages: list[dict[str, Any]]) 
     return text[:MAX_REPLY_CHARS]
 
 
-async def _prepare(claimed: ClaimedReply) -> list[dict[str, Any]]:
-    """Load the thread on a short session; nothing stays open afterwards."""
+async def _prepare(
+    claimed: ClaimedReply, integration: list[ToolSpec] | None = None
+) -> tuple[list[dict[str, Any]], ReplySearch | None]:
+    """Load the thread on a short session; nothing stays open afterwards.
+    ``integration`` names the connected-tool tools, so the prompt carries
+    their default steps. Also the reply's knowledge search, None when the
+    agent does not use the knowledge base."""
     async with session_scope() as db:
         history = await thread_history_for_reply(db, claimed.sms, claimed.agent)
     messages = build_chat_messages(
-        claimed.agent, history, clock=reply_clock(claimed.sms)
+        claimed.agent,
+        history,
+        clock=reply_clock(claimed.sms),
+        tool_names=[s.name for s in integration or []],
+    )
+    body = claimed.sms.body or ""
+    # A filler text ("thanks") gets no search tool: it would only add a
+    # model round.
+    search = (
+        ReplySearch(claimed.agent.organization_id) if worth_searching(body) else None
     )
     section = await reply_knowledge(
         claimed.agent.organization_id,
         claimed.agent.id,
-        claimed.sms.body or "",
+        body,
         agent_knowledge=claimed.agent.knowledge,
+        search=search,
     )
-    return with_knowledge(messages, section)
+    return with_knowledge(messages, section), (search if section else None)
 
 
 async def _settle(
@@ -242,9 +288,13 @@ async def reply_once(api: AgentApiClient) -> bool:
 async def _reply_claimed(api: AgentApiClient, claimed: ClaimedReply, span=None) -> bool:
     sms = claimed.sms
     try:
-        messages = await _prepare(claimed)
+        # Its own limit: it ran under the reply's timeout before it moved here.
+        integration = await asyncio.wait_for(
+            _integration_specs(claimed), timeout=LLM_TIMEOUT_SECONDS
+        )
+        messages, search = await _prepare(claimed, integration)
         text = await asyncio.wait_for(
-            generate_reply(claimed, messages),
+            generate_reply(claimed, messages, integration, search),
             timeout=LLM_TIMEOUT_SECONDS * MAX_TOOL_ROUNDS + HTTP_TOOL_BUDGET_SECONDS,
         )
     except ProviderKeyError as exc:

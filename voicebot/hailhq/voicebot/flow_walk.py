@@ -160,7 +160,7 @@ async def walk_until_agent(
     start_agent: Callable[
         [UUID, UUID], Awaitable[dict[str, Any] | None]
     ] = _start_agent,
-    record: Callable[[], Awaitable[None]] | None = None,
+    record: Callable[[], Awaitable[Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Run the call's flow from ``metadata["flow_step"]``.
 

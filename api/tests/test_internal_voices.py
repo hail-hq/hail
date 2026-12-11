@@ -397,7 +397,6 @@ def _workspace_app(monkeypatch, row, agent=None):
     monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-default")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "xai_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")

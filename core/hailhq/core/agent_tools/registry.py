@@ -8,11 +8,13 @@ from hailhq.core.agent_tools import (
     hail_help,
     list_contacts,
     read_email,
+    search_knowledge,
     send_dtmf,
     send_email,
     send_sms,
     thread_history,
     transfer_call,
+    wait_for_other_party,
     zendesk,
 )
 from hailhq.core.agent_tools.spec import ToolSpec
@@ -40,8 +42,20 @@ def integration_tools() -> tuple[ToolSpec, ...]:
 
 
 def known_tool_names() -> frozenset[str]:
-    """The names a ``tools`` list may hold: built-in tools only."""
-    return frozenset(t.name for t in all_tools())
+    """The names a ``tools`` list may hold: built-in tools only. Tools every
+    call keeps (the hold tool, the settings guide) are accepted too, and
+    change nothing: they stay on whatever the list says."""
+    return frozenset(t.name for t in all_tools()) | unlisted_tool_names()
+
+
+def unlisted_tool_names() -> frozenset[str]:
+    """Tools every call keeps that no ``tools`` list holds (the hold tool,
+    the settings guide). A list may name them; the routes drop them before
+    storing, since no list turns them off."""
+    listed = {t.name for t in all_tools()}
+    return frozenset(
+        t.name for t in call_tools() if t.on_every_call and t.name not in listed
+    )
 
 
 def integration_tool_names() -> frozenset[str]:
@@ -51,8 +65,14 @@ def integration_tool_names() -> frozenset[str]:
 
 def call_tools() -> tuple[ToolSpec, ...]:
     """Every built-in tool a call can have: the tools a `tools` list may
-    name, plus the settings guide, which no list names."""
-    return (*all_tools(), hail_help.SPEC)
+    name, plus the settings guide, the hold tool and the knowledge search,
+    which no list names."""
+    return (
+        *all_tools(),
+        hail_help.SPEC,
+        wait_for_other_party.SPEC,
+        search_knowledge.SPEC,
+    )
 
 
 __all__ = [
@@ -61,4 +81,5 @@ __all__ = [
     "integration_tool_names",
     "integration_tools",
     "known_tool_names",
+    "unlisted_tool_names",
 ]

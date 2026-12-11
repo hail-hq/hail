@@ -1,11 +1,11 @@
 """Google Places Autocomplete (New): place names from what a person typed.
 
 The number place search (``hailhq.core.number_places``) reads nicknames
-("NYC") and city parts ("Brooklyn") through it. It uses ``GOOGLE_CLOUD_API_KEY``
-with Places API (New) turned on in that key's Google Cloud project. It
-never raises. An HTTP error (a quota 429 too), a timeout or a bad answer
+("NYC") and city parts ("Brooklyn") through it. It signs in as Hail's Google
+Cloud service account (``hailhq.core.google_cloud``), with Places API (New)
+turned on in that project. It never raises. An HTTP error (a quota 429 too), a timeout or a bad answer
 logs a warning and gives None, so a caller can tell "Google failed" from
-"no match". No key gives an empty list: the search then checks exact city
+"no match". No Google Cloud project gives an empty list: the search then checks exact city
 names only, which is not a failure.
 
 A city part (a ``sublocality``, such as Brooklyn) gets its parent city
@@ -43,7 +43,8 @@ import logging
 from typing import NamedTuple
 
 import httpx
-from hailhq.core.config import settings
+from google.auth.exceptions import DefaultCredentialsError
+from hailhq.core import google_cloud
 from hailhq.core.regions import REGIONS
 from hailhq.core.schemas import NumberPlace
 
@@ -74,7 +75,8 @@ _PLACE_TYPES = ["locality", "sublocality", "postal_town", "administrative_area_l
 # call also has one deadline.
 _TIMEOUT = httpx.Timeout(3.0)
 _TOTAL_SECONDS = 3.0
-_warned_no_key = False
+_warned_no_project = False
+_warned_no_credentials = False
 
 
 class GooglePlace(NamedTuple):
@@ -152,20 +154,44 @@ def _parent_city(secondary: str, regions: dict[str, str]) -> str | None:
     return parts[0]
 
 
+async def _auth(url: str) -> dict[str, str] | None:
+    """Signed headers, or None when Hail's Google Cloud credentials cannot
+    load (a missing or bad key file): Google is then off, like with no
+    project, and one warning says so. A slow token refresh still raises,
+    so the caller counts it as a failure and tries again later."""
+    global _warned_no_credentials
+    try:
+        return await google_cloud.auth_headers(url)
+    except google_cloud.GoogleCloudUnavailable as exc:
+        # Only a key file that cannot load turns Google off. A slow or failed
+        # token refresh (RefreshError, TransportError) is a failure to retry.
+        cause = exc.__cause__
+        if isinstance(cause, TimeoutError) or not isinstance(
+            cause, (DefaultCredentialsError, OSError)
+        ):
+            raise
+        if not _warned_no_credentials:
+            _warned_no_credentials = True
+            logger.warning(
+                "number place search: Google Cloud credentials cannot load "
+                "(GOOGLE_APPLICATION_CREDENTIALS); searching exact city names only"
+            )
+        return None
+
+
 async def google_guesses(
     query: str, country: str, *, client: httpx.AsyncClient | None = None
 ) -> list[GooglePlace] | None:
     """Google's best places in ``country`` for ``query``, best first (an
-    empty list when nothing matches, or when no key is set). Never raises:
-    a failure logs a warning and gives None."""
-    global _warned_no_key
-    key = settings.google_cloud_api_key
-    if not key:
+    empty list when nothing matches, or when no Google Cloud project is
+    set). Never raises: a failure logs a warning and gives None."""
+    global _warned_no_project
+    if not google_cloud.configured():
         # Once per process: this runs while people type.
-        if not _warned_no_key:
-            _warned_no_key = True
+        if not _warned_no_project:
+            _warned_no_project = True
             logger.warning(
-                "number place search: GOOGLE_CLOUD_API_KEY is not set; "
+                "number place search: GOOGLE_CLOUD_PROJECT is not set; "
                 "searching exact city names only"
             )
         return []
@@ -176,9 +202,11 @@ async def google_guesses(
         "includedPrimaryTypes": _PLACE_TYPES,
         "languageCode": "en",
     }
-    headers = {"X-Goog-Api-Key": key}
     try:
         async with asyncio.timeout(_TOTAL_SECONDS):
+            headers = await _auth(AUTOCOMPLETE_URL)
+            if headers is None:
+                return []
             if client is None:
                 async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
                     resp = await own.post(AUTOCOMPLETE_URL, json=body, headers=headers)
@@ -251,16 +279,19 @@ async def google_city(
 ) -> GoogleCity:
     """The town or city Google puts ``place_id`` in, in English ("New York"
     for the place Google named "NYC", and for Brooklyn). Never raises: a
-    failure logs a warning and says ``failed``; no key gives no city."""
-    key = settings.google_cloud_api_key
-    if not key:
+    failure logs a warning and says ``failed``; no Google Cloud project gives
+    no city."""
+    if not google_cloud.configured():
         return GoogleCity(None, False)
     try:
         async with asyncio.timeout(_TOTAL_SECONDS):
+            auth = await _auth(DETAILS_URL)
+            if auth is None:
+                return GoogleCity(None, False)
             if client is None:
                 async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
-                    return GoogleCity(await _city(own, key, place_id), False)
-            return GoogleCity(await _city(client, key, place_id), False)
+                    return GoogleCity(await _city(own, auth, place_id), False)
+            return GoogleCity(await _city(client, auth, place_id), False)
     except Exception as exc:
         status = (
             exc.response.status_code
@@ -268,12 +299,14 @@ async def google_city(
             else type(exc).__name__
         )
         logger.warning("number place search: Google place details failed (%s)", status)
-        # 400 or 403: the key or the request is refused, and asking again
+        # 400 or 403: the account or the request is refused, and asking again
         # will not help. Not a failure to retry: no city.
         return GoogleCity(None, status not in (400, 403))
 
 
-async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | None:
+async def _city(
+    client: httpx.AsyncClient, auth: dict[str, str], place_id: str
+) -> str | None:
     """Place Details first; for a place with no town or city in it, the
     nearest town or city whose area holds it, in the same state or region
     (Nearby Search). The nearest one alone can be a small town next door:
@@ -281,7 +314,7 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
     resp = await client.get(
         DETAILS_URL + place_id,
         headers={
-            "X-Goog-Api-Key": key,
+            **auth,
             "X-Goog-FieldMask": "addressComponents,location",
         },
         params={"languageCode": "en"},
@@ -309,7 +342,7 @@ async def _city(client: httpx.AsyncClient, key: str, place_id: str) -> str | Non
             },
         },
         headers={
-            "X-Goog-Api-Key": key,
+            **auth,
             "X-Goog-FieldMask": "places.addressComponents,places.viewport",
         },
         timeout=_TIMEOUT,

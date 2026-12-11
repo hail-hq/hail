@@ -66,6 +66,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from google.auth.exceptions import GoogleAuthError
+from hailhq.core import google_cloud
 from hailhq.core.approved_voices import approved_voices
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
@@ -82,7 +83,6 @@ from hailhq.core.languages import (
 from hailhq.core.provider_config import (
     TTS_PRESET_MODELS,
     configured_house_voice_provider,
-    gemini_vertex_location,
     load_org_provider_configs,
     provider_cipher,
     tts_preset,
@@ -96,6 +96,7 @@ from hailhq.core.voice_catalog import (
     default_voice_owner,
     house_default_voice,
     house_key,
+    plain_voice_id,
 )
 from hailhq.core.voice_genders import (
     Gender,
@@ -103,6 +104,7 @@ from hailhq.core.voice_genders import (
     listed_voice_owner,
     voice_gender,
 )
+from hailhq.voicebot.spell import WithoutSpellTags
 from livekit.agents import (
     AgentSession,
     APIConnectOptions,
@@ -346,6 +348,16 @@ def _openai_chat_llm(*, model: str, api_key: str, base_url: str) -> agents_llm.L
     return openai_plugin.LLM(model=model, api_key=api_key, base_url=base_url)
 
 
+def _house_gemini(model: str) -> dict[str, Any]:
+    """Hail's own Gemini: Vertex AI, as Hail's Google Cloud service account."""
+    return {
+        "model": model,
+        "vertexai": True,
+        "project": google_cloud.project(),
+        "location": google_cloud.location(),
+    }
+
+
 def house_llm(
     provider: str, model: str, *, call: bool = False, **kwargs: Any
 ) -> agents_llm.LLM | None:
@@ -367,9 +379,9 @@ def house_llm(
             api_key=settings.openai_api_key,
             base_url=settings.openai_api_base_url,
         )
-    if not settings.gemini_api_key:
+    if not google_cloud.configured():
         return None
-    return google_plugin.LLM(model=model, api_key=settings.gemini_api_key, **kwargs)
+    return google_plugin.LLM(**_house_gemini(model), **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
@@ -594,17 +606,14 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             raise ProviderKeyError("no org or house anthropic key available")
         return anthropic_plugin.LLM(**kwargs)
     if org.provider == "google":
-        # Always pass the key, and the Gemini API (not Vertex AI): the plugin
-        # would otherwise read environment variables meant for Hail's own
-        # setup.
-        kwargs = {"model": model, "vertexai": False}
+        # Always say which API: the plugin would otherwise read environment
+        # variables meant for Hail's own setup. A workspace key calls the
+        # Gemini API; without one, Hail's own Gemini on Vertex AI.
         if org.api_key is not None:
-            kwargs["api_key"] = org.api_key
-        elif settings.gemini_api_key:
-            kwargs["api_key"] = settings.gemini_api_key
-        else:
+            return google_plugin.LLM(model=model, vertexai=False, api_key=org.api_key)
+        if not google_cloud.configured():
             raise ProviderKeyError("no org or house google key available")
-        return google_plugin.LLM(**kwargs)
+        return google_plugin.LLM(**_house_gemini(model))
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 
 
@@ -808,7 +817,11 @@ def _house_tts(
         if not override_provider and voice_provider in TTS_PRESET_MODELS
         else None
     )
-    unscoped_voice = None if override_provider or preset else voice_id_override
+    # Cartesia and ElevenLabs take the id as given: one that is not a plain
+    # voice id is never sent, and Hail's backup voices speak instead.
+    unscoped_voice = (
+        None if override_provider or preset else _plain_or_warn(voice_id_override)
+    )
     defaults = {
         "cartesia": settings.cartesia_voice_id,
         "elevenlabs": settings.elevenlabs_voice_id,
@@ -836,7 +849,7 @@ def _house_tts(
             kwargs = {"voice_id": voice, "model": settings.elevenlabs_model}
             if language:
                 kwargs["language"] = elevenlabs_language(language)
-            return elevenlabs_plugin.TTS(**kwargs)
+            return WithoutSpellTags(elevenlabs_plugin.TTS(**kwargs))
 
         return _Speaker(provider, voice, make)
 
@@ -954,7 +967,30 @@ def _same_voice_first(
 def _org_tts(
     org: ResolvedLayer, voice_id_override: str | None, language: str | None
 ) -> agents_tts.TTS:
+    speaker = _provider_tts(org, voice_id_override, language)
+    # Only Cartesia reads <spell> tags: any other voice would say them.
+    return speaker if org.provider == "cartesia" else WithoutSpellTags(speaker)
+
+
+def _plain_or_warn(voice: str | None) -> str | None:
+    """``voice`` when it is a plain voice id; else None, logged."""
+    if voice and plain_voice_id(voice) is None:
+        logger.warning("ignoring a voice id that is not a plain id")
+        return None
+    return voice
+
+
+def _provider_tts(
+    org: ResolvedLayer, voice_id_override: str | None, language: str | None
+) -> agents_tts.TTS:
     voice = voice_id_override or org.params.get("voice_id")
+    if org.provider in ("cartesia", "elevenlabs"):
+        # Cartesia and ElevenLabs take the id as given, ElevenLabs in its URL
+        # path: a value that is not a plain voice id is never sent, and the
+        # workspace's own voice speaks instead.
+        voice = _plain_or_warn(voice_id_override) or _plain_or_warn(
+            org.params.get("voice_id")
+        )
     if org.provider == "cartesia":
         kwargs: dict[str, Any] = {
             "model": org.params.get("model") or settings.cartesia_model
@@ -989,7 +1025,7 @@ def _org_tts(
         if org.provider == "gemini":
             if org.params.get("project") or org.params.get("location"):
                 raise ValueError("Use a Gemini API key for workspace speech.")
-            project = settings.google_cloud_project if org.api_key is None else ""
+            project = google_cloud.project() if org.api_key is None else ""
             endpoint_override = (
                 "GOOGLE_VERTEX_BASE_URL" if project else "GOOGLE_GEMINI_BASE_URL"
             )
@@ -1001,7 +1037,7 @@ def _org_tts(
                     voice_name=voice,
                     vertexai=True,
                     project=project,
-                    location=gemini_vertex_location(),
+                    location=google_cloud.location(),
                 )
         if not key.strip():
             raise ValueError(
@@ -1344,11 +1380,22 @@ def build_stt(
             )
         return byo
 
-    house_kwargs: dict[str, Any] = {"model": settings.deepgram_model}
+    # Spoken numbers as digits where Deepgram can ("three hundred" as "300"): a
+    # product code or an order number is then searched as written. A call
+    # with no language runs English; another code (AMD's "multi") gets none.
+    caps = SUPPORTED_LANGUAGES.get(language or "en")
+    numerals = caps is not None and caps.deepgram_numerals
+    house_kwargs: dict[str, Any] = {
+        "model": settings.deepgram_model,
+        "numerals": numerals,
+    }
     if language:
         house_kwargs["language"] = language
     if org_matches:
-        kwargs = {"model": org.params.get("model") or settings.deepgram_model}
+        kwargs = {
+            "model": org.params.get("model") or settings.deepgram_model,
+            "numerals": numerals,
+        }
         if language:
             kwargs["language"] = language
         if org.api_key is not None:

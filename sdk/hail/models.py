@@ -22,7 +22,14 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 E164 = re.compile(r"^\+[1-9][0-9]{1,14}$", re.ASCII)
 
@@ -704,6 +711,21 @@ def fold_prefix(value: Any) -> Any:
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def _validate_prefix(v: str | None, field: str | None) -> str | None:
+    """Mirror of the server's prefix rule. An empty name prefix means none."""
+    if v is None:
+        return v
+    v = v.strip().lower()
+    if not v and field == "local_prefix_name":
+        return None
+    if not LOCAL_PREFIX.match(v):
+        raise ValueError(
+            "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
+            "with no leading or trailing '-'"
+        )
+    return v
+
+
 def _move_deprecated_prefix_fields(data: Any) -> Any:
     """Read an old prefix field name as its new name (request models)."""
     if not isinstance(data, dict):
@@ -724,7 +746,9 @@ class EmailDomainCreate(BaseModel):
     """Body for ``POST /email-domains``.
 
     For ``kind='hail_mail'``, ``domain`` is omitted; the server composes
-    ``<local_prefix_workspace>+<local_prefix_name>@<HAIL_MAIL_BASE_DOMAIN>``.
+    ``<local_prefix_workspace>+<local_prefix_name>@<HAIL_MAIL_BASE_DOMAIN>``,
+    or ``<local_prefix_workspace>@<HAIL_MAIL_BASE_DOMAIN>`` when
+    ``local_prefix_name`` is null or empty.
     Prefixes are optional in the body — when omitted the server falls back
     to the operator's env-var defaults. For ``kind='custom'``, ``domain``
     is required and the prefix fields must be omitted.
@@ -778,16 +802,8 @@ class EmailDomainCreate(BaseModel):
 
     @field_validator("local_prefix_workspace", "local_prefix_name")
     @classmethod
-    def _validate_local_prefix(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        v = v.strip().lower()
-        if not LOCAL_PREFIX.match(v):
-            raise ValueError(
-                "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-                "with no leading or trailing '-'"
-            )
-        return v
+    def _validate_local_prefix(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _validate_prefix(v, info.field_name)
 
     @model_validator(mode="after")
     def _kind_field_consistency(self):
@@ -824,6 +840,7 @@ class EmailDomainPatch(BaseModel):
     * Inbound action — ``inbound_enabled``, ``forward_to``,
       ``webhook_url`` (empty string clears it; the server returns the new
       plaintext secret once when set), ``forward_rate_per_hour``.
+    * Send switch — ``sends_enabled`` (``kind='custom'`` rows only).
     * Agent route — ``email_agent_id`` (null stops replies) and
       ``email_agent_scope`` (``members`` or ``anyone``). A new agent starts
       at ``members`` unless the call names a scope.
@@ -837,21 +854,14 @@ class EmailDomainPatch(BaseModel):
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    sends_enabled: bool | None = None
     email_agent_id: UUID | None = None
     email_agent_scope: EmailAgentScope | None = None
 
     @field_validator("local_prefix_workspace", "local_prefix_name")
     @classmethod
-    def _validate_local_prefix(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        v = v.strip().lower()
-        if not LOCAL_PREFIX.match(v):
-            raise ValueError(
-                "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-                "with no leading or trailing '-'"
-            )
-        return v
+    def _validate_local_prefix(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _validate_prefix(v, info.field_name)
 
     @model_validator(mode="before")
     @classmethod
@@ -907,7 +917,8 @@ class EmailDomainResponse(BaseModel):
     organization_id: UUID
     kind: EmailDomainKind
     domain: str
-    # ``<workspace>+<name>@<base>`` for a hail_mail row; None for custom.
+    # ``<workspace>[+<name>]@<base>`` for a hail_mail row; None for custom.
+    # ``local_prefix_name`` is None for a bare ``<workspace>@<base>``.
     local_prefix_workspace: str | None = None
     local_prefix_name: str | None = None
     # Deprecated: the same values under their old names.
@@ -925,6 +936,8 @@ class EmailDomainResponse(BaseModel):
     forward_to: list[str] | None = None
     webhook_url: str | None = None
     forward_rate_per_hour: int | None = None
+    # False: a custom domain turned off for sending. Always True for hail_mail.
+    sends_enabled: bool = True
     # Populated only by PATCH responses that minted or rotated a webhook
     # secret. The plaintext is returned once and never echoed on subsequent
     # GETs — the server stores only the encrypted form.

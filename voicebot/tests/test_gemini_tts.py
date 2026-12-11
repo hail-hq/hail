@@ -12,13 +12,11 @@ from hailhq.voicebot.pipeline import ResolvedLayer, build_tts
 from livekit.plugins.google.beta import gemini_tts
 
 
-@pytest.mark.parametrize("mode", ["house-api", "workspace", "vertex"])
+@pytest.mark.parametrize("mode", ["workspace", "vertex"])
 async def test_gemini_synthesizes_with_the_correct_credentials(monkeypatch, mode):
-    monkeypatch.setattr(
-        settings, "google_cloud_project", "" if mode == "house-api" else "hail-speech"
-    )
+    # Hail's own voice runs on Vertex AI; a workspace key calls the Gemini API.
+    monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
     monkeypatch.setattr(settings, "google_cloud_location", "eu")
-    monkeypatch.setattr(settings, "gemini_api_key", "house-key")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -56,7 +54,8 @@ async def test_gemini_synthesizes_with_the_correct_credentials(monkeypatch, mode
         )
         renderer = build_tts(org, language="en")
         try:
-            assert type(renderer) is gemini_tts.TTS
+            # Gemini does not read <spell> tags: it gets text without them.
+            assert type(renderer._wrapped) is gemini_tts.TTS
             async with renderer.synthesize("Good morning.") as stream:
                 assert (
                     sum([chunk.frame.samples_per_channel async for chunk in stream])

@@ -9,6 +9,7 @@ import pytest
 from hailhq.core import call_flows, inbound_calls
 from hailhq.core.billing import CALL_META_PLAN_ONLY
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.flow_runtime import FlowSnapshot
 from hailhq.core.models import (
@@ -1421,6 +1422,22 @@ def test_only_a_reason_hail_writes_reads_back(direction, value):
     assert call.caller_hidden_reason is None
     assert CallResponse.model_validate(call).caller_hidden_reason is None
     assert "caller_hidden_reason" not in call_event_data(call)
+
+
+@pytest.mark.parametrize("default", [0, -1])
+async def test_an_inbound_call_always_has_a_limit(async_session, monkeypatch, default):
+    """Every call has a time limit, even when the agent, the workspace and
+    the deployment set none."""
+
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", default)
+    _, agent, _ = await _seed(async_session)
+    agent.max_duration_seconds = None
+    await async_session.commit()
+    outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, inbound_calls.Accepted)
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.max_duration_seconds == DEFAULT_CALL_LIMIT_SECONDS
+    assert outcome.metadata["max_duration_seconds"] == DEFAULT_CALL_LIMIT_SECONDS
 
 
 # Call flows -------------------------------------------------------------------

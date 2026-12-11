@@ -6,8 +6,100 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
+- Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
+- Calls: most of your agent's turns go straight to the point, without an acknowledgement.
+- Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
+- Calls, texts and email: your agent mentions the other person's local time or where they are only when the task needs it.
+
+## [0.55.0] (2026-12-11)
+
+Calls and texts that read like sales or promotional messages go out only when you mark them as marketing, and your agent never texts one.
+Your agent keeps calls quick.
+Set up your own email domain, turn it on or off, and change your hail-mail address from your AI assistant.
+
+Component versions cut alongside this release:
+**`sdk-v0.33.0`** (PyPI), **`cli-v0.48.0`** (Homebrew + GitHub Releases), MCP registry **0.10.0**.
+One database migration: a hail-mail address may have no name after the `+`.
+
+### Added
+
+- Calls and texts sent with an API key or MCP that look like sales or promotional messages need `message_type: "marketing"`. Without it, Hail refuses the send with `403` and says what to change. Hail also refuses a marketing call or text whose content shows the recipient did not agree to hear from you.
+- Texts your agent writes that look like sales or promotional messages are not sent.
+- Email: turn sending from a custom domain on or off from MCP (`set_email_domain_sending`), the CLI (`hail email domain sending`) and the SDK (`sends_enabled`).
+- MCP: set up your own email domain from your AI assistant: `check_email_domain`, `add_email_domain`, `get_email_domain`, `check_email_domain_dns`, `verify_email_domain` and `delete_email_domain`.
+- Email: the name after the `+` in a hail-mail address is optional. Send `local_prefix_name` as `null` or `""` for `<workspace>@<base>` (CLI: `--local-prefix-name ""`, SDK: `local_prefix_name=""`, or `clear_local_prefix_name=True` on `patch`). Change the address later from MCP (`set_hail_mail_address`) or the CLI (`hail email domain address`).
+
+### Changed
+
+- Calls: your agent keeps calls quick. It acknowledges in a word or two, reads back only details that are costly to get wrong, and files a help desk request without reading it all back.
+- Knowledge base: your agent reads the text around the best match in a document, so a data sheet whose tables are split across pages gives the right figure.
+- Calls: your agent reads product and model codes without saying "dash", and says it only when the caller asks to hear the code again.
+
+## [0.54.0] (2026-12-10)
+
+Your agent searches your documents during calls, texts, and email, understands product codes even when they are misheard, and offers the closest codes when none match exactly.
+On a call, your agent can send the answer by text or email, and it answers the caller when they reply.
+
+Component versions cut alongside this release:
+**`cli-v0.47.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Added
+
+- Knowledge base: your agent searches your documents again with other spellings when the first passages do not answer, and tells the caller it is checking.
+- Knowledge base: when a product code matches none in your files, your agent offers the closest codes.
+- Calls: the knowledge search reads the caller's last few sentences together, and spoken numbers are written as digits where speech recognition can.
+- Calls: your agent can follow up by email even when the caller's address is not saved, and answers their reply.
+
+### Changed
+
+- Call recordings are made by the voicebot itself and no longer use LiveKit recording minutes. Each is one stereo file, the agent on the left and everyone else on the right, including the person a call is handed over to and keypad tones.
+- Calls: long numbers and codes are read with a clear pause between groups, in every voice.
+- Calls: asked to say a number or code more slowly, the agent says it two characters at a time.
+
+### Fixed
+
+- Calls: every voice pauses between the groups of a long number without saying "point".
+
+## [0.53.0] (2026-12-09)
+
+Your agent waits quietly when someone asks it to hold, and reads long numbers and codes slowly, one group at a time.
+Give an agent an email address and it answers that email inbox right away.
+
+Component versions cut alongside this release:
+**`cli-v0.46.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Added
+
+- Agents with help desk tools on get default steps for them: check the person's tickets first, add to an open ticket instead of opening another, check a new request with them before filing it, and speak of their request, not of tickets. The agent's own instructions win when they differ.
+- Calls: when the other person asks the agent to hold, it stays quiet until they speak again, and checks in every two minutes of silence while it waits.
+
+### Changed
+
+- Email: routing an address to an agent with Email off turns its Email on, instead of refusing. An agent that already answers another address keeps its Email setting.
+- Calls Hail places: the agent starts its greeting sooner after a person answers.
+- Calls: asked to say a number or code more slowly, the agent says it one group at a time and checks that you got it.
 - If one of Hail's voices stops working during a call, the agent goes on in a voice of the same gender when Hail knows the voice's gender, without switching back and forth or announcing the change.
 - Each tool call in a call's `tool_call` event now says whether it worked (`ok`, left out when Hail cannot tell), and Hail's own tools add when they ran (`started_at`, `ended_at`).
+- Every call has a time limit. `HAIL_VOICE_MAX_DURATION_SECONDS=0` no longer turns it off: 0 or less means 300 seconds.
+- Calls: only workspace members on the line hear how to change the agent's setup; other callers get a short apology.
+- Calls: the agent stays in the call's language and says it cannot switch, instead of offering to.
+- A call with `agent_id` that sends only part of `voice_config` keeps the agent's other settings, and its voice while the language stays the same.
+
+### Fixed
+
+- Calls: after a phone menu hands over to a person, the agent no longer speaks every few seconds of silence.
+- Calls: long spelled numbers and codes are read in short groups, with a pause between them.
+- Calls: no voice reads the agent's spelling markup aloud when it spells out a code or number.
+- Calls: a word heard inside hold music no longer ends a hold, and music on the line no longer makes the agent ask whether it can be heard.
+- Calls: after a silent stretch the agent asks whether the other person is still there, not to repeat themselves.
+- Calls: the agent acknowledges a request to wait once.
+- Calls: the agent gives details when asked, not before.
+- Calls: the agent presses a menu key only after the menu offers it.
+- Calls: the agent confirms the result before it ends a business call.
+- Calls: a slow database no longer delays the start of a call.
 
 ## [0.52.0] (2026-12-07)
 

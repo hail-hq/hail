@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import boto3
+from botocore.config import Config
 from hailhq.core.config import settings
 from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
-from sqlalchemy import ColumnElement, cast, func, update
+from sqlalchemy import ColumnElement, cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
+
+logger = logging.getLogger(__name__)
 
 
 def recording_enabled(workspace: bool | None, override: bool | None = None) -> bool:
@@ -73,6 +77,13 @@ def recording_storage():
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key or None,
             aws_secret_access_key=settings.s3_secret_key or None,
+            # Bounded, so a stuck upload at call end cannot hold the job
+            # process for minutes (botocore defaults: 60 s each, 5 tries).
+            config=Config(
+                connect_timeout=5,
+                read_timeout=30,
+                retries={"max_attempts": 3, "mode": "standard"},
+            ),
         )
     return _storage
 
@@ -100,6 +111,20 @@ async def recording_state(db: AsyncSession, call_id: UUID, **values) -> None:
         )
     await db.execute(
         statement.values(metadata_=Call.metadata_.op("||")(cast(values, JSONB)))
+    )
+
+
+async def link_recording(
+    db: AsyncSession, call_id: UUID, key: str, duration_ms: int
+) -> None:
+    """Point a call at its uploaded file, unless its recording already ended.
+
+    The caller then sets ``recording_status`` to ``ready``.
+    """
+    await db.execute(
+        update(Call)
+        .where(Call.id == call_id, _recording_transition_allowed("ready"))
+        .values(recording_s3_key=key, recording_duration_ms=duration_ms)
     )
 
 
@@ -158,13 +183,11 @@ async def apply_egress_info(db: AsyncSession, call: Call, info: api.EgressInfo) 
             and file.duration > 0
             and meta.get("recording_object_key")
         ):
-            await db.execute(
-                update(Call)
-                .where(Call.id == call.id, _recording_transition_allowed("ready"))
-                .values(
-                    recording_s3_key=meta["recording_object_key"],
-                    recording_duration_ms=file.duration // 1_000_000,
-                )
+            await link_recording(
+                db,
+                call.id,
+                meta["recording_object_key"],
+                file.duration // 1_000_000,
             )
             values["recording_status"] = "ready"
             values["recording_partial"] = info.status == api.EGRESS_LIMIT_REACHED
@@ -224,4 +247,66 @@ async def delete_recording(call: Call) -> None:
         await _delete_object(key)
     call.recording_s3_key = None
     call.recording_duration_ms = None
-    call.metadata_ = {**(call.metadata_ or {}), "recording_status": "erased"}
+    # The who-spoke-when timeline and the waveform describe the audio: they
+    # go with it.
+    meta = {
+        k: v
+        for k, v in (call.metadata_ or {}).items()
+        if k not in {"recording_speakers", "recording_waveform"}
+    }
+    call.metadata_ = {**meta, "recording_status": "erased"}
+
+
+# A recording made in the voicebot finishes at most a minute or two after its
+# call ends. Past this, its job process died mid-call or mid-upload.
+STALE_RECORDING_SECONDS = 15 * 60
+
+
+async def sweep_stale_recordings(db: AsyncSession) -> list[UUID]:
+    """Mark recordings the voicebot never finished as ``failed``.
+
+    Only voicebot recordings (no Egress id): LiveKit Egress reports its own
+    end. Deletes any object an upload left behind, so a failed recording
+    keeps no audio. Rows another transaction holds are skipped.
+    """
+    calls = (
+        (
+            await db.execute(
+                select(Call)
+                .where(
+                    Call.metadata_["recording_status"].astext.in_(
+                        ("recording", "processing")
+                    ),
+                    Call.metadata_["recording_egress_id"].astext.is_(None),
+                    Call.ended_at.is_not(None),
+                    Call.ended_at
+                    < func.now() - timedelta(seconds=STALE_RECORDING_SECONDS),
+                )
+                .order_by(Call.id)
+                .with_for_update(skip_locked=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    failed = []
+    storage_down = False
+    for call in calls:
+        key = (call.metadata_ or {}).get("recording_object_key")
+        if key and storage_down:
+            continue  # Each try waits out the client's retries: one per sweep.
+        try:
+            if key:
+                await _delete_object(key)
+        except Exception:
+            # Storage down: keep the status, so the next sweep retries.
+            logger.warning(
+                "stale recording object not deleted for call_id=%s",
+                call.id,
+                exc_info=True,
+            )
+            storage_down = True
+            continue
+        await recording_state(db, call.id, recording_status="failed")
+        failed.append(call.id)
+    return failed

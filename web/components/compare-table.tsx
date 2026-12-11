@@ -1,6 +1,6 @@
 import type { LLMRow, STTRow, TTSRow } from "@/lib/types";
 import { CopyableCode } from "./copyable-code";
-import { isStale, daysSince } from "@/lib/staleness";
+import { StalePill } from "./verified-cell";
 import {
   formatCloning,
   langs,
@@ -18,12 +18,6 @@ import {
 
 type Cell = React.ReactNode;
 type CompareRow = { label: string; cells: Cell[]; emphasis?: boolean };
-
-function StaleMaybe({ date, asOf }: { date: string; asOf?: Date }) {
-  return isStale(date, 30, asOf) ? (
-    <span className="stale-pill">Stale {daysSince(date, asOf)}d</span>
-  ) : null;
-}
 
 function CompareGrid({
   category,
@@ -100,12 +94,10 @@ export function LLMCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: LLMRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -154,7 +146,7 @@ export function LLMCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },
@@ -182,12 +174,10 @@ export function STTCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: STTRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -216,7 +206,7 @@ export function STTCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },
@@ -244,12 +234,10 @@ export function TTSCompareTable({
   models,
   currentIds,
   removable = true,
-  asOf,
 }: {
   models: TTSRow[];
   currentIds: string[];
   removable?: boolean;
-  asOf?: Date;
 }) {
   const rows: CompareRow[] = [
     {
@@ -293,7 +281,7 @@ export function TTSCompareTable({
       cells: models.map((m) => (
         <span>
           <span className="compare-verified-date">{m.last_verified}</span>
-          <StaleMaybe date={m.last_verified} asOf={asOf} />
+          <StalePill date={m.last_verified} />
         </span>
       )),
     },

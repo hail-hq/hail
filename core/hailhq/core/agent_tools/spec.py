@@ -142,8 +142,16 @@ class ToolContext:
     # returned (a handover dial that ended). The text is an instruction.
     prompt: Callable[[str], Awaitable[None]] | None = None
     inbound_email_id: uuid.UUID | None = None
+    # Hold: stay quiet until the other party speaks again. Returns whether
+    # the hold started (not during a phone menu). None outside a live
+    # session.
+    hold: Callable[[], Awaitable[bool]] | None = None
     # The call's time limit; None outside a call or on a call without one.
     time_limit: TimeLimit | None = None
+    # Search the business's documents with the given queries; the answer is
+    # text for the model. None when the agent or workspace does not use the
+    # knowledge base (search_knowledge).
+    search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +183,11 @@ class ToolSpec:
     # ToolContext fields the tool cannot run without ("api", "time_limit").
     # A call whose context leaves one of them None does not get the tool.
     needs: frozenset[str] = frozenset()
+    # True for a tool only a workspace member on the line gets (the person's
+    # number matches a member's). Everyone else is the business's customer:
+    # the voicebot leaves the tool out, and the prompt's sentence about it
+    # falls back to its ToolLine ``without`` text.
+    members_only: bool = False
 
 
 def fit_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:

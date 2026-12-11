@@ -9,6 +9,7 @@ from hailhq.core.email_ingest import (
     _persist_one,
     ingest_inbound,
 )
+from hailhq.core.hail_mail import org_prefix_from_id
 from hailhq.core.models import (
     Email,
     EmailAttachment,
@@ -17,6 +18,7 @@ from hailhq.core.models import (
     RetiredHailMailAddress,
 )
 from hailhq.core.providers.email.inbound.base import InboundMessage
+from hailhq.core.system_email import noreply_address
 from sqlalchemy import func, select, text
 
 FIX = Path(__file__).parent / "fixtures" / "inbound"
@@ -1986,3 +1988,74 @@ async def test_mail_to_an_address_the_same_org_retired_arrives(async_session):
 
     result = await _ingest_to(async_session, "own", "alice+old@mail.hail.so")
     assert len(result.email_ids) == 1
+
+
+def _bare_inbound_domain(org_id, workspace_prefix="alice"):
+    domain = _make_inbound_domain(org_id, workspace_prefix)
+    domain.local_prefix_name = None
+    domain.domain = f"{workspace_prefix}@mail.hail.so"
+    return domain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recipient",
+    ["alice@mail.hail.so", "alice+sales@mail.hail.so", "ALICE@mail.hail.so"],
+)
+async def test_a_bare_address_receives_its_mail_and_aliases(async_session, recipient):
+    org = uuid.uuid4()
+    async_session.add(_bare_inbound_domain(org))
+    await async_session.commit()
+
+    result = await _ingest_to(async_session, f"bare-{recipient}", recipient)
+
+    assert len(result.email_ids) == 1
+    email = await async_session.get(Email, result.email_ids[0])
+    assert email.organization_id == org
+
+
+@pytest.mark.asyncio
+async def test_mail_to_a_bare_address_another_org_retired_is_dropped(async_session):
+    async_session.add(_make_inbound_domain(uuid.uuid4(), "alice", "acme"))
+    async_session.add(
+        RetiredHailMailAddress(
+            local_prefix_workspace="alice",
+            local_prefix_name="",
+            organization_id=uuid.uuid4(),
+        )
+    )
+    await async_session.commit()
+
+    dropped = await _ingest_to(async_session, "bare-gone", "alice@mail.hail.so")
+    assert dropped.email_ids == []
+    assert dropped.skipped_recipients == ["alice@mail.hail.so"]
+
+    kept = await _ingest_to(async_session, "bare-kept", "alice+acme@mail.hail.so")
+    assert len(kept.email_ids) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_holders_bare_address_arrives_even_if_another_org_retired_it(
+    async_session,
+):
+    async_session.add(_bare_inbound_domain(uuid.uuid4()))
+    async_session.add(
+        RetiredHailMailAddress(
+            local_prefix_workspace="alice",
+            local_prefix_name="",
+            organization_id=uuid.uuid4(),
+        )
+    )
+    await async_session.commit()
+
+    result = await _ingest_to(async_session, "bare-live", "alice@mail.hail.so")
+
+    assert len(result.email_ids) == 1
+
+
+def test_noreply_address_of_a_bare_address_uses_the_org_token():
+    org = uuid.uuid4()
+    assert (
+        noreply_address(org, None, "mail.hail.so")
+        == f"noreply+{org_prefix_from_id(org)}@mail.hail.so"
+    )

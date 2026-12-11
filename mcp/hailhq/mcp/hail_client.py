@@ -46,7 +46,10 @@ from hailhq.core.schemas import (
     ContactCreate,
     ContactEntry,
     ContactListResponse,
+    DomainCheckResponse,
     EmailCreate,
+    EmailDomainCreate,
+    EmailDomainDnsCheck,
     EmailDomainListResponse,
     EmailDomainPatch,
     EmailDomainResponse,
@@ -361,6 +364,37 @@ class HailClient:
         resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
         return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
 
+    async def set_email_domain_sending(
+        self, domain_id: str, *, sends_enabled: bool
+    ) -> dict[str, Any]:
+        """PATCH /email-domains/{id} — turn sending from a custom domain on or off."""
+        body: dict[str, Any] = {"sends_enabled": sends_enabled}
+        EmailDomainPatch.model_validate(body)
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def set_hail_mail_address(
+        self,
+        domain_id: str,
+        *,
+        workspace_prefix: str | None = None,
+        name_prefix: str | None = None,
+        remove_name: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /email-domains/{id} — change the hail-mail address prefixes."""
+        body: dict[str, Any] = {}
+        if workspace_prefix is not None:
+            body["local_prefix_workspace"] = workspace_prefix
+        if remove_name:
+            body["local_prefix_name"] = None
+        elif name_prefix is not None:
+            body["local_prefix_name"] = name_prefix
+        EmailDomainPatch.model_validate(body)
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.patch(f"/email-domains/{domain_id_}", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
     async def get_agent(self, agent_id: str) -> dict[str, Any]:
         agent_id_ = _path_id(agent_id, name="agent_id")
         resp = await self._client.get(f"/agents/{agent_id_}")
@@ -384,6 +418,43 @@ class HailClient:
         """DELETE /agents/{id} — 204; the API clears routing on its numbers."""
         agent_id_ = _path_id(agent_id, name="agent_id")
         _decode_empty(await self._client.delete(f"/agents/{agent_id_}"))
+
+    async def check_email_domain(self, domain: str) -> dict[str, Any]:
+        """GET /email-domains/check-domain — does the domain already receive mail?"""
+        resp = await self._client.get(
+            "/email-domains/check-domain", params={"domain": domain}
+        )
+        return DomainCheckResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def add_email_domain(self, domain: str) -> dict[str, Any]:
+        """POST /email-domains with kind=custom — returns the DNS records to publish."""
+        body = EmailDomainCreate.model_validate(
+            {"kind": "custom", "domain": domain}
+        ).model_dump(mode="json", exclude_none=True)
+        resp = await self._client.post("/email-domains", json=body)
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def get_email_domain(self, domain_id: str) -> dict[str, Any]:
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.get(f"/email-domains/{domain_id_}")
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def verify_email_domain(self, domain_id: str) -> dict[str, Any]:
+        """POST /email-domains/{id}/verify — re-reads the domain's DNS status."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.post(f"/email-domains/{domain_id_}/verify")
+        return EmailDomainResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def check_email_domain_dns(self, domain_id: str) -> dict[str, Any]:
+        """GET /email-domains/{id}/dns-check — the DNS host and each record's state."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.get(f"/email-domains/{domain_id_}/dns-check")
+        return EmailDomainDnsCheck.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def delete_email_domain(self, domain_id: str) -> None:
+        """DELETE /email-domains/{id} — 204; 409 once the domain has sent email."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        _decode_empty(await self._client.delete(f"/email-domains/{domain_id_}"))
 
     # ------------------------------------------------------------------ #
     # /knowledge

@@ -71,6 +71,7 @@ from hailhq.core.call_allowance import (
     shorter_limit,
 )
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
@@ -769,7 +770,7 @@ async def start_agent_step(
     limit = (
         agent.max_duration_seconds
         or (workspace.max_duration_seconds if workspace else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     if (call.metadata_ or {}).get(CALL_META_PLAN_ONLY) and call.max_duration_seconds:
         # Only the plan pays: the call start held plan minutes for the limit
@@ -882,7 +883,7 @@ async def _answer_or_refuse(
     max_duration = (
         (agent.max_duration_seconds if agent else None)
         or (workspace.max_duration_seconds if workspace else None)
-        or settings.hail_voice_max_duration_seconds
+        or default_call_limit_seconds()
     )
     # The flow's switch records the whole call, whatever the agent says.
     # Off: the first agent's own choice (None follows the workspace); a

@@ -1085,7 +1085,7 @@ wheels = [
 
 [[package]]
 name = "hail-sdk"
-version = "0.32.0"
+version = "0.33.0"
 source = { editable = "sdk" }
 dependencies = [
     { name = "httpx" },
@@ -1253,7 +1253,7 @@ provides-extras = ["knowledge", "dev"]
 
 [[package]]
 name = "hailhq-mcp"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "mcp" }
 dependencies = [
     { name = "fastapi" },
@@ -1303,6 +1303,7 @@ version = "0.1.0"
 source = { editable = "voicebot" }
 dependencies = [
     { name = "asyncpg" },
+    { name = "av" },
     { name = "grpcio" },
     { name = "hailhq-core", extra = ["knowledge"] },
     { name = "livekit" },
@@ -1318,6 +1319,7 @@ dependencies = [
     { name = "livekit-plugins-silero" },
     { name = "livekit-plugins-speechmatics" },
     { name = "livekit-plugins-xai" },
+    { name = "phonenumbers" },
     { name = "pillow" },
     { name = "pypdfium2" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -1337,6 +1339,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
+    { name = "av", specifier = ">=17.0.1" },
     { name = "grpcio", specifier = ">=1.83" },
     { name = "hailhq-core", extras = ["knowledge"], editable = "core" },
     { name = "httpx2", marker = "extra == 'dev'" },
@@ -1354,6 +1357,7 @@ requires-dist = [
     { name = "livekit-plugins-speechmatics", specifier = "~=1.8.8" },
     { name = "livekit-plugins-xai", specifier = ">=1.8.8" },
     { name = "mypy", marker = "extra == 'dev'" },
+    { name = "phonenumbers", specifier = ">=9.0.39" },
     { name = "pillow", specifier = ">=12" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'dev'", specifier = ">=3.2" },
     { name = "pypdfium2", specifier = ">=5,<6" },

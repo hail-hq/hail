@@ -10,8 +10,16 @@ from types import SimpleNamespace
 import pytest
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import answer_check, flow_walk, forward_ring
-from hailhq.voicebot.agent import handle_sip_disconnect
+from hailhq.voicebot import recording as call_recording
+from hailhq.voicebot.agent import (
+    finish_walk_recording,
+    handle_sip_disconnect,
+    recording_role,
+    start_call_recording,
+    stop_walk_capture,
+)
 from hailhq.voicebot.flow_walk import walk_until_agent
 from hailhq.voicebot.forward_ring import RingResult, forward_identity
 from hailhq.voicebot.spoken_lines import spoken_lines
@@ -698,3 +706,69 @@ async def test_flow_recording_records_agent_with_recording_off():
 
     await say_recording_notice(Session(), "de")
     assert said == [(spoken_lines("de").recording_notice, False)]
+
+
+# --- the walk's recording (the in-process recorder) ---------------------------
+
+
+class FakeRecorder:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def stop_capture(self) -> None:
+        self.events.append("stop_capture")
+
+    async def finish(self) -> None:
+        self.events.append("finish")
+
+
+def test_recording_role_names_ring_legs():
+    assert recording_role(forward_identity(CALL_ID, 1), CALL_ID) == "handover_contact"
+    assert recording_role(f"human-{CALL_ID}-1", CALL_ID) == "handover_contact"
+    assert recording_role("sip_caller", CALL_ID) == "caller"
+
+
+async def test_walk_records_in_process(monkeypatch):
+    """A flow that records the call: the walk starts this voicebot's own
+    recorder (main's design), which names each ring leg on the timeline."""
+    seen = {}
+    recorder = FakeRecorder()
+
+    async def start(call_id, room, role_of):
+        seen["role"] = role_of(forward_identity(CALL_ID, 1))
+        return recorder
+
+    async def egress(*_a):
+        raise AssertionError("LiveKit Egress must not start")
+
+    monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod.CallRecorder, "start", start)
+    monkeypatch.setattr(agent_mod, "start_recording", egress)
+    assert await start_call_recording(FakeJobContext(), CALL_ID) is recorder
+    assert seen["role"] == "handover_contact"
+
+
+async def test_walk_recording_ends_with_the_call(monkeypatch):
+    """No agent took the call over: the walk's shutdown stops the capture
+    at once and saves the file after the call row."""
+    monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
+    recorder = FakeRecorder()
+    task = asyncio.ensure_future(asyncio.sleep(0, result=recorder))
+    await task
+    stop_walk_capture(task)
+    assert recorder.events == ["stop_capture"]
+    await finish_walk_recording(FakeJobContext(), CALL_ID, task)
+    assert recorder.events == ["stop_capture", "stop_capture", "finish"]
+
+
+async def test_walk_recording_on_egress_stops_the_egress(monkeypatch):
+    stopped = []
+
+    async def stop(call_id, _api, _room):
+        stopped.append(call_id)
+
+    monkeypatch.setattr(call_recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    task = asyncio.ensure_future(asyncio.sleep(0, result=None))
+    await finish_walk_recording(FakeJobContext(), CALL_ID, task)
+    assert stopped == [CALL_ID]

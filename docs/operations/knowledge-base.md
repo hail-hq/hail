@@ -51,14 +51,22 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 ## What runs where
 
-| Step                                  | Process                      | Notes                                                                                    |
-| ------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------- |
-| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT       |
-| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file    |
-| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces    |
-| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request           |
-| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                            |
-| Calls                                 | Each call process            | Loads pieces + vectors during the greeting; top 3 pieces per turn, before the model call |
+| Step                                  | Process                      | Notes                                                                                 |
+| ------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
+| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT    |
+| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file |
+| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces |
+| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request        |
+| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                         |
+| Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn       |
+
+Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request, about 0.6 cents on the house Sonnet model with prompt caching (about 2,000 new input tokens), and about 1 to 1.5 s; each query adds one embedding request of a few dozen tokens.
+
+Text around the best match (`with_window` in [`core/hailhq/core/knowledge/index.py`](../../core/hailhq/core/knowledge/index.py)): every agent search (call turns, `search_knowledge` on calls, texts and email) reads the best piece first, then the pieces before and after it in its document, in document order, one more on each side at a time, the text around it at most 2 pieces' worth (`WINDOW_PIECES` minus 1, about 3,200 characters) and 8 pieces each side (`WINDOW_SPAN`). The window adds to the 5 or 6 pieces and replaces none of them, so a search keeps every piece it found before: at most about 800 tokens more per search (about 0.25 cents on the house Sonnet model, and little added reply time). When a code matched, the closest code's pieces come first, then the window and the other pieces; a piece in both is read once. Why: a data sheet's tables are often split over several small pieces, and the search finds the piece that names the question's words (a back-up output table) while the answer sits two pieces away (the grid output table). Spreadsheet rows stand alone. `POST /v1/knowledge/search` stays a plain ranked list.
+
+Closest codes ([`core/hailhq/core/knowledge/codes.py`](../../core/hailhq/core/knowledge/codes.py)): when the searched words hold a number of two or more digits and a code letter part, Hail compares them with the workspace's serial ID tags (`knowledge_tag_values` that are on a file) part by part, and adds up to 3 closest codes with the pieces of the best one first. No model call; about 40 ms for 3,500 codes. A workspace without serial ID tags gets no suggestions: run the tag backfill below.
+
+Deepgram writes spoken numbers as digits (`numerals`) in the languages its docs list for it (`deepgram_numerals` in [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py)).
 
 The worker polls every 5 s (`HAIL_KNOWLEDGE_POLL_SECONDS`, code default; 0 turns it off). Untouched uploads are deleted after 24 hours (upload sweep). A document not ready one day after it was added fails. A workspace with more than 5,000 pieces is searched in SQL during calls instead of in memory.
 
@@ -106,10 +114,10 @@ It prints one line per file (ids and counts) and a total. Then run the two SQL c
 
 ## Embedding model
 
-A hosted, OpenAI-compatible `/embeddings` API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
+A hosted embedding API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
 
-- `HAIL_EMBEDDING_BASE_URL`: `https://generativelanguage.googleapis.com/v1beta/openai` (Gemini). Requests go to `<base>/embeddings`.
-- `HAIL_EMBEDDING_API_KEY`: empty, so `GEMINI_API_KEY` (in `.env`) is used while the base URL is Google's. A Google key is never sent to another host. No key at all: keyword search only, one warning per process.
+- `HAIL_EMBEDDING_BASE_URL`: empty, so the model runs on Vertex AI (`:predict`, 100 texts per request) as Hail's Google Cloud service account (`GOOGLE_CLOUD_PROJECT`). No task type is sent, so the vectors match the Gemini API's and pieces embedded there need no re-embed. Set: an OpenAI-compatible API; requests go to `<base>/embeddings`.
+- `HAIL_EMBEDDING_API_KEY`: the Bearer token of a set base URL. Neither a Google Cloud project nor a base URL with a key: keyword search only, one warning per process.
 - `HAIL_EMBEDDING_MODEL`: `gemini-embedding-001`.
 - `HAIL_EMBEDDING_DIMENSIONS`: `1536`, the width of `knowledge_pieces.embedding` (`halfvec(1536)`).
 - `HAIL_EMBEDDING_MIN_SIMILARITY`: `0.5`, the cosine floor for a piece found by meaning only. Set it with the model (table below).
@@ -118,11 +126,11 @@ The request is `{"model", "input", "dimensions"}`. Every vector is L2-normalized
 
 Measured 2026-11-24 with 6 invented manual sections and 14 questions in 7 languages, 1536 dimensions:
 
-| Model                    | Endpoint                                                     | Right piece first | Right piece cosine | Off-topic best | Floor to set |
-| ------------------------ | ------------------------------------------------------------ | ----------------- | ------------------ | -------------- | ------------ |
-| `gemini-embedding-001`   | `generativelanguage.googleapis.com/v1beta/openai/embeddings` | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
-| `text-embedding-3-small` | `api.openai.com/v1/embeddings`                               | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
-| `text-embedding-3-large` | `api.openai.com/v1/embeddings`                               | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
+| Model                    | Endpoint                                                                                                      | Right piece first | Right piece cosine | Off-topic best | Floor to set |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------ | -------------- | ------------ |
+| `gemini-embedding-001`   | Vertex AI `:predict` (measured on `generativelanguage.googleapis.com/v1beta/openai/embeddings`, same vectors) | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
+| `text-embedding-3-small` | `api.openai.com/v1/embeddings`                                                                                | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
+| `text-embedding-3-large` | `api.openai.com/v1/embeddings`                                                                                | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
 
 One request takes 0.3 to 0.5 s from Europe. A question in one language finds an English piece with no word in common.
 
@@ -132,7 +140,7 @@ LiveKit's preemptive generation (on by default) runs the reply on the caller's w
 
 ### Changing the model or the provider
 
-1. Add `HAIL_EMBEDDING_BASE_URL`, `HAIL_EMBEDDING_API_KEY` (unless Gemini), `HAIL_EMBEDDING_MODEL` and `HAIL_EMBEDDING_MIN_SIMILARITY` with the new values to `.env.example` and `.env` (same lines in both), copy `.env` to the server, and restart the API and the voicebot.
+1. Add `HAIL_EMBEDDING_BASE_URL`, `HAIL_EMBEDDING_API_KEY`, `HAIL_EMBEDDING_MODEL` and `HAIL_EMBEDDING_MIN_SIMILARITY` with the new values to `.env.example` and `.env` (same lines in both), copy `.env` to the server, and restart the API and the voicebot.
 2. Searches compare only vectors of the new model (`knowledge_pieces.embedding_model`). Until a piece is re-embedded, keywords still find it.
 3. The ingest worker re-embeds every piece, 100 per request, at most 1,000 per tick. Watch it:
 

@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import schemas
-from hailhq.core.agent_tools.registry import all_tools
+from hailhq.core.agent_tools import hail_help
+from hailhq.core.agent_tools.registry import all_tools, call_tools
 from hailhq.core.agent_tools.send_email import (
     EMAIL_RUN_SPEC,
     MAX_ORG_NAME_CHARS,
@@ -80,14 +81,26 @@ def test_every_parameter_schema_is_object_typed():
         assert "properties" in t.parameters
 
 
+# The one address parameter: the caller's own email, spelled on the call,
+# for a follow-up when none is on file. The route caps and marks it.
+_CALLER_SPOKEN_ADDRESS = {("send_email", "email_address")}
+
+
 def test_no_tool_schema_accepts_raw_addresses():
-    # The agent must never hold a phone number or email address parameter.
+    # The agent must never hold a phone number or email address parameter,
+    # apart from the caller's own spoken email on a call.
     for t in all_tools():
         for prop in t.parameters["properties"]:
+            if (t.name, prop) in _CALLER_SPOKEN_ADDRESS:
+                continue
             assert "phone" not in prop
             assert "number" not in prop
             assert "address" not in prop
             assert prop != "email"
+
+
+def test_an_email_run_cannot_send_to_a_spoken_address():
+    assert "email_address" not in EMAIL_RUN_SPEC.parameters["properties"]
 
 
 async def test_end_call_invokes_hangup():
@@ -286,6 +299,24 @@ async def test_send_email_posts_recipient_name_not_address():
     assert path == "/internal/agent/send-email"
     assert payload["recipient_name"] == "Sarah Chen"
     assert "@" not in str(payload.get("recipient_name"))
+
+
+async def test_send_email_passes_a_spoken_address_whole():
+    """The route's length check refuses one that is too long, so the model
+    asks again; a cut address would reach the wrong mailbox."""
+    api = FakeApi(spoken="Email sent.")
+    tools = {t.name: t for t in all_tools()}
+    address = "a" * 300 + "@example.net"
+    await tools["send_email"].execute(
+        _ctx(api=api),
+        {
+            "recipient_name": "me",
+            "subject": "Summary",
+            "body_text": "Hi.",
+            "email_address": f" {address} ",
+        },
+    )
+    assert api.posts[0][1]["email_address"] == address
 
 
 def test_send_email_self_recipient_is_a_reserved_word_only():
@@ -816,3 +847,14 @@ def test_tools_field_names_every_call_tool(model):
     for spec in all_tools():
         if spec.on_every_call:
             assert spec.name in text, (model.__name__, spec.name)
+
+
+@pytest.mark.parametrize(
+    "model", [schemas.CallCreate, schemas.AgentCreate, schemas.AgentUpdate]
+)
+def test_tools_description_names_every_tool_each_call_keeps(model) -> None:
+
+    description = model.model_fields["tools"].description
+    for spec in call_tools():
+        if spec.on_every_call and spec.name != hail_help.SPEC.name:
+            assert spec.name in description, (model.__name__, spec.name)

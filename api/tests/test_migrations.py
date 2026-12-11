@@ -608,6 +608,63 @@ def test_0090_drops_the_old_hail_mail_prefix_columns(empty_db: str) -> None:
     _run_alembic(empty_db, ["upgrade", "head"])
 
 
+def test_0104_makes_the_hail_mail_name_optional(empty_db: str) -> None:
+    """0104 lets a hail-mail row have no name prefix (a bare address), and
+    downgrade stops while such a row exists."""
+    _run_alembic(empty_db, ["upgrade", "0103"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    org = "11111111-1111-1111-1111-111111111111"
+    other = "22222222-2222-2222-2222-222222222222"
+    insert = (
+        "INSERT INTO email_domains (organization_id, kind, domain, "
+        "verification_status, local_prefix_workspace, local_prefix_name) "
+        "VALUES (%s, 'hail_mail', %s, 'verified', %s, %s) RETURNING id"
+    )
+    with psycopg.connect(url, autocommit=True) as conn:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, (org, "acme@mail.example.com", "acme", None))
+        kept = conn.execute(
+            insert, (org, "acme+amber@mail.example.com", "acme", "amber")
+        ).fetchone()[0]
+
+    _run_alembic(empty_db, ["upgrade", "0104"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE email_domains SET local_prefix_name = NULL, "
+            "domain = 'acme@mail.example.com' WHERE id = %s",
+            (kept,),
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, (other, "globex+@mail.example.com", "globex", ""))
+        # Releasing a bare address records an empty name.
+        conn.execute("DELETE FROM email_domains WHERE id = %s", (kept,))
+        assert conn.execute(
+            "SELECT local_prefix_workspace, local_prefix_name "
+            "FROM retired_hail_mail_addresses"
+        ).fetchall() == [("acme", "")]
+        with pytest.raises(psycopg.errors.IntegrityError) as refused:
+            conn.execute(insert, (other, "acme@mail.example.com", "acme", None))
+        assert "workspace prefix acme is retired" in str(refused.value)
+        bare = conn.execute(
+            insert, (org, "acme@mail.example.com", "acme", None)
+        ).fetchone()[0]
+
+    with pytest.raises(RuntimeError, match="without a name prefix"):
+        _run_alembic(empty_db, ["downgrade", "0103"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE email_domains SET local_prefix_name = 'amber', "
+            "domain = 'acme+amber@mail.example.com' WHERE id = %s",
+            (bare,),
+        )
+    _run_alembic(empty_db, ["downgrade", "0103"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        assert "local_prefix_name IS NOT NULL" in _constraint_src(
+            conn, "email_domains_prefix_kind_consistency"
+        )
+    _run_alembic(empty_db, ["upgrade", "head"])
+
+
 def test_forward_queue_poll_index_exists(empty_db: str) -> None:
     """After 0010 a partial index covers the forward worker's 1s poll
     (status='queued' AND direction='outbound') so it never seq-scans

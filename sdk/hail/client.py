@@ -550,8 +550,10 @@ class _EmailDomainsResource:
         """Register an email domain.
 
         ``kind`` is ``'hail_mail'`` (server composes
-        ``<local_prefix_workspace>+<local_prefix_name>@<base>``) or
+        ``<local_prefix_workspace>+<local_prefix_name>@<base>``, or
+        ``<local_prefix_workspace>@<base>`` for ``local_prefix_name=""``) or
         ``'custom'`` (tenant DNS — server returns DKIM CNAMEs to publish).
+        Leaving ``local_prefix_name`` out lets the server pick a name.
         ``local_prefix_user`` / ``local_prefix_org`` are deprecated names of
         the two prefixes. Validation is deferred to the server so SDK and
         API stay in lockstep on the rule set.
@@ -639,18 +641,26 @@ class _EmailDomainsResource:
         forward_to: list[str] | None = None,
         webhook_url: str | None = None,
         forward_rate_per_hour: int | None = None,
+        sends_enabled: bool | None = None,
         email_agent_id: str | UUID | None = None,
         email_agent_scope: str | None = None,
         clear_email_agent: bool = False,
+        clear_local_prefix_name: bool = False,
     ) -> EmailDomainResponse:
         """Edit hail-mail prefixes, inbound action settings, and the agent route.
 
         Prefix edits (``local_prefix_workspace``/``local_prefix_name``; the
         deprecated names ``local_prefix_user``/``local_prefix_org`` still
-        work) only apply to hail_mail rows. Inbound action fields (``inbound_enabled``,
+        work) only apply to hail_mail rows. ``clear_local_prefix_name=True``
+        removes the name, so the address becomes ``<workspace>@<base>``;
+        passing it with a name raises ``ValueError``. Inbound action fields (``inbound_enabled``,
         ``forward_to``, ``webhook_url``, ``forward_rate_per_hour``) apply
         to any kind. Setting ``webhook_url`` mints a fresh secret and
         returns it once in the response's ``webhook_secret``.
+
+        ``sends_enabled=False`` turns a custom domain off: it is skipped as a
+        default sender, a send naming it is refused, and its agent stops
+        replying. ``True`` turns it back on. Only custom rows take it.
 
         ``email_agent_id`` makes an agent answer mail to this address;
         ``clear_email_agent=True`` stops that, and passing both raises
@@ -660,12 +670,20 @@ class _EmailDomainsResource:
         """
         if clear_email_agent and email_agent_id is not None:
             raise ValueError("use email_agent_id or clear_email_agent, not both")
+        if clear_local_prefix_name and (
+            local_prefix_name is not None or local_prefix_org is not None
+        ):
+            raise ValueError(
+                "use local_prefix_name or clear_local_prefix_name, not both"
+            )
         body: dict[str, Any] = _prefix_fields(
             local_prefix_workspace,
             local_prefix_name,
             local_prefix_user,
             local_prefix_org,
         )
+        if clear_local_prefix_name:
+            body["local_prefix_name"] = None
         if inbound_enabled is not None:
             body["inbound_enabled"] = inbound_enabled
         if forward_to is not None:
@@ -674,6 +692,8 @@ class _EmailDomainsResource:
             body["webhook_url"] = webhook_url
         if forward_rate_per_hour is not None:
             body["forward_rate_per_hour"] = forward_rate_per_hour
+        if sends_enabled is not None:
+            body["sends_enabled"] = sends_enabled
         if clear_email_agent:
             body["email_agent_id"] = None
         elif email_agent_id is not None:

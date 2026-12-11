@@ -34,16 +34,18 @@ from hailhq.core.knowledge.embed import DIMS
 from hailhq.core.knowledge.index import (
     CANDIDATES,
     MIN_IDF_PIECES,
+    WINDOW_SPAN,
     Hit,
     Piece,
     fuse,
+    has_neighbours,
     min_similarity,
 )
 from hailhq.core.knowledge.text import query_terms
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["MIN_KEYWORD_SCORE", "search_pieces", "vector_literal"]
+__all__ = ["MIN_KEYWORD_SCORE", "nearby_pieces", "search_pieces", "vector_literal"]
 
 # About one fairly rare word in common (no term counts in SQL).
 MIN_KEYWORD_SCORE = 1.5
@@ -87,13 +89,38 @@ _KEYWORDS = text("""
     """)
 
 _PIECES = text("""
-    SELECT p.id, p.document_id, d.name, p.text, p.page, p.csv_row
+    SELECT p.id, p.document_id, d.name, p.text, p.page, p.csv_row, p.ordinal
     FROM knowledge_pieces p
     JOIN knowledge_documents d ON d.id = p.document_id
     WHERE p.organization_id = :org
       AND d.organization_id = :org
       AND p.id = ANY(CAST(:ids AS uuid[]))
     """)
+
+_NEARBY = text("""
+    SELECT p.id, p.document_id, d.name, p.text, p.page, p.csv_row, p.ordinal
+    FROM knowledge_pieces p
+    JOIN knowledge_documents d ON d.id = p.document_id
+    WHERE p.organization_id = :org
+      AND d.organization_id = :org
+      AND p.document_id = :document
+      AND p.ordinal BETWEEN CAST(:ordinal AS integer) - CAST(:span AS integer)
+          AND CAST(:ordinal AS integer) + CAST(:span AS integer)
+      AND p.ordinal <> CAST(:ordinal AS integer)
+      AND p.csv_row IS NULL
+    """)
+
+
+def _piece(row) -> Piece:
+    return Piece(
+        id=row.id,
+        document_id=row.document_id,
+        document_name=row.name,
+        text=row.text,
+        page=row.page,
+        csv_row=row.csv_row,
+        ordinal=row.ordinal,
+    )
 
 
 def vector_literal(vector: Sequence[float] | np.ndarray) -> str:
@@ -146,15 +173,23 @@ async def search_pieces(
     rows = await db.execute(
         _PIECES, {"org": organization_id, "ids": [pid for pid, _ in best]}
     )
-    pieces = {
-        r.id: Piece(
-            id=r.id,
-            document_id=r.document_id,
-            document_name=r.name,
-            text=r.text,
-            page=r.page,
-            csv_row=r.csv_row,
-        )
-        for r in rows
-    }
+    pieces = {r.id: _piece(r) for r in rows}
     return [Hit(pieces[pid], score) for pid, score in best if pid in pieces]
+
+
+async def nearby_pieces(
+    db: AsyncSession, organization_id: UUID, piece: Piece
+) -> list[Piece]:
+    """As ``MemoryIndex.nearby``, in SQL."""
+    if not has_neighbours(piece):
+        return []
+    rows = await db.execute(
+        _NEARBY,
+        {
+            "org": organization_id,
+            "document": piece.document_id,
+            "ordinal": piece.ordinal,
+            "span": WINDOW_SPAN,
+        },
+    )
+    return [_piece(r) for r in rows]

@@ -45,7 +45,6 @@ def _stub_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-placeholder")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-placeholder")
-    monkeypatch.setenv("GEMINI_API_KEY", "test-google-placeholder")
     monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-test-placeholder")
     # The house chain skips a model whose key is empty in settings.
     monkeypatch.setattr(settings, "anthropic_api_key", "sk-ant-test-placeholder")
@@ -99,7 +98,7 @@ def test_build_llm_mode_a_returns_fallback_adapter(monkeypatch) -> None:
     monkeypatch.setattr(settings, "anthropic_backup_model", "claude-haiku-5-5")
     monkeypatch.setattr(settings, "openai_model", "gpt-4.1")
     monkeypatch.setattr(settings, "google_model", "gemini-3.5-flash-lite")
-    monkeypatch.setattr(settings, "gemini_api_key", "test-google-placeholder")
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     adapter = build_llm(None)
     assert isinstance(adapter, FallbackAdapter)
     inner = adapter._llm_instances
@@ -252,11 +251,11 @@ def test_org_chain_with_fallback_gives_each_model_one_try(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("google_model", "gemini_api_key"),
-    [("", "test-google-placeholder"), ("gemini-3.5-flash-lite", "")],
+    ("google_model", "google_cloud_project"),
+    [("", "test-project"), ("gemini-3.5-flash-lite", "")],
 )
-def test_build_llm_mode_a_skips_gemini_without_model_or_key(
-    monkeypatch, google_model: str, gemini_api_key: str
+def test_build_llm_mode_a_skips_gemini_without_model_or_project(
+    monkeypatch, google_model: str, google_cloud_project: str
 ) -> None:
     from hailhq.core.config import settings
 
@@ -264,7 +263,7 @@ def test_build_llm_mode_a_skips_gemini_without_model_or_key(
     monkeypatch.setattr(settings, "anthropic_backup_model", "claude-haiku-5-5")
     monkeypatch.setattr(settings, "openai_model", "gpt-4.1")
     monkeypatch.setattr(settings, "google_model", google_model)
-    monkeypatch.setattr(settings, "gemini_api_key", gemini_api_key)
+    monkeypatch.setattr(settings, "google_cloud_project", google_cloud_project)
     inner = build_llm(None)._llm_instances
     assert [m.model for m in inner] == [
         "claude-sonnet-5-5",
@@ -280,7 +279,7 @@ def test_build_llm_mode_a_without_anthropic_keys_uses_the_rest(monkeypatch) -> N
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     monkeypatch.setattr(settings, "anthropic_backup_model", "claude-haiku-5-5")
     monkeypatch.setattr(settings, "google_model", "gemini-3.5-flash-lite")
-    monkeypatch.setattr(settings, "gemini_api_key", "test-google-placeholder")
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     inner = build_llm(None)._llm_instances
     assert [m.model for m in inner] == ["gpt-4.1", "gemini-3.5-flash-lite"]
 
@@ -291,7 +290,7 @@ def test_build_llm_mode_a_with_no_keys_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     monkeypatch.setattr(settings, "openai_api_key", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "google_cloud_project", "")
     with pytest.raises(ProviderKeyError):
         build_llm(None)
 
@@ -400,7 +399,8 @@ def test_build_tts_elevenlabs_only_returns_single_instance(
     monkeypatch.setattr(settings, "cartesia_api_key", "")
 
     inst = build_tts()
-    assert isinstance(inst, elevenlabs_plugin.TTS)
+    # ElevenLabs does not read <spell> tags: it gets text without them.
+    assert isinstance(inst._wrapped, elevenlabs_plugin.TTS)
 
 
 def test_build_tts_no_keys_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -426,7 +426,7 @@ def test_build_tts_language_applies_to_every_instance() -> None:
 
     adapter = build_tts(language="fr")
     for inst in adapter._tts_instances:
-        assert inst._opts.language == "fr"
+        assert getattr(inst, "_wrapped", inst)._opts.language == "fr"
 
 
 def test_build_tts_no_language_keeps_plugin_default() -> None:
@@ -446,6 +446,16 @@ def test_build_stt_language_pins_deepgram() -> None:
 
     assert build_stt(language="fr")._opts.language == "fr"
     assert build_stt()._opts.language == "en-US"
+
+
+def test_build_stt_deepgram_writes_numbers_as_digits_where_it_can() -> None:
+    """Deepgram's numerals option, in the languages it supports."""
+    from hailhq.voicebot.pipeline import build_stt
+
+    assert build_stt(language="it")._opts.numerals is True
+    assert build_stt()._opts.numerals is True  # no language: English
+    assert build_stt(language="hi")._opts.numerals is False
+    assert build_stt(language="multi")._opts.numerals is False
 
 
 def test_build_stt_speechmatics_house() -> None:
@@ -831,7 +841,7 @@ def test_startup_capability_warnings_cartesia_empty_eleven_empty_lists_all_tts_l
 
 @pytest.mark.parametrize(
     "setting",
-    ["gemini_api_key", "google_cloud_project", "xai_api_key", "assemblyai_api_key"],
+    ["google_cloud_project", "xai_api_key", "assemblyai_api_key"],
 )
 def test_startup_capability_warnings_count_any_house_preset_for_english(
     monkeypatch: pytest.MonkeyPatch, setting: str
@@ -840,7 +850,6 @@ def test_startup_capability_warnings_count_any_house_preset_for_english(
     for key in (
         "cartesia_api_key",
         "eleven_api_key",
-        "gemini_api_key",
         "google_cloud_project",
         "xai_api_key",
         "assemblyai_api_key",
@@ -967,9 +976,8 @@ def test_elevenlabs_tagalog_sends_the_filipino_code() -> None:
     )
     tts = build_tts(org=org, language="tl")
     assert isinstance(tts, agents_tts.FallbackAdapter)
-    eleven = [
-        inst for inst in tts._tts_instances if isinstance(inst, elevenlabs_plugin.TTS)
-    ]
+    voices = [getattr(inst, "_wrapped", inst) for inst in tts._tts_instances]
+    eleven = [inst for inst in voices if isinstance(inst, elevenlabs_plugin.TTS)]
     assert len(eleven) == 2
     assert {inst._opts.language.language for inst in eleven} == {"fil"}
 

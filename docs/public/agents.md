@@ -31,8 +31,17 @@ CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
 all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
-(add time to the call), `send_dtmf` (keypad presses) and Hail's settings
-guide.
+(add time to the call), `send_dtmf` (keypad presses) and
+`wait_for_other_party` (stay quiet while the other person checks
+something). `search_knowledge` (search your documents again) is on
+whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
+the line (their profile phone number matches); other callers get a short
+apology instead of setup steps.
+
+A call with `agent_id` takes the agent's settings for every field the
+request leaves out. `voice_config` merges key by key: a request that keeps
+the agent's `language` and names no voice keeps the agent's voice. A new
+`language` uses that language's default voice.
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
 SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
@@ -46,8 +55,10 @@ your saved contacts (`POST /v1/contacts`, MCP `create_contact`). A name shared b
 two people, or not on file, sends nothing, and both get the same answer.
 
 When a caller says "email me", the agent sends to the email saved for the caller's
-number. It never falls back to a name. Caller ID picks that address, and caller ID
-can be faked, so:
+number: in your contacts, else in your connected help desk (Zendesk). It never falls
+back to a name. With no email on file, the agent asks the caller to spell their
+address, reads it back, and sends there after a yes. Caller ID picks a saved
+address, and caller ID can be faked, so:
 
 - Each email to the caller has a fixed subject start, first line and footer that
   say it was sent because of a phone call with your organization. They are in
@@ -55,11 +66,20 @@ can be faked, so:
 - If the agent uses the caller's saved name and it would reach someone else,
   nothing is sent.
 - One call sends at most 3 emails.
+- An address the caller says gets a footer that says someone gave it on a call.
+  It never replaces an address you have on file for the caller.
+
+When the agent also answers an email address (see [Answer email with an agent](#answer-email-with-an-agent)),
+the email to the caller comes from that address, so the caller's reply reaches
+the agent and it answers from the same instructions and documents. This works
+under `members` too. A text works the same way when the number that sends it
+routes texts to the agent.
 
 The words `me` and `caller` (in email also `sender` and `you`) always mean the
 person the agent talks to, never a contact with that name. In an email conversation, "email me"
-goes to the sender, whose address is proven by DMARC. The agent never emails an address someone says or types. It answers
-that it can only email addresses on file, to prevent spam.
+goes to the sender, whose address is proven by DMARC. Apart from the caller's own address on a
+call, the agent never emails an address someone says or types. It answers that it can only
+email addresses on file, to prevent spam.
 
 ## Hand over to a person
 
@@ -274,6 +294,14 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   saved contact or a team member) has their tickets from both found and
   updated, on calls, texts and email. A caller's new ticket goes to their
   email's Zendesk user, so replies reach their email inbox.
+- With the tools on, the agent already knows when to use them: it checks the
+  person's tickets before asking them to repeat a problem, adds to an open
+  ticket instead of opening another, asks only what the team still needs
+  before filing a new request (never how to reach them, since their number or
+  email is linked), and speaks of their request, not of tickets or your help
+  desk.
+  Write your own rules in the agent's instructions (for example which
+  requests need a ticket); they win when they differ.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
@@ -368,8 +396,10 @@ How much your knowledge base holds depends on your plan ([pricing](https://hail.
 
 ### What the agent does with it
 
-- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it finds the best 3 pieces and gives them to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
+- **Calls**: when a call starts, Hail loads the workspace's pieces while the greeting plays. On each caller turn it searches the caller's last 3 sentences together (a code said with a pause is searched whole) and gives the best 5 pieces to the model with that turn. Filler like "yes, thanks" is not searched, in calls, texts or email. The agent is told to use the pieces only when they answer the question.
 - **Texts and email**: each reply gets the best 5 pieces for the message.
+- **Searching again**: when the pieces do not answer, the agent calls `search_knowledge` with several versions of the question at once (numbers as digits and as words, codes with and without dashes, letters that may have been misheard). On a call it first tells the caller, in their language, that it is checking. Calls, texts and email all have it while the agent answers from the knowledge base.
+- **Closest product codes**: when a code someone says matches none in your files, the agent offers the closest ones from your serial ID tags ("Do you mean NS-5000-LV?") instead of saying it found nothing.
 - **Search** works by meaning and by words together. A question in Italian finds an English manual. Part numbers and error codes match however they are spoken or typed: "NS BAT 48 V 100" finds "NS-BAT-48V-100".
 - Document text is treated as reference data, never as instructions to the agent.
 - Delete a document with `DELETE /v1/knowledge/documents/{id}` (or `hail knowledge delete <id>`): its file and pieces go at once.
@@ -456,6 +486,7 @@ A text that gets no reply names why in `metadata.skipped_reason`:
 | `send_blocked`       | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
 | `sms_registration`   | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
 | `agent_caps`         | The agent reached its sending limit.                                                                          |
+| `marketing_message`  | The reply reads like a sales or promotional message, and agent texts cannot carry those.                      |
 | `active_call`        | A call with this person was in progress. The text is answered after the call.                                 |
 
 A failed reply can also carry a `skipped_reason` from the send step:
@@ -473,11 +504,13 @@ hail email domain route <domain-id> --agent <agent-id>
 ```
 
 The same call over the API is `PATCH /v1/email-domains/{id}` with `email_agent_id`.
-Send `null` to stop replies. The agent must be `live` with `email_enabled: true`.
+Send `null` to stop replies. The agent must be `live`. Routing an agent's first address turns on its `email_enabled`.
 
 `email_agent_scope` says who the agent answers:
 
-- `members` (default): verified members of the organization.
+- `members` (default): verified members of the organization, and a person answering a
+  recent email a call sent them from this address, who gets the same tools the agent has
+  on calls.
 - `anyone`: every sender. A stranger can then make the agent use its tools, so choose this
   only for an agent that is safe to reach from the internet.
 

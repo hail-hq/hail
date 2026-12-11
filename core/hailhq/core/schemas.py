@@ -260,6 +260,22 @@ class ConsentAttestationMixin(BaseModel):
     )
 
 
+def _phone_message_type(noun: str) -> Any:
+    """``message_type`` for calls and texts: the mixin's field, plus the
+    two refusals of the send intent check
+    (``compliance_gate._intent_refusal``). Email has no intent check."""
+    return Field(
+        default="informational",
+        description=(
+            "'marketing' additionally requires a non-empty consent_source. "
+            "Use 'informational' for transactional/service communications. "
+            f"Hail refuses a {noun} that reads like a sales or promotional "
+            "message with 403 when it is marked 'informational', or when its "
+            "content shows the recipient did not agree to hear from you."
+        ),
+    )
+
+
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
@@ -274,6 +290,10 @@ CALLER_HIDDEN_META = "caller_hidden_reason"
 # The phone system sent one of the workspace's own numbers as the caller.
 CALLER_HIDDEN_OWN_NUMBER = "phone_system_sent_own_number"
 CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
+# Call.metadata key the agent's send_email writes about the caller's help
+# desk email ("none", "failed", or "found:" and a keyed hash, never the
+# address); POST /calls rejects it.
+HELP_DESK_EMAIL_META = "help_desk_email"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -292,6 +312,8 @@ def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
 
 class CallCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("call")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."
@@ -367,8 +389,9 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object attached to the call and echoed back on "
             "reads. Not interpreted by Hail. Keys starting with "
-            "'recording_' and the keys 'failure_code' and "
-            "'caller_hidden_reason' are reserved and rejected."
+            "'recording_' and the keys 'failure_code', "
+            "'caller_hidden_reason' and 'help_desk_email' are reserved and "
+            "rejected."
         ),
     )
 
@@ -378,7 +401,8 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. Ownership and phone code check calls are found by
-        # theirs. A caller must not be able to plant them.
+        # theirs. HELP_DESK_EMAIL_META says what the send route found of the
+        # caller's help desk email. A caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
@@ -391,7 +415,7 @@ class CallCreate(ConsentAttestationMixin):
                         PHONE_CHECK_METADATA_PREFIX,
                     )
                 )
-                or k in ("failure_code", CALLER_HIDDEN_META)
+                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
             )
         )
         if bad:
@@ -404,8 +428,10 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and Hail's settings guide); a "
-            "saved agent's "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus Hail's settings guide when a workspace member is on the "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base); a saved agent's "
             "HTTP tools stay on. "
             "Tool names are validated "
             "against the server's registry."
@@ -417,7 +443,9 @@ class CallCreate(ConsentAttestationMixin):
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
-            "explicitly on this request wins. Satisfies the system_prompt "
+            "explicitly on this request wins. voice_config merges key by "
+            "key: a request that keeps the agent's language and names no "
+            "voice keeps the agent's voice. Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),
@@ -587,6 +615,8 @@ class CallListResponse(BaseModel):
 
 class SmsCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["marketing", "informational"] = _phone_message_type("text")
 
     to: str = Field(
         description="Recipient phone number, E.164 format (e.g. +14155551234)."
@@ -1600,11 +1630,13 @@ RESERVED_TOOL_NAMES = frozenset(
         "read_browser_inbox",
         "read_browser_texts",
         "read_email",
+        "search_knowledge",
         "send_dtmf",
         "send_email",
         "send_sms",
         "thread_history",
         "transfer_call",
+        "wait_for_other_party",
         "zendesk_create_ticket",
         "zendesk_find_tickets",
         "zendesk_update_ticket",
@@ -1961,8 +1993,10 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and Hail's settings guide). "
-            "HTTP tools stay "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus Hail's settings guide when a workspace member is on the "
+            "line, and search_knowledge when the agent answers from the "
+            "knowledge base). HTTP tools stay "
             "on."
         ),
     )
@@ -2085,7 +2119,10 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, extend_call, send_dtmf and Hail's settings guide."
+            "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
+            "Hail's settings guide when a workspace member is on the line, "
+            "and search_knowledge when the agent answers from the "
+            "knowledge base."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -2346,6 +2383,17 @@ _PREFIX_RULE = (
 )
 
 
+def _prefix_sent(model: BaseModel, field: str) -> bool:
+    """Did the caller send this prefix field?
+
+    A null workspace prefix means "not sent". A null (or empty) name prefix
+    is a value: it asks for the bare address, with no name.
+    """
+    if getattr(model, field) is not None:
+        return True
+    return field in NAME_PREFIX_FIELDS and field in model.model_fields_set
+
+
 def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """Read an old prefix field as its new name.
 
@@ -2358,14 +2406,16 @@ def _merge_deprecated_prefix_fields(model: BaseModel) -> dict[str, str]:
     """
     sent: dict[str, str] = {}
     for old, new in DEPRECATED_PREFIX_FIELDS.items():
-        value = getattr(model, old)
-        sent[new] = new if value is None or getattr(model, new) is not None else old
-        if value is None:
+        old_sent = _prefix_sent(model, old)
+        new_sent = _prefix_sent(model, new)
+        sent[new] = old if old_sent and not new_sent else new
+        if not old_sent:
             continue
-        given = getattr(model, new)
-        if given is None:
+        value = getattr(model, old)
+        if not new_sent:
+            # setattr also marks the new field as sent (model_fields_set).
             setattr(model, new, value)
-        elif given != value:
+        elif getattr(model, new) != value:
             raise ValueError(f"{old} is the deprecated name of {new}; send only {new}")
     return sent
 
@@ -2379,6 +2429,19 @@ class _PrefixNames(BaseModel):
         """The name the caller used for ``new``: itself or its deprecated name."""
         return self._sent_prefix_names.get(new, new)
 
+    @property
+    def name_prefix_sent(self) -> bool:
+        """True when the caller sent a name prefix, null or empty included.
+
+        Read after validation: the deprecated name is merged in by then.
+        """
+        return _prefix_sent(self, "local_prefix_name")
+
+
+# The name-prefix fields, under both names. Null or empty means "no name":
+# the bare ``<workspace>@<base>`` address.
+NAME_PREFIX_FIELDS = frozenset({"local_prefix_name", "local_prefix_org"})
+
 
 def _normalize_local_prefix(v: str | None) -> str | None:
     if v is None:
@@ -2387,6 +2450,13 @@ def _normalize_local_prefix(v: str | None) -> str | None:
     if not LOCAL_PREFIX.match(v):
         raise ValueError(_PREFIX_RULE)
     return v
+
+
+def _normalize_name_prefix(v: str | None) -> str | None:
+    """A name prefix; empty means none (the console sends what was typed)."""
+    if v is None or not v.strip():
+        return None
+    return _normalize_local_prefix(v)
 
 
 def _workspace_prefix_not_reserved(v: str | None) -> str | None:
@@ -2400,8 +2470,9 @@ _WORKSPACE_PREFIX_DOC = (
     "may hold it."
 )
 _NAME_PREFIX_DOC = (
-    "the part after the '+'. A free name inside the workspace, such as a "
-    "person or team."
+    "the part after the '+'. An optional free name inside the workspace, "
+    "such as a person or team. Without one the address is "
+    "<workspace>@<base>."
 )
 
 
@@ -2470,11 +2541,13 @@ class EmailDomainCreate(_PrefixNames):
     """Request body for POST /email-domains.
 
     For ``kind='hail_mail'`` ``domain`` is omitted; the server composes
-    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``.
-    Both prefixes are optional in the body. The workspace prefix falls back
-    to ``HAIL_MAIL_FROM`` or ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server
-    returns 503 if none is set. For ``kind='custom'`` ``domain`` is required
-    and the prefix fields must be omitted. ``local_prefix_user`` and
+    the full address as ``<local_prefix_workspace>+<local_prefix_name>@<base>``,
+    or ``<local_prefix_workspace>@<base>`` when ``local_prefix_name`` is sent
+    as null or empty. Both prefixes are optional in the body. The workspace
+    prefix falls back to ``HAIL_MAIL_FROM`` or
+    ``HAIL_MAIL_DEFAULT_USER_PREFIX``; the server returns 503 if none is set.
+    For ``kind='custom'`` ``domain`` is required and the prefix fields must
+    be omitted. ``local_prefix_user`` and
     ``local_prefix_org`` are the deprecated names of the two prefix fields.
     """
 
@@ -2504,8 +2577,9 @@ class EmailDomainCreate(_PrefixNames):
         default=None,
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Only "
-            "valid for kind='hail_mail'. Falls back to a prefix derived from "
-            "the organization id if omitted."
+            "valid for kind='hail_mail'. Null or empty: no name. Omitted: "
+            "the name part of HAIL_MAIL_FROM if set, else a prefix derived "
+            "from the organization id."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2531,15 +2605,15 @@ class EmailDomainCreate(_PrefixNames):
             )
         return v
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2587,6 +2661,11 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         "reply_to_email_id",
         "inbound_email_id",
         "thread_sender",
+        # A call's email to the caller (email_agent.FOLLOW_UP_KEY and
+        # SPOKEN_ADDRESS_KEY): a planted key would let the recipient's reply
+        # pass the "members" scope, or count toward the spoken-address caps.
+        "caller_follow_up",
+        "spoken_address",
     }
 )
 
@@ -2598,7 +2677,8 @@ class EmailDomainPatch(_PrefixNames):
 
     * Hail-mail addressing — the workspace/name prefix pair (only valid on
       ``kind='hail_mail'`` rows; the handler returns 422 if a tenant tries
-      to PATCH these on a custom row).
+      to PATCH these on a custom row). A null or empty name prefix removes
+      the name; on a custom row, which has none, it changes nothing.
     * Send switch — ``sends_enabled`` (only valid on ``kind='custom'``
       rows; the handler returns 422 otherwise). ``false`` stops the
       domain from sending at all: skipped by sender selection, explicit
@@ -2609,11 +2689,9 @@ class EmailDomainPatch(_PrefixNames):
       inbound (MX delegation) is the next milestone.
 
     Every field is independently optional so ``PATCH`` semantics work the
-    way callers expect: send only what you want to change. The route
-    enforces the cross-field rules (the CHECK constraint on the table
-    requires an action when ``inbound_enabled`` is true) — we don't
-    re-implement it here because the patch may merge with existing row
-    state to satisfy the invariant.
+    way callers expect: send only what you want to change. Inbound mail
+    needs no forward address: it always lands in the workspace's email
+    list, and ``forward_to`` only adds copies.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2629,7 +2707,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             f"New name prefix: {_NAME_PREFIX_DOC} Only valid on "
-            "kind='hail_mail' rows. Omit to leave unchanged."
+            "kind='hail_mail' rows. Null or empty removes the name. Omit to "
+            "leave unchanged."
         ),
     )
     local_prefix_user: str | None = Field(
@@ -2644,7 +2723,7 @@ class EmailDomainPatch(_PrefixNames):
     )
     inbound_enabled: bool | None = Field(
         default=None,
-        description="Whether to accept inbound mail on this domain. Requires forward_to (or an existing one) when true. Omit to leave unchanged.",
+        description="Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.",
     )
     forward_to: list[str] | None = Field(
         default=None,
@@ -2674,15 +2753,18 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         description=(
             "The agent that answers mail to this address. The agent must be "
-            "live and answer email. A custom domain must be verified with "
-            "inbound and sending on. Null stops agent replies. Omit to leave unchanged."
+            "live; its first address turns on its email_enabled. A custom domain "
+            "must be verified with inbound and sending on. Null stops agent replies. "
+            "Omit to leave unchanged."
         ),
     )
     email_agent_scope: EmailAgentScope | None = Field(
         default=None,
         description=(
             "Who the agent answers. 'members': verified members of the "
-            "organization whose mail passes DMARC. 'anyone': every sender whose "
+            "organization whose mail passes DMARC, and a caller answering the "
+            "email their call sent them, who gets the same tools the agent has "
+            "on calls. 'anyone': every sender whose "
             "mail passes DMARC and the spam and header rules; such a sender can "
             "make the agent use its tools. Mail without a DMARC pass gets no "
             "reply. Omit to leave unchanged, except that a new agent starts at "
@@ -2690,15 +2772,15 @@ class EmailDomainPatch(_PrefixNames):
         ),
     )
 
-    @field_validator(
-        "local_prefix_workspace",
-        "local_prefix_name",
-        "local_prefix_user",
-        "local_prefix_org",
-    )
+    @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
     def _validate_local_prefix(cls, v: str | None) -> str | None:
         return _normalize_local_prefix(v)
+
+    @field_validator("local_prefix_name", "local_prefix_org")
+    @classmethod
+    def _validate_name_prefix(cls, v: str | None) -> str | None:
+        return _normalize_name_prefix(v)
 
     @field_validator("local_prefix_workspace", "local_prefix_user")
     @classmethod
@@ -2721,7 +2803,7 @@ class EmailDomainPatch(_PrefixNames):
         self._sent_prefix_names = _merge_deprecated_prefix_fields(self)
         if (
             self.local_prefix_workspace is None
-            and self.local_prefix_name is None
+            and not self.name_prefix_sent
             and self.inbound_enabled is None
             and self.forward_to is None
             and self.forward_rate_per_hour is None
@@ -2777,7 +2859,7 @@ class EmailDomainResponse(BaseModel):
     local_prefix_name: str | None = Field(
         description=(
             f"Name prefix of a hail_mail address: {_NAME_PREFIX_DOC} Null for "
-            "kind='custom'."
+            "kind='custom' and for a hail_mail address without a name."
         ),
     )
     verification_status: EmailDomainVerificationStatus = Field(
@@ -2826,7 +2908,11 @@ class EmailDomainResponse(BaseModel):
     )
     email_agent_scope: EmailAgentScope = Field(
         default="members",
-        description="Who the agent answers: 'members' or 'anyone'.",
+        description=(
+            "Who the agent answers: 'members' (members, and a caller answering "
+            "the email their call sent them, who gets the same tools the agent "
+            "has on calls) or 'anyone'."
+        ),
     )
     created_at: datetime = Field(
         description="When this domain was added, ISO 8601 timestamp."
@@ -3087,8 +3173,9 @@ class EmailCreate(ConsentAttestationMixin):
             "Free-form JSON object attached to the email and echoed back on "
             "reads. Not interpreted by Hail. The keys 'forwarded_from', "
             "'forward_headers', 'system_kind', 'reply_to_email_id', "
-            "'inbound_email_id' and 'thread_sender' are reserved for Hail's own "
-            "bookkeeping and are rejected."
+            "'inbound_email_id', 'thread_sender', 'caller_follow_up' and "
+            "'spoken_address' are reserved for Hail's own bookkeeping and are "
+            "rejected."
         ),
     )
     attachment_ids: list[UUID] | None = Field(

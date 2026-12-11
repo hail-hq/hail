@@ -1,6 +1,8 @@
 """Pickup speech must not queue an introduction ahead of Hail's greeting."""
 
 import asyncio
+import inspect
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -8,9 +10,12 @@ from hailhq.voicebot.agent import (
     SpeechSanitizingAgent,
     _heard_so_far,
     speak_greeting,
+    stop_menu_prompts,
 )
+from livekit import rtc
 from livekit.agents import AgentSession, StopResponse
 from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.voice.ivr import IVRActivity
 
 from ._fakes import FakeAnnouncingSession, FakeLLM
 
@@ -202,3 +207,53 @@ def test_heard_so_far_reads_the_words_of_the_unfinished_turn():
     session._activity._audio_recognition._current_transcript = ""
     assert _heard_so_far(session) is None
     assert _heard_so_far(object()) is None  # no activity yet
+
+
+async def test_a_person_on_the_line_stops_the_menu_silence_prompts():
+    """LiveKit's phone-menu helper asks for a reply after a few seconds of
+    silence, and LiveKit closes it only with the session. Once a person
+    answers, Hail stops it. Private in livekit-agents 1.8.8: this fails if
+    the attribute or the helper moves."""
+    assert "self._ivr_activity = IVRActivity(self)" in inspect.getsource(AgentSession)
+
+    class Session(rtc.EventEmitter):
+        def __init__(self):
+            super().__init__()
+            self.generate_reply = Mock()
+
+    session = Session()
+    activity = IVRActivity(session, max_silence_duration=0.02)
+    await activity.start()
+    session._ivr_activity = activity
+    session.emit("user_state_changed", SimpleNamespace(new_state="listening"))
+    session.emit("agent_state_changed", SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.05)
+    session.generate_reply.assert_called_once()  # the helper is live
+
+    await stop_menu_prompts(session, call_id=None)
+    session.emit("user_state_changed", SimpleNamespace(new_state="speaking"))
+    session.emit("user_state_changed", SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.05)
+    session.generate_reply.assert_called_once()
+    # LiveKit closes it again with the session: that must stay harmless.
+    await activity.aclose()
+
+
+async def test_stop_menu_prompts_without_a_helper_is_a_no_op():
+    await stop_menu_prompts(Mock(spec=[]), call_id=None)
+
+
+async def test_answer_or_timeout_returns_on_held_words_or_after_the_wait() -> None:
+    """The silent-pickup wait ends on words held for the opening (see
+    on_user_turn_completed), or after its time."""
+    agent = SpeechSanitizingAgent(instructions="test", opening_pending=True)
+    started = asyncio.get_running_loop().time()
+    await agent.answer_or_timeout(0.05)
+    assert asyncio.get_running_loop().time() - started >= 0.05
+    waiting = asyncio.create_task(agent.answer_or_timeout(5))
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello?"])
+        )
+    await asyncio.wait_for(waiting, 1)
+    assert agent.release_opening() == "Hello?"

@@ -17,7 +17,9 @@ from hailhq.core.call_allowance import (
     hold,
     minutes_affordable,
     round_up_tenth,
+    shorter_limit,
 )
+from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import (
@@ -96,6 +98,14 @@ def test_minutes_affordable():
     assert minutes_affordable(Decimal(10), Decimal("1.99"), Decimal("0.05")) == 5
     assert cap_seconds(11) == 650
     assert cap_seconds(0) == 0
+
+
+def test_shorter_limit_never_gives_a_call_no_limit(monkeypatch):
+    assert shorter_limit(300, 650) == 300
+    assert shorter_limit(0, 650) == 650
+    assert shorter_limit(300, 0) == 300
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 0)
+    assert shorter_limit(0, 0) == DEFAULT_CALL_LIMIT_SECONDS
 
 
 async def test_call_is_capped_to_the_balance(
@@ -748,17 +758,67 @@ async def test_no_minute_left_is_logged(
     ]
 
 
-async def test_no_default_limit_still_caps_to_the_balance(
-    client, async_session, livekit_mock, add_phone_number, quote, monkeypatch
+@pytest.mark.parametrize("default", [0, -1])
+async def test_a_default_limit_of_zero_still_limits_the_call(
+    client, async_session, livekit_mock, add_phone_number, quote, monkeypatch, default
 ):
-    # HAIL_VOICE_MAX_DURATION_SECONDS=0 means no limit: the balance cap holds.
-    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 0)
+    # Every call has a time limit: HAIL_VOICE_MAX_DURATION_SECONDS=0 no
+    # longer means none, so extend_call and the hold's end both work.
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", default)
     org, key = await _org(async_session, 500, limit=None)
     await add_phone_number(async_session, org)
     r = await _call(client, key)
     assert r.status_code == 201, r.text
     call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
-    assert call.max_duration_seconds == 710
+    assert call.max_duration_seconds == DEFAULT_CALL_LIMIT_SECONDS
+
+
+async def test_a_call_made_with_a_zero_default_can_be_extended(
+    client, async_session, livekit_mock, add_phone_number, quote, monkeypatch
+):
+    """The call's limit is real, so extend_call adds time to it."""
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 0)
+    target = "hailhq.api.routes.internal.call_time"
+    monkeypatch.setattr(f"{target}.quote_call_price", lambda *_: _price(quote))
+    monkeypatch.setattr(f"{target}.quotes_enabled", lambda: True)
+    org, key = await _org(async_session, 100_000, limit=None)
+    await add_phone_number(async_session, org)
+    r = await _call(client, key)
+    assert r.status_code == 201, r.text
+    call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
+    call.status = "in_progress"
+    await async_session.commit()
+    body = json.dumps(
+        {"call_id": str(call.id), "limit_seconds": DEFAULT_CALL_LIMIT_SECONDS + 120}
+    ).encode()
+    r = await client.post(
+        "/internal/agent/extend-call",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hail-Signature": hmac_signing.sign(body, SECRET),
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True, r.json()
+    assert r.json()["max_duration_seconds"] == DEFAULT_CALL_LIMIT_SECONDS + 120
+
+
+async def _price(quote):
+    return CallQuote(*quote.price)
+
+
+async def test_unknown_price_with_a_zero_default_still_limits_the_call(
+    client, async_session, livekit_mock, add_phone_number, quote, monkeypatch
+):
+    monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 0)
+    quote.price = None
+    org, key = await _org(async_session, 500, limit=None)
+    await add_phone_number(async_session, org)
+    r = await _call(client, key)
+    assert r.status_code == 201, r.text
+    call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
+    assert call.max_duration_seconds == DEFAULT_CALL_LIMIT_SECONDS
 
 
 async def test_handover_unknown_price_keeps_the_hold_until_it_can_end(

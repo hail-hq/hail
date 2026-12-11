@@ -6,6 +6,7 @@ import inspect
 import uuid
 from dataclasses import dataclass
 from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
@@ -29,6 +30,7 @@ from hailhq.voicebot.pipeline import (
     decrypt_llm_metadata,
     resolve_org_configs,
 )
+from hailhq.voicebot.spell import WithoutSpellTags
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +39,6 @@ def house_keys(monkeypatch):
     monkeypatch.setattr(settings, "cartesia_model", "sonic-3.5")
     monkeypatch.setattr(settings, "cartesia_voice_id", "house-voice")
     monkeypatch.setattr(settings, "eleven_api_key", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "")
     monkeypatch.setattr(settings, "xai_api_key", "")
     monkeypatch.setattr(settings, "assemblyai_api_key", "")
@@ -92,6 +93,9 @@ def captured_plugins(monkeypatch):
             def __init__(self, **kwargs):
                 self.kwargs = kwargs
                 calls.setdefault(name, []).append(Captured(kwargs))
+
+            # No pause mark of its own.
+            markup = SimpleNamespace(convert=lambda text: text)
 
             def on(self, *args, **kwargs):
                 pass
@@ -154,12 +158,12 @@ def test_llm_org_anthropic(captured_plugins) -> None:
     assert kw["model"] == "claude-sonnet-4-6"
 
 
-def test_org_gemini_model_without_its_own_key_gets_the_house_key(
+def test_org_gemini_model_without_its_own_key_runs_on_hails_vertex_project(
     captured_plugins, monkeypatch
 ) -> None:
-    """The plugin would read an environment variable Hail does not set, so
-    the house Gemini key is passed by name."""
-    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
+    """The plugin would read environment variables Hail does not set, so
+    Vertex AI and Hail's project are passed by name."""
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     org = ResolvedLayer(
         provider="google",
         api_key=None,
@@ -167,7 +171,9 @@ def test_org_gemini_model_without_its_own_key_gets_the_house_key(
         fallback_enabled=False,
     )
     build_llm(None, org)
-    assert captured_plugins["google"][0].kwargs["api_key"] == "house-gemini"
+    kwargs = captured_plugins["google"][0].kwargs
+    assert (kwargs["vertexai"], kwargs["project"]) == (True, "test-project")
+    assert "api_key" not in kwargs
 
 
 def test_per_call_llm_beats_org_config(captured_plugins) -> None:
@@ -485,9 +491,17 @@ def test_preset_only_host_speaks_any_english_call(
 
     class AssemblyAI:
         label = "assemblyai"
+        num_channels = 1
+        sample_rate = 24000
+        capabilities = SimpleNamespace(streaming=False, aligned_transcript=False)
+        # No pause mark of its own.
+        markup = SimpleNamespace(convert=lambda text: text)
 
         def __init__(self, **kwargs):
             captured_plugins.setdefault("assemblyai", []).append(Captured(kwargs))
+
+        def on(self, *args, **kwargs):
+            pass
 
     monkeypatch.setattr(pipeline.assemblyai_plugin, "TTS", AssemblyAI)
 
@@ -523,9 +537,9 @@ def test_gemini_only_host_names_the_language_it_cannot_speak(monkeypatch):
 
 
 def test_preset_only_host_that_cannot_build_its_speech_says_so(monkeypatch):
-    monkeypatch.setattr(settings, "gemini_api_key", "house-gemini")
+    monkeypatch.setattr(settings, "google_cloud_project", "test-project")
     monkeypatch.setattr(settings, "cartesia_api_key", "")
-    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://gemini.example.test")
+    monkeypatch.setenv("GOOGLE_VERTEX_BASE_URL", "https://vertex.example.test")
 
     with pytest.raises(ProviderKeyError, match="could not be set up"):
         build_tts(language="en")
@@ -672,7 +686,10 @@ def test_workspace_uses_native_tts_with_the_workspace_key(
     )
     org = ResolvedLayer(provider, "workspace-key", {"voice_id": voice}, False)
 
-    assert build_tts(org, language="en") is constructor.return_value
+    speaker = build_tts(org, language="en")
+    # Only Cartesia reads <spell> tags: other voices get the text without them.
+    assert isinstance(speaker, WithoutSpellTags)
+    assert speaker._wrapped is constructor.return_value
     expected = {"api_key": "workspace-key", "voice": voice, "language": "en"}
     if provider == "xai":
         expected["tokenizer"] = ANY
@@ -999,7 +1016,8 @@ def test_charon_leads_with_the_approved_voice_of_its_gender_as_first_backup(
 
 
 def _spoken(instance) -> tuple[str, str]:
-    kwargs = instance.kwargs
+    # A voice that does not read <spell> tags is wrapped (WithoutSpellTags).
+    kwargs = getattr(instance, "_wrapped", instance).kwargs
     voice = kwargs.get("voice") or kwargs.get("voice_id") or kwargs.get("voice_name")
     return instance.label, voice
 
@@ -1061,3 +1079,35 @@ def test_playback_starts_with_the_voice_a_call_starts_with(
         language,
     )
     assert planned[0] == _spoken(first)
+
+
+@pytest.mark.parametrize("bad", ["../voices", "a/b", "x?y=1", "%2e%2e"])
+def test_a_voice_id_that_is_not_plain_never_reaches_a_provider(
+    captured_plugins, bad
+) -> None:
+    """A call's voice id that is not a plain id is ignored: the configured
+    voice speaks instead. Some providers put the id in a URL path."""
+    build_tts(None, voice_id_override=bad)
+    for calls in captured_plugins.values():
+        for call in calls:
+            assert bad not in (
+                call.kwargs.get("voice"),
+                call.kwargs.get("voice_id"),
+            )
+    org = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": bad},
+        fallback_enabled=False,
+    )
+    build_tts(org, voice_id_override=None)
+    assert captured_plugins["cartesia"][-1].kwargs.get("voice") != bad
+    # A bad call voice falls back to the workspace's own voice.
+    own = ResolvedLayer(
+        provider="cartesia",
+        api_key="org-key",
+        params={"voice_id": "brand-voice"},
+        fallback_enabled=False,
+    )
+    build_tts(own, voice_id_override=bad)
+    assert captured_plugins["cartesia"][-1].kwargs["voice"] == "brand-voice"

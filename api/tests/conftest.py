@@ -22,7 +22,7 @@ from hailhq.api.auth import hash_key
 from hailhq.api.main import app
 from hailhq.api.routes.calls import get_livekit, get_livekit_optional
 from hailhq.api.routes.email_domains import get_email_provider
-from hailhq.core import voice_catalog
+from hailhq.core import compliance_gate, voice_catalog
 from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -344,6 +344,13 @@ async def org_and_key(
     async_session: AsyncSession,  # noqa: F811 (re-used as a fixture parameter name)
 ) -> tuple[uuid.UUID, ApiKey, str]:
     return await insert_org_and_key(async_session)
+
+
+@pytest.fixture(autouse=True)
+def no_live_intent_model(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call a real model for the send intent check: it is not
+    configured, unless a test sets it."""
+    monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: False)
 
 
 @pytest.fixture(autouse=True)

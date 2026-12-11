@@ -14,6 +14,7 @@ from hailhq.core.agent_tools import (
     send_email,
     send_sms,
     thread_history,
+    wait_for_other_party,
     zendesk,
 )
 from hailhq.core.agent_tools.read_email import read_inbox
@@ -228,3 +229,11 @@ def test_extend_call_refusal_lines_are_refusals() -> None:
         *extend_call._REFUSALS.values(),
     ):
         assert isinstance(line, Refusal)
+
+
+async def test_a_hold_a_phone_menu_blocks_is_a_refusal():
+    async def no_hold() -> bool:
+        return False
+
+    result = await wait_for_other_party.SPEC.execute(_ctx(hold=no_hold), {})
+    assert isinstance(result, Refusal)

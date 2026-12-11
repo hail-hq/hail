@@ -1391,3 +1391,117 @@ async def test_a_disabled_custom_inbox_cannot_send_a_queued_reply(
     await async_session.commit()
     assert (await _reply(client, inbound.id))["state"] == "skipped"
     email_mock.send_email.assert_not_awaited()
+
+
+CALLER = "sam.lee@example.net"
+
+
+async def _caller_writes(session, inbound: Email, answering: Email) -> Email:
+    """The caller's next email, whose mail client keeps only the email it
+    answers in its headers."""
+    ref = f"<{answering.provider_message_id}@eu-west-1.amazonses.com>"
+    row = Email(
+        organization_id=inbound.organization_id,
+        email_domain_id=inbound.email_domain_id,
+        email_domain_kind="hail_mail",
+        direction="inbound",
+        from_address=CALLER,
+        to_addresses=[ADDRESS],
+        subject="Re: Your answer",
+        body_text="One more question.",
+        status="received",
+        message_id=f"<{uuid.uuid4()}@example.net>",
+        in_reply_to=ref,
+        references_ids=[ref],
+        dmarc_verdict="PASS",
+        from_verified=True,
+        agent_id=inbound.agent_id,
+        agent_reply_state="processing",
+    )
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def test_a_caller_thread_goes_on_for_rounds_from_its_call_email(
+    client, async_session, email_mock
+) -> None:
+    """The caller is no member. Each round answers only the agent's latest
+    reply, and each reply carries the call email's id, so the next round
+    passes "members" too. The window still counts from the call email."""
+    org, _agent, domain, seeded = await _seed(async_session, sender=CALLER)
+    call_email = Email(
+        organization_id=org,
+        email_domain_id=domain.id,
+        direction="outbound",
+        from_address=ADDRESS,
+        to_addresses=[CALLER],
+        subject="From a phone call: Your answer",
+        body_text="Hello",
+        status="sent",
+        provider="ses",
+        provider_message_id=f"call-{uuid.uuid4()}",
+        metadata_={
+            "call_id": str(uuid.uuid4()),
+            "tool_invocation_id": str(uuid.uuid4()),
+            email_agent.FOLLOW_UP_KEY: email_agent.FOLLOW_UP_ROOT,
+        },
+    )
+    async_session.add(call_email)
+    await async_session.commit()
+    answering = call_email
+    for _ in range(4):
+        inbound = await _caller_writes(async_session, seeded, answering)
+        data = await _reply(client, inbound.id)
+        assert data["state"] == "done", data
+        answering = await async_session.get(Email, uuid.UUID(data["reply_id"]))
+        await async_session.refresh(answering)
+        assert answering.metadata_[email_agent.FOLLOW_UP_KEY] == str(call_email.id)
+
+    call_email.requested_at = datetime.now(timezone.utc) - timedelta(days=15)
+    await async_session.commit()
+    late = await _caller_writes(async_session, seeded, answering)
+    data = await _reply(client, late.id)
+    assert (data["state"], data["reason"]) == ("skipped", "sender_not_member")
+
+
+async def test_a_caller_answering_the_runs_own_email_reaches_the_agent(
+    client, async_session, email_mock
+) -> None:
+    """A run's send_email to "me" is its own email, not the reply. It carries
+    the call email's id too, so the caller's answer to it still passes
+    "members"."""
+    org, _agent, domain, seeded = await _seed(async_session, sender=CALLER)
+    call_email = Email(
+        organization_id=org,
+        email_domain_id=domain.id,
+        direction="outbound",
+        from_address=ADDRESS,
+        to_addresses=[CALLER],
+        subject="From a phone call: Your answer",
+        body_text="Hello",
+        status="sent",
+        provider="ses",
+        provider_message_id=f"call-{uuid.uuid4()}",
+        metadata_={
+            "call_id": str(uuid.uuid4()),
+            "tool_invocation_id": str(uuid.uuid4()),
+            email_agent.FOLLOW_UP_KEY: email_agent.FOLLOW_UP_ROOT,
+        },
+    )
+    async_session.add(call_email)
+    await async_session.commit()
+    inbound = await _caller_writes(async_session, seeded, call_email)
+    assert (await _tool_email(client, inbound.id, recipient_name="me"))["ok"]
+    sent = (
+        await async_session.execute(
+            select(Email).where(
+                Email.direction == "outbound",
+                Email.metadata_["inbound_email_id"].astext == str(inbound.id),
+            )
+        )
+    ).scalar_one()
+    assert sent.metadata_[email_agent.FOLLOW_UP_KEY] == str(call_email.id)
+
+    answer = await _caller_writes(async_session, seeded, sent)
+    assert (await _reply(client, answer.id))["state"] == "done"
