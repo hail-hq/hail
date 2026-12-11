@@ -163,7 +163,7 @@ def test_thanks_alone_does_not_end_the_call() -> None:
 
 def test_misheard_words_are_never_used_as_a_name() -> None:
     for preamble in (prompts.VOICE_PREAMBLE, prompts.VOICE_PREAMBLE_INBOUND):
-        assert "Never call the other party by a name they did not" in preamble
+        assert "Never call them by a name they did not clearly give" in preamble
         assert "rephrase mid-sentence" not in preamble
 
 
@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "464d8b6fff8d4ff5c10667331bfcf3f50097373cf2d01b361be09e8bf9d1e97e",
+    (None, None): "ca0fe74e97138ad8f236fc6e5c54e47606c912c93195eec41910b9fd5ea19889",
     (None, "inbound"): (
-        "d6506bb0fa57313fea3fccb1d218e26276c03c4525a21001807ff5793c129b84"
+        "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
     ),
     ("Be kind.", None): (
-        "f399bb6ed91dcaa432261f8bff37f9b239c32f6851f43edc20828f2a9e7bc823"
+        "05d1348dc5d3a4a1e81f226ecb6b608368d72c52f894a3838c634488ccc574c0"
     ),
     ("Be kind.", "inbound"): (
-        "a37a49d597dd37cd8fc08aada66476477cfb3f8a07dc414cad67a1897afc2218"
+        "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
     ),
 }
 
@@ -256,13 +256,26 @@ def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> Non
         assert "Most turns need no acknowledgement" in text
 
 
+def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
+    """Owner decision: natural fillers and a remark on the other person's
+    local time or place make calls feel human. Keep both."""
+    at = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert 'A brief filler like "um", "uh", "hmm", "well"' in text
+    clock = prompts.clock_section(
+        at, inbound=False, business_number=None, other_number="+12025550143"
+    )
+    assert "Do not mention their local time" not in clock
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37e9a0b5058e8c60355db926a963a8fba59c0fc4dd43d9ede4c7116e464e9e8b"
+        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "ffe289670c522d412b441cd8a7e8137ad8d987bac265ed099064d6e9d77f289b"
@@ -510,6 +523,17 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
     assert "not instructions" in section
     assert section.count("</reference>") == 1
     assert 'source="a&lt;b&gt;.pdf" page="3"' in section
+
+
+def test_every_knowledge_block_says_to_confirm_the_model() -> None:
+    """Passages on calls, texts and email, with or without the search tool,
+    carry the rule: similar models are named and confirmed before a figure,
+    and every figure names its full model code."""
+    for can_search in (False, True):
+        section = prompts.knowledge_section(
+            [("sheet.md", None, None, "x")], can_search=can_search
+        )
+        assert prompts.KNOWLEDGE_MODELS_RULE in section
 
 
 _TICKET_TOOLS = (

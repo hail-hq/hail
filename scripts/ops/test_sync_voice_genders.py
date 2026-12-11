@@ -74,6 +74,23 @@ def test_the_sync_checks_the_real_backup_picks(tmp_path, monkeypatch):
     assert target.read_bytes() == before
 
 
+def test_the_sync_keeps_every_accent_voice():
+    from hailhq.core.approved_voices import ACCENTS
+
+    kept = svg.kept_voices()["gemini"]
+    accent_voices = [v for a in ACCENTS for v in a.voices]
+    assert accent_voices
+    for voice in accent_voices:
+        assert voice.voice_id in kept[voice.gender]
+    # Charon and the other backup picks stay checked too.
+    assert "Charon" in kept["male"]
+    current = json.loads(svg.GENDERS_FILE.read_text())
+    dropped = dict(current["gemini"])
+    dropped.pop(accent_voices[0].voice_id.casefold())
+    with pytest.raises(svg.BackupPickChanged, match="ACCENTS"):
+        svg.merge(current, "gemini", dropped)
+
+
 @pytest.mark.parametrize(
     ("line", "value"),
     [
@@ -107,7 +124,7 @@ def test_an_unchanged_list_writes_the_same_bytes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(svg, "GENDERS_FILE", target)
     monkeypatch.setattr(svg, "_fetch_preset_voices", fake_fetch)
-    monkeypatch.setattr(svg, "PRESET_BACKUP_VOICES", {})
+    monkeypatch.setattr(svg, "kept_voices", dict)
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
     assert svg.main([]) == 0
     # No timestamp: a week with no change opens no pull request.
