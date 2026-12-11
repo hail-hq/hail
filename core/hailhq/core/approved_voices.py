@@ -13,6 +13,16 @@ picker offers only those after Charon. Other languages keep the automatic
 picker (voice_catalog.shortlist). A new voice needs one entry here, with its
 gender and reason. The gender picks the backup voice when a call's voice
 fails (voice_genders.backup_voice).
+
+ACCENTS lists the regional accents of a language (British English, Indian
+English): each has its own entry in the console's language list and offers
+only its own voices. They are Gemini voices made for that accent, on the same
+model as Charon, so they stay as long as that model does. A call keeps the
+language's code (``en``); the saved voice carries the accent. A new accent
+needs one entry here: 3 to 6 of Gemini's agent voices whose ``language_code``
+is that locale, both genders, spread over the regional accents Gemini lists
+for it (Manchester, Glasgow). Each must read a test line word for word at
+phone quality.
 """
 
 from __future__ import annotations
@@ -22,14 +32,21 @@ from typing import Literal
 from hailhq.core.languages import Language
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["APPROVED_VOICES", "ApprovedVoice", "approved_voice_ids", "approved_voices"]
+__all__ = [
+    "ACCENTS",
+    "APPROVED_VOICES",
+    "Accent",
+    "ApprovedVoice",
+    "approved_voice_ids",
+    "approved_voices",
+]
 
 
 class ApprovedVoice(BaseModel):
     """One approved voice and why it was chosen."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: Literal["cartesia", "elevenlabs"]
+    provider: Literal["cartesia", "elevenlabs", "gemini"]
     voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     gender: Literal["female", "male"]
     reason: str = Field(min_length=1, max_length=500)
@@ -129,3 +146,226 @@ def approved_voice_ids(provider: str) -> frozenset[str]:
         for voice in voices
         if voice.provider == provider
     )
+
+
+class Accent(BaseModel):
+    """One regional accent of a language and the voices it offers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    # BCP-47, as in Gemini's voice list: language, then region (en-GB).
+    locale: str = Field(pattern=r"^[a-z]{2}-[A-Z]{2}$")
+    name: str = Field(min_length=1, max_length=60)
+    voices: tuple[ApprovedVoice, ...] = Field(min_length=1)
+
+    @property
+    def language(self) -> str:
+        return self.locale.split("-")[0]
+
+    @property
+    def region(self) -> str:
+        return self.locale.split("-")[1]
+
+
+def _gemini(
+    voice_id: str, gender: Literal["female", "male"], reason: str
+) -> ApprovedVoice:
+    return ApprovedVoice(
+        provider="gemini", voice_id=voice_id, gender=gender, reason=reason
+    )
+
+
+# In the order the language list shows them, each after its language.
+ACCENTS: tuple[Accent, ...] = (
+    Accent(
+        locale="en-AU",
+        name="English (Australia)",
+        voices=(
+            _gemini(
+                "en-au-csagent-3",
+                "female",
+                "Female en-AU, Sydney English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-au-csagent-1",
+                "male",
+                "Male en-AU, Sydney English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-au-csagent-5",
+                "female",
+                "Female en-AU, Sydney English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-au-concierge-8",
+                "male",
+                "Male en-AU, Sydney English. Concierge & EA. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-CA",
+        name="English (Canada)",
+        voices=(
+            _gemini(
+                "en-ca-csagent-7",
+                "female",
+                "Female en-CA, Toronto English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ca-csagent-3",
+                "male",
+                "Male en-CA, Vancouver English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ca-csagent-4",
+                "female",
+                "Female en-CA, Toronto English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ca-csagent-6",
+                "male",
+                "Male en-CA, Vancouver English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-IN",
+        name="English (India)",
+        voices=(
+            _gemini(
+                "en-in-csagent-5",
+                "female",
+                "Female en-IN, Indian English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-in-csagent-1",
+                "male",
+                "Male en-IN, Indian English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-in-csagent-8",
+                "female",
+                "Female en-IN, Indian English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-in-csagent-4",
+                "male",
+                "Male en-IN, Indian English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-IE",
+        name="English (Ireland)",
+        voices=(
+            _gemini(
+                "en-ie-csagent-3",
+                "female",
+                "Female en-IE, Dublin English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ie-csagent-1",
+                "male",
+                "Male en-IE, Dublin English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ie-csagent-2",
+                "female",
+                "Female en-IE, Dublin English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-ie-csagent-4",
+                "male",
+                "Male en-IE, Dublin English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-NZ",
+        name="English (New Zealand)",
+        voices=(
+            _gemini(
+                "en-nz-csagent-2",
+                "female",
+                "Female en-NZ, Auckland New Zealand English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-nz-csagent-4",
+                "male",
+                "Male en-NZ, Auckland New Zealand English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-nz-csagent-7",
+                "female",
+                "Female en-NZ, Auckland New Zealand English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-nz-csagent-6",
+                "male",
+                "Male en-NZ, Auckland New Zealand English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-ZA",
+        name="English (South Africa)",
+        voices=(
+            _gemini(
+                "en-za-csagent-2",
+                "female",
+                "Female en-ZA, Cape Town English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-za-csagent-1",
+                "male",
+                "Male en-ZA, Cape Town English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-za-csagent-3",
+                "female",
+                "Female en-ZA, Cape Town English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-za-csagent-4",
+                "male",
+                "Male en-ZA, Cape Town English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="en-GB",
+        name="English (UK)",
+        voices=(
+            _gemini(
+                "en-gb-csagent-10",
+                "female",
+                "Female en-GB, Winchester English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-gb-csagent-3",
+                "male",
+                "Male en-GB, Manchester English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-gb-concierge-11",
+                "female",
+                "Female en-GB, Bristol English. Concierge & EA. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-gb-concierge-8",
+                "male",
+                "Male en-GB, Glasgow English. Concierge & EA. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-gb-advisor-7",
+                "female",
+                "Female en-GB, Newcastle English. Authoritative Advisor. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "en-gb-csagent-5",
+                "male",
+                "Male en-GB, Liverpool English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+)

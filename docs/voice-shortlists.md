@@ -110,7 +110,29 @@ way. On Hail's keys,
 backups on another provider come first, since an outage takes down a whole
 provider; within each group, same-gender backups come first.
 
+## Regional accents
+
+`ACCENTS` in `core/hailhq/core/approved_voices.py` lists the regional accents
+of a language: English (UK), English (Australia), and others. The language
+list (`languages[].accents` in `GET /internal/voices`) gives each accent's
+region code, name and voice IDs. The console shows each accent as its own
+language entry, and finds a saved voice's entry by its voice ID.
+
+`GET /internal/voices?language=en&accent=GB&include_direct=true` returns only
+that accent's voices, the first one the default. The call keeps
+`language: en`; the saved voice carries the accent.
+
+Each accent's voices are Gemini voices whose `language_code` in Gemini's
+voice list is that locale (`en-GB`), on the same model as Charon. Each accent
+has 3 to 6 voices, female and male, from Gemini's agent voices (customer
+support, concierge), spread over the regional accents Gemini lists for the
+locale (Winchester, Manchester, Glasgow). Each one read a test line word for
+word at 8 kHz phone quality in a speech-to-text check.
+
+A failed accent voice falls back like any Gemini voice: a backup of the same
+gender on another provider, which may have another accent.
+
 Gemini genders come from `core/hailhq/core/preset_voice_genders.json`, which
 the `voices-sync-genders` job rewrites every Monday
 (`scripts/ops/sync_voice_genders.py`). The sync refuses a list that drops a
-`PRESET_BACKUP_VOICES` pick or changes its gender.
+`PRESET_BACKUP_VOICES` pick or an accent's voice, or changes its gender.
