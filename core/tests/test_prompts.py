@@ -213,12 +213,12 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "c014ce1b4991c04a55020e86493b5d4517054d06ae64b71935b87aa641e21f21",
+    (None, None): "29fad589de0eceb60d2957a13f40ee708dcf055f1a654915ccf91f2ee9bede6d",
     (None, "inbound"): (
         "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
     ),
     ("Be kind.", None): (
-        "c1437f39469909ee26a5d0aaafda4db27cb8a095d3bba92bede513cc209486ed"
+        "347de4d1e038dbcc90c138fa2a4a168b99822ebc56c0516824b71739c2ec9ecf"
     ),
     ("Be kind.", "inbound"): (
         "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
@@ -247,6 +247,7 @@ def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> Non
         at, inbound=True, business_number=None, other_number="+12025550143"
     )
     assert "never ask which number" in outbound
+    assert "never give it as the number of the person you call for" in outbound
     assert "Do not read it back unless they ask" in outbound
     assert "use this number unless they give another" in inbound
     for direction in (None, "inbound"):
@@ -272,10 +273,9 @@ def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
 def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     """On a call Hail places, a mailbox reached after the greeting gets one
     short message and the call ends, instead of a silent wait for a person
-    who never comes. Call screening is answered, not taken for a mailbox."""
+    who never comes."""
     text = prompts.build_voice_instructions(None, None)
     assert "is a voicemail box: no person will answer" in text
-    assert "Call screening asks only who is calling and why" in text
     assert "never the number you called" in text
     assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
     no_end = prompts.build_voice_instructions(None, None, tool_names=[])

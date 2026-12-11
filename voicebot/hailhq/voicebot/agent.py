@@ -4455,8 +4455,8 @@ async def _run_call(
     async def hangup_no_answer(end_reason: str) -> None:
         # Voicemail or a dead mailbox at pickup, hang up without speaking: a
         # greeting cut by the beep is worse than silence. A mailbox reached
-        # later in the call gets one whole message (core prompts,
-        # _MAILBOX_RULES). Mirrors `make_agent_hangup`: delete_room disconnects
+        # after the greeting gets one whole message (core
+        # prompts, _MAILBOX_RULES). Mirrors `make_agent_hangup`: delete_room disconnects
         # the phone leg, ctx.shutdown releases the job and drives `_shutdown`.
         captured["status"] = "no_answer"
         captured["end_reason"] = end_reason
