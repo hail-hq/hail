@@ -1,5 +1,6 @@
 """Audio filtering stays on the agent input; it never republishes a track."""
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,6 +28,24 @@ def test_worker_prewarms_cloud_filter_before_calls(monkeypatch, url, expected):
         load_filter.assert_called_once_with("livekit.plugins.noise_cancellation")
     else:
         load_filter.assert_not_called()
+
+
+def test_prewarm_does_not_wait_for_google_cloud_credentials(monkeypatch):
+    """A slow credential lookup must not hold up job-process start."""
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_warm():
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(agent.google_cloud, "warm", slow_warm)
+    monkeypatch.setattr(agent.silero.VAD, "load", lambda: object())
+    monkeypatch.setattr(audio, "import_module", Mock())
+    agent.prewarm(SimpleNamespace(userdata={}))
+    assert started.wait(5)
+    assert not release.is_set()
+    release.set()
 
 
 def test_cloud_sip_uses_telephony_voice_isolation(monkeypatch):

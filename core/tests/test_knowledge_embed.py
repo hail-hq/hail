@@ -199,6 +199,7 @@ def test_another_api_needs_its_own_key(monkeypatch) -> None:
 async def test_vertex_request_shape(monkeypatch) -> None:
     monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
+    monkeypatch.setattr(settings, "google_cloud_embedding_location", "")
 
     async def signed(url):
         return {"Authorization": "Bearer adc-token"}

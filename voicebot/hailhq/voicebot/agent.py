@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection
@@ -2261,11 +2262,15 @@ def prewarm(proc: JobProcess) -> None:
     The SDK runs this hook during job-process initialization. VAD is cached
     in ``proc.userdata`` for the session; the filter's native library is loaded
     before the event loop starts handling live audio. Hail's Google Cloud
-    token is loaded too, for the first knowledge search of a call.
+    token loads in a background thread, for the first knowledge search of a
+    call: finding credentials can wait on network lookups, and the SDK limits
+    how long this hook may take.
     """
     prewarm_audio()
     proc.userdata["vad"] = silero.VAD.load()
-    google_cloud.warm()
+    threading.Thread(
+        target=google_cloud.warm, name="google-cloud-warm", daemon=True
+    ).start()
 
 
 def parse_metadata(raw: str | None) -> dict[str, Any]:

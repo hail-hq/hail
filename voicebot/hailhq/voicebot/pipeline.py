@@ -381,7 +381,14 @@ def house_llm(
         )
     if not google_cloud.configured():
         return None
-    return google_plugin.LLM(**_house_gemini(model), **kwargs)
+    try:
+        house = _house_gemini(model)
+    except ValueError as exc:
+        # A bad GOOGLE_CLOUD_CHAT_LOCATION drops only the Gemini backup, not
+        # the whole chain.
+        logger.warning("house Gemini skipped: %s", exc)
+        return None
+    return google_plugin.LLM(**house, **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:

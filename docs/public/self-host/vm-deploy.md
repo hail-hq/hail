@@ -96,7 +96,7 @@ the key itself is its own file.
 # from your machine
 scp google-credentials.json <deploy user>@<vm>:/opt/hail/google-credentials.json
 # on the VM: the containers run as uid 1000
-sudo chown 1000:1000 /opt/hail/google-credentials.json && chmod 600 /opt/hail/google-credentials.json
+sudo chown 1000:1000 /opt/hail/google-credentials.json && sudo chmod 600 /opt/hail/google-credentials.json
 ```
 
 Every later change to the key (a new key, a new project) means copying both

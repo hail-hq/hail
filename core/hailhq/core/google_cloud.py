@@ -154,8 +154,11 @@ def warm() -> None:
         return
     try:
         _credentials().refresh(partial(Request(), timeout=AUTH_TIMEOUT))
-    except Exception:
-        log.warning("Google Cloud credentials could not load ahead of a call")
+    except Exception as exc:
+        log.warning(
+            "Google Cloud credentials could not load ahead of a call: %s",
+            type(exc).__name__,
+        )
 
 
 async def auth_headers(url: str) -> dict[str, str]:
