@@ -519,10 +519,12 @@ async def create_sms(
     if from_e164 is None and own_checked:
         # The own number was resolved and gated above.
         if own_number is None:
-            msg = await sms_reach_refusal(
-                db, principal.organization_id, body.to
-            ) or await _with_trial_hint(
-                db, principal.organization_id, body.to, _NO_SMS_NUMBER
+            msg = await _with_trial_hint(
+                db,
+                principal.organization_id,
+                body.to,
+                await sms_reach_refusal(db, principal.organization_id, body.to)
+                or _NO_SMS_NUMBER,
             )
             raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
         if own_block:
@@ -561,10 +563,12 @@ async def create_sms(
                     "organization, is not active, or lacks the sms capability"
                 )
             else:
-                msg = await sms_reach_refusal(
-                    db, principal.organization_id, body.to
-                ) or await _with_trial_hint(
-                    db, principal.organization_id, body.to, _NO_SMS_NUMBER
+                msg = await _with_trial_hint(
+                    db,
+                    principal.organization_id,
+                    body.to,
+                    await sms_reach_refusal(db, principal.organization_id, body.to)
+                    or _NO_SMS_NUMBER,
                 )
             raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
         if not number_can_text(from_number.provider, from_number.country_code, body.to):
