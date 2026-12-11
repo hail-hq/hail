@@ -15,6 +15,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
 - Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
 - Calls, texts and email: your agent mentions the other person's local time or where they are only when the task needs it.
+- Knowledge base: when several models match what the person said, your agent names them and confirms which one is theirs before giving a figure, gives every figure with its full model code, and lists the similar models in a written follow-up.
 
 ### Fixed
 
