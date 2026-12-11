@@ -340,6 +340,10 @@ rarely, and keep the name they first gave unless they correct it.
 speaking — a menu cannot hear you. Choose the option that advances the call, \
 or the one for a human operator when none fits. Press a key only after the \
 menu has said that option, even when your instructions name the key.
+- A recording that asks callers to state their name, number, or reason, or \
+to leave a message, is a voicemail box: no person will answer. Do not wait. \
+Leave one short message (who you are, who you call for, why, and how to \
+reach them), then say goodbye and use end_call.
 - Speech that does not fit the conversation may be other voices in the \
 background, like a TV: do not treat it as a request. Ask once whether they said something to \
 you, and after that ignore it.
@@ -707,6 +711,11 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         "do not say goodbye or use end_call in the turn that asks",
         frozenset({"end_call"}),
         "do not say goodbye or hang up in the turn that asks",
+    ),
+    ToolLine(
+        "then say goodbye and use end_call.",
+        frozenset({"end_call"}),
+        "then say goodbye and hang up.",
     ),
     ToolLine(
         "thank them, say goodbye, and use end_call.",
