@@ -3,8 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["phonenumbers>=9"]
 # ///
-"""Regenerate core/hailhq/core/sender_id_corridors.py from the carriers'
-own per-country sender ID documentation::
+"""Regenerate core/hailhq/core/sender_id_corridors.py and
+core/hailhq/core/sms_number_reach.py from the carriers' own per-country
+SMS sender documentation::
 
     uv run scripts/sender_id_corridors.py
 
@@ -25,6 +26,14 @@ in core/hailhq/core/config.py), keyed by ISO 3166-1 alpha-2 region:
 
 Australia is ``platform_default_only`` on Twilio by hand: the ACMA register
 requires pre-registration and Hail registered ``HAIL`` there.
+
+Number reach (``sms_number_reach.py``): which destinations a carrier's
+phone number cannot text. ``twilio``: the same guideline pages, the "Long
+codes and short codes" table, "Twilio supported" row. "Not Supported" in
+the "Long code domestic" column blocks a number of that same country
+texting it; in "Long code international", a number with another calling
+code. Any other value ("Supported", "---", a missing page) blocks nothing. Telnyx publishes no such per-country table, so its numbers
+are never blocked by this rule.
 """
 
 from __future__ import annotations
@@ -45,7 +54,9 @@ TELNYX_ARTICLE = (
     "https://support.telnyx.com/en/articles/"
     "6354449-global-messaging-alphanumeric-sender-id-capabilities"
 )
-OUTPUT = Path(__file__).resolve().parents[1] / "core/hailhq/core/sender_id_corridors.py"
+CORE = Path(__file__).resolve().parents[1] / "core/hailhq/core"
+OUTPUT = CORE / "sender_id_corridors.py"
+REACH_OUTPUT = CORE / "sms_number_reach.py"
 HAND_SET = {
     "twilio": {
         "AU": (
@@ -106,6 +117,36 @@ def _twilio_alphanumeric_table(page: str) -> tuple[str, dict[str, str]] | None:
     return None
 
 
+def _twilio_long_code_blocks(page: str) -> tuple[bool, bool]:
+    """(domestic blocked, international blocked) from the "Long codes and
+    short codes" table: True only where "Twilio supported" says "Not
+    Supported". A page without the table blocks nothing."""
+    start = page.find('id="guideline-tables"')
+    tables = re.finditer(
+        r"<h3[^>]*>(.*?)</h3>\s*</div>\s*<div class=\"pricing-table[^>]*>"
+        r"\s*<table>(.*?)</table>",
+        page[start:] if start >= 0 else page,
+        re.DOTALL,
+    )
+    for table in tables:
+        if not _text(table.group(1)).lower().startswith("long code"):
+            continue
+        rows = re.findall(r"<tr>(.*?)</tr>", table.group(2), re.DOTALL)
+        if not rows:
+            continue
+        head = [_text(c) for c in re.findall(r"<th>(.*?)</th>", rows[0], re.DOTALL)]
+        for row in rows[1:]:
+            cells = [_text(c) for c in re.findall(r"<td>(.*?)</td>", row, re.DOTALL)]
+            if not cells or not cells[0].lower().startswith("twilio supported"):
+                continue
+            values = dict(zip(head[1:], cells[1:]))
+            return tuple(
+                values.get(column, "").lower().startswith("not supported")
+                for column in ("Long code domestic", "Long code international")
+            )
+    return False, False
+
+
 def _twilio_classify(values: dict[str, str]) -> tuple[str, str]:
     dynamic = values.get("twilio supported", "").lower()
     preserved = (
@@ -123,7 +164,7 @@ def _twilio_classify(values: dict[str, str]) -> tuple[str, str]:
     return "always_number", "no dynamic sender ID on Twilio"
 
 
-def twilio() -> tuple[dict[str, tuple[str, str, str]], list[str]]:
+def _twilio_pages() -> dict[str, str | None]:
     regions = sorted(phonenumbers.SUPPORTED_REGIONS)
     with ThreadPoolExecutor(max_workers=8) as pool:
         pages = dict(
@@ -134,6 +175,13 @@ def twilio() -> tuple[dict[str, tuple[str, str, str]], list[str]]:
                 ),
             )
         )
+    return pages
+
+
+def twilio(
+    pages: dict[str, str | None],
+) -> tuple[dict[str, tuple[str, str, str]], list[str]]:
+    regions = sorted(pages)
     table: dict[str, tuple[str, str, str]] = {}
     skipped: list[str] = []
     for cc in regions:
@@ -200,8 +248,41 @@ def render(carrier: str, table: dict[str, tuple[str, str, str]]) -> str:
     return "\n".join(lines)
 
 
+def twilio_reach(pages: dict[str, str | None]) -> dict[str, list[tuple[str, str]]]:
+    """{"domestic": [(region, name)], "international": [...]}: the regions
+    a Twilio number cannot text, per column."""
+    blocked: dict[str, list[tuple[str, str]]] = {"domestic": [], "international": []}
+    for cc in sorted(pages):
+        page = pages[cc]
+        if not page:
+            continue
+        domestic, international = _twilio_long_code_blocks(page)
+        parsed = _twilio_alphanumeric_table(page)
+        name = (parsed[0] if parsed else "") or cc
+        if domestic:
+            blocked["domestic"].append((cc, name))
+        if international:
+            blocked["international"].append((cc, name))
+    return blocked
+
+
+def render_reach(carrier: str, blocked: dict[str, list[tuple[str, str]]]) -> str:
+    lines = [f'    "{carrier}": {{']
+    for column in ("domestic", "international"):
+        lines.append(f'        "{column}": frozenset(')
+        lines.append("            {")
+        lines.extend(
+            f'                "{cc}",  # {name}' for cc, name in blocked[column]
+        )
+        lines.append("            }")
+        lines.append("        ),")
+    lines.append("    },")
+    return "\n".join(lines)
+
+
 def main() -> int:
-    carriers = {"twilio": twilio, "telnyx": telnyx}
+    pages = _twilio_pages()
+    carriers = {"twilio": lambda: twilio(pages), "telnyx": telnyx}
     bodies: list[str] = []
     for carrier, fetch in carriers.items():
         table, skipped = fetch()
@@ -235,6 +316,36 @@ def main() -> int:
         + "\n}\n"
     )
     print(f"wrote {OUTPUT}", file=sys.stderr)
+
+    reach = twilio_reach(pages)
+    REACH_OUTPUT.write_text(
+        '"""Destinations a carrier\'s phone number cannot text. GENERATED by\n'
+        "scripts/sender_id_corridors.py — do not edit by hand; rerun the script.\n"
+        "\n"
+        f"Fetched {today} from the carriers' own per-country documentation (see\n"
+        "the script for the sources and the rule). Keyed by the number's\n"
+        "carrier, then by ``domestic`` (a number of the destination's own\n"
+        "country) or ``international`` (a number with another calling code),\n"
+        "holding the ISO 3166-1 alpha-2 regions it cannot text. A carrier or\n"
+        "region not listed is not blocked. See ``hailhq.core.sms_reach``.\n"
+        '"""\n'
+        "\n"
+        "from __future__ import annotations\n"
+        "\n"
+        "from typing import Literal\n"
+        "\n"
+        'ReachKind = Literal["domestic", "international"]\n'
+        "\n"
+        "BLOCKED: dict[str, dict[ReachKind, frozenset[str]]] = {\n"
+        + render_reach("twilio", reach)
+        + "\n}\n"
+    )
+    print(
+        f"twilio reach: {len(reach['domestic'])} domestic, "
+        f"{len(reach['international'])} international blocked",
+        file=sys.stderr,
+    )
+    print(f"wrote {REACH_OUTPUT}", file=sys.stderr)
     return 0
 
 

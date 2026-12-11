@@ -46,7 +46,7 @@ from hailhq.api.browser_messaging import (
     sms_sender,
     verified_email,
 )
-from hailhq.api.numbers import resolve_sms_number
+from hailhq.api.numbers import resolve_sms_number, sms_reach_refusal
 from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
     deliver_email,
@@ -165,6 +165,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     TrialBodyTooLong,
@@ -181,6 +182,7 @@ from hailhq.core.text_agent import (
     MARKETING_MESSAGE_SKIP,
     MAX_REPLIES_PER_THREAD,
     NO_AGENT_SKIP,
+    NUMBER_CANNOT_REACH_SKIP,
     PROVIDER_ERROR_SKIP,
     SEND_BLOCKED_SKIP,
     SMS_REGISTRATION_SKIP,
@@ -218,6 +220,9 @@ _SPOKEN_SMS_SENT_REPLIES = (
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
 _SPOKEN_SMS_UNCONFIGURED = "Text messaging isn't set up for this account."
+_SPOKEN_SMS_UNREACHABLE = (
+    "No number on this account can text phones in that country. Nothing was sent."
+)
 _SPOKEN_EMAIL_SENT = "Email sent."
 _SPOKEN_EMAIL_FAILED = "I couldn't send the email."
 _SPOKEN_EMAIL_UNCONFIGURED = "Email isn't set up for this account."
@@ -420,6 +425,14 @@ def _ambiguous_recipient(name: str) -> AgentSendResponse:
         ok=False,
         spoken=f"More than one person is named {name}, so I can't pick a recipient.",
     )
+
+
+async def _no_sender_spoken(db: AsyncSession, org: UUID, recipient: str) -> str:
+    """The tool result when no number can send a text to ``recipient``:
+    texting is not set up, or no number can text that country."""
+    if await sms_reach_refusal(db, org, recipient):
+        return _SPOKEN_SMS_UNREACHABLE
+    return _SPOKEN_SMS_UNCONFIGURED
 
 
 async def _deny(
@@ -1138,7 +1151,9 @@ async def _send_sms_to(
             )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, recipient)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1479,7 +1494,9 @@ async def agent_send_sms(
         "browser_trial"
     )
     if from_number is None and not use_trial:
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+        return AgentSendResponse(
+            ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+        )
     if block is not None and not use_trial:
         return await _deny(
             org,
@@ -1525,7 +1542,9 @@ async def agent_send_sms(
         )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1709,6 +1728,12 @@ async def agent_reply_sms(
 
     if await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=THREAD_CAP_SKIP)
+    if not number_can_text(number.provider, number.country_code, inbound.from_e164):
+        # A reply leaves from the number that got the text; refused here,
+        # before the carrier, when that number cannot text the sender.
+        return AgentReplySmsResponse(
+            ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
+        )
     if not await has_funds(db, org, "text", country=country_of(inbound.from_e164)):
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
@@ -3025,6 +3050,12 @@ async def agent_handover_sms(
     # the trial number may send it.
     if cannot_text and not await _trial_may_send(db, org, to):
         return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+    if not cannot_text and not number_can_text(
+        from_number.provider, from_number.country_code, to
+    ):
+        # The number on the call cannot text the contact's country: the
+        # carrier would refuse it.
+        return AgentHandoverSmsResponse(sms="skipped:number_cannot_reach")
     denial = await _shared_denial(db, call, "text", to)
     if denial is not None:
         return AgentHandoverSmsResponse(

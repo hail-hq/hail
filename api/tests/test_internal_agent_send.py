@@ -15,7 +15,10 @@ import pytest
 from hailhq.api.main import app
 from hailhq.api.numbers import resolve_sms_number
 from hailhq.api.routes.internal import agent as agent_route
-from hailhq.api.routes.internal.agent import _SPOKEN_SMS_UNCONFIGURED
+from hailhq.api.routes.internal.agent import (
+    _SPOKEN_SMS_UNCONFIGURED,
+    _SPOKEN_SMS_UNREACHABLE,
+)
 from hailhq.core import hmac_signing
 from hailhq.core.agent_caps import AGENT_OUTBOUND_DISABLED_FLAG
 from hailhq.core.billing import CALL_META_BILLED
@@ -2364,3 +2367,48 @@ def test_spoken_address_is_one_plain_mailbox(address, ok):
     """A display name or comment would deliver to a mailbox the caps key
     does not name, so each variant would pass the per-address cap."""
     assert agent_route._spoken_address_valid(address) is ok
+
+
+async def test_in_call_text_picks_a_number_that_can_text_the_country(
+    async_session, add_phone_number
+):
+    """The dialed number cannot text the caller's country: another free text
+    number of the workspace that can is used instead."""
+    _, _, _, us_sms, _ = await _inbound_call_on_voice_only_number(
+        async_session, add_phone_number, sms_agent_id="none"
+    )
+    org = us_sms.organization_id
+    local = await add_phone_number(
+        async_session, org, e164="+43664000111", provider_resource_id="PN_AT"
+    )
+    local.country_code = "AT"
+    local.capabilities = ["sms"]
+    await async_session.commit()
+
+    picked = await resolve_sms_number(
+        async_session, org, None, us_sms, to_e164="+43664123456"
+    )
+    assert picked is not None and picked.id == local.id
+    # A destination the dialed number can text keeps the dialed number.
+    kept = await resolve_sms_number(
+        async_session, org, None, us_sms, to_e164="+32450001234"
+    )
+    assert kept is not None and kept.id == us_sms.id
+
+
+async def test_in_call_text_refused_when_no_number_can_text_the_country(
+    client, async_session, sms_mock, add_phone_number
+):
+    _, _, _, _, call = await _inbound_call_on_voice_only_number(
+        async_session, add_phone_number, sms_agent_id="same"
+    )
+    call.from_e164 = "+43664123456"  # foreign numbers cannot text it
+    await async_session.commit()
+    body = _sms_payload(call.id)
+    resp = await client.post(
+        "/internal/agent/send-sms", content=body, headers=_signed(body)
+    )
+    data = resp.json()
+    assert data["ok"] is False
+    assert data["spoken"] == _SPOKEN_SMS_UNREACHABLE
+    sms_mock.send_sms.assert_not_awaited()

@@ -133,7 +133,11 @@ async def receive_telnyx_sms(
         return {"status": "duplicate"}
     errors = payload.get("errors") or []
     error_code = errors[0].get("code") if errors else None
-    sms.error_code = str(error_code) if error_code is not None else None
-    await apply_sms_status(db, sms, new_status)
+    await apply_sms_status(
+        db,
+        sms,
+        new_status,
+        error_code=str(error_code) if error_code is not None else None,
+    )
     await db.commit()
     return {"status": "applied"}

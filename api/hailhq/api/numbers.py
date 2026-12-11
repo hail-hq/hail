@@ -13,6 +13,11 @@ from uuid import UUID
 
 from hailhq.core.db import org_lock
 from hailhq.core.models import Agent, PhoneNumber, SipConnection
+from hailhq.core.sms_reach import (
+    can_text_clause,
+    number_can_text,
+    unreachable_message,
+)
 from hailhq.core.sms_registration_gate import (
     approved_registration_ids,
     is_us,
@@ -22,7 +27,12 @@ from hailhq.core.sms_registration_gate import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["AnswerOnlyNumber", "resolve_org_number", "resolve_sms_number"]
+__all__ = [
+    "AnswerOnlyNumber",
+    "resolve_org_number",
+    "resolve_sms_number",
+    "sms_reach_refusal",
+]
 
 
 class AnswerOnlyNumber(ValueError):
@@ -36,8 +46,14 @@ async def resolve_org_number(
     explicit_e164: str | None,
     *,
     capability: str | None = None,
+    to_e164: str | None = None,
 ) -> PhoneNumber | None:
     """Resolve the org-owned sending number for an outbound send.
+
+    ``to_e164`` (texts only): with no ``from``, only a number that can text
+    that destination is picked (:mod:`hailhq.core.sms_reach`). A named
+    ``from`` is returned either way; the caller checks it with
+    :func:`~hailhq.core.sms_reach.number_can_text` and names the reason.
 
     ``capability`` (e.g. ``"sms"``) additionally requires the number's
     ``capabilities`` array to carry it — a number can legitimately be
@@ -68,12 +84,34 @@ async def resolve_org_number(
     # A connected number (pbx) is the caller ID only when ``from`` names it:
     # the default is a carrier number, else the caller falls back (calls use
     # the shared pool).
+    if to_e164 is not None:
+        stmt = stmt.where(can_text_clause(to_e164))
     stmt = (
         stmt.where(PhoneNumber.provider != "pbx")
         .order_by(PhoneNumber.created_at.asc())
         .limit(1)
     )
     return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def sms_reach_refusal(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> str | None:
+    """Why no number was picked for a text to ``to_e164``: the refusal from
+    :func:`~hailhq.core.sms_reach.unreachable_message` when the org has an
+    active text number but none can text there. None when it has no text
+    number at all, or one that can text there (the caller keeps its own
+    message for those)."""
+    if await resolve_org_number(db, organization_id, None, capability="sms") is None:
+        return None
+    if (
+        await resolve_org_number(
+            db, organization_id, None, capability="sms", to_e164=to_e164
+        )
+        is not None
+    ):
+        return None
+    return unreachable_message(to_e164)
 
 
 BindResult = Literal["bound", "cannot", "locked"]
@@ -137,6 +175,9 @@ async def resolve_sms_number(
     registered numbers only: the send gate lets a US text leave only those.
     With none, the order above applies to every number.
 
+    With ``to_e164``, every step takes only a number that can text that
+    destination (:mod:`hailhq.core.sms_reach`); None when no number can.
+
     A number routed to another agent is never taken. Every automatic bind sets
     ``db.info["auto_bound_sms_number_id"]``; an unbound use sets nothing.
     """
@@ -146,11 +187,11 @@ async def resolve_sms_number(
         and not await on_approved_registration(db, organization_id, dialed)
     ):
         registered = await _resolve_sms_number(
-            db, organization_id, agent_id, None, registered_only=True
+            db, organization_id, agent_id, None, to_e164, registered_only=True
         )
         if registered is not None:
             return registered
-    return await _resolve_sms_number(db, organization_id, agent_id, dialed)
+    return await _resolve_sms_number(db, organization_id, agent_id, dialed, to_e164)
 
 
 async def _resolve_sms_number(
@@ -158,11 +199,18 @@ async def _resolve_sms_number(
     organization_id: UUID,
     agent_id: UUID | None,
     dialed: PhoneNumber | None,
+    to_e164: str | None,
     *,
     registered_only: bool = False,
 ) -> PhoneNumber | None:
     """One pass of :func:`resolve_sms_number`. ``registered_only`` limits
     every step to numbers on an approved US SMS registration."""
+    if (
+        dialed is not None
+        and to_e164 is not None
+        and not number_can_text(dialed.provider, dialed.country_code, to_e164)
+    ):
+        dialed = None  # cannot text this destination: pick as if none was dialed
     if agent_id is None:
         if (
             dialed is not None
@@ -171,8 +219,12 @@ async def _resolve_sms_number(
         ):
             return dialed
         if registered_only:
+            # US destinations only: an approved US registration's numbers are
+            # US numbers, which can text the US.
             return await registered_sms_number(db, organization_id)
-        return await resolve_org_number(db, organization_id, None, capability="sms")
+        return await resolve_org_number(
+            db, organization_id, None, capability="sms", to_e164=to_e164
+        )
     if (
         dialed is not None
         and dialed.organization_id == organization_id
@@ -203,6 +255,8 @@ async def _resolve_sms_number(
         .order_by(PhoneNumber.created_at)
         .limit(1)
     )
+    if to_e164 is not None:
+        base = base.where(can_text_clause(to_e164))
     if registered_only:
         base = base.where(
             PhoneNumber.sms_registration_id.in_(

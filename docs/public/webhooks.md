@@ -126,7 +126,7 @@ The catalog and subscription validation share the `WebhookEventType` registry in
   `X-Hail-Email-Domain` header.
 - **`sms.delivered`** — the carrier confirmed delivery (requires Twilio delivery receipts).
 - **`sms.undelivered`** — the carrier reported the message was not delivered. `data` may include `error_code`, the carrier's error code.
-- **`sms.failed`** — the send failed (transport error or carrier rejection). `data` may include `error_code`, the carrier's error code.
+- **`sms.failed`** — the send failed (transport error or carrier rejection). `data` may include `error_code`, the carrier's error code. When that code means the carrier could not route the text, `data` also has `failure_reason` (`sender_cannot_reach_destination`, `destination_requires_registered_sender` or `destination_country_not_enabled`) and `failure_message`, the reason and next step in plain words.
 
 **Call lifecycle** — `received` (inbound only), `answered`, `completed`,
 `failed`, `busy`, `no_answer`, `transferred`, `summarized` (there is no `canceled` event; it has no data source):
