@@ -18,6 +18,13 @@ from hailhq.core.file_uploads import (
 )
 from hailhq.core.models import CarrierVerification, FileUpload
 from hailhq.core.s3_mail import S3MailClient
+from hailhq.core.sms_evidence import (
+    MAX_EVIDENCE_BYTES,
+    new_evidence_token,
+    public_evidence_base,
+    sniff_evidence_type,
+)
+from hailhq.core.testing.knowledge import make_test_zip
 from sqlalchemy import select
 
 
@@ -32,11 +39,138 @@ from sqlalchemy import select
         (b"\x89PNG\r\n\x1a\n rest", "image/png", True),
         (b"PNG", "image/png", False),
         (b"%PDF-1.4", "image/png", False),
-        (b"%PDF-1.4", "text/plain", False),
+        (b"%PDF-1.4", "application/zip", False),
+        # Knowledge documents: UTF-8 text, and DOCX as a zip.
+        (b"Part,Name\nNS-1,Bracket\n", "text/csv", True),
+        ("Garantía".encode(), "text/plain", True),
+        (b"a\x00b", "text/markdown", False),
+        (b"caf\xe9", "text/plain", False),
+        (
+            b"PK\x03\x04rest",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            True,
+        ),
+        (
+            b"%PDF-1.4",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            False,
+        ),
     ],
 )
 def test_matches_declared_type(content: bytes, content_type: str, ok: bool) -> None:
     assert matches_declared_type(content, content_type) is ok
+
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_XLSX_MAIN = f"{_XLSX_MIME}.main+xml"
+_TRANSITIONAL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+_PACKAGE = "http://schemas.openxmlformats.org/package/2006"
+
+
+@pytest.mark.parametrize(
+    ("target", "relationship_type", "mode", "types", "valid"),
+    [
+        (
+            "/xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/Workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/XL/workbook.XML" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/XL/WORKBOOK.XML" ContentType="{_XLSX_MAIN}"/><Override PartName="/xl/workbook.xml" ContentType="application/xml"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="application/xml"/><Override PartName="/XL/WORKBOOK.XML" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "./xl/workbook.xml",
+            _STRICT,
+            "Internal",
+            f'<Default Extension="XML" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "External",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "xl/other.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Default Extension="xml" ContentType="{_XLSX_MAIN}"/><Override PartName="/xl/workbook.xml" ContentType="application/xml"/>',
+            False,
+        ),
+        (
+            "xl/workbook.xml",
+            _TRANSITIONAL,
+            "Internal",
+            f'<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>',
+            True,
+        ),
+    ],
+)
+def test_xlsx_type_applies_to_the_root_workbook(
+    target, relationship_type, mode, types, valid
+):
+    raw = make_test_zip(
+        {
+            "[Content_Types].xml": f'<Types xmlns="{_PACKAGE}/content-types">{types}</Types>',
+            "_rels/.rels": (
+                f'<Relationships xmlns="{_PACKAGE}/relationships">'
+                f'<Relationship Type="{relationship_type}/officeDocument" Target="{target}" TargetMode="{mode}"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": "<workbook/>",
+            "xl/other.xml": "<not-workbook/>",
+        }
+    )
+    assert matches_declared_type(raw, _XLSX_MIME) is valid
+
+
+def test_xlsx_metadata_part_names_ignore_case() -> None:
+    raw = make_test_zip(
+        {
+            "[CONTENT_TYPES].XML": (
+                f'<Types xmlns="{_PACKAGE}/content-types">'
+                f'<Override PartName="/xl/workbook.xml" ContentType="{_XLSX_MAIN}"/>'
+                "</Types>"
+            ),
+            "_RELS/.RELS": (
+                f'<Relationships xmlns="{_PACKAGE}/relationships">'
+                f'<Relationship Type="{_TRANSITIONAL}/officeDocument" Target="xl/workbook.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/workbook.xml": "<workbook/>",
+        }
+    )
+    assert matches_declared_type(raw, _XLSX_MIME) is True
 
 
 def test_object_key_by_purpose() -> None:
@@ -213,3 +347,79 @@ async def test_touch_copies_the_object_onto_itself() -> None:
     assert kwargs["CopySource"] == {"Bucket": "b", "Key": "k"}
     assert kwargs["MetadataDirective"] == "REPLACE"
     assert kwargs["ServerSideEncryption"] == "AES256"
+
+
+def test_sms_evidence_links_follow_the_evidence_rules() -> None:
+    org, upload = uuid4(), uuid4()
+    assert "sms_evidence" in file_uploads.PURPOSES
+    assert file_uploads.max_bytes("sms_evidence") == MAX_EVIDENCE_BYTES
+    key = object_key("sms_evidence", org, upload)
+    assert key == f"sms-evidence/{org}/{upload}"
+    # The link sweep deletes this prefix. A link id is 36 characters and an
+    # evidence token 32, so no real file of the organization starts with it.
+    assert file_uploads.object_prefix(key) == key
+    token = new_evidence_token()
+    assert len(token) == 32 and len(str(upload)) == 36
+    assert not f"sms-evidence/{org}/{token}".startswith(key)
+
+
+async def test_store_upload_refuses_sms_evidence(async_session) -> None:
+    row = FileUpload(
+        organization_id=uuid4(),
+        purpose="sms_evidence",
+        filename="shot.png",
+        content_type="image/png",
+    )
+    with pytest.raises(ValueError):
+        await file_uploads.store_upload(async_session, AsyncMock(), row, b"x")
+
+
+@pytest.mark.parametrize(
+    ("content", "kind"),
+    [
+        (b"\x89PNG\r\n\x1a\n rest", "image/png"),
+        (b"\xff\xd8\xff\xe0 rest", "image/jpeg"),
+        (b"%PDF-1.4", "application/pdf"),
+        # Stricter than verification documents: the header comes first.
+        (b"junk %PDF-1.4", None),
+        (b"<svg></svg>", None),
+        (b"", None),
+    ],
+)
+def test_sniff_evidence_type(content: bytes, kind: str | None) -> None:
+    assert sniff_evidence_type(content) == kind
+
+
+@pytest.mark.parametrize(
+    ("base", "public"),
+    [
+        ("https://api.example.com", True),
+        ("https://203.0.113.7", False),  # documentation range: not global
+        ("https://8.8.8.8", True),
+        ("http://api.example.com", False),
+        ("https://localhost", False),
+        ("https://hail.local", False),
+        ("https://api", False),
+    ],
+)
+def test_public_evidence_base(monkeypatch, base: str, public: bool) -> None:
+    monkeypatch.setattr("hailhq.core.sms_evidence.settings.hail_api_url", base)
+    assert (public_evidence_base() == base) is public
+
+
+async def test_the_database_takes_an_sms_evidence_link(async_session) -> None:
+    org = uuid4()
+    row = FileUpload(
+        organization_id=org,
+        purpose="sms_evidence",
+        filename="shot.png",
+        content_type="image/png",
+        s3_key=object_key("sms_evidence", org, uuid4()),
+    )
+    async_session.add(row)
+    await async_session.commit()
+    assert (
+        await async_session.execute(
+            select(FileUpload.purpose).where(FileUpload.id == row.id)
+        )
+    ).scalar_one() == "sms_evidence"

@@ -6,13 +6,19 @@ license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
-    "hailhq-core",
+    "hailhq-core[knowledge]",
     "asyncpg>=0.30",
-    "sqlalchemy[asyncio]>=2.0",
+    "sqlalchemy[asyncio]>=2.1.5",
+    # Spelled phone numbers keep their country code apart (spell.py).
+    "phonenumbers>=9.0.39",
     # google-auth needs post-quantum TLS support from grpcio 1.83 (April 2027).
     "grpcio>=1.83",
-    "livekit==1.1.20",
-    "livekit-agents~=1.8.8",
+    "livekit==1.1.21",
+    # Call recordings: Opus encoding (recording.py). BSD-3-Clause; its wheels
+    # bundle an LGPL FFmpeg build. Already installed by livekit-agents.
+    "av>=17.0.1",
+    "livekit-agents~=1.8.9",
+    "livekit-plugins-assemblyai>=1.8.9",
     "livekit-plugins-openai~=1.8.8",
     "livekit-plugins-google~=1.8.8",
     "livekit-plugins-anthropic~=1.8.8",
@@ -21,6 +27,7 @@ dependencies = [
     "livekit-plugins-elevenlabs~=1.8.8",
     "livekit-plugins-silero~=1.8.8",
     "livekit-plugins-speechmatics~=1.8.8",
+    "livekit-plugins-xai>=1.8.8",
     "livekit-plugins-noise-cancellation~=0.3.2",
     "pypdfium2>=5,<6",
     "pillow>=12",
@@ -28,6 +35,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "httpx2",
     "pytest",
     "pytest-asyncio>=0.23",
     "ruff",

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hailhq.core.carrier_offer import Approval
-from hailhq.core.carrier_routing import carrier, sms_route, voice_route
+from hailhq.core.carrier_routing import carrier, sms_route
 from hailhq.core.config import settings
 from hailhq.core.number_offers import CarrierOffer, rank_offers
 from hailhq.core.providers.sms.status_map import map_telnyx_message_status
@@ -19,8 +19,9 @@ from hailhq.core.providers.telnyx import (
     get_http_client,
     verify_webhook,
 )
-from hailhq.core.providers.voice.telnyx import telnyx_offers
-from hailhq.core.providers.voice.twilio import twilio_offers
+from hailhq.core.providers.voice import twilio as twilio_module
+from hailhq.core.providers.voice.telnyx import telnyx_offers, telnyx_stock
+from hailhq.core.providers.voice.twilio import twilio_offers, twilio_stock
 from twilio.base.exceptions import TwilioException, TwilioRestException
 
 
@@ -41,13 +42,16 @@ def test_voice_route_never_uses_twilio_trunk_for_telnyx(monkeypatch):
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_twilio")
     monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
     monkeypatch.setattr(settings, "telnyx_sip_username", "hail-sip")
-    assert voice_route("telnyx") == ("ST_telnyx", {"X-Telnyx-Username": "hail-sip"})
-    assert voice_route("twilio") == ("ST_twilio", {})
+    assert carrier("telnyx").voice_route() == (
+        "ST_telnyx",
+        {"X-Telnyx-Username": "hail-sip"},
+    )
+    assert carrier("twilio").voice_route() == ("ST_twilio", {})
     monkeypatch.setattr(settings, "telnyx_sip_username", "")
     with pytest.raises(ValueError):
-        voice_route("telnyx")
+        carrier("telnyx").voice_route()
     with pytest.raises(ValueError):
-        voice_route("unknown")
+        carrier("unknown").voice_route()
 
 
 def offer(provider="telnyx", monthly=100, setup=0, readiness="ready"):
@@ -855,3 +859,316 @@ async def test_gb_national_without_rules_or_group_is_not_offered(monkeypatch):
     org = uuid4()
     async with httpx.AsyncClient(transport=_gb_national_transport(org, [], [])) as http:
         assert await telnyx_offers(org, "GB", "national", ["voice"], http) == []
+
+
+async def test_telnyx_offers_ask_for_more_and_check_rules_for_count_only(monkeypatch):
+    """A digit search asks for a bigger page (some numbers are dropped) and
+    looks up rules only for the numbers it returns."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    limits, rule_lookups = [], []
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            limits.append(request.url.params["filter[limit]"])
+            data = [
+                {
+                    "phone_number": f"+3512112{i}2026",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "1.00",
+                    },
+                }
+                for i in range(5)
+            ]
+        else:
+            rule_lookups.append(request.url.params["filter[phone_number]"])
+            data = []
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        result = await telnyx_offers(
+            uuid4(), "PT", "local", ["voice"], http, ends_with="2026", count=2
+        )
+    assert limits == ["30"]
+    assert [o.e164 for o in result] == ["+351211202026", "+351211212026"]
+    assert sorted(rule_lookups) == ["+351211202026", "+351211212026"]
+
+
+async def test_twilio_digit_search_patterns(monkeypatch):
+    api = MagicMock()
+    listing = api.available_phone_numbers.return_value.local.list
+    listing.return_value = []
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.twilio.TwilioClient", lambda *a, **kw: api
+    )
+    await twilio_offers(uuid4(), "US", "local", ["voice"], ends_with="2026")
+    assert listing.call_args.kwargs["contains"] == "2026$"
+    assert listing.call_args.kwargs["limit"] == 30
+    assert "area_code" not in listing.call_args.kwargs
+    await twilio_offers(uuid4(), "US", "local", ["voice"], contains="777")
+    assert listing.call_args.kwargs["contains"] == "%777%"
+    # US/CA: the area code has its own filter, so the digits keep the pattern.
+    await twilio_offers(
+        uuid4(), "US", "local", ["voice"], area_code="415", ends_with="2026"
+    )
+    assert listing.call_args.kwargs["contains"] == "2026$"
+    assert listing.call_args.kwargs["area_code"] == "415"
+    # Elsewhere the area code is checked on the results.
+    api.available_phone_numbers.return_value.local.list.reset_mock()
+    await twilio_offers(
+        uuid4(), "GB", "local", ["voice"], area_code="20", contains="777"
+    )
+    assert listing.call_args.kwargs["contains"] == "%777%"
+    assert "area_code" not in listing.call_args.kwargs
+
+
+async def test_twilio_digit_search_keeps_real_matches_up_to_count(monkeypatch):
+    api = MagicMock()
+
+    def number(e164):
+        return SimpleNamespace(
+            phone_number=e164,
+            capabilities={"voice": True, "SMS": True},
+            address_requirements="none",
+            locality=None,
+            region=None,
+        )
+
+    api.available_phone_numbers.return_value.local.list.return_value = [
+        # "1212" spans the country code: not in the national digits.
+        number("+12125550100"),
+        number("+14151212001"),
+        number("+14151212002"),
+        number("+14151212003"),
+    ]
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = (
+        SimpleNamespace(
+            price_unit="USD",
+            phone_number_prices=[{"number_type": "local", "current_price": "1.15"}],
+        )
+    )
+    api.numbers.v2.regulatory_compliance.regulations.list.return_value = []
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.twilio.TwilioClient", lambda *a, **kw: api
+    )
+    offers = await twilio_offers(
+        uuid4(), "US", "local", ["voice"], contains="1212", count=2
+    )
+    assert [o.e164 for o in offers] == ["+14151212001", "+14151212002"]
+
+
+async def test_telnyx_plain_look_keeps_one_offer_and_falls_to_the_next(monkeypatch):
+    """No count: one offer, rules looked up one number at a time, and a
+    number with rules for another country falls to the next."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    rule_lookups = []
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            assert request.url.params["filter[limit]"] == "3"
+            data = [
+                {
+                    "phone_number": f"+35121120000{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "1.00",
+                    },
+                }
+                for i in range(3)
+            ]
+        else:
+            number = request.url.params["filter[phone_number]"]
+            rule_lookups.append(number)
+            other = {"country_code": "ES", "phone_number_type": "local"}
+            data = [other] if number.endswith("0") else []
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        result = await telnyx_offers(uuid4(), "PT", "local", ["voice"], http)
+    assert [o.e164 for o in result] == ["+351211200001"]
+    assert rule_lookups == ["+351211200000", "+351211200001"]
+
+
+async def test_telnyx_stock_asks_only_the_inventory_search(monkeypatch):
+    """Stock is the search alone: no requirement groups, no rules per
+    number. The price filter still applies (it is in the search answer)."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    monkeypatch.setattr(settings, "telnyx_public_key", "public")
+    seen = []
+
+    def number(e164, monthly, state):
+        return {
+            "phone_number": e164,
+            "features": [{"name": "voice"}, {"name": "sms"}],
+            "cost_information": {
+                "currency": "USD",
+                "monthly_cost": monthly,
+                "upfront_cost": "0",
+            },
+            "region_information": [{"region_type": "state", "region_name": state}],
+        }
+
+    def respond(request):
+        seen.append((request.url.path, dict(request.url.params)))
+        data = [
+            number("+12125550100", "1.00", "NY"),
+            number("+12015550100", "0.004", "NJ"),
+            number("+12125550101", "1.00", None),
+        ]
+        return httpx.Response(200, json={"data": data})
+
+    async with telnyx_json_client(respond) as http:
+        regions = await telnyx_stock(
+            "US", "local", ["voice", "sms"], http, city="New York", count=5
+        )
+    # The free number is dropped, as offers drops it.
+    assert regions == ["NY", None]
+    assert [path for path, _ in seen] == ["/v2/available_phone_numbers"]
+    params = seen[0][1]
+    assert params["filter[locality]"] == "New York"
+    assert params["filter[limit]"] == "5"
+
+
+@pytest.mark.parametrize(
+    ("unset", "capabilities"),
+    [
+        ("telnyx_api_key", ["voice"]),
+        ("livekit_telnyx_sip_outbound_trunk_id", ["voice"]),
+        ("telnyx_public_key", ["sms"]),
+    ],
+)
+async def test_telnyx_stock_keeps_the_routing_gates(monkeypatch, unset, capabilities):
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    monkeypatch.setattr(settings, "telnyx_public_key", "public")
+    monkeypatch.setattr(settings, unset, "")
+
+    def respond(request):
+        raise AssertionError("no request when this deployment cannot route it")
+
+    async with telnyx_json_client(respond) as http:
+        assert await telnyx_stock("US", "local", capabilities, http) == []
+
+
+def _twilio_api(monkeypatch, numbers, price_unit="USD", price="1.15"):
+    api = MagicMock()
+    api.available_phone_numbers.return_value.local.list.return_value = numbers
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = (
+        SimpleNamespace(
+            price_unit=price_unit,
+            phone_number_prices=[{"number_type": "local", "current_price": price}],
+        )
+    )
+    monkeypatch.setattr("hailhq.core.providers.voice.twilio._priced", {})
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(
+        "hailhq.core.providers.voice.twilio.TwilioClient", lambda *a, **kw: api
+    )
+    return api
+
+
+def _twilio_number(e164, region):
+    return SimpleNamespace(
+        phone_number=e164,
+        capabilities={"voice": True, "SMS": True},
+        address_requirements="none",
+        locality="New York",
+        region=region,
+    )
+
+
+async def test_twilio_stock_asks_no_rules_and_keeps_the_price_check(monkeypatch):
+    number = _twilio_number
+
+    # Twilio sometimes puts the country where the state goes: no region.
+    api = _twilio_api(
+        monkeypatch, [number("+12125550100", "NY"), number("+12125550101", "US")]
+    )
+    regions = await twilio_stock(
+        "US", "local", ["voice", "sms"], city="New York", region="NY", count=5
+    )
+    assert regions == ["NY", None]
+    listing = api.available_phone_numbers.return_value.local.list
+    assert listing.call_args.kwargs["in_locality"] == "New York"
+    assert listing.call_args.kwargs["in_region"] == "NY"
+    assert listing.call_args.kwargs["limit"] == 5
+    assert not api.numbers.mock_calls
+    # The country's price is asked once, then kept.
+    await twilio_stock("US", "local", ["voice"], city="Boston", region="MA")
+    assert api.pricing.v1.phone_numbers.countries.return_value.fetch.call_count == 1
+
+
+async def test_twilio_stock_fails_while_its_price_is_unknown(monkeypatch):
+    """A failed price lookup fails the stock search (Twilio is unavailable,
+    the answer is not kept). The failure is kept a minute, so parallel
+    checks do not each ask Twilio again."""
+    api = _twilio_api(monkeypatch, [_twilio_number("+12125550100", "NY")])
+    fetch = api.pricing.v1.phone_numbers.countries.return_value.fetch
+    fetch.side_effect = TwilioRestException(
+        500, "/PhoneNumbers/Countries/US", "Server error"
+    )
+    with pytest.raises(TwilioRestException):
+        await twilio_stock("US", "local", ["voice"])
+    listing = api.available_phone_numbers.return_value.local.list
+    assert listing.call_count == 1
+    with pytest.raises(twilio_module.TwilioPriceUnavailable) as kept:
+        await twilio_stock("US", "local", ["voice"])
+    assert isinstance(kept.value.__cause__, TwilioRestException)
+    # No price request again, and no inventory request it would drop.
+    assert fetch.call_count == 1
+    assert listing.call_count == 1
+
+
+async def test_twilio_stock_treats_an_unreadable_price_as_none(monkeypatch):
+    api = _twilio_api(
+        monkeypatch, [_twilio_number("+12125550100", "NY")], price="not a price"
+    )
+    assert await twilio_stock("US", "local", ["voice"]) == []
+    assert await twilio_stock("US", "local", ["voice"]) == []
+    fetch = api.pricing.v1.phone_numbers.countries.return_value.fetch
+    assert fetch.call_count == 1
+
+
+@pytest.mark.parametrize(("unit", "price"), [("EUR", "1.15"), ("USD", "0")])
+async def test_twilio_stock_is_empty_where_offers_cannot_be_priced(
+    monkeypatch, unit, price
+):
+    """``offers`` sells nothing without a positive US dollar price: the
+    stock search finds nothing there either."""
+    _twilio_api(
+        monkeypatch,
+        [_twilio_number("+12125550100", "NY")],
+        price_unit=unit,
+        price=price,
+    )
+    assert await twilio_stock("US", "local", ["voice"]) == []
+
+
+async def test_twilio_stock_keeps_the_empty_inventory_rule(monkeypatch):
+    api = _twilio_api(monkeypatch, [])
+    api.available_phone_numbers.return_value.local.list.side_effect = (
+        TwilioRestException(404, "/AvailablePhoneNumbers/GB/Local.json", "Not found")
+    )
+    assert await twilio_stock("GB", "local", ["voice"]) == []
+    monkeypatch.setattr(settings, "twilio_auth_token", "")
+    assert await twilio_stock("GB", "local", ["voice"]) == []

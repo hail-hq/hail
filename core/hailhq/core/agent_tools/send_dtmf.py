@@ -19,7 +19,7 @@ import logging
 import uuid
 from typing import Any
 
-from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # RFC 4733 named telephone events: digits 0-9 map to their own value, then
@@ -60,7 +60,7 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
 
 async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     if ctx.send_dtmf is None:
-        return "I can't press any keys on this call right now."
+        return Refusal("I can't press any keys on this call right now.")
     raw = args.get("digits")
     digits = normalize_digits(raw)
     if digits is None:
@@ -74,7 +74,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
             type(raw).__name__,
             str(raw)[:64],
         )
-        return (
+        return Refusal(
             "I can only press the digits zero through nine, star, pound, or "
             f"the letters A through D, up to {MAX_DIGITS} at a time."
         )
@@ -108,6 +108,7 @@ SPEC = ToolSpec(
     risk_tier="session_control",
     is_available=_always,
     execute=_execute,
+    on_every_call=True,
 )
 
 __all__ = [

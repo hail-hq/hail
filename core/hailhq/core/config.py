@@ -1,11 +1,11 @@
+import logging
+import os
 import re
-from typing import Literal
 from uuid import UUID
 
+from dotenv import dotenv_values
 from hailhq.core.languages import Language
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     computed_field,
     field_validator,
@@ -18,14 +18,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # through the deploy flag alone.
 SELF_HOSTED_ORG_ID = UUID(int=0)
 
+# HAIL_SIP_INBOUND_SECRET goes into a SIP URI as is (Twilio origination URL),
+# so only URI-safe characters; long enough not to guess. Checked where it is
+# used (inbound_calls.py, scripts/ops/sip_trunks.py), never at startup.
+SIP_SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 
-class VoicePreference(BaseModel):
-    """Optional editorial preference, still checked against live capabilities."""
-
-    model_config = ConfigDict(extra="forbid")
-    provider: Literal["cartesia", "elevenlabs"]
-    voice_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-    reason: str = Field(min_length=1, max_length=500)
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
 class Settings(BaseSettings):
@@ -33,6 +31,8 @@ class Settings(BaseSettings):
         env_file=(".env", ".env.local"),
         env_file_encoding="utf-8",
         extra="ignore",
+        # A startup error must never print a secret value.
+        hide_input_in_errors=True,
     )
 
     # Optional backend observability (EU only).
@@ -45,13 +45,17 @@ class Settings(BaseSettings):
     hail_logfire_sample_rate: float = Field(default=1.0, ge=0, le=1)
 
     # LLM providers
-    openai_api_base_url: str = "https://api.openai.com/v1"
+    # Base URL of every house OpenAI client (chat models and the pickup
+    # transcription). Blank means OpenAI's default endpoint.
+    openai_api_base_url: str = OPENAI_DEFAULT_BASE_URL
     openai_api_key: str = ""
-    google_api_key: str = ""
+    # Hail's Google Cloud service account (hailhq.core.google_cloud): its key
+    # file and its project. Every Google API Hail calls on its own account
+    # (Gemini on Vertex AI, Places) uses it. Empty project: none is called.
     google_application_credentials: str = ""
-    google_service_account_json_b64: str = ""
     google_cloud_project: str = ""
-    google_genai_use_vertexai: bool = True
+    # Vertex AI location of every Gemini model: global, us, or eu.
+    google_cloud_location: str = "global"
     anthropic_api_key: str = ""
 
     # LLM models for the FallbackAdapter chain (mode A, system_prompt only).
@@ -59,7 +63,8 @@ class Settings(BaseSettings):
     openai_model: str = ""
     # Last backup in the chain. Empty: skipped.
     google_model: str = ""
-    # The first model and its backup, both with thinking off at low effort.
+    # The first model and its backup, both at low effort with thinking off
+    # (a live call on Bedrock sends Sonnet 5.5 no thinking value).
     # See docs/operations/voice-llm.md.
     anthropic_model: str = ""
     anthropic_backup_model: str = ""
@@ -84,20 +89,21 @@ class Settings(BaseSettings):
     cartesia_api_key: str = ""
     eleven_api_key: str = ""
     speechmatics_api_key: str = ""
+    xai_api_key: str = ""
+    assemblyai_api_key: str = ""
 
     # STT/TTS, model names set via .env / .env.local.
     deepgram_model: str = ""
     speechmatics_model: str = ""
+    # Gemini voice for calls that inherit Hail's English voice.
+    gemini_voice_id: str = Field(
+        default="Charon", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
     cartesia_voice_id: str = ""
     cartesia_model: str = ""
     elevenlabs_voice_id: str = ""
     elevenlabs_model: str = ""
 
-    # JSON environment values. Empty preferences use metadata-based selection.
-    # A preference can never override language/model/access eligibility.
-    voice_shortlist_preferences: dict[Language, list[VoicePreference]] = Field(
-        default_factory=dict
-    )
     # For Cartesia models absent from the documented capability snapshot.
     # ElevenLabs model capabilities are discovered from GET /v1/models.
     cartesia_model_languages: dict[str, list[Language]] = Field(default_factory=dict)
@@ -114,6 +120,14 @@ class Settings(BaseSettings):
     # attached to it when they route calls to an agent. Empty = Twilio
     # numbers cannot take calls.
     twilio_sip_trunk_sid: str = ""
+    # Shared secret Twilio sends on every call to LiveKit, as the X-Hail-Secret
+    # SIP header in the trunk's origination URI. LiveKit maps it to a
+    # participant attribute; a Twilio call without it is refused
+    # (inbound_calls.py). Set on both sides by scripts/ops/sip_trunks.py.
+    # Empty = no check (self-host default). Never stops startup: a value
+    # that does not match SIP_SECRET_PATTERN, or no Twilio trunk of its own,
+    # turns the check off with an ERROR log (inbound_calls.py).
+    hail_sip_inbound_secret: str = ""
     # Hail's approved primary customer profile (Trust Hub, business identity
     # "ISV Reseller or Partner"). Customers' 10DLC profiles are assigned to it.
     twilio_primary_profile_sid: str = ""
@@ -126,12 +140,6 @@ class Settings(BaseSettings):
     # that sends SMS. Which destinations accept a sender ID is this carrier's
     # table in core/hailhq/core/sender_id_corridors.py.
     sender_id_sms_carrier: str = "twilio"
-    # US trial texting: E.164 of the toll-free number in Hail's own workspace
-    # that sends trial texts to each workspace's verified phone. Empty = off.
-    hail_sms_trial_number: str = ""
-    # Trial texts send only while this is true (and the number's registration
-    # is approved).
-    hail_sms_trial_sending: bool = False
     # DIDWW: numbers, orders and end-user registration through API v3.
     # Empty key = DIDWW offers are hidden and its verification plug-in is off.
     didww_api_key: str = ""
@@ -140,6 +148,10 @@ class Settings(BaseSettings):
     # DIDWW voice IN trunk (SIP, pointed at LiveKit) DIDs are assigned to when
     # they route calls to an agent. Empty = DIDWW numbers cannot take calls.
     didww_voice_in_trunk_id: str = ""
+    # Digest password DIDWW sends to the DIDWW LiveKit inbound trunk. Only the
+    # operator script reads it (scripts/ops/sip_trunks.py); it sets the same
+    # password on both trunks, and refuses to run for DIDWW without it.
+    didww_sip_inbound_password: str = ""
 
     # AWS, used today for SES (outbound email). boto3 falls back to its
     # default credential chain (env / config file / IAM role) when these
@@ -150,28 +162,30 @@ class Settings(BaseSettings):
     aws_secret_access_key: str = ""
 
     # Email, operator-managed parent domain used to mint hail-mail
-    # addresses of the form ``<user>+<org>@<HAIL_MAIL_BASE_DOMAIN>``
-    # (e.g. ``alice+acme@mail.hail.so``). The operator pre-verifies this
+    # addresses of the form ``<workspace>+<name>@<HAIL_MAIL_BASE_DOMAIN>``
+    # (e.g. ``acme+amber@mail.hail.so``). The operator pre-verifies this
     # one SES identity out-of-band; per-org rows land already-verified.
     # Leave empty to disable hail-mail mode (only custom domains accepted).
     hail_mail_base_domain: str = ""
 
     # Shortcut for self-hosters running a SINGLE org: one full address the
-    # server splits into the user/org prefix pair internally. Wins over the
-    # per-org derived org prefix when set. Example:
+    # server splits into the workspace/name prefix pair internally. Wins over
+    # the per-org derived name prefix when set. Example:
     #   HAIL_MAIL_FROM=hi+selfhost@mail.hail.so
     # The domain portion must match ``HAIL_MAIL_BASE_DOMAIN`` (the
     # SES-verified parent); each side of the ``+`` must match the
     # ``^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$`` prefix regex.
-    # Do NOT set this on a multi-tenant deployment, a fixed org prefix is
-    # shared across orgs and only the first org can claim it.
+    # Do NOT set this on a multi-tenant deployment, a fixed workspace prefix
+    # is shared across orgs and only the first org can claim it.
     hail_mail_from: str = ""
 
-    # Default USER prefix for ``POST /email-domains`` (``kind='hail_mail'``)
-    # when the request omits ``local_prefix_user``. Hail appends a per-org
-    # token (see ``hailhq.core.hail_mail.default_user_prefix``), because one
-    # org only may hold a user prefix. The ORG prefix is never a deploy-wide
-    # constant, it is derived per-org from the organization id. Must match
+    # Default WORKSPACE prefix (the part before the '+') for
+    # ``POST /email-domains`` (``kind='hail_mail'``) when the request omits
+    # ``local_prefix_workspace``. Hail appends a per-org token (see
+    # ``hailhq.core.hail_mail.default_workspace_prefix``), because one org only
+    # may hold a workspace prefix. The NAME prefix (after the '+') is never a
+    # deploy-wide constant, it is derived per-org from the organization id.
+    # The env key keeps its old USER name. Must match
     # ``^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$``.
     hail_mail_default_user_prefix: str = ""
 
@@ -215,6 +229,12 @@ class Settings(BaseSettings):
     # other. Generate like the webhook key (see secret_cipher.generate_key).
     hail_provider_secret_key: str = ""
 
+    # Integrations (help desk, CRM) through Nango (hailhq.core.integrations).
+    # Unset secret key: integrations are off. The base URL defaults to Nango
+    # Cloud; set NANGO_BASE_URL only for a self-hosted Nango.
+    nango_secret_key: str = ""
+    nango_base_url: str = "https://api.nango.dev"
+
     # Media
     livekit_url: str = ""
     livekit_api_key: str = ""
@@ -228,17 +248,22 @@ class Settings(BaseSettings):
     livekit_telnyx_sip_outbound_trunk_id: str = ""
     # Empty = DIDWW numbers cannot dial and DIDWW offers are hidden.
     livekit_didww_sip_outbound_trunk_id: str = ""
-    # LiveKit inbound SIP trunk, ONE for every carrier: LiveKit allows a single
-    # wildcard inbound trunk per project, and Hail finds a call's carrier from
-    # the dialed number, not from the trunk. It holds the numbers Hail registers
-    # when a number routes calls to an agent (core/hailhq/core/inbound_routing.py).
-    # Empty = no number can take calls. The per-carrier names below are
-    # optional overrides for a project that runs one inbound trunk per carrier
-    # (each locked to that carrier's IPs); they are not in .env.example.
+    # LiveKit inbound SIP trunks. A trunk holds the numbers Hail registers when
+    # a number routes calls to an agent (core/hailhq/core/inbound_routing.py).
+    # The per-carrier trunks are each locked to their carrier: Twilio and
+    # Telnyx by signaling IPs, DIDWW by digest password
+    # (infra/livekit/inbound-trunks.json). A blank per-carrier id falls back
+    # to the shared trunk (self-host: one trunk for every carrier). A call is
+    # accepted on the trunk of the number's carrier, and on the shared trunk
+    # until it is retired (inbound_calls.py).
     livekit_sip_inbound_trunk_id: str = ""
     livekit_twilio_sip_inbound_trunk_id: str = ""
     livekit_telnyx_sip_inbound_trunk_id: str = ""
     livekit_didww_sip_inbound_trunk_id: str = ""
+    # The LiveKit project's SIP host (``<project>.sip.livekit.cloud``): where
+    # a customer's phone system sends calls (connected numbers). Shown in the
+    # API and console. Empty: the /sip-connections routes answer 503.
+    livekit_sip_host: str = ""
 
     # Optional recording: deploy capability, separately from workspace consent.
     hail_recording_enabled: bool = False
@@ -360,6 +385,22 @@ class Settings(BaseSettings):
     # Background pass over carrier verifications: retry unsent drafts and pull
     # the carrier's decision for submitted ones. 0 disables the worker.
     hail_verification_poll_seconds: int = 600
+    # Knowledge base embeddings (hailhq.core.knowledge.embed). Code defaults
+    # only. Empty base URL: the model on Vertex AI through Hail's Google Cloud
+    # service account. Set: any OpenAI-compatible /embeddings API with
+    # HAIL_EMBEDDING_API_KEY. Neither: keyword search only. The width must
+    # match the knowledge_pieces column (halfvec(1536)): another one needs a
+    # migration and a re-embed (docs/operations/knowledge-base.md).
+    hail_embedding_base_url: str = ""
+    hail_embedding_api_key: str = ""
+    hail_embedding_model: str = "gemini-embedding-001"
+    hail_embedding_dimensions: int = 1536
+    # Cosine floor for a piece found by meaning only. Each model scores on
+    # its own scale: 0.5 fits gemini-embedding-001, about 0.2 OpenAI's
+    # text-embedding-3 models (measurements in the ops doc).
+    hail_embedding_min_similarity: float = 0.5
+    # Poll cadence (seconds) of the knowledge ingest worker. 0 disables it.
+    hail_knowledge_poll_seconds: int = 5
 
     # Text worker (voicebot): an inbound text pending longer than this is
     # skipped, not answered; how many texts are answered at once per worker
@@ -415,12 +456,10 @@ class Settings(BaseSettings):
         "HELP for help."
     )
 
-    @field_validator("hail_sms_trial_number")
+    @field_validator("openai_api_base_url")
     @classmethod
-    def _trial_number_e164(cls, value: str) -> str:
-        if value and not re.fullmatch(r"\+[1-9][0-9]{6,14}", value):
-            raise ValueError("HAIL_SMS_TRIAL_NUMBER must be empty or E.164")
-        return value
+    def _openai_base_url_default(cls, value: str) -> str:
+        return value.strip() or OPENAI_DEFAULT_BASE_URL
 
     @field_validator("hail_recording_retention_days")
     @classmethod
@@ -461,3 +500,21 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# Keys Hail no longer reads, and what replaced them: warn when one is still
+# set, in the environment (Docker exports .env) or in a .env file.
+_RETIRED_KEYS = {
+    key: "Hail's Google Cloud service account (GOOGLE_CLOUD_PROJECT) replaced it"
+    for key in (
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    )
+}
+_env_files = [dotenv_values(f) for f in (".env", ".env.local") if os.path.isfile(f)]
+for _old, _why in _RETIRED_KEYS.items():
+    if os.environ.get(_old) or any(f.get(_old) for f in _env_files):
+        logging.getLogger(__name__).warning(
+            "%s is set but Hail no longer reads it: %s", _old, _why
+        )

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import warnings
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any, Literal, Self
@@ -49,7 +50,13 @@ from hail.models import (
     EmailResponse,
     EmailStatus,
     EventStreamResponse,
+    KnowledgeDocumentListResponse,
+    KnowledgeDocumentResponse,
+    KnowledgeSearchResponse,
+    KnowledgeTagFindResponse,
+    KnowledgeTagType,
     LLMConfig,
+    NumberPlacesResponse,
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
@@ -65,6 +72,7 @@ from hail.models import (
     SmsStatus,
     SuppressionListResponse,
     WhoamiResponse,
+    fold_prefix,
 )
 
 _DEFAULT_BASE_URL = "https://api.hail.so"
@@ -149,7 +157,7 @@ class _CallsResource:
             body["consent_obtained_at"] = consent_obtained_at.isoformat()
         if message_type is not None:
             body["message_type"] = message_type
-        # tools=[] is meaningful (disable all agent tools), so include the
+        # tools=[] is meaningful (only the tools every call keeps), so include the
         # key for [] too — only omit when the caller left it None.
         if tools is not None:
             body["tools"] = tools
@@ -487,6 +495,41 @@ class _EmailAttachmentsResource:
         return EmailAttachmentUploadResponse.model_validate(data)
 
 
+def _prefix_fields(
+    workspace: str | None,
+    name: str | None,
+    user: str | None,
+    org: str | None,
+) -> dict[str, str]:
+    """Body keys for the two hail-mail prefixes.
+
+    ``local_prefix_user`` and ``local_prefix_org`` are the deprecated names of
+    ``local_prefix_workspace`` and ``local_prefix_name``. A value passed under
+    a deprecated name is sent under that name, so a server from before the
+    rename still accepts it. New names are sent as new names.
+    """
+    body: dict[str, str] = {}
+    for new, value, old, old_value in (
+        ("local_prefix_workspace", workspace, "local_prefix_user", user),
+        ("local_prefix_name", name, "local_prefix_org", org),
+    ):
+        if old_value is not None:
+            warnings.warn(
+                f"{old} is deprecated; use {new}", DeprecationWarning, stacklevel=3
+            )
+            if value is not None and fold_prefix(value) != fold_prefix(old_value):
+                raise ValueError(
+                    f"{old} is the deprecated name of {new}, and the two values "
+                    f"differ; pass only {new}"
+                )
+            if value is None:
+                body[old] = old_value
+                continue
+        if value is not None:
+            body[new] = value
+    return body
+
+
 class _EmailDomainsResource:
     """``client.email_domains.*`` — manage SES identities."""
 
@@ -498,24 +541,34 @@ class _EmailDomainsResource:
         *,
         kind: str,
         domain: str | None = None,
+        local_prefix_workspace: str | None = None,
+        local_prefix_name: str | None = None,
         local_prefix_user: str | None = None,
         local_prefix_org: str | None = None,
         idempotency_key: str | None = None,
     ) -> EmailDomainResponse:
         """Register an email domain.
 
-        ``kind`` is ``'hail_mail'`` (server composes the address from
-        the prefixes) or ``'custom'`` (tenant DNS — server returns DKIM
-        CNAMEs to publish). Validation is deferred to the server so
-        SDK and API stay in lockstep on the rule set.
+        ``kind`` is ``'hail_mail'`` (server composes
+        ``<local_prefix_workspace>+<local_prefix_name>@<base>``, or
+        ``<local_prefix_workspace>@<base>`` for ``local_prefix_name=""``) or
+        ``'custom'`` (tenant DNS — server returns DKIM CNAMEs to publish).
+        Leaving ``local_prefix_name`` out lets the server pick a name.
+        ``local_prefix_user`` / ``local_prefix_org`` are deprecated names of
+        the two prefixes. Validation is deferred to the server so SDK and
+        API stay in lockstep on the rule set.
         """
         body: dict[str, Any] = {"kind": kind}
         if domain is not None:
             body["domain"] = domain
-        if local_prefix_user is not None:
-            body["local_prefix_user"] = local_prefix_user
-        if local_prefix_org is not None:
-            body["local_prefix_org"] = local_prefix_org
+        body.update(
+            _prefix_fields(
+                local_prefix_workspace,
+                local_prefix_name,
+                local_prefix_user,
+                local_prefix_org,
+            )
+        )
 
         key = idempotency_key or generate_idempotency_key()
         data = await self._http.request(
@@ -580,23 +633,34 @@ class _EmailDomainsResource:
         self,
         domain_id: str | UUID,
         *,
+        local_prefix_workspace: str | None = None,
+        local_prefix_name: str | None = None,
         local_prefix_user: str | None = None,
         local_prefix_org: str | None = None,
         inbound_enabled: bool | None = None,
         forward_to: list[str] | None = None,
         webhook_url: str | None = None,
         forward_rate_per_hour: int | None = None,
+        sends_enabled: bool | None = None,
         email_agent_id: str | UUID | None = None,
         email_agent_scope: str | None = None,
         clear_email_agent: bool = False,
+        clear_local_prefix_name: bool = False,
     ) -> EmailDomainResponse:
         """Edit hail-mail prefixes, inbound action settings, and the agent route.
 
-        Prefix edits (``local_prefix_user``/``local_prefix_org``) only
-        apply to hail_mail rows. Inbound action fields (``inbound_enabled``,
+        Prefix edits (``local_prefix_workspace``/``local_prefix_name``; the
+        deprecated names ``local_prefix_user``/``local_prefix_org`` still
+        work) only apply to hail_mail rows. ``clear_local_prefix_name=True``
+        removes the name, so the address becomes ``<workspace>@<base>``;
+        passing it with a name raises ``ValueError``. Inbound action fields (``inbound_enabled``,
         ``forward_to``, ``webhook_url``, ``forward_rate_per_hour``) apply
         to any kind. Setting ``webhook_url`` mints a fresh secret and
         returns it once in the response's ``webhook_secret``.
+
+        ``sends_enabled=False`` turns a custom domain off: it is skipped as a
+        default sender, a send naming it is refused, and its agent stops
+        replying. ``True`` turns it back on. Only custom rows take it.
 
         ``email_agent_id`` makes an agent answer mail to this address;
         ``clear_email_agent=True`` stops that, and passing both raises
@@ -606,11 +670,20 @@ class _EmailDomainsResource:
         """
         if clear_email_agent and email_agent_id is not None:
             raise ValueError("use email_agent_id or clear_email_agent, not both")
-        body: dict[str, Any] = {}
-        if local_prefix_user is not None:
-            body["local_prefix_user"] = local_prefix_user
-        if local_prefix_org is not None:
-            body["local_prefix_org"] = local_prefix_org
+        if clear_local_prefix_name and (
+            local_prefix_name is not None or local_prefix_org is not None
+        ):
+            raise ValueError(
+                "use local_prefix_name or clear_local_prefix_name, not both"
+            )
+        body: dict[str, Any] = _prefix_fields(
+            local_prefix_workspace,
+            local_prefix_name,
+            local_prefix_user,
+            local_prefix_org,
+        )
+        if clear_local_prefix_name:
+            body["local_prefix_name"] = None
         if inbound_enabled is not None:
             body["inbound_enabled"] = inbound_enabled
         if forward_to is not None:
@@ -619,6 +692,8 @@ class _EmailDomainsResource:
             body["webhook_url"] = webhook_url
         if forward_rate_per_hour is not None:
             body["forward_rate_per_hour"] = forward_rate_per_hour
+        if sends_enabled is not None:
+            body["sends_enabled"] = sends_enabled
         if clear_email_agent:
             body["email_agent_id"] = None
         elif email_agent_id is not None:
@@ -665,6 +740,9 @@ class _NumbersResource:
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,
+        contains: str | None = None,
+        ends_with: str | None = None,
+        e164: str | None = None,
         subject_type: Literal["person", "business"] | None = None,
         verification_id: str | UUID | None = None,
     ) -> PhoneNumberResponse:
@@ -676,9 +754,9 @@ class _NumbersResource:
         is a 422). Without one, this calls :meth:`quotes` for ``number_type``
         (default ``"local"``) and ``capabilities`` (default voice and SMS),
         then buys the cheapest ready offer (monthly plus setup). It raises
-        ``HailError`` if no offer is ready to buy. ``area_code`` and ``city``
-        restrict the quote as in
-        :meth:`quotes`. ``expected_total_cents`` is the monthly plus setup price you
+        ``HailError`` if no offer is ready to buy. ``area_code``, ``city``,
+        ``contains``, ``ends_with`` and ``e164`` restrict the quote as in
+        :meth:`quotes`; they cannot be passed with ``quote_id``. ``expected_total_cents`` is the monthly plus setup price you
         expect to pay now; the order is refused with 409 if the quote differs.
         ``idempotency_key`` defaults to a fresh UUIDv4 and covers the
         purchase only. ``verification_id`` picks which approved
@@ -688,6 +766,13 @@ class _NumbersResource:
         (422 without it). ``subject_type`` (``"person"`` or ``"business"``)
         keeps only that kind.
         """
+        if quote_id is not None and any(
+            v is not None for v in (contains, ends_with, e164)
+        ):
+            raise HailError(
+                "quote_id buys that one offer: leave out contains, ends_with "
+                "and e164"
+            )
         if quote_id is None:
             offers = await self.quotes(
                 country=country,
@@ -696,6 +781,9 @@ class _NumbersResource:
                 area_code=area_code,
                 city=city,
                 region=region,
+                contains=contains,
+                ends_with=ends_with,
+                e164=e164,
             )
             # A by_request offer is never bought here: support orders it.
             ready = [
@@ -716,6 +804,22 @@ class _NumbersResource:
                     f"numbers in {country.upper()} ({number_type or 'local'}) are "
                     "set up by our team, not bought through the API; ask support "
                     "for one"
+                )
+            if not offers.offers and e164 is not None:
+                raise HailError(
+                    f"no {number_type or 'local'} offer for {e164}: it is no "
+                    "longer available, or number_type and capabilities differ "
+                    "from its first quote"
+                )
+            if not offers.offers and (contains is not None or ends_with is not None):
+                raise HailError(
+                    f"no free number in {country.upper()} has those digits now; "
+                    "try other digits"
+                )
+            if not ready and e164 is not None:
+                raise HailError(
+                    f"{e164} needs an approved verification before you can buy "
+                    "it; see its offer with quotes(e164=...)"
                 )
             if not ready:
                 raise HailError(
@@ -752,6 +856,9 @@ class _NumbersResource:
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,
+        contains: str | None = None,
+        ends_with: str | None = None,
+        e164: str | None = None,
     ) -> NumberQuotesResponse:
         """Compare live inventory, rental/setup costs and regulatory readiness.
 
@@ -760,6 +867,17 @@ class _NumbersResource:
         ``city`` (such as ``"London"``) limits offers to that city; each
         offer's ``locality`` and ``region`` tell same-named cities apart.
         ``region`` (US/CA state code, with ``city``) is optional.
+
+        ``contains`` (such as ``"777"``) or ``ends_with`` (such as
+        ``"2026"``) finds numbers by their digits: 2 to 10 digits after the
+        country code, one of the two. They work alone, with ``city``, and in
+        the US and Canada with a 3-digit ``area_code``. A search returns a
+        longer list; no offers means no free number has those digits now.
+
+        ``e164`` (such as ``"+14155550123"``) quotes one exact number again,
+        for example after its quote expired. Pass it alone, with the same
+        ``capabilities`` and ``number_type`` as the first quote. No offers
+        means the number is no longer available.
 
         Hail compares every carrier and does not say which one backs an
         offer. Pass the selected quote_id to acquire (or call acquire without one to buy the cheapest ready offer). A quote is organization-scoped
@@ -776,6 +894,12 @@ class _NumbersResource:
             body["city"] = city
         if region is not None:
             body["region"] = region
+        if contains is not None:
+            body["contains"] = contains
+        if ends_with is not None:
+            body["ends_with"] = ends_with
+        if e164 is not None:
+            body["e164"] = e164
         data = await self._http.request("POST", "/numbers/quotes", json=body)
         return NumberQuotesResponse.model_validate(data)
 
@@ -795,6 +919,39 @@ class _NumbersResource:
         params = {"limit": limit, "cursor": cursor}
         data = await self._http.request("GET", "/numbers", params=params)
         return PhoneNumberListResponse.model_validate(data)
+
+    async def places(
+        self,
+        country_code: str,
+        query: str,
+        *,
+        capabilities: list[Literal["voice", "sms"]] | None = None,
+    ) -> NumberPlacesResponse:
+        """Places with local numbers in stock for what a person typed.
+
+        ``query`` (2 to 64 characters) is a city, a nickname (``"nyc"``) or
+        a part of a city (``"Brooklyn"``). Returns up to 5 places, best
+        match first, each with a local number that has ``capabilities``
+        (default ``["voice", "sms"]``) in stock now. Pass a place's ``city``
+        and ``region`` to :meth:`quotes` with ``number_type="local"`` and the
+        same ``capabilities``. No match is an empty ``places`` list.
+        ``incomplete`` is True when the place lookup or a carrier did not
+        answer, so the list may be short: try again in a moment. An empty
+        ``capabilities`` list raises ``ValueError``: leave it out for the
+        default.
+        """
+        if capabilities is not None and not capabilities:
+            raise ValueError(
+                "capabilities needs voice, sms or both; leave it out for both"
+            )
+        params: dict[str, Any] = {
+            "country_code": country_code.upper(),
+            "query": query,
+        }
+        if capabilities is not None:
+            params["capabilities"] = list(dict.fromkeys(capabilities))
+        data = await self._http.request("GET", "/numbers/places", params=params)
+        return NumberPlacesResponse.model_validate(data)
 
     async def regions(self) -> NumberRegionsResponse:
         """US state and Canadian province codes that :meth:`quotes` accepts
@@ -862,6 +1019,7 @@ class _AgentsResource:
         voice_enabled: bool = True,
         sms_enabled: bool = True,
         email_enabled: bool = True,
+        knowledge: bool = False,
         status: str = "live",
         http_tools: list[dict[str, Any]] | None = None,
     ) -> AgentResponse:
@@ -872,7 +1030,8 @@ class _AgentsResource:
         ``http_tools`` lists your APIs the agent may call (name, description,
         url, parameters, headers, timeout_seconds, wait_message); the
         response's ``http_tool_secret`` signs their requests and is shown
-        only once."""
+        only once. ``knowledge`` makes the agent answer from the
+        workspace's knowledge base (needs it turned on by Hail)."""
         body: dict[str, Any] = {
             "name": name,
             "system_prompt": system_prompt,
@@ -883,6 +1042,8 @@ class _AgentsResource:
             "email_enabled": email_enabled,
             "status": status,
         }
+        if knowledge:
+            body["knowledge"] = True
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:
@@ -930,6 +1091,125 @@ class _AgentsResource:
         return AgentResponse.model_validate(data)
 
 
+class _KnowledgeResource:
+    """``client.knowledge.*`` — documents your agents answer calls, texts
+    and email from. Comes with the Pro, Business and Enterprise plans on
+    Hail's cloud; a self-hosted Hail's operator turns it on (403 without)."""
+
+    def __init__(self, http: _HailHTTP) -> None:
+        self._http = http
+
+    async def add_document(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        content_type: str,
+        name: str | None = None,
+    ) -> KnowledgeDocumentResponse:
+        """Upload a file and add it to the knowledge base. Three requests:
+        an upload link (``POST /uploads``), the PUT of the bytes, then
+        ``POST /knowledge/documents``. PDF with text, DOCX, TXT, Markdown,
+        CSV and XLSX start ``pending``. Poll :meth:`get_document` until
+        ``ready`` or ``failed``."""
+        link = await self._http.request(
+            "POST",
+            "/uploads",
+            json={
+                "purpose": "knowledge_document",
+                "filename": filename,
+                "content_type": content_type,
+            },
+        )
+        await self._http.put_upload(link["upload_url"], content)
+        body: dict[str, Any] = {"upload_id": link["id"]}
+        if name is not None:
+            body["name"] = name
+        data = await self._http.request("POST", "/knowledge/documents", json=body)
+        return KnowledgeDocumentResponse.model_validate(data)
+
+    async def list_documents(
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        tag_type: KnowledgeTagType | None = None,
+        tag_value: str | None = None,
+    ) -> KnowledgeDocumentListResponse:
+        """The workspace's documents, newest first, one page. With
+        ``tag_type`` and ``tag_value`` (send both): only the documents with
+        that tag: a brand in any case, a serial ID in any spelling ("nx 3600"
+        finds "NX-3600")."""
+        data = await self._http.request(
+            "GET",
+            "/knowledge/documents",
+            params={
+                "cursor": cursor,
+                "limit": limit,
+                "tag_type": tag_type,
+                "tag_value": tag_value,
+            },
+        )
+        return KnowledgeDocumentListResponse.model_validate(data)
+
+    async def set_document_tags(
+        self,
+        document_id: str | UUID,
+        type: KnowledgeTagType,
+        values: list[str],
+    ) -> KnowledgeDocumentResponse:
+        """Set every value of one tag type on a document (``brand`` or
+        ``serial_id``); an empty list clears it. Its other types stay. From
+        then on Hail never changes that type on this document by itself.
+        Needs a workspace owner or admin. Raises ``ValueError`` for an id
+        that is not a UUID, and ``TypeError`` when ``values`` is one string
+        (it would become one tag per character)."""
+        if isinstance(values, (str, bytes)):
+            raise TypeError("values must be a list of strings, not one string")
+        doc_id = UUID(str(document_id))
+        data = await self._http.request(
+            "PATCH",
+            f"/knowledge/documents/{doc_id}/tags",
+            json={"type": type, "values": list(values)},
+        )
+        return KnowledgeDocumentResponse.model_validate(data)
+
+    async def find_document_tags(
+        self, document_id: str | UUID
+    ) -> KnowledgeTagFindResponse:
+        """Find tags in the whole file: Hail reads every part of the
+        document, not only its start, and replaces its automatic tags in
+        the background. For very large files. Poll :meth:`get_document` for
+        the new tags. Needs a workspace owner or admin. Raises
+        ``ValueError`` for an id that is not a UUID."""
+        doc_id = UUID(str(document_id))
+        data = await self._http.request(
+            "POST", f"/knowledge/documents/{doc_id}/tags/find"
+        )
+        return KnowledgeTagFindResponse.model_validate(data)
+
+    async def get_document(self, document_id: str | UUID) -> KnowledgeDocumentResponse:
+        """One document. Raises ``ValueError`` for an id that is not a UUID."""
+        # Parsed, so an id from user input can never reach another path.
+        doc_id = UUID(str(document_id))
+        data = await self._http.request("GET", f"/knowledge/documents/{doc_id}")
+        return KnowledgeDocumentResponse.model_validate(data)
+
+    async def delete_document(self, document_id: str | UUID) -> None:
+        """Delete a document, its stored file and its pieces. Raises
+        ``ValueError`` for an id that is not a UUID."""
+        doc_id = UUID(str(document_id))
+        await self._http.request("DELETE", f"/knowledge/documents/{doc_id}")
+
+    async def search(self, query: str, *, limit: int = 5) -> KnowledgeSearchResponse:
+        """The best pieces for ``query`` (any language), the way agents
+        search: by meaning and by words, merged by rank."""
+        data = await self._http.request(
+            "POST", "/knowledge/search", json={"query": query, "limit": limit}
+        )
+        return KnowledgeSearchResponse.model_validate(data)
+
+
 class _WebhooksResource:
     """``client.webhooks.*`` — manage outbound webhook subscriptions."""
 
@@ -937,10 +1217,23 @@ class _WebhooksResource:
         self._http = http
 
     async def create(
-        self, *, target_url: str, event_types: list[str]
+        self,
+        *,
+        target_url: str,
+        event_types: list[str],
+        authorization: str | None = None,
     ) -> dict[str, Any]:
-        """Create a subscription; returns the response including the plaintext secret once."""
-        body = {"target_url": target_url, "event_types": list(event_types)}
+        """Create a subscription; returns the response including the plaintext secret once.
+
+        ``authorization`` is an optional write-only Authorization header Hail
+        sends to your receiver, e.g. ``"Bearer <receiver key>"``.
+        """
+        body: dict[str, Any] = {
+            "target_url": target_url,
+            "event_types": list(event_types),
+        }
+        if authorization is not None:
+            body["authorization"] = authorization
         return await self._http.request("POST", "/webhooks", json=body)
 
     async def list(self) -> dict[str, Any]:
@@ -956,7 +1249,11 @@ class _WebhooksResource:
         target_url: str | None = None,
         event_types: list[str] | None = None,
         status: str | None = None,
+        authorization: str | None = None,
     ) -> dict[str, Any]:
+        """Update a subscription. ``authorization=None`` keeps the saved
+        header; ``""`` removes it. A changed ``target_url`` needs a new
+        header or ``""`` when one is saved."""
         body: dict[str, Any] = {}
         if target_url is not None:
             body["target_url"] = target_url
@@ -964,6 +1261,8 @@ class _WebhooksResource:
             body["event_types"] = list(event_types)
         if status is not None:
             body["status"] = status
+        if authorization is not None:
+            body["authorization"] = authorization
         return await self._http.request("PATCH", f"/webhooks/{sub_id}", json=body)
 
     async def delete(self, sub_id: str | UUID) -> None:
@@ -1217,6 +1516,7 @@ class Client:
         self.sms = _SmsResource(self._http)
         self.numbers = _NumbersResource(self._http)
         self.agents = _AgentsResource(self._http)
+        self.knowledge = _KnowledgeResource(self._http)
         self.emails = _EmailsResource(self._http)
         self.email_attachments = _EmailAttachmentsResource(self._http)
         self.email_domains = _EmailDomainsResource(self._http)

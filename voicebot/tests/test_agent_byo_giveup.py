@@ -236,6 +236,8 @@ async def test_three_consecutive_errors_hangs_up_exactly_once() -> None:
     assert session.last_handle is not None
     assert session.last_handle.played_out is True
     assert fired["value"] is True
+    # Shutdown alone would leave the phone leg on a silent line.
+    assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == [BYO_LLM_FAILURE_END_REASON]
     assert BYO_LLM_FAILURE_END_REASON == CallEndReason.LLM_ENDPOINT_FAILED.value
 
@@ -344,9 +346,6 @@ async def _drive_entrypoint(
     # The per-call base_url is re-resolved off the event loop at call time;
     # keep the test off the network.
     monkeypatch.setattr(agent_mod, "assert_public_https_url", lambda url: url)
-    monkeypatch.setattr(
-        agent_mod.settings, "hail_voice_max_duration_seconds", 0, raising=False
-    )
 
     metadata: dict[str, Any] = {
         "call_id": str(call_id),

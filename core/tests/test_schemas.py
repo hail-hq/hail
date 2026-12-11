@@ -9,6 +9,7 @@ from hailhq.core.schemas import (
     EmailResponse,
     EmailSummary,
     LLMConfig,
+    NumberQuoteRequest,
     VoiceConfig,
     parse_resource_id,
 )
@@ -312,3 +313,52 @@ def test_email_create_strips_from_name_before_length_check() -> None:
         recipient_consent=True,
     )
     assert email.from_name == "Acme"
+
+
+@pytest.mark.parametrize(
+    "key", ["pbx_check_number_id", "pbx_check_code_sha256", "pbx_check_anything"]
+)
+def test_call_create_rejects_pbx_check_metadata(key):
+    """Ownership check calls are found by these keys: a caller (API or MCP)
+    must not be able to plant them."""
+    with pytest.raises(ValidationError, match="reserved"):
+        CallCreate(
+            to="+14155551234",
+            system_prompt="Hi",
+            recipient_consent=True,
+            metadata={key: "x"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("country", "e164"),
+    [
+        # A range the phone number library does not list yet.
+        ("US", "+15555550123"),
+        # Canadian toll-free shares the +1 range and is filed under US.
+        ("CA", "+18005550123"),
+        # Territories Hail does not sell on their own, which a carrier may
+        # list under the parent country.
+        ("US", "+16715550123"),
+        ("GB", "+441534555012"),
+    ],
+)
+def test_number_quote_e164_accepts_shared_and_unlisted_ranges(country, e164) -> None:
+    assert (
+        NumberQuoteRequest(country_code=country, capabilities=["voice"], e164=e164).e164
+        == e164
+    )
+
+
+@pytest.mark.parametrize(
+    ("country", "e164", "msg"),
+    [
+        # A place number of another country Hail sells: send its own code.
+        ("US", "+14165550123", "e164 is not a phone number in US"),
+        ("US", "+447911123456", "e164 is not a phone number in US"),
+        ("US", "+999123456", "e164 is not a phone number. Check the digits"),
+    ],
+)
+def test_number_quote_e164_refuses_another_sold_country(country, e164, msg) -> None:
+    with pytest.raises(ValidationError, match=msg):
+        NumberQuoteRequest(country_code=country, capabilities=["voice"], e164=e164)

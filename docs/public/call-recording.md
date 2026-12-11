@@ -22,4 +22,19 @@ Set `HAIL_RECORDING_ENABLED=true` and `HAIL_RECORDING_RETENTION_DAYS` (7, 30 or
 365; default 30). Configure `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`;
 `S3_ENDPOINT` for an S3-compatible store. `infra/terraform/s3_assets.tf` creates
 the bucket with matching lifecycle rules and a recordings-only IAM user.
-Point a LiveKit webhook at `https://<api host>/v1/livekit/recording-events`.
+The voicebot records each call itself and uploads the file when the call ends.
+No LiveKit recording setup is needed.
+
+The file is stereo Ogg/Opus: the agent on the left channel, everyone else on
+the right (the caller, a handover contact, hold music, keypad tones). In the
+database, the call's `metadata` column keeps `recording_speakers`: for each
+person, the stretches of the call (in ms) with sound on their line. It also
+keeps `recording_waveform`: per channel, up to 600 points from 0 to 100, the
+loudest moment of each equal stretch of the file. The console draws the
+waveform from it and streams the audio. Erasing a recording removes both.
+
+Recording never slows a call. The voicebot skips recording a new call when the
+host is busy or low on disk (the status is `unavailable`), and stops a
+recording that reaches its length limit or fills the disk (`metadata` then
+has `recording_partial` set to true). The limits are constants in
+[`voicebot/hailhq/voicebot/recording.py`](../../voicebot/hailhq/voicebot/recording.py).

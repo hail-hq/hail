@@ -7,10 +7,13 @@ website.
 
 from __future__ import annotations
 
+import json
+import logging
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 from hailhq.core.config import settings
-from hailhq.core.urls import join_url
+from hailhq.core.urls import join_url, url_variants
 
 TITLE = "Hail"
 
@@ -30,7 +33,8 @@ when the user confirms the recipient agreed to be contacted. Marketing also \
 needs consent_source.
 - acquire_number charges the workspace at once. Call quote_numbers, show the \
 user the price, and buy only after they agree.
-- release_number and delete_agent cannot be undone. Ask the user first.
+- release_number, delete_agent, delete_knowledge_document and delete_email_domain \
+cannot be undone. Ask the user first.
 - submit_verification files with the carrier and cannot be undone. A number \
 registration holds the setup fee and first month; US local texting has carrier fees. \
 Show the user the details and file only after they agree.
@@ -41,7 +45,9 @@ Start here:
 1. whoami shows the workspace.
 2. list_numbers and list_email_domains show what it can send from. To get a \
 number, use quote_numbers, then acquire_number. Some numbers need \
-get_verification_requirements and submit_verification first.
+get_verification_requirements and submit_verification first. To send from \
+your own domain: check_email_domain, then add_email_domain, publish the DNS \
+records it returns, then verify_email_domain.
 3. Send with place_call, send_sms or send_email. Follow progress with \
 get_call, get_sms, get_email or get_events.
 4. To answer incoming calls, texts or mail, create_agent, then route_number \
@@ -77,3 +83,24 @@ def server_version() -> str:
         return version("hailhq-mcp")
     except PackageNotFoundError:
         return "0.0.0"
+
+
+def registry_manifest_for(resource_url: str) -> bytes | None:
+    """Read the bundled registry manifest if it describes this MCP endpoint."""
+    path = Path(__file__).with_name("server.json")
+    try:
+        if not path.is_file():
+            # Editable installs use the registry file in the checkout.
+            path = Path(__file__).resolve().parents[2] / "server.json"
+        content = path.read_bytes()
+        resource_urls = url_variants(resource_url)
+        matches = any(
+            remote["url"] in resource_urls for remote in json.loads(content)["remotes"]
+        )
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        # A public probe can retry, so keep per-request failures at debug level.
+        logging.getLogger(__name__).debug(
+            "Could not load the MCP registry manifest", exc_info=True
+        )
+        return None
+    return content if matches else None

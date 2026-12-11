@@ -13,10 +13,14 @@ from .test_agent import CALL_ID, FakeBridgeSession, FakeJobContext
 def test_every_supported_language_has_every_line():
     assert SPOKEN_LINES.keys() == SUPPORTED_LANGUAGES.keys()
     for lines in SPOKEN_LINES.values():
-        assert lines.soft_cap
-        assert lines.llm_failure
-        assert "{" not in lines.soft_cap
-        assert "{" not in lines.llm_failure
+        for name, line in lines._asdict().items():
+            assert line
+            if name == "phone_check_code":
+                # The code, said twice; nothing else to fill in.
+                assert line.count("{code}") == 2
+                assert "{" not in line.format(code="1 2 3 4 5 6")
+            else:
+                assert "{" not in line
 
 
 def test_unknown_language_is_english():
@@ -36,3 +40,11 @@ async def test_soft_cap_speaks_call_language():
     )
     assert session.said == [SPOKEN_LINES["fr"].soft_cap]
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
+
+
+def test_phone_check_code_line_reads_the_code_twice():
+    line = SPOKEN_LINES["en"].phone_check_code
+    assert line == "Your Hail code is {code}. Again: {code}. Goodbye."
+    for lines in SPOKEN_LINES.values():
+        said = lines.phone_check_code.format(code="4 8 2 9 1 3")
+        assert said.count("4 8 2 9 1 3") == 2

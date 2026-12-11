@@ -16,26 +16,33 @@ from uuid import UUID
 
 import pytest
 from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.config import settings as core_settings
 from hailhq.core.models import Call, CallEvent
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import amd as amd_mod
 from hailhq.voicebot import ivr as ivr_mod
+from hailhq.voicebot import recording
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     NO_SPEECH_THRESHOLD_SECONDS,
     amd_end_reason,
+    ivr_navigation_instructions,
     run_amd,
 )
 from hailhq.voicebot.classify import classify_speech
 from livekit import rtc
+from livekit.agents import StopResponse
 from livekit.agents.llm import (
     ChatChunk,
     ChatContext,
+    ChatMessage,
     ChoiceDelta,
     FunctionToolCall,
     LLMStream,
 )
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents.voice.amd import AMDCategory, AMDPredictionEvent
+from livekit.agents.voice.amd.classifier import _AMDClassifier
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Self
@@ -103,7 +110,8 @@ async def test_run_amd_passes_session_layers_and_identity(
     assert kwargs["detection_options"] == {
         "timeout": amd_mod.POST_ANSWER_TIMEOUT_SECONDS,
         "no_speech_threshold": NO_SPEECH_THRESHOLD_SECONDS,
-        "human_speech_threshold": 0.0,
+        "human_speech_threshold": amd_mod.SHORT_PICKUP_SPEECH_SECONDS,
+        "human_silence_threshold": amd_mod.SHORT_PICKUP_SILENCE_SECONDS,
         "prompt": amd_mod.GREETING_CLASSIFICATION_PROMPT,
     }
     assert kwargs["wait_until_finished"] is False
@@ -148,7 +156,6 @@ async def test_audio_ready_is_published_after_amd_is_armed(monkeypatch):
 
 async def test_post_answer_deadline_releases_continuous_speech(monkeypatch):
     """The real classifier must release speech even without end-of-turn."""
-    from livekit.agents.voice.amd.classifier import _AMDClassifier
 
     monkeypatch.setattr(amd_mod, "AMD", _RecordingAMD)
     monkeypatch.setattr(amd_mod, "POST_ANSWER_TIMEOUT_SECONDS", 0.03)
@@ -211,15 +218,19 @@ class _GreetingStream(LLMStream):
 
 async def _timed_classifier(monkeypatch, llm):
     """Use production detection options with time scaled 10x for SDK tests."""
-    from livekit.agents.voice.amd.classifier import _AMDClassifier
 
     monkeypatch.setattr(amd_mod, "AMD", _RecordingAMD)
     _RecordingAMD.result = _prediction("human")
     await run_amd(_session_with_layers(), UUID(int=1))
     kwargs = _RecordingAMD.last_kwargs
     options = dict(kwargs["detection_options"])
-    options["timeout"] *= 0.1
-    options["no_speech_threshold"] *= 0.1
+    for timed in (
+        "timeout",
+        "no_speech_threshold",
+        "human_speech_threshold",
+        "human_silence_threshold",
+    ):
+        options[timed] *= 0.1
     classifier = _AMDClassifier(
         llm=llm,
         wait_until_finished=kwargs["wait_until_finished"],
@@ -441,7 +452,6 @@ def _break_checker(monkeypatch, session, failure: str) -> None:
     if failure == "provider-error":
         session.llm.chat = Mock(side_effect=RuntimeError("classifier failed"))
     elif failure == "timeout":
-
         # The check hit its five-second total.
         monkeypatch.setattr(
             ivr_mod, "classify_speech", AsyncMock(side_effect=TimeoutError)
@@ -582,6 +592,7 @@ class _FakeAmdSession:
         self.say_calls: list[str] = []
         self.replies: list[str] = []
         self.started = False
+        self.agent_state = "listening"
         self.handlers: dict[str, list] = {}
         self.llm = _GreetingLLM("human")
         self.turn_tasks: set[asyncio.Task] = set()
@@ -594,16 +605,24 @@ class _FakeAmdSession:
         return _register
 
     def emit_user_turn(self, text: str = "Hello.") -> None:
-        item = SimpleNamespace(role="user", text_content=text)
-        for fn in self.handlers.get("conversation_item_added", []):
-            fn(SimpleNamespace(item=item))
+        item = ChatMessage(role="user", content=[text])
         agent = self.start_options.get("agent")
-        if agent is not None and agent.phone_menu is not None:
-            task = asyncio.create_task(
-                agent.on_user_turn_completed(ChatContext(), item)
-            )
-            self.turn_tasks.add(task)
-            task.add_done_callback(self.turn_tasks.discard)
+        if agent is None or agent.phone_menu is None:
+            self._conversation_item_added(item)
+            return
+
+        async def turn() -> None:
+            # As LiveKit: a turn the hook stops is dropped (the hook keeps
+            # it when it should stay); otherwise the reply adds it.
+            try:
+                await agent.on_user_turn_completed(ChatContext(), item)
+            except StopResponse:
+                return
+            self._conversation_item_added(item)
+
+        task = asyncio.create_task(turn())
+        self.turn_tasks.add(task)
+        task.add_done_callback(self.turn_tasks.discard)
 
     async def drain_turns(self):
         await asyncio.gather(*list(self.turn_tasks))
@@ -626,6 +645,14 @@ class _FakeAmdSession:
     async def start(self, **_kwargs: object) -> None:
         self.started = True
         self.start_options = _kwargs
+        agent = _kwargs.get("agent")
+        if agent is not None:
+            # What the agent's running activity gives its hooks.
+            agent._activity = SimpleNamespace(session=self)
+
+    def _conversation_item_added(self, item: Any) -> None:
+        for fn in self.handlers.get("conversation_item_added", []):
+            fn(SimpleNamespace(item=item))
 
     def clear_user_turn(self) -> None:
         pass
@@ -684,7 +711,16 @@ class _FakeAmdCtx:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
         self.shutdown_callbacks: list[Any] = []
-        self.api = SimpleNamespace()
+        # Hang-ups delete the room through RoomService (agent._drop_room).
+        self.api = SimpleNamespace(
+            room=SimpleNamespace(
+                delete_room=self._delete_room_request,
+                remove_participant=AsyncMock(),
+            )
+        )
+
+    async def _delete_room_request(self, _request: Any) -> None:
+        await self.delete_room()
 
     async def connect(self) -> None:
         return None
@@ -711,12 +747,12 @@ async def _drive_entrypoint(
     real_amd_models: bool = False,
     shutdown: bool = True,
     org_cfgs: dict | None = None,
+    tools: list[str] | None = None,
 ) -> tuple[UUID, _FakeAmdCtx, _FakeAmdSession]:
     """Run ``entrypoint`` with AMD stubbed, then fire the shutdown callback.
 
     ``shutdown=False`` keeps the call up, for tests that drive later turns:
     shutdown closes the phone menu."""
-    from hailhq.voicebot import agent as agent_mod
 
     org_id = UUID("11111111-2222-3333-4444-555555555555")
     call_id = await _make_call_row(async_session)
@@ -734,21 +770,22 @@ async def _drive_entrypoint(
     async def _fake_run_amd(_session: object, _call_id: UUID, **kwargs):
         return amd_result
 
+    async def _no_fit(*_args: object, **_kwargs: object) -> None:
+        return None  # no model request from a test: the line is said as written
+
+    monkeypatch.setattr(agent_mod, "fit_first_message", _no_fit)
     monkeypatch.setattr(agent_mod, "resolve_org_configs", _no_org_cfgs)
     monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
     if not real_amd_models:
         monkeypatch.setattr(agent_mod, "build_amd_models", lambda *a, **k: models)
     monkeypatch.setattr(agent_mod, "run_amd", run_amd_override or _fake_run_amd)
-    monkeypatch.setattr(
-        agent_mod.settings, "hail_voice_max_duration_seconds", 0, raising=False
-    )
 
     ctx = _FakeAmdCtx(
         metadata=json.dumps(
             {
                 "call_id": str(call_id),
                 "organization_id": str(org_id),
-                "tools": [],
+                "tools": tools or [],
                 "first_message": "Is this a good time?",
             }
         ),
@@ -782,9 +819,9 @@ def entrypoint_under_test(ctx: Any):
 async def test_noise_recovery_preserves_recording_lifecycle(
     async_session, monkeypatch, answered
 ):
-    from hailhq.voicebot import agent as agent_mod
 
-    monkeypatch.setattr(agent_mod.settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     start = AsyncMock()
     stop = AsyncMock()
@@ -810,18 +847,243 @@ async def test_noise_recovery_preserves_recording_lifecycle(
         stop.assert_not_awaited()
 
 
-async def _amd_events(async_session: AsyncSession, call_id: UUID) -> list[CallEvent]:
-    return list(
-        (
-            await async_session.execute(
-                select(CallEvent).where(
-                    CallEvent.call_id == call_id, CallEvent.kind == "amd_result"
+@pytest.mark.parametrize("answered", [False, True])
+async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
+    """Answered calls start one recorder; its capture stops before shutdown
+    runs, and the upload runs after it. Egress is never used."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    order: list[str] = []
+    recorder = Mock(
+        stop_capture=Mock(side_effect=lambda: order.append("stop_capture")),
+        finish=AsyncMock(side_effect=lambda: order.append("finish")),
+    )
+    start = AsyncMock(return_value=recorder)
+    monkeypatch.setattr(agent_mod.CallRecorder, "start", start)
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        order.append("on_call_end")
+        return await real_on_call_end(*args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+    egress = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", egress)
+    monkeypatch.setattr(agent_mod, "stop_recording", egress)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("human"), answered=answered
+    )
+
+    egress.assert_not_awaited()
+    if answered:
+        start.assert_awaited_once()
+        assert start.await_args.args == (call_id, ctx.room)
+        role_of = start.await_args.kwargs["role_of"]
+        assert role_of(f"human-{call_id}-1") == "handover_contact"
+        assert role_of(f"caller-{call_id}") == "caller"
+        assert order == ["stop_capture", "on_call_end", "finish"]
+    else:
+        start.assert_not_awaited()
+        assert order == ["on_call_end"]
+
+
+def _recording_shutdown(ctx: Any):
+    """The shutdown callback that ends with the recording steps."""
+    (cb,) = [
+        cb
+        for cb in ctx.shutdown_callbacks
+        if cb.__name__ == "_shutdown_then_finish_recording"
+    ]
+    return cb
+
+
+async def test_cancel_during_the_recording_start_wait_reaches_the_caller(
+    async_session, monkeypatch
+):
+    """A job shutdown that cancels the chain while it waits for a slow
+    recording start stops it: the start is cancelled first, and the
+    CancelledError reaches the caller instead of being swallowed."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+    start_cancelled = asyncio.Event()
+
+    async def slow_start(*_args, **_kwargs):
+        starting.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            start_cancelled.set()
+            raise
+
+    monkeypatch.setattr(agent_mod.CallRecorder, "start", slow_start)
+    ended = asyncio.Event()
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        await real_on_call_end(*args, **kwargs)
+        ended.set()
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+    teardown = AsyncMock()
+    monkeypatch.setattr(agent_mod, "finish_room_teardown", teardown)
+
+    _call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(ended.wait(), timeout=5)
+    await asyncio.sleep(0.3)  # into the 6 s wait for the start
+    assert not shutdown.done()
+
+    shutdown.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=3)
+    assert start_cancelled.is_set()  # the cleanup ran before the re-raise
+    teardown.assert_awaited_once()  # the chain's finally blocks still ran
+
+
+async def test_cancel_during_the_egress_start_wait_still_stops_egress(
+    async_session, monkeypatch
+):
+    """A job shutdown that cancels the chain while an Egress start is slow
+    still stops the Egress (LiveKit may have started it), then the
+    CancelledError reaches the caller."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+
+    async def slow_start(*_args, **_kwargs):
+        starting.set()
+        await asyncio.sleep(3600)
+
+    stop = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", slow_start)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    ended = asyncio.Event()
+    real_on_call_end = agent_mod.on_call_end
+
+    async def on_call_end(*args, **kwargs):
+        await real_on_call_end(*args, **kwargs)
+        ended.set()
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_call_end)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(ended.wait(), timeout=5)
+    await asyncio.sleep(0.3)  # into the 6 s wait for the start
+    assert not shutdown.done()
+
+    shutdown.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=3)
+    stop.assert_awaited_once_with(call_id, ctx.api, ctx.room.name)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_a_failed_recording_start_after_a_cancel_still_stops_egress(
+    async_session, monkeypatch, failure
+):
+    """A cancel that hit earlier in the shutdown chain does not turn a
+    failed recording start (an error, or a cancel of the start's own) into
+    a re-raise: the egress is still stopped."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    starting = asyncio.Event()
+    fail_start = asyncio.Event()
+
+    async def failing_start(*_args, **_kwargs):
+        starting.set()
+        await fail_start.wait()
+        raise failure("egress start failed")
+
+    stop = AsyncMock()
+    monkeypatch.setattr(agent_mod, "start_recording", failing_start)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    in_call_end = asyncio.Event()
+
+    async def blocked_on_call_end(*_args, **_kwargs):
+        in_call_end.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(agent_mod, "on_call_end", blocked_on_call_end)
+
+    call_id, ctx, _ = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("human"),
+        answered=True,
+        shutdown=False,
+    )
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    shutdown = asyncio.create_task(_recording_shutdown(ctx)())
+    await asyncio.wait_for(in_call_end.wait(), timeout=5)
+    shutdown.cancel()  # hits _shutdown; finish_recording runs in a finally
+    await asyncio.sleep(0.05)
+    fail_start.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=10)
+    stop.assert_awaited_once_with(call_id, ctx.api, ctx.room.name)
+
+
+async def test_worker_recorder_start_error_never_ends_the_call(
+    async_session, monkeypatch
+):
+    """A recorder that raises leaves the call, its shutdown and billing as is."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "hail")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        agent_mod.CallRecorder, "start", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+
+    call_id, _ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("human"), answered=True
+    )
+
+    assert session.say_calls  # the call went on: the agent spoke
+    refreshed = await async_session.get(Call, call_id, populate_existing=True)
+    assert refreshed.status == "completed"
+
+
+async def _amd_events(
+    async_session: AsyncSession, call_id: UUID, *, wait: bool = True
+) -> list[CallEvent]:
+    """``wait``: the entrypoint writes the row in the background, so the
+    greeting never waits for the database; a call that has not shut down
+    may still be writing it."""
+    for _ in range(100 if wait else 1):
+        events = list(
+            (
+                await async_session.execute(
+                    select(CallEvent).where(
+                        CallEvent.call_id == call_id, CallEvent.kind == "amd_result"
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+        if events:
+            return events
+        await asyncio.sleep(0.02)
+    return events
 
 
 @pytest.mark.parametrize(
@@ -967,7 +1229,10 @@ async def test_ivr_reply_carries_the_menu_and_orders_keypresses(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _call_id, _ctx, session = await _drive_entrypoint(
-        async_session, monkeypatch, amd_result=_prediction("machine-ivr")
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("machine-ivr"),
+        tools=["send_dtmf"],
     )
 
     instructions = session.replies[0]
@@ -1066,9 +1331,107 @@ async def test_detection_failure_proceeds_like_a_human_answer(
     assert ctx.delete_room_calls == 0
 
 
+async def test_the_greeting_does_not_wait_for_the_amd_result_row(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow database connection once held the greeting for seconds."""
+
+    written = agent_mod.write_call_event
+    release = asyncio.Event()
+
+    async def slow_amd_row(call_id, kind, payload):
+        if kind == "amd_result":
+            await release.wait()
+        await written(call_id, kind, payload)
+
+    monkeypatch.setattr(agent_mod, "write_call_event", slow_amd_row)
+    # Before the fix the entrypoint waited here for the row.
+    call_id, _ctx, session = await asyncio.wait_for(
+        _drive_entrypoint(
+            async_session,
+            monkeypatch,
+            amd_result=_prediction("human"),
+            shutdown=False,
+        ),
+        timeout=10,
+    )
+    assert len(session.say_calls) == 1
+    assert await _amd_events(async_session, call_id, wait=False) == []
+    release.set()
+    events = await _amd_events(async_session, call_id)
+    assert events[0].payload["category"] == "human"
+
+
+_OPENINGS: list = []
+
+
+class _RecordedOpening:
+    """Stands in for OpeningAudio: records the line it would synthesize."""
+
+    def __init__(self, _session, _agent) -> None:
+        self.line: str | None = None
+        self.asked: list[str] = []
+        self.closed = False
+        self.task: asyncio.Task | None = None
+        _OPENINGS.append(self)
+
+    def start(self, line) -> None:
+        async def run():
+            self.line = await line()
+
+        self.task = asyncio.create_task(run())
+
+    def audio_for(self, text):
+        # No early audio: the greeting synthesizes as usual.
+        self.asked.append(text)
+
+    async def aclose(self) -> None:
+        self.closed = True
+        if self.task is not None:
+            self.task.cancel()
+
+
+@pytest.mark.parametrize(
+    "category", ["human", "uncertain", "machine-vm", "machine-ivr"]
+)
+async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_person(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, category: str
+) -> None:
+
+    _OPENINGS.clear()
+    monkeypatch.setattr(agent_mod, "OpeningAudio", _RecordedOpening)
+    answered = asyncio.Event()
+
+    async def detect(_session, _call_id, **_kwargs):
+        # AMD listens after the answer: let the line be prepared meanwhile.
+        for _ in range(100):
+            if _OPENINGS and _OPENINGS[0].line:
+                break
+            await asyncio.sleep(0.01)
+        answered.set()
+        return _prediction(category)
+
+    _call_id, _ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=None,
+        run_amd_override=detect,
+        answered=True,
+        shutdown=False,
+    )
+    assert answered.is_set()
+    (opening,) = _OPENINGS
+    assert opening.closed
+    if category in ("human", "uncertain"):
+        # The prepared line is the line the greeting says.
+        assert opening.asked == session.say_calls == [opening.line]
+    else:
+        assert opening.asked == []
+        assert session.say_calls == []
+
+
 def _count_amd_models(monkeypatch, models) -> list:
     """Hand ``models`` to the entrypoint and count the builds."""
-    from hailhq.voicebot import agent as agent_mod
 
     built: list = []
     monkeypatch.setattr(
@@ -1170,3 +1533,62 @@ async def test_amd_result_event_written_when_detection_failed(
         "reason": "detection_failed",
         "delay": None,
     }
+
+
+def test_menu_prompt_without_keys_waits_then_ends_on_repeats():
+    """A call that cannot press keys waits through hold messages, and ends
+    only when the same menu repeats."""
+    without = ivr_navigation_instructions("Press 1 for sales.", ["end_call"])
+    assert "cannot press keys" in without
+    assert "three times" in without
+
+
+async def test_a_one_word_pickup_is_a_person_without_the_classifier(monkeypatch):
+    """Production options, time scaled 10x: speech within the limit, then
+    silence and no transcript, settles as a person."""
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        # Set the length directly: a sleep can overshoot on a busy runner.
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.06
+        classifier.on_user_speech_ended(silence_duration=0)
+        await asyncio.wait_for(classifier._verdict_ready.wait(), timeout=0.5)
+        assert classifier._verdict_result.category == AMDCategory.HUMAN
+        assert classifier._verdict_result.reason == "short_greeting"
+        assert llm.transcripts == []
+    finally:
+        await classifier.close()
+
+
+async def test_a_short_pickup_with_a_transcript_goes_to_the_classifier(monkeypatch):
+    """A recording can open with a short word. Once its text is there, the
+    classifier decides, not the length."""
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        # Set the length directly: a sleep can overshoot on a busy runner.
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.06
+        classifier.on_user_speech_ended(silence_duration=0)
+        classifier.push_text("Hi, leave a message after the tone.")
+        classifier.on_end_of_turn()
+        await asyncio.wait_for(classifier._verdict_ready.wait(), timeout=0.5)
+        assert classifier._verdict_result.category == AMDCategory.MACHINE_VM
+        assert classifier._verdict_result.reason == "llm"
+    finally:
+        await classifier.close()
+
+
+async def test_speech_over_the_limit_is_never_a_person_by_length(monkeypatch):
+    llm = _GreetingLLM("machine-vm")
+    classifier = await _timed_classifier(monkeypatch, llm)
+    try:
+        classifier.on_user_speech_started()
+        classifier._speech_started_at -= amd_mod.SHORT_PICKUP_SPEECH_SECONDS * 0.15
+        classifier.on_user_speech_ended(silence_duration=0)
+        await asyncio.sleep(amd_mod.SHORT_PICKUP_SILENCE_SECONDS * 0.1 * 1.5)
+        verdict = classifier._verdict_result
+        assert verdict is None or verdict.reason != "short_greeting"
+    finally:
+        await classifier.close()

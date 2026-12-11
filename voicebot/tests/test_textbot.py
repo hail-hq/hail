@@ -192,7 +192,12 @@ async def test_generate_reply_builds_chat_from_thread(
 
 def _claimed(org=None, agent_id=None):
     return SimpleNamespace(
-        agent=SimpleNamespace(organization_id=org or uuid.uuid4(), id=agent_id),
+        agent=SimpleNamespace(
+            organization_id=org or uuid.uuid4(),
+            id=agent_id,
+            tools=None,
+            integration_tools=[],
+        ),
         sms=SimpleNamespace(id=uuid.uuid4(), from_e164=PERSON, to_e164=ORG_NUMBER),
     )
 
@@ -243,11 +248,50 @@ async def test_chat_from_the_db_has_only_texts_and_the_current_text_last(
     await async_session.commit()
     claimed = await text_agent.claim_pending_reply(async_session)
 
-    messages = await textbot._prepare(claimed)
+    messages, search = await textbot._prepare(claimed)
 
+    assert search is None  # the agent does not use the knowledge base
     assert [m["role"] for m in messages] == ["system", "user"]
     assert messages[-1]["content"] == "Can I book for Tuesday?"
     assert "I don't have that number." not in str(messages)
+
+
+async def test_prepare_gives_no_search_tool_to_a_filler_text(
+    async_session, monkeypatch
+) -> None:
+    """A filler text ("thanks") gets the rules but no search tool: a search
+    would only add a model round."""
+    await _seed(async_session)
+    claimed = await text_agent.claim_pending_reply(async_session)
+
+    async def section(*_args, **_kwargs):
+        return "# Business documents"
+
+    monkeypatch.setattr(textbot, "reply_knowledge", section)
+
+    _, search = await textbot._prepare(claimed)
+    assert search is not None  # "Can I book for Tuesday?"
+
+    claimed.sms.body = "thanks"
+    _, search = await textbot._prepare(claimed)
+    assert search is None
+
+
+async def test_prepare_adds_the_default_steps_of_the_connected_tools(
+    async_session,
+) -> None:
+    from hailhq.core.agent_tools import zendesk
+    from hailhq.core.prompts import TOOL_GUIDES_HEADING
+
+    await _seed(async_session)
+    claimed = await text_agent.claim_pending_reply(async_session)
+
+    with_tools, _ = await textbot._prepare(claimed, list(zendesk.SPECS))
+    without, _ = await textbot._prepare(claimed)
+
+    assert TOOL_GUIDES_HEADING in with_tools[0]["content"]
+    assert "zendesk_create_ticket" in with_tools[0]["content"]
+    assert TOOL_GUIDES_HEADING not in without[0]["content"]
 
 
 async def test_tool_loop_reads_the_thread_then_answers(
@@ -532,7 +576,7 @@ async def test_no_row_lock_is_held_while_the_model_runs(
     sms_id = await _seed(async_session)
     seen: dict = {}
 
-    async def fake_generate(claimed, messages):
+    async def fake_generate(claimed, messages, integration=None, search=None):
         async with session_factory() as other:
             await other.execute(
                 select(Sms).where(Sms.id == sms_id).with_for_update(nowait=True)

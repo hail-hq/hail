@@ -55,6 +55,9 @@ _VERTICALS = (
     ("COMMUNICATION", "Communication"),
 )
 _YES_NO = (FieldOption(key="YES", label="Yes"), FieldOption(key="NO", label="No"))
+# The daily_texts answer that files a vetted brand. Blank, "not sure" and
+# "up to 2,000" file low volume.
+_OVER_2000 = "OVER_2000"
 # Carrier maximums, in characters: campaign description and each sample.
 _DESCRIPTION_MAX = 4096
 _SAMPLE_MAX = 1024
@@ -62,6 +65,26 @@ _FLOW_MAX = 2048  # carrier maximum for the opt-in description
 _URL_MAX = 512  # per link
 _MESSAGE_DATA_RATES = re.compile(
     r"\b(?:messages?|msgs?|messaging)\.?\s*(?:and|&|/|\+)\s*data\s+(?:rates?|charges?)\b",
+    re.IGNORECASE,
+)
+# A real checkbox links the policies by name ("See our Privacy Policy and SMS
+# Terms"), so the disclosure may name them instead of typing the web
+# addresses. The addresses still go to the carrier in their own fields.
+# The words must name a policy: "we respect your privacy", "in terms of"
+# or "Terms apply" does not. A bare "Terms" counts next to the privacy
+# policy ("Privacy Policy and Terms", "Terms and Privacy Policy").
+_PRIVACY_WORDS = re.compile(
+    r"\bprivacy(?:\s*(?:and|&)\s*\w+)?\s+(?:policy|notice|statement)\b",
+    re.IGNORECASE,
+)
+# A bare "Terms" counts only when it sits next to a privacy policy, so
+# "refund policy and terms apply" does not pass.
+_TERMS_WORDS = re.compile(
+    r"\b(?:sms|messaging|mobile|program)\s+terms\b"
+    r"|\bt\s*&\s*cs?\b"
+    r"|\bterms\s*(?:of\s+(?:service|use)|(?:and|&)\s*conditions)\b"
+    r"|\bprivacy\s+(?:policy|notice|statement)\s*(?:and|&|,|\||/)\s*terms\b(?!\s+apply\b)"
+    r"|\bterms\s*(?:and|&|,|\||/)\s*privacy\b",
     re.IGNORECASE,
 )
 
@@ -186,6 +209,36 @@ _BUSINESS_FIELDS = (
     FieldSpec(name="rep_email", label="Contact person email", kind="email"),
     FieldSpec(name="rep_phone", label="Contact person phone", kind="phone"),
     FieldSpec(name="rep_title", label="Contact person job title"),
+    FieldSpec(
+        name="daily_texts",
+        label="How many texts do you expect to send each day?",
+        required=False,
+        options=(
+            FieldOption(key="NOT_SURE", label="Not sure yet"),
+            FieldOption(key="UP_TO_2000", label="Up to 2,000"),
+            FieldOption(key=_OVER_2000, label="More than 2,000"),
+        ),
+        help=(
+            "Up to 2,000 a day costs less and starts with a quick setup. "
+            "It has a daily limit and sends a little slower. "
+            "Sending more later needs a carrier check."
+        ),
+    ),
+    FieldSpec(
+        name="faster_lane_ok",
+        label=(
+            "Move me to the faster lane automatically if the networks need "
+            "more details about my company."
+        ),
+        kind="choices",
+        required=False,
+        options=(FieldOption(key="YES", label="Yes"),),
+        max_choices=1,
+        help=(
+            "For up to 2,000 texts a day. If the networks ask, we send the "
+            "extra details for you. This step has its own fee."
+        ),
+    ),
 )
 # What the texts are about. Both routes select one to five real purposes;
 # companies with exactly one purpose file that specific use case.
@@ -273,7 +326,9 @@ _OPTIONAL_METHOD_FIELDS = frozenset({"verbal_evidence_url"})
 _EVIDENCE_HELP = (
     "A public link to a screenshot of where recipients agree, with personal "
     "information removed. Carrier reviewers open it without signing in. No link? "
-    "Upload the file with POST /verifications/sms/evidence and use the url it returns."
+    "Upload the file with POST /verifications/sms/evidence, or with the MCP tool "
+    "create_file_upload (purpose sms_evidence) and its curl line, and use the url "
+    "it returns."
 )
 _METHOD_LABELS = {
     "url": "Exact enrollment page URL",
@@ -364,7 +419,7 @@ _CAMPAIGN_FIELDS = (
         name="consent_disclosure",
         label="Exact SMS disclosure recipients see or hear",
         max_length=1024,
-        help="Include your public sender name, purposes, frequency, message/data rates, STOP, HELP and policy links. Copy the actual disclosure; fix your enrollment flow before filing if anything is missing.",
+        help='Include your public sender name, purposes, frequency, message/data rates, STOP, HELP, and your privacy policy and SMS terms, by their link words (such as "Privacy Policy" and "SMS Terms") or their web addresses. Copy the actual disclosure; fix your enrollment flow before filing if anything is missing.',
     ),
     FieldSpec(
         name="disclosure_purposes_confirmed",
@@ -475,6 +530,8 @@ def _fields_for(
 ) -> tuple[FieldSpec, ...]:
     """The shared form with the carrier's extra fields and limits."""
     subject = _PERSON_FIELDS if subject_type == "person" else _BUSINESS_FIELDS
+    if not provider.faster_lane:
+        subject = tuple(f for f in subject if f.name != "faster_lane_ok")
     extra = tuple(
         f for f in provider.extra_fields(subject_type) if f.name != "text_types"
     )
@@ -853,29 +910,11 @@ def _application_problems(
         issue("text_types", "Add one sample for each kind of text you picked.")
     disclosure = val("consent_disclosure")
     if disclosure:
-        required = [
-            val("message_frequency"),
-            "STOP",
-            "HELP",
-            val("privacy_policy_url"),
-            val("terms_url"),
-        ]
-        program = val("program_name")
-        if (
-            any(
-                part and part.casefold() not in disclosure.casefold()
-                for part in required
-            )
-            or not _MESSAGE_DATA_RATES.search(disclosure)
-            or (program and not _names_sender(program, disclosure))
-        ):
+        missing = _disclosure_gaps(disclosure, val)
+        if missing:
             issue(
                 "consent_disclosure",
-                (
-                    f'The disclosure must include your program name "{program}", your exact frequency wording, message and data rates, STOP, HELP and both policy links. Update the real flow before submitting.'
-                    if program
-                    else "The disclosure must include your program name, your exact frequency wording, message and data rates, STOP, HELP and both policy links. Update the real flow before submitting."
-                ),
+                f"The disclosure is missing {_and_list(missing)}. Update the real flow before submitting.",
             )
     if methods and text_length(_structured_flow(fields)) > _FLOW_MAX:
         issue(
@@ -883,6 +922,42 @@ def _application_problems(
             "The complete consent narrative exceeds 2048 characters. Shorten descriptions while retaining every method, exact disclosure and evidence link; keep full scripts in the linked evidence.",
         )
     return problems
+
+
+def _disclosure_gaps(disclosure: str, val) -> list[str]:
+    """What the disclosure leaves out, in the order a reader looks for it."""
+    text = disclosure.casefold()
+
+    def has(part: str) -> bool:
+        return part.casefold() in text
+
+    def names_policy(url: str, words: re.Pattern[str]) -> bool:
+        # A missing web address is its own field's problem.
+        return not url or has(url) or bool(words.search(disclosure))
+
+    program = val("program_name")
+    frequency = val("message_frequency")
+    missing = []
+    if program and not _names_sender(program, disclosure):
+        missing.append(f'your program name "{program}"')
+    if frequency and not has(frequency):
+        missing.append(f'your exact frequency wording "{frequency}"')
+    if not _MESSAGE_DATA_RATES.search(disclosure):
+        missing.append("message and data rates")
+    missing += [word for word in ("STOP", "HELP") if not has(word)]
+    if not names_policy(val("privacy_policy_url"), _PRIVACY_WORDS):
+        missing.append(
+            'your privacy policy (its link words, like "Privacy Policy", or its web address)'
+        )
+    if not names_policy(val("terms_url"), _TERMS_WORDS):
+        missing.append(
+            'your SMS terms (their link words, like "SMS Terms", or their web address)'
+        )
+    return missing
+
+
+def _and_list(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _structured_flow(fields: dict[str, str]) -> str:
@@ -933,6 +1008,34 @@ class CampaignText:
     schema_version: int = 1
 
 
+def low_volume(fields: dict[str, str], subject_type: SubjectType) -> bool:
+    """True for a company that did not say it sends more than 2,000 texts a
+    day (blank, "not sure" or "up to 2,000"): its brand is not vetted and
+    its campaign files the LOW_VOLUME use case. Never for a person."""
+    return subject_type == "business" and _answer(fields, "daily_texts") != _OVER_2000
+
+
+def faster_lane_ok(fields: dict[str, str], subject_type: SubjectType) -> bool:
+    """True for a low-volume company that ticked the faster lane: Hail asks
+    for the brand's vetting when the carrier cannot verify it. The box is a
+    'choices' value, read as its check reads it (``picked``). The caller
+    checks the carrier has a faster lane (``faster_lane``)."""
+    return low_volume(fields, subject_type) and "YES" in picked(
+        fields.get("faster_lane_ok")
+    )
+
+
+def _use_case(
+    fields: dict[str, str], subject_type: SubjectType, purposes: list[str]
+) -> str:
+    if subject_type == "person":
+        return "SOLE_PROPRIETOR"
+    if low_volume(fields, subject_type):
+        # Any mix of the picked purposes, filed as its sub-use-cases.
+        return "LOW_VOLUME"
+    return purposes[0] if len(purposes) == 1 else "MIXED"
+
+
 def campaign_text(fields: dict[str, str], subject_type: SubjectType) -> CampaignText:
     """Compile only applicant-supplied facts; reading old saved forms stays safe.
 
@@ -942,11 +1045,7 @@ def campaign_text(fields: dict[str, str], subject_type: SubjectType) -> Campaign
     purposes = picked(fields.get("text_types"))
     structured = bool(_answer(fields, "consent_methods"))
     return CampaignText(
-        use_case=(
-            "SOLE_PROPRIETOR"
-            if subject_type == "person"
-            else (purposes[0] if len(purposes) == 1 else "MIXED")
-        ),
+        use_case=_use_case(fields, subject_type, purposes),
         description=fields["campaign_description"].strip(),
         message_flow=(
             _structured_flow(fields)

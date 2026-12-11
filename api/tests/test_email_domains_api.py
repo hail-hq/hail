@@ -8,10 +8,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from hailhq.api.main import app
 from hailhq.core.config import settings
-from hailhq.core.hail_mail import default_user_prefix, org_prefix_from_id
-from hailhq.core.models import ApiKey, EmailDomain, RetiredHailMailAddress
-from sqlalchemy import select
+from hailhq.core.forward_targets import MAX_PENDING_TARGETS
+from hailhq.core.hail_mail import default_workspace_prefix, org_prefix_from_id
+from hailhq.core.models import ApiKey, AuditLog, EmailDomain, RetiredHailMailAddress
+from hailhq.core.schemas import EmailDomainResponse
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -115,8 +118,8 @@ async def test_post_hail_mail_uses_explicit_prefixes(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -124,8 +127,8 @@ async def test_post_hail_mail_uses_explicit_prefixes(
     body = resp.json()
     assert body["kind"] == "hail_mail"
     assert body["domain"] == "alice+acme@mail.hail.so"
-    assert body["local_prefix_user"] == "alice"
-    assert body["local_prefix_org"] == "acme"
+    assert body["local_prefix_workspace"] == "alice"
+    assert body["local_prefix_name"] == "acme"
     assert body["verification_status"] == "verified"
     assert body["dns_records"] == []
 
@@ -135,8 +138,8 @@ async def test_post_hail_mail_user_default_with_derived_org_prefix(
     org_and_key: tuple,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With only HAIL_MAIL_DEFAULT_USER_PREFIX set, the user prefix is the env
-    default plus a per-org token, and the org prefix is derived from the org id."""
+    """With only HAIL_MAIL_DEFAULT_USER_PREFIX set, the workspace prefix is the env
+    default plus a per-org token, and the name prefix is derived from the org id."""
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
     monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "admin")
     org_id, _, plain = org_and_key
@@ -148,8 +151,8 @@ async def test_post_hail_mail_user_default_with_derived_org_prefix(
     assert resp.status_code == 201, resp.text
     body = resp.json()
     expected_org = org_prefix_from_id(org_id)
-    assert body["local_prefix_user"] == f"admin-{expected_org}"
-    assert body["local_prefix_org"] == expected_org
+    assert body["local_prefix_workspace"] == f"admin-{expected_org}"
+    assert body["local_prefix_name"] == expected_org
     assert body["domain"] == f"admin-{expected_org}+{expected_org}@mail.hail.so"
 
 
@@ -172,8 +175,8 @@ async def test_post_hail_mail_uses_hail_mail_from_env(
     assert resp.status_code == 201, resp.text
     body = resp.json()
     assert body["domain"] == "alice+acme@mail.hail.so"
-    assert body["local_prefix_user"] == "alice"
-    assert body["local_prefix_org"] == "acme"
+    assert body["local_prefix_workspace"] == "alice"
+    assert body["local_prefix_name"] == "acme"
 
 
 async def test_post_hail_mail_from_overrides_default_prefix_vars(
@@ -208,8 +211,8 @@ async def test_post_hail_mail_body_prefixes_override_hail_mail_from(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "bob",
-            "local_prefix_org": "beta",
+            "local_prefix_workspace": "bob",
+            "local_prefix_name": "beta",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -235,14 +238,34 @@ async def test_post_hail_mail_from_rejects_domain_mismatch(
     assert "HAIL_MAIL_BASE_DOMAIN" in resp.text
 
 
-async def test_post_hail_mail_from_rejects_missing_plus(
+async def test_post_hail_mail_from_without_plus_gives_a_bare_address(
     client: httpx.AsyncClient,
     org_and_key: tuple,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HAIL_MAIL_FROM must contain ``+`` between the user and org prefixes."""
+    """A HAIL_MAIL_FROM with no ``+`` pins a bare address: no name prefix."""
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
-    monkeypatch.setattr(settings, "hail_mail_from", "admin@mail.hail.so")
+    monkeypatch.setattr(settings, "hail_mail_from", "alice@mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail"},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["domain"] == "alice@mail.hail.so"
+    assert body["local_prefix_name"] is None
+
+
+async def test_post_hail_mail_from_rejects_an_empty_name(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``+`` with nothing after it is a typo, not a bare address."""
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    monkeypatch.setattr(settings, "hail_mail_from", "alice+@mail.hail.so")
     _, _, plain = org_and_key
     resp = await client.post(
         "/email-domains",
@@ -250,7 +273,7 @@ async def test_post_hail_mail_from_rejects_missing_plus(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 503
-    assert "<user>+<org>" in resp.text
+    assert "<workspace>+<name>" in resp.text
 
 
 async def test_post_hail_mail_from_rejects_invalid_prefix(
@@ -284,10 +307,10 @@ async def test_post_hail_mail_503_when_prefix_missing_and_no_default(
         json={"kind": "hail_mail"},
         headers={"Authorization": f"Bearer {plain}"},
     )
-    # The org prefix is always derivable now, so only the user prefix can be
+    # The name prefix is always derivable now, so only the workspace prefix can be
     # missing — that still yields a 503.
     assert resp.status_code == 503
-    assert "local_prefix_user" in resp.text
+    assert "local_prefix_workspace" in resp.text
 
 
 async def test_post_hail_mail_rejects_invalid_prefix(
@@ -301,8 +324,8 @@ async def test_post_hail_mail_rejects_invalid_prefix(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "Alice!",  # invalid: uppercase + '!'
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "Alice!",  # invalid: uppercase + '!'
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -335,8 +358,8 @@ async def test_post_hail_mail_503_when_base_domain_unset(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -354,7 +377,7 @@ async def test_post_custom_rejects_prefix_fields(
         json={
             "kind": "custom",
             "domain": "acme.com",
-            "local_prefix_user": "alice",
+            "local_prefix_workspace": "alice",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -373,8 +396,8 @@ async def test_patch_hail_mail_updates_prefixes_and_domain(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "u1",
-            "local_prefix_org": "o1",
+            "local_prefix_workspace": "u1",
+            "local_prefix_name": "o1",
         },
         headers=headers,
     )
@@ -382,14 +405,14 @@ async def test_patch_hail_mail_updates_prefixes_and_domain(
 
     resp = await client.patch(
         f"/email-domains/{domain_id}",
-        json={"local_prefix_user": "alice", "local_prefix_org": "acme"},
+        json={"local_prefix_workspace": "alice", "local_prefix_name": "acme"},
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["domain"] == "alice+acme@mail.hail.so"
-    assert body["local_prefix_user"] == "alice"
-    assert body["local_prefix_org"] == "acme"
+    assert body["local_prefix_workspace"] == "alice"
+    assert body["local_prefix_name"] == "acme"
 
 
 async def test_patch_hail_mail_partial_update_keeps_other_prefix(
@@ -404,8 +427,8 @@ async def test_patch_hail_mail_partial_update_keeps_other_prefix(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
@@ -413,7 +436,7 @@ async def test_patch_hail_mail_partial_update_keeps_other_prefix(
 
     resp = await client.patch(
         f"/email-domains/{domain_id}",
-        json={"local_prefix_user": "bob"},
+        json={"local_prefix_workspace": "bob"},
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
@@ -433,7 +456,7 @@ async def test_patch_on_custom_domain_returns_422(
     )
     resp = await client.patch(
         f"/email-domains/{created.json()['id']}",
-        json={"local_prefix_user": "alice"},
+        json={"local_prefix_workspace": "alice"},
         headers=headers,
     )
     assert resp.status_code == 422
@@ -483,8 +506,8 @@ async def test_patch_sends_enabled_on_hail_mail_returns_422(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
@@ -505,7 +528,7 @@ async def test_patch_unknown_returns_404(
     _, _, plain = org_and_key
     resp = await client.patch(
         "/email-domains/00000000-0000-0000-0000-000000000000",
-        json={"local_prefix_user": "alice"},
+        json={"local_prefix_workspace": "alice"},
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 404
@@ -569,7 +592,7 @@ async def test_post_hail_mail_default_org_prefix_is_per_org_not_shared(
 ) -> None:
     """Two orgs that both omit prefixes must NOT collide on a shared default.
 
-    Reproduces the multi-tenant bug: the org prefix used to come from a
+    Reproduces the multi-tenant bug: the name prefix used to come from a
     deploy-wide constant (HAIL_MAIL_DEFAULT_ORG_PREFIX), so every org
     resolved to the same ``admin+selfhost@…`` address — the first org claimed
     it and every later org hit the global-unique index (409). Both default
@@ -591,8 +614,8 @@ async def test_post_hail_mail_default_org_prefix_is_per_org_not_shared(
     assert r2.status_code == 201, r2.text
     d1, d2 = r1.json()["domain"], r2.json()["domain"]
     assert d1 != d2, "two orgs must not share one hail-mail address"
-    assert d1.split("+")[0] == default_user_prefix("admin", org_a)
-    assert d2.split("+")[0] == default_user_prefix("admin", org_b)
+    assert d1.split("+")[0] == default_workspace_prefix("admin", org_a)
+    assert d2.split("+")[0] == default_workspace_prefix("admin", org_b)
 
 
 async def test_post_hail_mail_default_org_prefix_is_deterministic(
@@ -601,7 +624,7 @@ async def test_post_hail_mail_default_org_prefix_is_deterministic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Re-provisioning the same org with no prefixes is idempotent — the
-    derived org prefix is a stable function of the organization id, so a
+    derived name prefix is a stable function of the organization id, so a
     retry reproduces the same address rather than minting a second one."""
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
     monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "admin")
@@ -628,7 +651,7 @@ async def test_post_hail_mail_duplicate_across_orgs_returns_409(
     async_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A hail-mail user prefix is globally unique — inbound routing matches on
+    """A hail-mail workspace prefix is globally unique — inbound routing matches on
     it with no org scoping, so org B holding org A's prefix would intercept
     org A's mail."""
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
@@ -636,8 +659,8 @@ async def test_post_hail_mail_duplicate_across_orgs_returns_409(
     _, _, plain_b = await insert_org_and_key(async_session)
     body = {
         "kind": "hail_mail",
-        "local_prefix_user": "alice",
-        "local_prefix_org": "acme",
+        "local_prefix_workspace": "alice",
+        "local_prefix_name": "acme",
     }
     r1 = await client.post(
         "/email-domains",
@@ -652,8 +675,8 @@ async def test_post_hail_mail_duplicate_across_orgs_returns_409(
     )
     assert r2.status_code == 409, r2.text
     assert r2.json()["detail"] == (
-        "hail-mail user prefix 'alice' is already taken; "
-        "choose a different local_prefix_user"
+        "hail-mail workspace prefix 'alice' is already taken; "
+        "choose a different local_prefix_workspace"
     )
 
 
@@ -672,8 +695,8 @@ async def test_post_hail_mail_taken_head_with_another_tail_returns_409(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain_a}"},
     )
@@ -682,8 +705,8 @@ async def test_post_hail_mail_taken_head_with_another_tail_returns_409(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "globex",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "globex",
         },
         headers={"Authorization": f"Bearer {plain_b}"},
     )
@@ -705,8 +728,8 @@ async def test_patch_hail_mail_taken_head_returns_409(
             "/email-domains",
             json={
                 "kind": "hail_mail",
-                "local_prefix_user": head,
-                "local_prefix_org": "acme",
+                "local_prefix_workspace": head,
+                "local_prefix_name": "acme",
             },
             headers={"Authorization": f"Bearer {plain}"},
         )
@@ -714,13 +737,13 @@ async def test_patch_hail_mail_taken_head_returns_409(
 
     resp = await client.patch(
         f"/email-domains/{created.json()['id']}",
-        json={"local_prefix_user": "alice"},
+        json={"local_prefix_workspace": "alice"},
         headers={"Authorization": f"Bearer {plain_b}"},
     )
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == (
-        "hail-mail user prefix 'alice' is already taken; "
-        "choose a different local_prefix_user"
+        "hail-mail workspace prefix 'alice' is already taken; "
+        "choose a different local_prefix_workspace"
     )
 
 
@@ -736,16 +759,16 @@ async def test_patch_hail_mail_tail_cannot_claim_a_retired_address(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert created.status_code == 201, created.text
     async_session.add(
         RetiredHailMailAddress(
-            local_prefix_user="alice",
-            local_prefix_org="globex",
+            local_prefix_workspace="alice",
+            local_prefix_name="globex",
             organization_id=uuid.uuid4(),
         )
     )
@@ -753,14 +776,14 @@ async def test_patch_hail_mail_tail_cannot_claim_a_retired_address(
 
     resp = await client.patch(
         f"/email-domains/{created.json()['id']}",
-        json={"local_prefix_org": "globex"},
+        json={"local_prefix_name": "globex"},
         headers={"Authorization": f"Bearer {plain}"},
     )
 
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == (
         "hail-mail address 'alice+globex@mail.hail.so' is already taken; "
-        "choose a different local_prefix_org"
+        "choose a different local_prefix_name"
     )
 
 
@@ -775,8 +798,8 @@ async def test_patch_hail_mail_tail_only_keeps_the_head(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers={"Authorization": f"Bearer {plain}"},
     )
@@ -784,7 +807,7 @@ async def test_patch_hail_mail_tail_only_keeps_the_head(
 
     resp = await client.patch(
         f"/email-domains/{created.json()['id']}",
-        json={"local_prefix_org": "sales"},
+        json={"local_prefix_name": "sales"},
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 200, resp.text
@@ -909,8 +932,8 @@ async def test_default_from_is_null_when_another_org_retired_the_pinned_head(
     headers = {"Authorization": f"Bearer {plain}"}
     async_session.add(
         RetiredHailMailAddress(
-            local_prefix_user="team",
-            local_prefix_org="shared",
+            local_prefix_workspace="team",
+            local_prefix_name="shared",
             organization_id=uuid.uuid4(),
         )
     )
@@ -922,8 +945,8 @@ async def test_default_from_is_null_when_another_org_retired_the_pinned_head(
 
     async_session.add(
         RetiredHailMailAddress(
-            local_prefix_user="team",
-            local_prefix_org="old",
+            local_prefix_workspace="team",
+            local_prefix_name="old",
             organization_id=org_id,
             retired_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
@@ -1096,8 +1119,8 @@ async def test_verify_hail_mail_is_a_noop(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
@@ -1175,8 +1198,8 @@ async def test_delete_hail_mail_does_not_touch_provider(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
@@ -1306,8 +1329,6 @@ async def test_email_domain_mutations_write_audit_log(
     hail-mail address?" / "who deleted the verified custom domain?" —
     so create, patch, verify, and delete all write a row.
     """
-    from hailhq.core.models import AuditLog
-
     monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
@@ -1317,8 +1338,8 @@ async def test_email_domain_mutations_write_audit_log(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "alice",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "alice",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
@@ -1328,7 +1349,7 @@ async def test_email_domain_mutations_write_audit_log(
     # patch
     patch = await client.patch(
         f"/email-domains/{domain_id}",
-        json={"local_prefix_user": "bob"},
+        json={"local_prefix_workspace": "bob"},
         headers=headers,
     )
     assert patch.status_code == 200
@@ -1367,8 +1388,6 @@ async def test_email_domain_custom_create_writes_audit_log(
     async_session: AsyncSession,
 ) -> None:
     """Custom-kind create also writes audit log (separate code path from hail_mail)."""
-    from hailhq.core.models import AuditLog
-
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
 
@@ -1603,15 +1622,15 @@ async def _hail_mail_and_agent(
         "/email-domains",
         json={
             "kind": "hail_mail",
-            "local_prefix_user": "amber-heron",
-            "local_prefix_org": "acme",
+            "local_prefix_workspace": "amber-heron",
+            "local_prefix_name": "acme",
         },
         headers=headers,
     )
     assert domain.status_code == 201, domain.text
     agent = await client.post(
         "/agents",
-        json={"name": "Inbox", "system_prompt": "Help.", **agent_fields},
+        json={"name": "Inbox", "system_prompt": "Help."} | agent_fields,
         headers=headers,
     )
     assert agent.status_code == 201, agent.text
@@ -1709,11 +1728,13 @@ async def test_a_new_address_defaults_to_members(
     assert body["email_agent_scope"] == "members"
 
 
-async def test_patch_refuses_an_agent_that_does_not_answer_email(
+async def test_patch_turns_email_on_for_the_agent_it_routes_to(
     client: httpx.AsyncClient,
+    async_session: AsyncSession,
     org_and_key: tuple,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An agent given an address answers it: its Email turns on."""
     _, _, plain = org_and_key
     headers = {"Authorization": f"Bearer {plain}"}
     domain_id, agent_id = await _hail_mail_and_agent(
@@ -1724,8 +1745,141 @@ async def test_patch_refuses_an_agent_that_does_not_answer_email(
         json={"email_agent_id": agent_id},
         headers=headers,
     )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["email_agent_id"] == agent_id
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is True
+    # Both trails show the change: the address's and the agent's.
+    patch_row = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "email_domain.patch")
+        )
+    ).scalar_one()
+    assert patch_row.payload["agent_email_enabled"] is True
+    agent_row = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "agent.update")
+        )
+    ).scalar_one()
+    assert str(agent_row.resource_id) == agent_id
+    assert agent_row.resource_type == "agent"
+    assert agent_row.payload == {"fields": ["email_enabled"]}
+
+
+async def test_patch_same_agent_keeps_its_email_off_switch(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Re-sending the routed agent (to change the scope) keeps Email off."""
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(client, headers, monkeypatch)
+    routed = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
+    assert routed.status_code == 200, routed.text
+    off = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id, "email_agent_scope": "members"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
+async def test_patch_second_address_keeps_its_email_off_switch(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent that already answers an address keeps Email off on a new one."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    custom_id, agent_id = await _custom_domain_and_agent(
+        client, async_session, headers, org_id, status="verified", inbound=True
+    )
+    routed = await client.patch(
+        f"/email-domains/{custom_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
+    assert routed.status_code == 200, routed.text
+    off = await client.patch(
+        f"/agents/{agent_id}", json={"email_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+    hail_mail_id, _ = await _hail_mail_and_agent(
+        client, headers, monkeypatch, name="Desk"
+    )
+    resp = await client.patch(
+        f"/email-domains/{hail_mail_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
+async def test_patch_leaves_email_off_when_the_route_is_refused(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(
+        client, headers, monkeypatch, email_enabled=False
+    )
+    paused = await client.patch(
+        f"/agents/{agent_id}", json={"status": "paused"}, headers=headers
+    )
+    assert paused.status_code == 200, paused.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id},
+        headers=headers,
+    )
     assert resp.status_code == 422
-    assert "this agent does not answer email" in resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
+
+
+async def test_patch_leaves_email_off_when_a_later_check_refuses(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after the route checks (the forward cap) keeps Email off."""
+    _, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    domain_id, agent_id = await _hail_mail_and_agent(
+        client, headers, monkeypatch, email_enabled=False
+    )
+    full = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"forward_to": [f"s{i}@example.com" for i in range(MAX_PENDING_TARGETS)]},
+        headers=headers,
+    )
+    assert full.status_code == 200, full.text
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"email_agent_id": agent_id, "forward_to": ["one-more@example.com"]},
+        headers=headers,
+    )
+    assert resp.status_code == 422, resp.text
+    assert "unconfirmed" in resp.text
+    agent = (await client.get(f"/agents/{agent_id}", headers=headers)).json()
+    assert agent["email_enabled"] is False
 
 
 async def test_patch_refuses_a_paused_agent(
@@ -1906,3 +2060,604 @@ async def test_clearing_the_route_needs_nothing_from_a_custom_domain(
         f"/email-domains/{domain_id}", json={"email_agent_id": None}, headers=headers
     )
     assert resp.status_code == 200, resp.text
+
+
+# --------------------------------------------------------------------------- #
+# Deprecated prefix names: local_prefix_user / local_prefix_org
+# --------------------------------------------------------------------------- #
+
+
+def _prefixes(body: dict) -> tuple:
+    return (
+        body["local_prefix_workspace"],
+        body["local_prefix_name"],
+        body["local_prefix_user"],
+        body["local_prefix_org"],
+    )
+
+
+async def test_post_hail_mail_accepts_the_deprecated_prefix_names(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Released SDK, CLI and MCP versions still send the old names."""
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={
+            "kind": "hail_mail",
+            "local_prefix_user": "acme",
+            "local_prefix_org": "amber",
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["domain"] == "acme+amber@mail.hail.so"
+    assert _prefixes(body) == ("acme", "amber", "acme", "amber")
+
+    row = await async_session.get(EmailDomain, uuid.UUID(body["id"]))
+    assert (row.local_prefix_workspace, row.local_prefix_name) == ("acme", "amber")
+
+
+async def test_get_returns_both_prefix_names(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    created = await client.post(
+        "/email-domains",
+        json={
+            "kind": "hail_mail",
+            "local_prefix_workspace": "acme",
+            "local_prefix_name": "amber",
+        },
+        headers=auth,
+    )
+    assert created.status_code == 201, created.text
+    one = await client.get(f"/email-domains/{created.json()['id']}", headers=auth)
+    listed = await client.get("/email-domains", headers=auth)
+    assert _prefixes(one.json()) == ("acme", "amber", "acme", "amber")
+    assert _prefixes(listed.json()["items"][0]) == ("acme", "amber", "acme", "amber")
+
+
+async def test_patch_accepts_the_deprecated_prefix_names(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    created = await client.post(
+        "/email-domains",
+        json={
+            "kind": "hail_mail",
+            "local_prefix_workspace": "acme",
+            "local_prefix_name": "amber",
+        },
+        headers=auth,
+    )
+    domain_id = created.json()["id"]
+
+    old = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"local_prefix_user": "acme-labs", "local_prefix_org": "heron"},
+        headers=auth,
+    )
+    assert old.status_code == 200, old.text
+    assert old.json()["domain"] == "acme-labs+heron@mail.hail.so"
+    assert _prefixes(old.json()) == ("acme-labs", "heron", "acme-labs", "heron")
+
+    # Both names with one value is fine.
+    same = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={
+            "local_prefix_name": "amber-heron-42",
+            "local_prefix_org": "amber-heron-42",
+        },
+        headers=auth,
+    )
+    assert same.status_code == 200, same.text
+    assert _prefixes(same.json())[1] == "amber-heron-42"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "kind": "hail_mail",
+            "local_prefix_workspace": "acme",
+            "local_prefix_user": "globex",
+        },
+        {
+            "kind": "hail_mail",
+            "local_prefix_name": "amber",
+            "local_prefix_org": "heron",
+        },
+    ],
+)
+async def test_post_refuses_two_names_with_different_values(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    body: dict,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains", json=body, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 422, resp.text
+    assert "is the deprecated name of" in resp.text
+
+
+async def test_error_on_an_old_name_points_at_that_name(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_org": "Not valid!"},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert [e["loc"] for e in resp.json()["detail"]] == [["body", "local_prefix_org"]]
+
+
+async def test_post_refuses_a_reserved_head_under_the_old_name(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_user": "noreply"},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "workspace prefix 'noreply' is reserved" in resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "local_prefix_user"]
+
+
+def test_openapi_marks_the_old_prefix_names_deprecated() -> None:
+    schemas = app.openapi()["components"]["schemas"]
+    for name in ("EmailDomainCreate", "EmailDomainPatch", "EmailDomainResponse"):
+        props = schemas[name]["properties"]
+        for old in ("local_prefix_user", "local_prefix_org"):
+            assert props[old]["deprecated"] is True, (name, old)
+        for new in ("local_prefix_workspace", "local_prefix_name"):
+            assert "deprecated" not in props[new], (name, new)
+
+
+async def test_custom_kind_error_names_the_fields_the_caller_sent(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+) -> None:
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "custom", "domain": "acme.com", "local_prefix_org": "amber"},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "local_prefix_org is only valid when kind='hail_mail'" in resp.text
+    assert "local_prefix_name" not in resp.text
+
+    resp = await client.post(
+        "/email-domains",
+        json={
+            "kind": "custom",
+            "domain": "acme.com",
+            "local_prefix_user": "acme",
+            "local_prefix_name": "amber",
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert (
+        "local_prefix_user/local_prefix_name are only valid when kind='hail_mail'"
+        in resp.text
+    )
+
+
+async def test_patch_on_a_custom_row_points_at_the_old_name(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+) -> None:
+    org_id, _, plain = org_and_key
+    row = EmailDomain(
+        organization_id=org_id,
+        kind="custom",
+        domain="acme.example.com",
+        verification_status="verified",
+        provider="ses",
+    )
+    async_session.add(row)
+    await async_session.commit()
+    for sent in ("local_prefix_org", "local_prefix_user", "local_prefix_workspace"):
+        resp = await client.patch(
+            f"/email-domains/{row.id}",
+            json={sent: "amber"},
+            headers={"Authorization": f"Bearer {plain}"},
+        )
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"][0]["loc"] == ["body", sent]
+
+
+async def test_taken_head_under_the_old_name_names_the_old_field(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain_a = org_and_key
+    _, _, plain_b = await insert_org_and_key(async_session)
+    first = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_user": "acme"},
+        headers={"Authorization": f"Bearer {plain_a}"},
+    )
+    assert first.status_code == 201, first.text
+
+    taken = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_user": "acme"},
+        headers={"Authorization": f"Bearer {plain_b}"},
+    )
+    assert taken.status_code == 409, taken.text
+    assert taken.json()["detail"] == (
+        "hail-mail workspace prefix 'acme' is already taken; "
+        "choose a different local_prefix_user"
+    )
+
+    own = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_workspace": "globex"},
+        headers={"Authorization": f"Bearer {plain_b}"},
+    )
+    assert own.status_code == 201, own.text
+    patched = await client.patch(
+        f"/email-domains/{own.json()['id']}",
+        json={"local_prefix_user": "acme"},
+        headers={"Authorization": f"Bearer {plain_b}"},
+    )
+    assert patched.status_code == 409, patched.text
+    assert patched.json()["detail"].endswith("choose a different local_prefix_user")
+
+
+def test_response_reads_a_reply_with_only_the_old_keys() -> None:
+    """A stored idempotent reply, or a server before the rename."""
+    now = datetime.now(timezone.utc).isoformat()
+    parsed = EmailDomainResponse.model_validate(
+        {
+            "id": str(uuid.uuid4()),
+            "organization_id": str(uuid.uuid4()),
+            "kind": "hail_mail",
+            "domain": "acme+amber@mail.hail.so",
+            "local_prefix_user": "acme",
+            "local_prefix_org": "amber",
+            "verification_status": "verified",
+            "dns_records": [],
+            "mail_from_domain": None,
+            "provider": "ses",
+            "verified_at": now,
+            "created_at": now,
+            "updated_at": now,
+        }
+    )
+    assert (parsed.local_prefix_workspace, parsed.local_prefix_name) == (
+        "acme",
+        "amber",
+    )
+    assert parsed.model_dump()["local_prefix_user"] == "acme"
+
+
+# --------------------------------------------------------------------------- #
+# A hail-mail address without a name prefix: <workspace>@<base>
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "name_field",
+    [
+        {"local_prefix_name": None},
+        {"local_prefix_name": ""},
+        {"local_prefix_name": "  "},
+        {"local_prefix_org": None},
+        {"local_prefix_org": ""},
+    ],
+)
+async def test_post_hail_mail_without_a_name_is_the_bare_address(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    name_field: dict,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_workspace": "acme", **name_field},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["domain"] == "acme@mail.hail.so"
+    assert _prefixes(body) == ("acme", None, "acme", None)
+    row = await async_session.get(EmailDomain, uuid.UUID(body["id"]))
+    assert row.local_prefix_name is None
+
+
+async def test_post_hail_mail_with_the_name_omitted_still_derives_one(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    org_id, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_workspace": "acme"},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    token = org_prefix_from_id(org_id)
+    assert resp.json()["domain"] == f"acme+{token}@mail.hail.so"
+
+
+async def test_post_hail_mail_null_name_overrides_hail_mail_from(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    monkeypatch.setattr(settings, "hail_mail_from", "alice+acme@mail.hail.so")
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "hail_mail", "local_prefix_name": None},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["domain"] == "alice@mail.hail.so"
+
+
+async def test_post_custom_accepts_a_null_name(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+) -> None:
+    """A custom domain has no name prefix, so "no name" is already true."""
+    _, _, plain = org_and_key
+    resp = await client.post(
+        "/email-domains",
+        json={"kind": "custom", "domain": "acme.com", "local_prefix_name": None},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["local_prefix_name"] is None
+
+
+async def _hail_mail(client: httpx.AsyncClient, auth: dict) -> str:
+    created = await client.post(
+        "/email-domains",
+        json={
+            "kind": "hail_mail",
+            "local_prefix_workspace": "acme",
+            "local_prefix_name": "amber",
+        },
+        headers=auth,
+    )
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+@pytest.mark.parametrize(
+    "clear",
+    [
+        {"local_prefix_name": None},
+        {"local_prefix_name": ""},
+        {"local_prefix_org": None},
+        {"local_prefix_org": ""},
+    ],
+)
+async def test_patch_clears_the_name_and_sets_it_back(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    clear: dict,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    domain_id = await _hail_mail(client, auth)
+
+    cleared = await client.patch(
+        f"/email-domains/{domain_id}", json=clear, headers=auth
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["domain"] == "acme@mail.hail.so"
+    assert _prefixes(cleared.json()) == ("acme", None, "acme", None)
+    got = await client.get(f"/email-domains/{domain_id}", headers=auth)
+    assert got.json()["domain"] == "acme@mail.hail.so"
+    assert got.json()["local_prefix_name"] is None
+
+    named = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"local_prefix_name": "sales"},
+        headers=auth,
+    )
+    assert named.status_code == 200, named.text
+    assert named.json()["domain"] == "acme+sales@mail.hail.so"
+    assert named.json()["local_prefix_name"] == "sales"
+    # A name change is not a release: nothing is retired.
+    retired = await async_session.execute(select(RetiredHailMailAddress))
+    assert retired.scalars().all() == []
+
+
+async def test_patch_moves_a_bare_address_to_a_new_workspace(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    org_id, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    domain_id = await _hail_mail(client, auth)
+    await client.patch(
+        f"/email-domains/{domain_id}", json={"local_prefix_name": None}, headers=auth
+    )
+
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"local_prefix_workspace": "globex"},
+        headers=auth,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["domain"] == "globex@mail.hail.so"
+    retired = await async_session.execute(
+        select(
+            RetiredHailMailAddress.local_prefix_workspace,
+            RetiredHailMailAddress.local_prefix_name,
+            RetiredHailMailAddress.organization_id,
+        )
+    )
+    assert [tuple(r) for r in retired] == [("acme", "", org_id)]
+
+
+async def test_patch_refuses_a_name_and_a_clear_under_both_names(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    domain_id = await _hail_mail(client, auth)
+
+    resp = await client.patch(
+        f"/email-domains/{domain_id}",
+        json={"local_prefix_name": "sales", "local_prefix_org": None},
+        headers=auth,
+    )
+    assert resp.status_code == 422
+    assert "send only local_prefix_name" in resp.text
+
+
+async def test_patch_clearing_the_name_on_a_custom_domain_changes_nothing(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+) -> None:
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    created = await client.post(
+        "/email-domains",
+        json={"kind": "custom", "domain": "acme.com"},
+        headers=auth,
+    )
+    resp = await client.patch(
+        f"/email-domains/{created.json()['id']}",
+        json={"local_prefix_name": None},
+        headers=auth,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["domain"] == "acme.com"
+
+    named = await client.patch(
+        f"/email-domains/{created.json()['id']}",
+        json={"local_prefix_name": "sales"},
+        headers=auth,
+    )
+    assert named.status_code == 422
+    assert "hail_mail" in named.text
+
+
+async def test_patch_cannot_clear_to_a_bare_address_another_org_gave_up(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    _, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    domain_id = await _hail_mail(client, auth)
+    # The retire trigger records a released bare address with an empty name.
+    async_session.add(
+        RetiredHailMailAddress(
+            local_prefix_workspace="acme",
+            local_prefix_name="",
+            organization_id=uuid.uuid4(),
+        )
+    )
+    await async_session.commit()
+
+    resp = await client.patch(
+        f"/email-domains/{domain_id}", json={"local_prefix_name": None}, headers=auth
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == (
+        "hail-mail address 'acme@mail.hail.so' is already taken; "
+        "choose a different local_prefix_name"
+    )
+
+
+async def test_patch_refuses_a_bare_address_on_a_role_name_head(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older row may keep a role-name head, but only with a name."""
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.hail.so")
+    org_id, _, plain = org_and_key
+    await async_session.execute(
+        text(
+            "ALTER TABLE email_domains "
+            "DISABLE TRIGGER email_domains_guard_hail_mail_head"
+        )
+    )
+    row = EmailDomain(
+        organization_id=org_id,
+        kind="hail_mail",
+        domain="postmaster+acme@mail.hail.so",
+        local_prefix_workspace="postmaster",
+        local_prefix_name="acme",
+        verification_status="verified",
+        provider="ses",
+    )
+    async_session.add(row)
+    await async_session.flush()
+    await async_session.execute(
+        text(
+            "ALTER TABLE email_domains "
+            "ENABLE TRIGGER email_domains_guard_hail_mail_head"
+        )
+    )
+    await async_session.commit()
+
+    resp = await client.patch(
+        f"/email-domains/{row.id}",
+        json={"local_prefix_name": None},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert "bare address is reserved" in resp.text

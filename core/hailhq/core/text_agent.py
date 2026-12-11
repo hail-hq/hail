@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
 from hailhq.core.config import settings
+from hailhq.core.handover import country_of
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Agent, PhoneNumber, Sms
 from hailhq.core.prompts import (
@@ -49,6 +51,7 @@ __all__ = [
     "EMPTY_REPLY_SKIP",
     "EXPIRED_SKIP",
     "INSUFFICIENT_FUNDS_SKIP",
+    "MARKETING_MESSAGE_SKIP",
     "MAX_ATTEMPTS",
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
@@ -107,6 +110,9 @@ THREAD_CAP_SKIP = "thread_cap"
 SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
 AGENT_CAPS_SKIP = "agent_caps"
+# The send intent check (``compliance_gate.check_send_intent``) found a
+# sales or promotional reply. Agent texts are not marked marketing.
+MARKETING_MESSAGE_SKIP = "marketing_message"
 # A failed send: the carrier could not be reached, or it refused the reply
 # (its own error code stays in ``sms.error_code`` of the reply row).
 PROVIDER_ERROR_SKIP = "provider_error"
@@ -125,6 +131,7 @@ SKIP_REASONS = frozenset(
         SEND_BLOCKED_SKIP,
         SMS_REGISTRATION_SKIP,
         AGENT_CAPS_SKIP,
+        MARKETING_MESSAGE_SKIP,
         PROVIDER_ERROR_SKIP,
         CARRIER_REJECTED_SKIP,
         REPLY_FAILED_SKIP,
@@ -244,9 +251,9 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         .limit(1)
         .with_for_update(skip_locked=True)
     )
-    # Orgs already read as unfunded in this call: a backlog of one org's texts
-    # costs one ledger read, not one per text.
-    unfunded: set[uuid.UUID] = set()
+    # (org, destination country) pairs already read as unfunded in this call:
+    # a backlog of one org's texts costs one ledger read, not one per text.
+    unfunded: set[tuple[uuid.UUID, str | None]] = set()
     while True:
         sms = (await db.execute(stmt)).scalar_one_or_none()
         if sms is None:
@@ -274,9 +281,14 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
             # An earlier attempt sent the reply but its POST timed out.
             await finish_reply(db, sms, "done")
             continue
-        if org in unfunded or not await has_funds(db, org):
+        # The reply goes to the sender; a plan includes texts to some
+        # countries only, so the check is per destination country.
+        funds_key = (org, country_of(sms.from_e164))
+        if funds_key in unfunded or not await has_funds(
+            db, org, "text", country=funds_key[1]
+        ):
             # reply-sms would refuse the send: skip before the model runs.
-            unfunded.add(org)
+            unfunded.add(funds_key)
             logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
             await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
             continue
@@ -357,16 +369,24 @@ def reply_clock(sms: Sms) -> str | None:
 
 
 def build_chat_messages(
-    agent: Agent, history: list[ThreadItem], *, clock: str | None = None
+    agent: Agent,
+    history: list[ThreadItem],
+    *,
+    clock: str | None = None,
+    tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAI-style messages: system (preamble, the thread_history hint, the
     instructions and the ``clock``) then the texts, inbound as ``user`` and
-    outbound as ``assistant``. Call items are left out."""
+    outbound as ``assistant``. Call items are left out. ``tool_names`` are
+    the reply's tools, for the default steps of its connected tools."""
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": build_text_instructions(
-                agent.system_prompt, thread_tool=True, clock=clock
+                agent.system_prompt,
+                thread_tool=True,
+                clock=clock,
+                tool_names=tool_names,
             ),
         }
     ]

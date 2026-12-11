@@ -156,6 +156,27 @@ class FakeAnnouncingSession:
         return FakeSpeechHandle()
 
 
+class FakeLocalTrack:
+    """A published local track: records ``mute`` / ``unmute`` calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def mute(self) -> None:
+        self.calls.append("mute")
+
+    def unmute(self) -> None:
+        self.calls.append("unmute")
+
+
+class FakeTrackPublication:
+    """``LocalTrackPublication``: ``kind`` and ``track``."""
+
+    def __init__(self, kind: int, track: FakeLocalTrack) -> None:
+        self.kind = kind
+        self.track = track
+
+
 class FakeLocalParticipant:
     """Records ``publish_dtmf`` calls made by the DTMF handle.
 
@@ -165,6 +186,16 @@ class FakeLocalParticipant:
 
     def __init__(self) -> None:
         self.dtmf: list[tuple[int, str]] = []
+        self.audio_track = FakeLocalTrack()
+        self.video_track = FakeLocalTrack()
+        self.track_publications = {
+            "TR_audio": FakeTrackPublication(
+                rtc.TrackKind.KIND_AUDIO, self.audio_track
+            ),
+            "TR_video": FakeTrackPublication(
+                rtc.TrackKind.KIND_VIDEO, self.video_track
+            ),
+        }
 
     async def publish_dtmf(self, *, code: int, digit: str) -> None:
         self.dtmf.append((code, digit))
@@ -261,6 +292,7 @@ class FakeJobContext:
         self.delete_room_error: Exception | None = None
         self.room = FakeRoom()
         self.api = FakeLKApi()
+        self.api.room.delete_room = AsyncMock(side_effect=self._delete_room_request)
         # An answered dial puts the contact's leg in the room.
         self.api.sip.create_sip_participant.side_effect = self._join
 
@@ -270,6 +302,10 @@ class FakeJobContext:
 
     def shutdown(self, reason: str = "") -> None:
         self.shutdown_calls.append(reason)
+
+    async def _delete_room_request(self, request) -> None:
+        assert request.room == self.room.name
+        await self.delete_room()
 
     def delete_room(self) -> asyncio.Future[None]:
         self.delete_room_calls += 1

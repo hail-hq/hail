@@ -8,7 +8,7 @@ No pool fallback: SMS requires a dedicated PhoneNumber on the org (see
 Decision 6 of the SMS design spec) — inbound replies need unambiguous
 number-to-org routing, which a shared pool number can't provide.
 
-One exception: up to 25 trial texts from Hail's trial number to the
+One exception: trial texts from Hail's trial number to the
 workspace's verified trial phone. With no ``from`` a trial text is used only
 when the workspace's own number cannot text that US phone; a ``from`` equal
 to the trial number uses one directly.
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -51,7 +51,13 @@ from hailhq.api.suppressions import (
 )
 from hailhq.api.usage import write_usage_event
 from hailhq.core.carrier_routing import sms_route, sms_status_path
-from hailhq.core.compliance_gate import check_sms_allowed
+from hailhq.core.compliance_gate import (
+    GateResult,
+    SendContent,
+    check_send_intent,
+    check_send_intent_released,
+    check_sms_allowed,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.models import (
@@ -81,7 +87,9 @@ from hailhq.core.sms_trial import (
     TrialBodyTooLong,
     claim_trial_send,
     trial_hint_applies,
+    trial_number_by_e164,
     trial_refusal_reason,
+    trial_send_possible,
 )
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.urls import join_url
@@ -238,6 +246,68 @@ async def _with_trial_hint(
     return msg
 
 
+async def _refuse_blocked(
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    to: str,
+    gate: GateResult,
+) -> NoReturn:
+    """403: the compliance gate or the send intent check refused the text."""
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=principal.organization_id,
+        api_key_id=principal.api_key_id,
+        action="sms.blocked",
+        resource_type="sms",
+        resource_id=None,
+        payload={"to": to, "reason": gate.reason, "checks": gate.checks},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    raise await cache_failure(
+        idem,
+        HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=gate.reason),
+    )
+
+
+async def _check_text_intent(
+    db: AsyncSession,
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    body: SmsCreate,
+    gate: GateResult,
+    *,
+    locked: bool = False,
+) -> None:
+    """The send intent check on the text, its facts added to ``gate.checks``.
+    The route runs it after every check that refuses for free, so a text
+    that fails anyway never pays for the model, and while it holds no lock:
+    the check commits and waits for the model. ``locked``: the route holds
+    the trial claim's workspace lock, which a commit would release, so the
+    check runs inside the transaction. Texts a person sends in the console
+    are not checked: the check covers sends from API keys and MCP."""
+    if principal.console_session:
+        return
+    content = SendContent(
+        channel="text", parts={"text": body.body}, message_type=body.message_type
+    )
+    if locked:
+        intent = await check_send_intent(content, body.to)
+        if not intent.allowed:
+            # Release the claim's workspace lock before answering.
+            await db.rollback()
+    else:
+        intent = await check_send_intent_released(db, content, body.to)
+    gate.checks.update(intent.checks)
+    if not intent.allowed:
+        await _refuse_blocked(
+            principal,
+            idem,
+            body.to,
+            GateResult(allowed=False, reason=intent.reason, checks=gate.checks),
+        )
+
+
 @router.post(
     "",
     response_model=SmsResponse,
@@ -266,9 +336,12 @@ async def create_sms(
     picks an alphanumeric sender ID where the destination corridor allows
     it, or requires a dedicated SMS-capable number otherwise. Requires
     recipient_consent=true on the request body; Hail does not verify
-    lawful basis to contact the recipient, the caller warrants it.
+    lawful basis to contact the recipient, the caller warrants it. If a
+    text is a sales or promotional message, set message_type to marketing;
+    otherwise Hail refuses the text with 403. Hail also refuses a marketing
+    text whose content shows the recipient did not agree to hear from you.
 
-    Trial texts (up to 25, only to the workspace's verified trial phone):
+    Trial texts (only to the workspace's verified trial phone):
     with no from, Hail uses one when the workspace's own number cannot text
     that US phone; set from to the trial number to use one directly.
     """
@@ -300,25 +373,9 @@ async def create_sms(
 
     gate = await check_sms_allowed(db, principal.organization_id, body.to)
     if not gate.allowed:
-        actor_user_id, actor_kind = actor_of(principal)
-        await write_audit_log(
-            organization_id=principal.organization_id,
-            api_key_id=principal.api_key_id,
-            action="sms.blocked",
-            resource_type="sms",
-            resource_id=None,
-            payload={"to": body.to, "reason": gate.reason, "checks": gate.checks},
-            actor_user_id=actor_user_id,
-            actor_kind=actor_kind,
-        )
-        raise await cache_failure(
-            idem,
-            HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN, detail=gate.reason
-            ),
-        )
+        await _refuse_blocked(principal, idem, body.to, gate)
 
-    await require_funds(db, principal, idem)
+    await require_funds(db, principal, idem, "text", to=body.to)
 
     # The dedicated-number requirement is conditional on the destination
     # corridor (Task 5). For alphanumeric-eligible corridors with no explicit
@@ -357,8 +414,27 @@ async def create_sms(
     # own number is missing or blocked, as at the agent send sites.
     # ``claim_trial_send`` decides the rest.
     trial = None
-    trial_from = body.from_ is not None and body.from_ == settings.hail_sms_trial_number
+    trial_from = (
+        body.from_ is not None
+        and await trial_number_by_e164(db, body.from_) is not None
+    )
+    intent_checked = False
     if trial_from or (own_checked and (own_number is None or own_block is not None)):
+        # Before the claim, which locks the workspace: the check commits and
+        # waits for the model. A refused claim ends in a 422, so a text the
+        # claim will refuse skips the model. The agent caps run after the
+        # claim, so a trial text they refuse still pays for one model call;
+        # the trial allows only a few texts to the workspace's own phone.
+        if await trial_send_possible(
+            db,
+            principal.organization_id,
+            to=body.to,
+            body=body.body,
+            limit=1600,
+            explicit_from=body.from_,
+        ):
+            await _check_text_intent(db, principal, idem, body, gate)
+            intent_checked = True
         try:
             trial = await claim_trial_send(
                 db,
@@ -384,6 +460,11 @@ async def create_sms(
             # The rollback expires ``own_number``; below, only its gate
             # answer is read.
             await db.rollback()
+        if trial is not None and not intent_checked:
+            # Rare: the trial became possible between the read above and the
+            # claim. The check runs under the claim's lock.
+            await _check_text_intent(db, principal, idem, body, gate, locked=True)
+            intent_checked = True
     # The agent caps log the send, so they run after any rollback above;
     # a trial send logs it under the claim's lock.
     try:
@@ -449,7 +530,10 @@ async def create_sms(
                 # name why, not that the number belongs to someone else.
                 reason = (
                     await trial_refusal_reason(
-                        db, principal.organization_id, to=body.to
+                        db,
+                        principal.organization_id,
+                        to=body.to,
+                        explicit_from=body.from_,
                     )
                     if trial_from
                     else None
@@ -470,6 +554,9 @@ async def create_sms(
             msg = await _with_trial_hint(db, principal.organization_id, body.to, block)
             raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
         from_e164 = from_number.e164
+
+    if not intent_checked:
+        await _check_text_intent(db, principal, idem, body, gate)
 
     sms = Sms(
         organization_id=principal.organization_id,
