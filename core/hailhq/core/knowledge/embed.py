@@ -222,9 +222,13 @@ class Embedder:
         """The URL, body and headers of one request."""
         inputs = [t[:MAX_INPUT_CHARS] for t in texts]
         if self._vertex:
-            url = google_cloud.vertex_model_url(
-                self._config.model, "predict", google_cloud.embedding_location()
-            )
+            try:
+                where = google_cloud.embedding_location()
+            except ValueError as exc:
+                # _request reports only the exception type: name the setting.
+                _warn_once(f"knowledge base: {exc} Search uses keywords only")
+                raise
+            url = google_cloud.vertex_model_url(self._config.model, "predict", where)
             # No task type: the vectors then match the Gemini API's, so pieces
             # embedded there need no re-embed.
             body: dict = {

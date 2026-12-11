@@ -143,8 +143,9 @@ Gemini and place search matches exact city names.
 
 Each path runs where it answers fastest from your server: Gemini speech in
 `GOOGLE_CLOUD_LOCATION`, the chat models in `GOOGLE_CLOUD_CHAT_LOCATION`, and
-knowledge base embeddings in `GOOGLE_CLOUD_EMBEDDING_LOCATION` (all `global`
-when empty). Google serves speech and chat on `global`, `eu` and `us` only;
+knowledge base embeddings in `GOOGLE_CLOUD_EMBEDDING_LOCATION`. An empty
+`GOOGLE_CLOUD_LOCATION` is `global`; an empty chat or embedding location takes
+`GOOGLE_CLOUD_LOCATION`. Google serves speech and chat on `global`, `eu` and `us` only;
 embeddings also in single regions. Time each one from the server and keep the
 fastest; a single region near the server (such as `europe-west3`) can cut
 embedding time by several times.
