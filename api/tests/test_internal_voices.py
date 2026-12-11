@@ -53,7 +53,9 @@ async def test_catalogue_requires_signature_and_valid_language(voice_app):
             "/internal/voices?language=fr", headers=_signed(b"")
         )
         assert response.status_code == 200
-        voices.voice_catalogue.assert_awaited_once_with("fr", include_direct=False)
+        voices.voice_catalogue.assert_awaited_once_with(
+            "fr", include_direct=False, accent=None
+        )
         assert response.json()["languages"][1]["code"] == "fr"
 
 
@@ -110,7 +112,9 @@ async def test_preview_uses_xai_for_an_advertised_voice(voice_app, monkeypatch):
         assert response.status_code == 200
         assert response.content.startswith(b"RIFF")
         assert synthesis.calls[0].request.headers["authorization"] == "Bearer house-key"
-    voices.voice_catalogue.assert_awaited_once_with("en", include_direct=True)
+    voices.voice_catalogue.assert_awaited_once_with(
+        "en", include_direct=True, accent=None
+    )
 
 
 async def test_line_keeps_the_existing_provider_scope(voice_app):
@@ -529,3 +533,60 @@ async def test_workspace_line_plays_hails_voices_when_the_own_key_cannot_speak(
     # Hail's Cartesia default speaks, in the row's language.
     played = json.loads(synthesis.calls[0].request.content)
     assert (played["voice"], played["language"]) == ("house-default", "th")
+
+
+async def test_catalogue_passes_a_known_accent_and_refuses_others(voice_app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=voice_app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/internal/voices?language=en&include_direct=true&accent=GB",
+            headers=_signed(b""),
+        )
+        assert response.status_code == 200
+        voices.voice_catalogue.assert_awaited_once_with(
+            "en", include_direct=True, accent="GB"
+        )
+        # Not an accent of the language, or not a region code.
+        for query in ("language=fr&accent=GB", "language=en&accent=XX", "accent=gb"):
+            response = await client.get(
+                f"/internal/voices?{query}", headers=_signed(b"")
+            )
+            assert response.status_code == 422
+    voices.voice_catalogue.assert_awaited_once()
+
+
+async def test_preview_looks_the_voice_up_under_its_accent(voice_app, monkeypatch):
+    monkeypatch.setattr(voices, "_synthesize", AsyncMock(return_value=b"\x00\x01"))
+    voices.voice_catalogue.return_value["voices"] = [
+        {"id": "en-gb-csagent-10", "provider": "gemini", "model": "tts"}
+    ]
+    body = (
+        b'{"voice_id":"en-gb-csagent-10","provider":"gemini",'
+        b'"language":"en","accent":"GB"}'
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=voice_app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/internal/voices/preview", content=body, headers=_signed(body)
+        )
+    assert response.status_code == 200
+    voices.voice_catalogue.assert_awaited_once_with(
+        "en", include_direct=True, accent="GB"
+    )
+
+
+async def test_preview_with_an_accent_refuses_another_provider(voice_app):
+    body = (
+        b'{"voice_id":"en-gb-csagent-10","provider":"cartesia",'
+        b'"language":"en","accent":"GB"}'
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=voice_app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/internal/voices/preview", content=body, headers=_signed(body)
+        )
+    assert response.status_code == 422
+    voices.voice_catalogue.assert_not_awaited()
