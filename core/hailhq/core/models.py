@@ -1513,6 +1513,13 @@ class CallLeg(Base):
             "joined_at",
             postgresql_where=text("cost_status = 'pending'"),
         ),
+        # The loop check before each forward dial looks up open forward
+        # legs by phone.
+        Index(
+            "call_legs_live_forward_idx",
+            "to_e164",
+            postgresql_where=text("role = 'forward' AND left_at IS NULL"),
+        ),
     )
 
 
