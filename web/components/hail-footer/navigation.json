@@ -71,6 +71,10 @@
         "href": "/integrations/zendesk"
       },
       {
+        "label": "Supabase integration",
+        "href": "/integrations/supabase"
+      },
+      {
         "label": "Compare",
         "href": "/compare"
       },
