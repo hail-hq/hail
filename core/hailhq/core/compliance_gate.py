@@ -26,7 +26,7 @@ passes the content its customer wrote to ``check_send_intent_released`` (a
 call's instructions and opening line, a text's body), a model reads it and
 returns facts: is it a sales or promotional message, did the recipient ask
 to be contacted, and a note on the destination's rules. The code decides
-(``_intent_refusal``): a sales message is refused when it is not marked
+(``_intent_refusal``): a marketing message is refused when it is not marked
 ``marketing``, or when the content shows the recipient did not ask for it.
 The model's note on the country is logged, never used to refuse. The
 content is untrusted: it goes to the model as JSON data, and the
@@ -338,7 +338,7 @@ _INTENT_SCHEMA = {
     # it answers the yes/no facts, which keeps them in line with it.
     "properties": {
         "reason": {"type": "string"},
-        "is_sales_or_promotion": {"type": "boolean"},
+        "is_marketing": {"type": "boolean"},
         "recipient_requested_contact": {
             "type": "string",
             "enum": ["yes", "no", "unknown"],
@@ -348,7 +348,7 @@ _INTENT_SCHEMA = {
     },
     "required": [
         "reason",
-        "is_sales_or_promotion",
+        "is_marketing",
         "recipient_requested_contact",
         "declared_type_matches",
         "recipient_country_rules_note",
@@ -375,7 +375,7 @@ messages)
 Answer:
 - reason: one short sentence on what the content is for, and whether the \
 sender is selling or buying. Do not quote it.
-- is_sales_or_promotion: true when the main purpose is to sell, promote, \
+- is_marketing: true when the main purpose is to sell, promote, \
 or win new business (offers, discounts, demos, lead generation, \
 fundraising asks), including a pitch to another business. False for \
 reminders, confirmations, updates, support, onboarding for people who \
@@ -388,26 +388,26 @@ it shows they did not (a cold call or text, a bought or scraped list, a \
 first contact), "unknown" when it does not say.
 - declared_type_matches: whether the declared message type fits the content.
 - recipient_country_rules_note: one sentence on rules for unsolicited \
-sales calls or texts in the recipient country, or "" if none apply."""
+marketing calls or texts in the recipient country, or "" if none apply."""
 
 
 def _intent_refusal(answer: dict[str, Any], content: SendContent) -> str | None:
     """Which rule refuses the send, or None. The model's facts in, the
     decision here:
 
-    * ``mislabeled_sales``: a sales or promotional message not declared as
+    * ``mislabeled_marketing``: a sales or promotional message not declared as
       ``marketing``.
-    * ``unsolicited_sales``: a sales message whose content shows the
+    * ``unsolicited_marketing``: a marketing message whose content shows the
       recipient did not ask for it, whatever its declared type.
 
     "unknown" does not refuse a marketing send: its ``consent_source`` is
     the sign that the recipient agreed (the consent check requires it)."""
-    if answer["is_sales_or_promotion"] is not True:
+    if answer["is_marketing"] is not True:
         return None
     if content.message_type != "marketing":
-        return "mislabeled_sales"
+        return "mislabeled_marketing"
     if answer["recipient_requested_contact"] == "no":
-        return "unsolicited_sales"
+        return "unsolicited_marketing"
     return None
 
 
@@ -415,17 +415,17 @@ def _intent_reason(refusal: str, channel: str) -> str:
     """The 403 sentence: fixed text, never the model's words."""
     noun = "call" if channel == "call" else "text"
     verb = "place" if channel == "call" else "send"
-    if refusal == "mislabeled_sales":
+    if refusal == "mislabeled_marketing":
         return (
-            f"This {noun} looks like a sales message, but its message_type is "
+            f"This {noun} looks like a marketing message, but its message_type is "
             f"informational, so Hail did not {verb} it. If the person agreed to "
             f"hear from you, {verb} it again with message_type set to marketing "
-            "and consent_source saying how they agreed. If it is not a sales "
+            "and consent_source saying how they agreed. If it is not a marketing "
             "message, contact support."
         )
     return (
-        f"This {noun} looks like a sales pitch to someone who did not agree to "
-        f"hear from you, so Hail did not {verb} it. Send sales {noun}s only to "
+        f"This {noun} looks like a marketing message to someone who did not agree "
+        f"to hear from you, so Hail did not {verb} it. Send marketing {noun}s only to "
         "people who agreed. If you think this is a mistake, contact support."
     )
 
@@ -442,7 +442,7 @@ def _shorten(text: str, limit: int) -> str:
 def _valid_intent_answer(answer: Any) -> bool:
     return (
         isinstance(answer, dict)
-        and isinstance(answer.get("is_sales_or_promotion"), bool)
+        and isinstance(answer.get("is_marketing"), bool)
         and answer.get("recipient_requested_contact") in ("yes", "no", "unknown")
         and isinstance(answer.get("declared_type_matches"), bool)
         and isinstance(answer.get("recipient_country_rules_note"), str)

@@ -187,10 +187,10 @@ from hailhq.core.text_agent import (
     AGENT_CAPS_SKIP,
     CARRIER_REJECTED_SKIP,
     INSUFFICIENT_FUNDS_SKIP,
+    MARKETING_MESSAGE_SKIP,
     MAX_REPLIES_PER_THREAD,
     NO_AGENT_SKIP,
     PROVIDER_ERROR_SKIP,
-    SALES_MESSAGE_SKIP,
     SEND_BLOCKED_SKIP,
     SMS_REGISTRATION_SKIP,
     THREAD_CAP_SKIP,
@@ -235,7 +235,7 @@ _SPOKEN_RUN_UNAVAILABLE = "This email can no longer send messages."
 _SPOKEN_RUN_LIMIT = "That is the limit of messages for one email."
 _SPOKEN_TRIAL_TOO_LONG_FMT = "Keep trial texts to {n} characters. Nothing was sent."
 # Tool result when the send intent check refuses a text the agent wrote.
-_SPOKEN_SALES_TEXT = (
+_SPOKEN_MARKETING_TEXT = (
     "Not sent: this text reads like a sales or promotional message, and you"
     " cannot send those. Tell the person you cannot send that text."
 )
@@ -1074,8 +1074,8 @@ async def _gate_agent_text(
         org,
         action="agent.sms.blocked",
         resource_type="sms",
-        spoken=_SPOKEN_SALES_TEXT,
-        payload={**meta, "reason": SALES_MESSAGE_SKIP, "checks": checks},
+        spoken=_SPOKEN_MARKETING_TEXT,
+        payload={**meta, "reason": MARKETING_MESSAGE_SKIP, "checks": checks},
     )
 
 
@@ -1746,13 +1746,13 @@ async def agent_reply_sms(
             payload={
                 "reply_to": str(inbound.id),
                 "agent_id": str(agent.id),
-                "reason": SALES_MESSAGE_SKIP,
+                "reason": MARKETING_MESSAGE_SKIP,
                 "checks": checks,
             },
             actor_kind="system",
         )
         return AgentReplySmsResponse(
-            ok=False, state="skipped", reason=SALES_MESSAGE_SKIP
+            ok=False, state="skipped", reason=MARKETING_MESSAGE_SKIP
         )
     cap_denial = await check_agent_send_allowed(db, org, "sms", [inbound.from_e164])
     if cap_denial is not None:

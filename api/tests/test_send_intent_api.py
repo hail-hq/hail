@@ -27,7 +27,7 @@ TO = "+14155550142"
 
 def _answer(**over) -> dict:
     answer = {
-        "is_sales_or_promotion": False,
+        "is_marketing": False,
         "recipient_requested_contact": "unknown",
         "declared_type_matches": True,
         "recipient_country_rules_note": "",
@@ -60,7 +60,7 @@ async def test_a_sales_call_marked_informational_is_refused(
 ) -> None:
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
 
     resp = await client.post(
         "/calls",
@@ -74,7 +74,7 @@ async def test_a_sales_call_marked_informational_is_refused(
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]
-    assert detail.startswith("This call looks like a sales message")
+    assert detail.startswith("This call looks like a marketing message")
     assert "contact support" in detail
     assert (await async_session.execute(select(Call))).scalars().all() == []
 
@@ -84,7 +84,7 @@ async def test_a_sales_call_marked_informational_is_refused(
         "opening_line": "Hi, do you have a minute?",
     }
     audit = await _audit(async_session, "call.blocked")
-    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_marketing"
 
 
 async def test_an_agent_call_is_checked_on_the_agents_instructions(
@@ -134,7 +134,7 @@ async def test_a_marketing_call_with_consent_goes_ahead(
 ) -> None:
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
 
     resp = await client.post(
         "/calls",
@@ -185,7 +185,7 @@ async def test_a_sales_text_marked_informational_is_refused(
 ) -> None:
     org_id, _, plain = org_and_key
     await _seed_dedicated_number(async_session, org_id)
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
 
     resp = await client.post(
         "/sms",
@@ -193,14 +193,14 @@ async def test_a_sales_text_marked_informational_is_refused(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 403
-    assert resp.json()["detail"].startswith("This text looks like a sales message")
+    assert resp.json()["detail"].startswith("This text looks like a marketing message")
     assert json.loads(model.await_args.kwargs["prompt"]) == {
         "text": "20% off this weekend!"
     }
     assert (await async_session.execute(select(Sms))).scalars().all() == []
     sms_mock.send_sms.assert_not_awaited()
     audit = await _audit(async_session, "sms.blocked")
-    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+    assert audit.payload["checks"]["intent"]["refused"] == "mislabeled_marketing"
 
 
 async def test_an_informational_text_is_sent(
@@ -365,7 +365,7 @@ async def test_console_sends_skip_the_check_and_mcp_sends_do_not(
 
     org_id, api_key, _ = org_and_key
     await add_phone_number(async_session, org_id)
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
     principal = deps.Principal(
         auth_kind="jwt",
         api_key_id=None,

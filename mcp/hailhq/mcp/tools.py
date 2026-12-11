@@ -2309,7 +2309,7 @@ _MESSAGE_TYPE = _d(
 _PHONE_MESSAGE_TYPE = _d(
     "Purpose of the communication for consent checks. Transactional or service "
     "messages are ``informational``; promotional messages are ``marketing``. "
-    "A call or text that looks like a sales message is refused when it is "
+    "A call or text that looks like a marketing message is refused when it is "
     "marked ``informational``, or when its content shows the recipient did not "
     "agree to be contacted."
 )

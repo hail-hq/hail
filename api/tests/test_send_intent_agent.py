@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api.main import app
 from hailhq.api.routes.internal.agent import (
-    _SPOKEN_SALES_TEXT,
+    _SPOKEN_MARKETING_TEXT,
     _screen_text,
     _screened_result,
 )
@@ -21,7 +21,7 @@ from hailhq.core import compliance_gate
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.models import AuditLog, Call, Sms
-from hailhq.core.text_agent import SALES_MESSAGE_SKIP
+from hailhq.core.text_agent import MARKETING_MESSAGE_SKIP
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,11 +91,11 @@ async def test_a_sales_text_on_a_call_is_refused_and_the_agent_is_told(
     call = await _insert_live_call(
         async_session, uuid.uuid4(), add_phone_number, to_e164=PERSON
     )
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
 
     data = await _send_on_call(client, call, "20% off all plans this week only!")
 
-    assert data == {"ok": False, "spoken": _SPOKEN_SALES_TEXT}
+    assert data == {"ok": False, "spoken": _SPOKEN_MARKETING_TEXT}
     sms_mock.send_sms.assert_not_awaited()
     assert (await async_session.execute(select(Sms))).scalars().all() == []
     kwargs = model.await_args.kwargs
@@ -103,7 +103,7 @@ async def test_a_sales_text_on_a_call_is_refused_and_the_agent_is_told(
     assert "Declared message type: transactional" in kwargs["system"]
     (blocked,) = await _audits(async_session, "agent.sms.blocked")
     assert blocked.payload["call_id"] == str(call.id)
-    assert blocked.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+    assert blocked.payload["checks"]["intent"]["refused"] == "mislabeled_marketing"
 
 
 async def test_a_service_text_on_a_call_is_sent_and_logs_the_check(
@@ -218,11 +218,11 @@ async def test_an_email_run_sales_text_is_refused(
 ) -> None:
     org, _agent, _domain, inbound = await _seed_email_run(async_session)
     await add_phone_number(async_session, org, "+14155550100")
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
 
     data = await _tool_sms(client, inbound.id, body="Buy two, get one free!")
 
-    assert data == {"ok": False, "spoken": _SPOKEN_SALES_TEXT}
+    assert data == {"ok": False, "spoken": _SPOKEN_MARKETING_TEXT}
     sms_mock.send_sms.assert_not_awaited()
     assert json.loads(model.await_args.kwargs["prompt"]) == {
         "text": "Buy two, get one free!"
@@ -248,7 +248,7 @@ async def test_a_sales_text_reply_is_skipped_with_its_reason(
     client, async_session, sms_mock, model: AsyncMock
 ) -> None:
     _org, _agent, _number, sms_id = await _seed_text_thread(async_session)
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
     raw = _reply_payload(sms_id, body="Book now and get 30% off your first visit!")
 
     resp = await client.post(
@@ -258,14 +258,14 @@ async def test_a_sales_text_reply_is_skipped_with_its_reason(
     assert resp.json() == {
         "ok": False,
         "state": "skipped",
-        "reason": SALES_MESSAGE_SKIP,
+        "reason": MARKETING_MESSAGE_SKIP,
         "detail": None,
         "reply_id": None,
     }
     sms_mock.send_sms.assert_not_awaited()
     (blocked,) = await _audits(async_session, "agent.sms.blocked")
     assert blocked.payload["reply_to"] == str(sms_id)
-    assert blocked.payload["checks"]["intent"]["refused"] == "mislabeled_sales"
+    assert blocked.payload["checks"]["intent"]["refused"] == "mislabeled_marketing"
 
 
 async def test_a_text_reply_goes_when_the_model_times_out(
@@ -290,7 +290,7 @@ async def test_a_recipient_found_only_under_the_lock_is_still_checked(
 ) -> None:
     """The pre-lock read found no recipient (the call was not live yet), the
     locked read found one: the check runs then, so no text skips it."""
-    model.return_value = _answer(is_sales_or_promotion=True)
+    model.return_value = _answer(is_marketing=True)
     screened = await _screen_text(async_session, "Half price today!", None)
     model.assert_not_awaited()
 
