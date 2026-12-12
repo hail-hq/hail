@@ -40,7 +40,8 @@ type emailSendFlags struct {
 //
 // `hail email` on its own prints help; verbs and sub-trees hang off it.
 // Mirrors `hail call`'s shape: `send` / `list` / `get` are the per-row
-// verbs; `domain` is the identity-management sub-tree.
+// verbs; `domain` is the identity-management sub-tree and `inbox` the named
+// email inboxes on a domain.
 func newEmailCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "email",
@@ -64,6 +65,7 @@ deliverability up across your whole account.`,
 	cmd.AddCommand(newEmailAttachmentCmd(opts))
 	cmd.AddCommand(newEmailAttachmentUploadCmd(opts))
 	cmd.AddCommand(newEmailDomainCmd(opts))
+	cmd.AddCommand(newEmailInboxCmd(opts))
 	return cmd
 }
 

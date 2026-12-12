@@ -408,6 +408,60 @@ func (e EmailEventResponseKind) Valid() bool {
 	}
 }
 
+// Defines values for EmailInboxCreateAgentScope.
+const (
+	EmailInboxCreateAgentScopeAnyone  EmailInboxCreateAgentScope = "anyone"
+	EmailInboxCreateAgentScopeMembers EmailInboxCreateAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxCreateAgentScope enum.
+func (e EmailInboxCreateAgentScope) Valid() bool {
+	switch e {
+	case EmailInboxCreateAgentScopeAnyone:
+		return true
+	case EmailInboxCreateAgentScopeMembers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailInboxPatchAgentScope.
+const (
+	EmailInboxPatchAgentScopeAnyone  EmailInboxPatchAgentScope = "anyone"
+	EmailInboxPatchAgentScopeMembers EmailInboxPatchAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxPatchAgentScope enum.
+func (e EmailInboxPatchAgentScope) Valid() bool {
+	switch e {
+	case EmailInboxPatchAgentScopeAnyone:
+		return true
+	case EmailInboxPatchAgentScopeMembers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailInboxResponseAgentScope.
+const (
+	Anyone  EmailInboxResponseAgentScope = "anyone"
+	Members EmailInboxResponseAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxResponseAgentScope enum.
+func (e EmailInboxResponseAgentScope) Valid() bool {
+	switch e {
+	case Anyone:
+		return true
+	case Members:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EmailResponseDirection.
 const (
 	EmailResponseDirectionInbound  EmailResponseDirection = "inbound"
@@ -3511,6 +3565,81 @@ type EmailEventResponse struct {
 // EmailEventResponseKind Event kind: 'sent', 'delivered', 'delivery_delayed', 'bounced', 'complained', 'rejected', 'opened', or 'clicked'. 'opened' and 'clicked' only occur for emails sent with an HTML body; plain-text-only emails never produce them.
 type EmailEventResponseKind string
 
+// EmailInboxCreate defines model for EmailInboxCreate.
+type EmailInboxCreate struct {
+	// AgentId The agent that answers mail to this email inbox. The agent must be live; its first address turns on its email_enabled. On a custom domain the domain must be verified with inbound and sending on. Null: the domain's own agent answers, as it does for any other address on the domain.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+	AgentScope *EmailInboxCreateAgentScope `json:"agent_scope,omitempty"`
+
+	// Name The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, not starting or ending with a hyphen (stored lowercase). On the hail-mail address the email inbox is <workspace>+<name>@<base>; on a custom domain it is <name>@<domain>. It may not be the hail-mail address's own name.
+	Name string `json:"name"`
+}
+
+// EmailInboxCreateAgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+type EmailInboxCreateAgentScope string
+
+// EmailInboxListResponse defines model for EmailInboxListResponse.
+type EmailInboxListResponse struct {
+	// Items The email domain's email inboxes, oldest first.
+	Items []EmailInboxResponse `json:"items"`
+}
+
+// EmailInboxPatch defines model for EmailInboxPatch.
+type EmailInboxPatch struct {
+	// AgentId The agent that answers mail to this email inbox. The agent must be live; its first address turns on its email_enabled. On a custom domain the domain must be verified with inbound and sending on. Null: the domain's own agent answers, as it does for any other address on the domain. Omit to leave unchanged; send null to clear it.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+	AgentScope *EmailInboxPatchAgentScope `json:"agent_scope,omitempty"`
+
+	// Name The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, not starting or ending with a hyphen (stored lowercase). On the hail-mail address the email inbox is <workspace>+<name>@<base>; on a custom domain it is <name>@<domain>. It may not be the hail-mail address's own name. Omit to leave unchanged.
+	Name *string `json:"name,omitempty"`
+}
+
+// EmailInboxPatchAgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+type EmailInboxPatchAgentScope string
+
+// EmailInboxRef defines model for EmailInboxRef.
+type EmailInboxRef struct {
+	// Address The email inbox's full email address.
+	Address string `json:"address"`
+
+	// Id The email inbox's id.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name The email inbox's name.
+	Name string `json:"name"`
+}
+
+// EmailInboxResponse defines model for EmailInboxResponse.
+type EmailInboxResponse struct {
+	// Address The email inbox's full email address.
+	Address string `json:"address"`
+
+	// AgentId The agent that answers mail to this email inbox. Null: the domain's own agent answers.
+	AgentId *openapi_types.UUID `json:"agent_id"`
+
+	// AgentScope Who this email inbox's agent answers: 'members' or 'anyone'.
+	AgentScope EmailInboxResponseAgentScope `json:"agent_scope"`
+
+	// CreatedAt When this email inbox was created, ISO 8601 timestamp.
+	CreatedAt time.Time `json:"created_at"`
+
+	// EmailDomainId The email domain this email inbox is on.
+	EmailDomainId openapi_types.UUID `json:"email_domain_id"`
+
+	// Id Unique identifier for this email inbox.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name The email inbox's name.
+	Name string `json:"name"`
+}
+
+// EmailInboxResponseAgentScope Who this email inbox's agent answers: 'members' or 'anyone'.
+type EmailInboxResponseAgentScope string
+
 // EmailListResponse defines model for EmailListResponse.
 type EmailListResponse struct {
 	// Items Emails in this page, newest first.
@@ -3572,6 +3701,9 @@ type EmailResponse struct {
 
 	// InReplyTo RFC 5322 In-Reply-To header. Set on inbound emails and agent replies; null on other outbound rows.
 	InReplyTo *string `json:"in_reply_to,omitempty"`
+
+	// Inbox Inbound emails: the email inbox the mail came to (the first one named in To, then Cc), whose agent answers it. Null for mail to any other address, and on outbound rows.
+	Inbox *EmailInboxRef `json:"inbox,omitempty"`
 
 	// LastEventAt When the most recent delivery event for this email occurred, ISO 8601 timestamp.
 	LastEventAt *time.Time `json:"last_event_at,omitempty"`
@@ -6200,8 +6332,28 @@ type DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams defines parameters for ListEmailInboxesV1EmailDomainsDomainIdInboxesGet.
+type ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams defines parameters for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost.
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams defines parameters for VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost.
 type VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams defines parameters for DeleteEmailInboxV1EmailInboxesInboxIdDelete.
+type DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchParams defines parameters for PatchEmailInboxV1EmailInboxesInboxIdPatch.
+type PatchEmailInboxV1EmailInboxesInboxIdPatchParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -6854,6 +7006,12 @@ type CreateEmailDomainV1EmailDomainsPostJSONRequestBody = EmailDomainCreate
 // PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody defines body for PatchEmailDomainV1EmailDomainsDomainIdPatch for application/json ContentType.
 type PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody = EmailDomainPatch
 
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody defines body for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost for application/json ContentType.
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody = EmailInboxCreate
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody defines body for PatchEmailInboxV1EmailInboxesInboxIdPatch for application/json ContentType.
+type PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody = EmailInboxPatch
+
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
 
@@ -7408,8 +7566,24 @@ type ClientInterface interface {
 	// DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet request
 	DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet(ctx context.Context, domainId openapi_types.UUID, params *DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListEmailInboxesV1EmailDomainsDomainIdInboxesGet request
+	ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody request with any body
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost request
 	VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteEmailInboxV1EmailInboxesInboxIdDelete request
+	DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody request with any body
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListEmailsV1EmailsGet request
 	ListEmailsV1EmailsGet(ctx context.Context, params *ListEmailsV1EmailsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -8152,8 +8326,80 @@ func (c *Client) DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet(ctx contex
 	return c.Client.Do(req)
 }
 
+func (c *Client) ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest(c.Server, domainId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(c.Server, domainId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest(c.Server, domainId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(c.Server, domainId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest(c.Server, inboxId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(c.Server, inboxId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest(c.Server, inboxId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -11139,6 +11385,117 @@ func NewDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetRequest(server strin
 	return req, nil
 }
 
+// NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest generates requests for ListEmailInboxesV1EmailDomainsDomainIdInboxesGet
+func NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest(server string, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "domain_id", domainId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-domains/%s/inboxes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest calls the generic CreateEmailInboxV1EmailDomainsDomainIdInboxesPost builder with application/json body
+func NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest(server string, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(server, domainId, params, "application/json", bodyReader)
+}
+
+// NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody generates requests for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost with any type of body
+func NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(server string, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "domain_id", domainId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-domains/%s/inboxes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest generates requests for VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost
 func NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(server string, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams) (*http.Request, error) {
 	var err error
@@ -11169,6 +11526,117 @@ func NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(server string, 
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest generates requests for DeleteEmailInboxV1EmailInboxesInboxIdDelete
+func NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest(server string, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "inbox_id", inboxId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-inboxes/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest calls the generic PatchEmailInboxV1EmailInboxesInboxIdPatch builder with application/json body
+func NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest(server string, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(server, inboxId, params, "application/json", bodyReader)
+}
+
+// NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody generates requests for PatchEmailInboxV1EmailInboxesInboxIdPatch with any type of body
+func NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(server string, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "inbox_id", inboxId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-inboxes/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -17456,8 +17924,24 @@ type ClientWithResponsesInterface interface {
 	// DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetWithResponse request
 	DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams, reqEditors ...RequestEditorFn) (*DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse, error)
 
+	// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse request
+	ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error)
+
+	// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse request with any body
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error)
+
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error)
+
 	// VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse request
 	VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error)
+
+	// DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse request
+	DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error)
+
+	// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse request with any body
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error)
+
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error)
 
 	// ListEmailsV1EmailsGetWithResponse request
 	ListEmailsV1EmailsGetWithResponse(ctx context.Context, params *ListEmailsV1EmailsGetParams, reqEditors ...RequestEditorFn) (*ListEmailsV1EmailsGetResponse, error)
@@ -18364,6 +18848,52 @@ func (r DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse) StatusCode
 	return 0
 }
 
+type ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *EmailInboxListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *EmailInboxResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -18381,6 +18911,51 @@ func (r VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse) Status() stri
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PatchEmailInboxV1EmailInboxesInboxIdPatchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *EmailInboxResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r PatchEmailInboxV1EmailInboxesInboxIdPatchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PatchEmailInboxV1EmailInboxesInboxIdPatchResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21006,6 +21581,32 @@ func (c *ClientWithResponses) DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckG
 	return ParseDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse(rsp)
 }
 
+// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse request returning *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse
+func (c *ClientWithResponses) ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error) {
+	rsp, err := c.ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx, domainId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse(rsp)
+}
+
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse request with arbitrary body returning *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse
+func (c *ClientWithResponses) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	rsp, err := c.CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx, domainId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	rsp, err := c.CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx, domainId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp)
+}
+
 // VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse request returning *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse
 func (c *ClientWithResponses) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error) {
 	rsp, err := c.VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx, domainId, params, reqEditors...)
@@ -21013,6 +21614,32 @@ func (c *ClientWithResponses) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostW
 		return nil, err
 	}
 	return ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp)
+}
+
+// DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse request returning *DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse
+func (c *ClientWithResponses) DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error) {
+	rsp, err := c.DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx, inboxId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse(rsp)
+}
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse request with arbitrary body returning *PatchEmailInboxV1EmailInboxesInboxIdPatchResponse
+func (c *ClientWithResponses) PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	rsp, err := c.PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx, inboxId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp)
+}
+
+func (c *ClientWithResponses) PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	rsp, err := c.PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx, inboxId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp)
 }
 
 // ListEmailsV1EmailsGetWithResponse request returning *ListEmailsV1EmailsGetResponse
@@ -22947,6 +23574,72 @@ func ParseDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse(rsp *http
 	return response, nil
 }
 
+// ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse parses an HTTP response from a ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse call
+func ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse(rsp *http.Response) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EmailInboxListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse parses an HTTP response from a CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse call
+func ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp *http.Response) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest EmailInboxResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse parses an HTTP response from a VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse call
 func ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp *http.Response) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -22963,6 +23656,65 @@ func ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp *http.Re
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest EmailDomainResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse parses an HTTP response from a DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse call
+func ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse(rsp *http.Response) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse parses an HTTP response from a PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse call
+func ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp *http.Response) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PatchEmailInboxV1EmailInboxesInboxIdPatchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EmailInboxResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
