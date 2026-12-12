@@ -2889,7 +2889,8 @@ def register_tools(
             str | None,
             _d(
                 "Sender address. It must match a verified identity from "
-                "``list_email_domains``; on a custom domain any local part works. "
+                "``list_email_domains``, or an email inbox address from "
+                "``list_email_inboxes``; on a custom domain any local part works. "
                 "When omitted, Hail uses the default sender if available. "
                 "Several eligible custom domains require an explicit address."
             ),
@@ -3841,8 +3842,7 @@ def register_tools(
         With ``agent_scope="anyone"``, a stranger can make the agent use its
         allowed tools. On a custom domain, an agent needs the domain verified
         with inbound and sending on. Routing an agent's first address turns on
-        its ``email_enabled``. The workspace's plan sets how many email
-        inboxes it can have; the error says when it has reached that.
+        its ``email_enabled``.
 
         Returns the new ``EmailInboxResponse`` as a dict (with its full
         ``address``), or ``{"error": "<message>"}``.
