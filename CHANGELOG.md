@@ -21,6 +21,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+- Calls: your agent answers as soon as the other person stops talking, even when the speech-to-text is slow to finish their words. Before, it could stay silent until they spoke again.
 
 ## [0.55.0] (2026-12-11)
 
