@@ -588,7 +588,6 @@ The same call over the API is `POST /v1/email-domains/{id}/inboxes` with `name`,
   then `Cc`, picks the agent. The email's `inbox` field (and the `email.received` webhook) names it.
 - The agent replies from the email inbox's address, and `POST /v1/emails` accepts it as `from`.
 - Forwarding and the send switch stay per domain. Replies bill as usual.
-- Your plan sets how many email inboxes a workspace can have.
 
 ## Threads
 
