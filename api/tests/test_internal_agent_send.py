@@ -1879,21 +1879,42 @@ async def _another_call(session, call: Call) -> Call:
     return other
 
 
-async def test_a_spoken_address_gets_one_email_per_call_and_address(
+async def test_a_caller_can_ask_again_for_an_email_on_one_call(
     client, async_session, email_mock, add_phone_number
 ):
+    """A spelled address takes the call's own email cap: a second and a
+    third email go out, the fourth answers the call limit."""
+    org = uuid.uuid4()
+    call = await _email_ready_call(async_session, org, add_phone_number)
+    await async_session.commit()
+    for address in ("sam.lee@example.net", "sam.lee@example.net", "alex.kim@x.net"):
+        assert (await _send_email_me(client, call, address))["ok"]
+
+    again = await _send_email_me(client, call, "sam.lee@example.net")
+    assert again["ok"] is False and "limit for one call" in again["spoken"]
+    assert len(await _sent_to(async_session)) == agent_route.MAX_CALL_EMAILS
+
+
+async def test_a_spoken_address_has_a_daily_cap_across_calls(
+    client, async_session, email_mock, add_phone_number, monkeypatch
+):
+    """Later calls may email an address again until its daily cap. The
+    refusal names that cap, not the call's."""
+    monkeypatch.setattr(agent_route, "MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY", 2)
     org = uuid.uuid4()
     call = await _email_ready_call(async_session, org, add_phone_number)
     await async_session.commit()
     assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
-
-    again = await _send_email_me(client, call, "alex.kim@example.net")
-    assert again["ok"] is False and "limit" in again["spoken"]
-    # Another call cannot send the same address a second email today.
     other = await _another_call(async_session, call)
-    repeat = await _send_email_me(client, other, "SAM.LEE@example.net")
-    assert repeat["ok"] is False and "limit" in repeat["spoken"]
-    assert await _sent_to(async_session) == [["sam.lee@example.net"]]
+    assert (await _send_email_me(client, other, "sam.lee@example.net"))["ok"]
+
+    third = await _another_call(async_session, call)
+    repeat = await _send_email_me(client, third, "SAM.LEE@example.net")
+    assert repeat["ok"] is False
+    assert "that address already got the most emails" in repeat["spoken"]
+    assert "one call" not in repeat["spoken"]
+    # Another address still goes out on that call.
+    assert (await _send_email_me(client, third, "alex.kim@example.net"))["ok"]
 
 
 @pytest.mark.parametrize(
@@ -1901,15 +1922,16 @@ async def test_a_spoken_address_gets_one_email_per_call_and_address(
     ["sam.lee+news@example.net", "SAM.LEE@example.net.", "sam.lee@example.net"],
 )
 async def test_one_mailbox_counts_once_however_it_is_written(
-    client, async_session, email_mock, add_phone_number, written
+    client, async_session, email_mock, add_phone_number, written, monkeypatch
 ):
+    monkeypatch.setattr(agent_route, "MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY", 1)
     org = uuid.uuid4()
     call = await _email_ready_call(async_session, org, add_phone_number)
     await async_session.commit()
     assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
     other = await _another_call(async_session, call)
     data = await _send_email_me(client, other, written)
-    assert data["ok"] is False and "limit" in data["spoken"]
+    assert data["ok"] is False and "most emails" in data["spoken"]
 
 
 async def test_a_workspace_has_a_daily_cap_on_spoken_addresses(
@@ -1922,10 +1944,10 @@ async def test_a_workspace_has_a_daily_cap_on_spoken_addresses(
     assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
     other = await _another_call(async_session, call)
     data = await _send_email_me(client, other, "alex.kim@example.net")
-    assert data["ok"] is False and "limit" in data["spoken"]
+    assert data["ok"] is False and "daily limit" in data["spoken"]
     # Capped: "me" with nothing on file says so, not "spell it".
     again = (await _send_email_me(client, other))["spoken"]
-    assert "reached the limit for now" in again and "spell" not in again
+    assert "daily limit" in again and "spell" not in again
 
 
 @pytest.mark.parametrize(
@@ -2332,9 +2354,10 @@ async def test_a_kept_empty_help_desk_answer_lets_the_caller_spell_it(
     assert call.metadata_["help_desk_email"] == "none"
     assert (await _send_email_me(client, call, "sam.lee@example.net"))["ok"]
     assert lookup.await_count == 1
-    # The call's one spelled address is used: no point asking for another.
+    # A spelled address is sent again without asking the caller twice.
     again = (await _send_email_me(client, call))["spoken"]
-    assert "limit for one call" in again and "spell" not in again
+    assert "that email_address. Do not ask them again" in again
+    assert "spell their email address" not in again
 
 
 async def test_a_too_long_spoken_address_is_refused_whole(

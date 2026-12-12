@@ -471,10 +471,13 @@ _SPOKEN_WRITE_FIRST = (
     " answer it."
 )
 _SPOKEN_TAKE_MESSAGE = " Offer to take a message."
-_SPOKEN_ADDRESS_USED = (
-    " An email already went to an address said on this call, the limit for" " one call."
+_SPOKEN_ADDRESS_SPELLED = (
+    " They already spelled their address on this call: call send_email again"
+    ' with recipient_name "me" and that email_address. Do not ask them again.'
 )
-_SPOKEN_ADDRESS_CAPPED = " Emails to addresses said on calls reached the limit for now."
+_SPOKEN_ADDRESS_CAPPED = (
+    " Emails to addresses said on calls reached this account's daily limit."
+)
 _SPOKEN_ADDRESS_ON_FILE = (
     "Not sent: an email address is already on file for the person on this"
     ' call. Send it there: recipient_name "me", without email_address.'
@@ -486,16 +489,19 @@ _SPOKEN_ADDRESS_ONLY_SELF = (
 _SPOKEN_ADDRESS_INVALID = (
     "Not sent: that is not a complete email address. Ask them to spell it again."
 )
-_SPOKEN_ADDRESS_LIMIT = (
-    "Not sent: an email already went to an address said on a call, the limit"
-    " for now." + _SPOKEN_TAKE_MESSAGE
+_SPOKEN_ADDRESS_DAILY_LIMIT = (
+    "Not sent: that address already got the most emails from calls allowed in"
+    " one day." + _SPOKEN_TAKE_MESSAGE
 )
 _SPOKEN_EMAIL_SENT_REPLIES = "Email sent. When they reply to it, you answer."
 # Emails to spoken addresses, so a caller cannot turn calls into a way to
-# email strangers from the workspace's address: one per call, one per
-# address a day, and this many per workspace a day. Owner decision,
-# 2026-12-09: limits are generous and stop only clear exaggeration or
-# abuse. No customer copy names this number.
+# email strangers from the workspace's address: MAX_CALL_EMAILS per call,
+# this many to one address a day, and this many per workspace a day. Owner
+# decisions: limits are generous and stop only clear exaggeration or abuse
+# (2026-12-09); one email per call and per address a day was too few, so a
+# caller can ask again on the same call or on a later one (2026-12-11). No
+# customer copy names these numbers.
+MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY = 5
 MAX_SPOKEN_EMAILS_PER_DAY = 50
 # Seconds the help desk may take to find the caller's email. The send runs
 # inside the voicebot's 10 s tool timeout.
@@ -837,9 +843,10 @@ async def _no_address(
         call.started_at or call.requested_at,
         "",
     )
-    # A spelled address already got this call's one email, or the workspace
-    # reached its daily cap: asking for another would only end in the limit.
-    spelled = sends.on_call >= 1
+    # The call or the workspace reached its cap: asking for an address would
+    # only end in the limit. Below it, an address spelled earlier on the
+    # call is sent again without asking for it twice.
+    used_up = sends.on_call >= MAX_CALL_EMAILS
     capped = sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
     domain = (
         await db.scalar(
@@ -866,19 +873,18 @@ async def _no_address(
         or bool(await verified_senders(db, org))
         or await _can_mint_hail_mail(db, org)
     )
-    spoken = _SPOKEN_EMAIL_NO_SELF + (
-        _SPOKEN_ADDRESS_USED
-        if spelled
-        else (
-            _SPOKEN_ADDRESS_CAPPED
-            if capped
-            else _SPOKEN_ASK_ADDRESS if sends_from else ""
-        )
-    )
-    if write_to is not None:
-        spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
-    elif spelled or capped or not sends_from:
-        spoken += _SPOKEN_TAKE_MESSAGE
+    if used_up:
+        spoken = _SPOKEN_CALL_EMAIL_LIMIT
+    else:
+        spoken = _SPOKEN_EMAIL_NO_SELF
+        if capped:
+            spoken += _SPOKEN_ADDRESS_CAPPED
+        elif sends_from:
+            spoken += _SPOKEN_ADDRESS_SPELLED if sends.on_call else _SPOKEN_ASK_ADDRESS
+        if write_to is not None:
+            spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
+        elif capped or not sends_from:
+            spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
         org,
         action="agent.email.blocked",
@@ -907,19 +913,25 @@ async def _spoken_recipient(
         call.started_at or call.requested_at,
         address,
     )
-    if (
-        sends.on_call >= 1
-        or sends.to_address >= 1
-        or sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
-    ):
-        return await _deny(
-            call.organization_id,
-            action="agent.email.blocked",
-            resource_type="email",
-            spoken=_SPOKEN_ADDRESS_LIMIT,
-            payload={**meta, "reason": "spoken_address_limit"},
-        )
-    return address
+    # Each cap has its own answer, so the agent tells the caller the real
+    # reason. Phone calls meet the call cap earlier (_email_refusal); this
+    # one also holds browser calls to it for spelled addresses.
+    if sends.on_call >= MAX_CALL_EMAILS:
+        spoken, reason = _SPOKEN_CALL_EMAIL_LIMIT, "spoken_call_limit"
+    elif sends.to_address >= MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY:
+        spoken, reason = _SPOKEN_ADDRESS_DAILY_LIMIT, "spoken_address_limit"
+    elif sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY:
+        spoken = "Not sent:" + _SPOKEN_ADDRESS_CAPPED + _SPOKEN_TAKE_MESSAGE
+        reason = "spoken_workspace_limit"
+    else:
+        return address
+    return await _deny(
+        call.organization_id,
+        action="agent.email.blocked",
+        resource_type="email",
+        spoken=spoken,
+        payload={**meta, "reason": reason},
+    )
 
 
 async def _call_recipient(
