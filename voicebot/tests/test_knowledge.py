@@ -21,7 +21,12 @@ from hailhq.core.models import (
     KnowledgeTagValue,
     OrganizationKnowledge,
 )
-from hailhq.core.prompts import KNOWLEDGE_CODES_HEADING, KNOWLEDGE_NO_MATCH
+from hailhq.core.prompts import (
+    KNOWLEDGE_CODES_HEADING,
+    KNOWLEDGE_NO_MATCH,
+    KNOWLEDGE_SEARCH_RULE,
+    KNOWLEDGE_WRITTEN_SEARCH_RULE,
+)
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
 from hailhq.voicebot.agent import SpeechSanitizingAgent, _add_search_tool
@@ -199,7 +204,11 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
     assert await knowledge.context_for("do you sell garden furniture") != (
         KNOWLEDGE_NO_MATCH
     )
-    assert await knowledge.context_for("okay thanks") == KNOWLEDGE_NO_MATCH
+    # A filler turn gets no search rule, but keeps the written lookup rule:
+    # "yes please" may accept an offer to send the figures in writing.
+    filler = await knowledge.context_for("yes please")
+    assert KNOWLEDGE_WRITTEN_SEARCH_RULE in filler
+    assert KNOWLEDGE_SEARCH_RULE not in filler
 
 
 async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:

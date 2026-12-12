@@ -537,10 +537,12 @@ class CallKnowledge:
         section = await self._passages_for(text)
         if section is None and self._uses:
             # No search on a filler turn ("okay, thanks"): it would only add
-            # a model round.
+            # a model round. The written lookup rule stays: a "yes please"
+            # to an offer to write is a filler turn too.
             latest = text.rsplit("\n", 1)[-1]
             return knowledge_no_match(
-                can_search=self._can_search and worth_searching(latest, call=True)
+                can_search=self._can_search and worth_searching(latest, call=True),
+                has_tool=self._can_search,
             )
         return section
 
@@ -945,7 +947,7 @@ async def reply_knowledge(
     can_search = search is not None
     no_match = knowledge_no_match(can_search=can_search)
     if not worth_searching(query):
-        return knowledge_no_match()
+        return knowledge_no_match(has_tool=can_search)
     try:
         embedder = get_embedder()
         vector = await _reply_vector(embedder, query)

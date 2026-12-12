@@ -51,6 +51,7 @@ __all__ = [
     "KNOWLEDGE_HEADING",
     "KNOWLEDGE_NO_MATCH",
     "KNOWLEDGE_SEARCH_RULE",
+    "KNOWLEDGE_WRITTEN_SEARCH_RULE",
     "KNOWLEDGE_WRITTEN_RULE",
     "PRIVACY_REMINDER",
     "SETTINGS_HELP_OUTSIDER",
@@ -1064,7 +1065,9 @@ KNOWLEDGE_WRITTEN_RULE = (
     "When you send figures in writing, put the model they confirmed first, "
     "then the similar models (those that also matched what they said, or "
     "whose code differs by one letter or digit) with their figures, each "
-    "under its full code, and say that they are similar models."
+    "under its full code, and say that they are similar models. Write only "
+    "figures you found in the documents, tool results or this conversation: "
+    "leave out a similar model whose figures you do not have."
 )
 KNOWLEDGE_MODELS_RULE = (
     "Model codes often differ by one letter or digit, and each model has its "
@@ -1112,10 +1115,7 @@ KNOWLEDGE_SEARCH_RULE = (
     "variations of the question in one call: numbers as digits and as "
     "words, codes with and without spaces or dashes, and letters speech "
     "recognition may have misheard. You may search again with other "
-    "variations. Before you send figures in writing, when you do not have "
-    "the similar models' figures here, call search_knowledge for them "
-    "first, for example with the part of the code they share. On a call, "
-    "before each search say one short sentence in "
+    "variations. On a call, before each search say one short sentence in "
     "the conversation's language that you are checking, or that you are "
     "trying other spellings, so the person never waits in silence. On a "
     "call, when the search does not settle it, or the answer is long (a "
@@ -1123,6 +1123,13 @@ KNOWLEDGE_SEARCH_RULE = (
     "you have on this call: by text if you can send texts, otherwise by "
     "email if you can send email. Tell them they can reply to it with more "
     "questions. With neither tool, never promise a message."
+)
+# Added whenever the agent has search_knowledge, even on a filler turn: the
+# "yes please" that accepts an offer to write finds no passage of its own.
+KNOWLEDGE_WRITTEN_SEARCH_RULE = (
+    "Before you send figures in writing, when you do not have the similar "
+    "models' figures here, call search_knowledge for them first, for "
+    "example with the part of the code they share."
 )
 # The serial IDs closest to a code that matched none (hailhq.core.knowledge.codes).
 KNOWLEDGE_CODES_HEADING = "# Closest product codes in the business's documents"
@@ -1146,11 +1153,18 @@ def knowledge_codes_section(codes: list[str]) -> str | None:
     return f"{KNOWLEDGE_CODES_HEADING}\n\n{KNOWLEDGE_CODES_RULE}\n\n{listed}"
 
 
-def knowledge_no_match(*, can_search: bool = False) -> str:
-    """The no-match rule, with the search rule when the agent can search."""
-    if not can_search:
-        return KNOWLEDGE_NO_MATCH
-    return f"{KNOWLEDGE_NO_MATCH} {KNOWLEDGE_SEARCH_RULE}"
+def knowledge_no_match(
+    *, can_search: bool = False, has_tool: bool | None = None
+) -> str:
+    """The no-match rule, with the search rule when this turn is worth a
+    search (``can_search``), and the written lookup rule whenever the agent
+    has the search tool (``has_tool``, by default ``can_search``)."""
+    rules = [KNOWLEDGE_NO_MATCH]
+    if can_search:
+        rules.append(KNOWLEDGE_SEARCH_RULE)
+    if can_search if has_tool is None else has_tool:
+        rules.append(KNOWLEDGE_WRITTEN_SEARCH_RULE)
+    return " ".join(rules)
 
 
 def knowledge_section(
@@ -1164,7 +1178,9 @@ def knowledge_section(
     if not pieces:
         return None
     rules = (
-        f"{KNOWLEDGE_RULES} {KNOWLEDGE_SEARCH_RULE}" if can_search else KNOWLEDGE_RULES
+        f"{KNOWLEDGE_RULES} {KNOWLEDGE_SEARCH_RULE} {KNOWLEDGE_WRITTEN_SEARCH_RULE}"
+        if can_search
+        else KNOWLEDGE_RULES
     )
     blocks = []
     for name, page, row, body in pieces:

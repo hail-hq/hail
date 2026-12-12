@@ -549,7 +549,11 @@ def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:
         ]
         for block in blocks:
             assert prompts.KNOWLEDGE_WRITTEN_RULE in block
-            assert ("call search_knowledge for them" in block) is can_search
+            assert (prompts.KNOWLEDGE_WRITTEN_SEARCH_RULE in block) is can_search
+    # A filler turn with the tool: no search rule, but the written lookup.
+    filler = prompts.knowledge_no_match(can_search=False, has_tool=True)
+    assert prompts.KNOWLEDGE_WRITTEN_SEARCH_RULE in filler
+    assert prompts.KNOWLEDGE_SEARCH_RULE not in filler
 
 
 _TICKET_TOOLS = (
