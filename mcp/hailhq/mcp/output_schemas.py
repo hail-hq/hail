@@ -161,6 +161,12 @@ OUTPUT_SCHEMAS = {
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
+    "list_email_inboxes": _result(_model(api.EmailInboxListResponse)),
+    "create_email_inbox": _result(_model(api.EmailInboxResponse)),
+    "update_email_inbox": _result(_model(api.EmailInboxResponse)),
+    "delete_email_inbox": _result(
+        _object({"deleted": _TRUE, "inbox_id": _STRING, "address": _STRING})
+    ),
     "set_email_domain_sending": _result(_model(api.EmailDomainResponse)),
     "set_hail_mail_address": _result(_model(api.EmailDomainResponse)),
     "check_email_domain": _result(_model(api.DomainCheckResponse)),

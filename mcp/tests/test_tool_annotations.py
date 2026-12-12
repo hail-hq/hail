@@ -30,6 +30,7 @@ _READ_ONLY = {
     "list_contacts",
     "lookup_contact",
     "list_email_domains",
+    "list_email_inboxes",
     "whoami",
     "get_agent",
     "list_numbers",
@@ -78,6 +79,9 @@ _DESTRUCTIVE = {
     "set_hail_mail_address",
     # Removes the domain and its sending identity.
     "delete_email_domain",
+    # Change or remove the agent that answers an email inbox, or its address.
+    "update_email_inbox",
+    "delete_email_inbox",
     "update_agent",
     "release_number",
     "delete_knowledge_document",
@@ -117,7 +121,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 62
+_EXPECTED_COUNT = 66
 
 
 async def test_tool_count(tools_by_name) -> None:

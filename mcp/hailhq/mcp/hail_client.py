@@ -54,6 +54,10 @@ from hailhq.core.schemas import (
     EmailDomainPatch,
     EmailDomainResponse,
     EmailEventListResponse,
+    EmailInboxCreate,
+    EmailInboxListResponse,
+    EmailInboxPatch,
+    EmailInboxResponse,
     EmailListResponse,
     EmailResponse,
     EmailStatsResponse,
@@ -455,6 +459,66 @@ class HailClient:
         """DELETE /email-domains/{id} — 204; 409 once the domain has sent email."""
         domain_id_ = _path_id(domain_id, name="domain_id")
         _decode_empty(await self._client.delete(f"/email-domains/{domain_id_}"))
+
+    # ------------------------------------------------------------------ #
+    # /email-domains/{id}/inboxes and /email-inboxes
+    # ------------------------------------------------------------------ #
+
+    async def list_email_inboxes(self, domain_id: str) -> dict[str, Any]:
+        """GET /email-domains/{id}/inboxes — the domain's email inboxes."""
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.get(f"/email-domains/{domain_id_}/inboxes")
+        return EmailInboxListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def create_email_inbox(
+        self,
+        domain_id: str,
+        *,
+        name: str,
+        agent_id: str | None = None,
+        agent_scope: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /email-domains/{id}/inboxes — validated by the shared model first."""
+        body: dict[str, Any] = {"name": name, "agent_id": agent_id}
+        if agent_scope is not None:
+            body["agent_scope"] = agent_scope
+        body = EmailInboxCreate.model_validate(body).model_dump(mode="json")
+        domain_id_ = _path_id(domain_id, name="domain_id")
+        resp = await self._client.post(
+            f"/email-domains/{domain_id_}/inboxes", json=body
+        )
+        return EmailInboxResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def update_email_inbox(
+        self,
+        inbox_id: str,
+        *,
+        name: str | None = None,
+        agent_id: str | None = None,
+        agent_scope: str | None = None,
+        clear_agent: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /email-inboxes/{id} — rename it, or change its agent or scope."""
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if clear_agent:
+            body["agent_id"] = None
+        elif agent_id is not None:
+            body["agent_id"] = agent_id
+        if agent_scope is not None:
+            body["agent_scope"] = agent_scope
+        EmailInboxPatch.model_validate(body)
+        inbox_id_ = _path_id(inbox_id, name="inbox_id")
+        resp = await self._client.patch(f"/email-inboxes/{inbox_id_}", json=body)
+        return EmailInboxResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def delete_email_inbox(self, inbox_id: str) -> None:
+        """DELETE /email-inboxes/{id} — 204."""
+        inbox_id_ = _path_id(inbox_id, name="inbox_id")
+        _decode_empty(await self._client.delete(f"/email-inboxes/{inbox_id_}"))
 
     # ------------------------------------------------------------------ #
     # /knowledge
