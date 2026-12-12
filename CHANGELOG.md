@@ -4,8 +4,20 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.56.0] (2026-12-12)
+
+Your call flow can ring your phone, record the whole call, and show your caller's number on the phones it rings.
+Your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English.
+
+Component versions cut alongside this release:
+**`cli-v0.49.0`** (Homebrew + GitHub Releases).
+Two database migrations: a new call flow shows the caller's number by default, and an index for the calls a flow connects to a phone.
+
 ### Added
 
+- Call flows: a step can ring your phone before your agent, or instead of it. Turn on the answer check, and the person who picks up presses 1 to take the call. A voicemail can't take it by mistake.
+- Call flows: record the whole call. The caller and each person who picks up hear a notice first, and you can show the caller's number on the phones that ring.
+- Webhooks: you get a `call.forwarded` event when your call flow connects the caller to a phone.
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
 
 ### Changed
