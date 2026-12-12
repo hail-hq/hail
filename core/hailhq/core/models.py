@@ -701,7 +701,7 @@ class CallFlow(Base):
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
     show_caller_number: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("false"), nullable=False
+        Boolean, server_default=text("true"), nullable=False
     )
     recording_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), nullable=False
@@ -1512,6 +1512,13 @@ class CallLeg(Base):
             text("cost_checked_at NULLS FIRST"),
             "joined_at",
             postgresql_where=text("cost_status = 'pending'"),
+        ),
+        # The loop check before each forward dial looks up open forward
+        # legs by phone.
+        Index(
+            "call_legs_live_forward_idx",
+            "to_e164",
+            postgresql_where=text("role = 'forward' AND left_at IS NULL"),
         ),
     )
 

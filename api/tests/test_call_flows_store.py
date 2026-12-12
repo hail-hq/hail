@@ -386,8 +386,32 @@ async def test_dialable_targets(async_session, org_id) -> None:
         f"member:{uuid.uuid4()}",
         "garbage",
     ]
-    kept = await call_flows.dialable_targets(async_session, org_id, wire)
+    kept = await call_flows.dialable_targets(
+        async_session, org_id, wire, extensions=True
+    )
     assert kept == [f"member:{member}", str(verified.id), str(extension_only.id)]
+    # Where an extension cannot be rung (a forward ring, or a number that is
+    # not on a phone system), an extension-only person does not count.
+    kept = await call_flows.dialable_targets(
+        async_session, org_id, wire, extensions=False
+    )
+    assert kept == [f"member:{member}", str(verified.id)]
+
+
+async def test_forward_ring_to_an_extension_only_person_needs_targets(
+    async_session, org_id, number
+) -> None:
+    """A forward ring rings phone numbers only: a person with only an
+    extension leaves the ring with nobody to ring, so the flow cannot
+    answer (and the last agent may not be deleted from under it)."""
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    await call_flows.replace_flow(async_session, number, _ring_flow([str(contact.id)]))
+    await async_session.commit()
+    out = await call_flows.load_flow(async_session, number.id)
+    assert out is not None
+    ring = next(n for n in out.nodes if n.kind == "ring")
+    assert ring.needs_targets is True
+    assert await call_flows.flow_can_answer(async_session, number) is False
 
 
 async def test_numbers_using_finds_flows_by_target(

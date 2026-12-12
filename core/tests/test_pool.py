@@ -363,7 +363,9 @@ async def test_sweeper_handles_multiple_reservations_in_one_pass(async_session):
     assert set(released) == {pn_a.id, pn_b.id}
 
 
-async def _handed_over_pool_call(session, e164: str, age: timedelta) -> PhoneNumber:
+async def _handed_over_pool_call(
+    session, e164: str, age: timedelta, kind: str = "handover"
+) -> PhoneNumber:
     """A reserved pool call, past its max_duration bound by ``age``, whose
     contact answered a handover."""
     pn = await _make_pool_number(session, e164=e164)
@@ -379,11 +381,21 @@ async def _handed_over_pool_call(session, e164: str, age: timedelta) -> PhoneNum
             max_duration_seconds=300,
         )
     )
-    session.add(
-        CallEvent(call_id=call.id, kind="handover", payload={"outcome": "answered"})
-    )
+    session.add(CallEvent(call_id=call.id, kind=kind, payload={"outcome": "answered"}))
     await session.commit()
     return pn
+
+
+@pytest.mark.asyncio
+async def test_answered_forward_lifts_time_limit_in_sweeps(async_session):
+    """A call flow forward ring that connected a person is treated like an
+    answered handover: no time limit, only the backstop."""
+    pn = await _handed_over_pool_call(
+        async_session, "+14155550693", timedelta(seconds=600), kind="forward"
+    )
+    released = await sweep_pool_reservations(async_session, grace_seconds=120)
+    await async_session.commit()
+    assert pn.id not in released
 
 
 @pytest.mark.asyncio

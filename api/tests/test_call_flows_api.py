@@ -28,7 +28,6 @@ from hailhq.core.call_flows import (
     FOREIGN_AGENT,
     FOREIGN_TARGET,
     NOT_AVAILABLE_YET,
-    NOT_AVAILABLE_YET_SETTING,
 )
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
@@ -270,24 +269,27 @@ async def test_misspelled_field_is_refused(
     ).status_code == 404
 
 
-async def test_ring_put_skips_the_people_checks(
-    client, org, async_session, inbound_hooks, monkeypatch
+async def test_ring_put_runs_the_people_checks(
+    client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
-    """Ring steps are refused for now: the per-person lookups do not run."""
+    """A person whose phone is not confirmed: the save is refused, naming
+    the ring step."""
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
     async_session.add(contact)
     await async_session.commit()
-    people_checks = AsyncMock(return_value=[])
-    monkeypatch.setattr(call_flows_routes, "check_targets", people_checks)
     body = _ring_flow([str(contact.id)]).model_dump(mode="json")
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
     )
     assert r.status_code == 422, r.text
-    assert NOT_AVAILABLE_YET in _msgs(r)
-    people_checks.assert_not_awaited()
+    assert {
+        "loc": ["body", "nodes", "ring"],
+        "msg": "Confirm Sam Lee's phone with a code first.",
+        "type": "value_error",
+    } in r.json()["detail"]
+    livekit_mock.add_inbound_number.assert_not_awaited()
 
 
 def test_delete_declares_only_its_own_errors() -> None:
@@ -298,23 +300,40 @@ def test_delete_declares_only_its_own_errors() -> None:
     assert {"502", "503"} <= set(responses)
 
 
-@pytest.mark.parametrize("setting", ["show_caller_number", "recording_enabled"])
-async def test_settings_not_available_yet(
-    client, org, async_session, inbound_hooks, setting
+async def test_show_caller_number_default_is_true(
+    client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
     agent = await _agent(async_session, org_id)
     body = _template(agent)
-    body[setting] = True
+    body.pop("show_caller_number", None)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["show_caller_number"] is True
+    body["show_caller_number"] = False
+    body["version"] = 1
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert (await client.get(url, headers=headers)).json()[
+        "show_caller_number"
+    ] is False
+
+
+async def test_recording_enabled_flow_saves(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    body = _template(agent)
+    body["recording_enabled"] = True
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
     )
-    assert r.status_code == 422, r.text
-    assert NOT_AVAILABLE_YET_SETTING in _msgs(r)
-    assert (
-        await client.get(f"/v1/numbers/{number.id}/call-flow", headers=headers)
-    ).status_code == 404
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_enabled"] is True
 
 
 async def test_start_end_unregisters_and_clears_agent(
@@ -343,28 +362,136 @@ async def test_start_end_unregisters_and_clears_agent(
     assert row.inbound_registered_at is None
 
 
-async def test_ring_node_is_not_available_yet(
+async def _two_people(session: AsyncSession, org_id) -> list[str]:
+    ids = []
+    for phone, name in ((CONTACT_PHONE, "Sam Lee"), (MEMBER_PHONE, "Kai Park")):
+        contact = Contact(organization_id=org_id, name=name, phone_e164=phone)
+        session.add(contact)
+        await session.commit()
+        await _verify(session, org_id, phone)
+        ids.append(str(contact.id))
+    return ids
+
+
+def _forward_body(targets: list[str], **node) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "ring", "kind": "ring", "ring_seconds": 20, "targets": targets}
+            | node,
+            {"key": "end", "kind": "end"},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "ring", "kind": "next"},
+            {"from_key": "ring", "to_key": "end", "kind": "no_answer"},
+        ],
+    }
+
+
+def _handover_body(agent, targets: list[str]) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent)},
+            {"key": "people", "kind": "ring", "ring_seconds": 30, "targets": targets},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "desk", "kind": "next"},
+            {"from_key": "desk", "to_key": "people", "kind": "handover"},
+        ],
+    }
+
+
+def _ring_first_then_agent(agent, target: str) -> dict:
+    return {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "ring", "kind": "ring", "ring_seconds": 20, "targets": [target]},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent)},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "ring", "kind": "next"},
+            {"from_key": "ring", "to_key": "desk", "kind": "no_answer"},
+            {"from_key": "ring", "to_key": "desk", "kind": "failed"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "template", ["agent", "forward", "handover", "ring_then_agent"]
+)
+async def test_each_template_saves_and_registers(
+    client, org, async_session, inbound_hooks, livekit_mock, template
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    body = {
+        "agent": lambda: _template(agent),
+        "forward": lambda: _forward_body(people[:1]),
+        "handover": lambda: _handover_body(agent, people),
+        "ring_then_agent": lambda: _ring_first_then_agent(agent, people[0]),
+    }[template]()
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    livekit_mock.add_inbound_number.assert_awaited_once()
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is not None
+    got = (await client.get(url, headers=headers)).json()
+    assert got == r.json()
+    rings = [n for n in got["nodes"] if n["kind"] == "ring"]
+    for ring in rings:
+        assert ring["answer_check"] == "press_1"
+        assert ring["needs_targets"] is False
+
+
+async def test_forward_ring_with_two_targets_is_422(
     client, org, async_session, inbound_hooks
 ) -> None:
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
-    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
-    async_session.add(contact)
-    await async_session.commit()
-    body = {
-        "nodes": [
-            {"key": "start", "kind": "start"},
-            {
-                "key": "ring",
-                "kind": "ring",
-                "ring_seconds": 20,
-                "targets": [str(contact.id)],
-            },
-        ],
-        "edges": [{"from_key": "start", "to_key": "ring", "kind": "next"}],
-    }
+    people = await _two_people(async_session, org_id)
     r = await client.put(
-        f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_forward_body(people),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    (err,) = [d for d in r.json()["detail"] if d["loc"] == ["body", "nodes", "ring"]]
+    assert "rings one person" in err["msg"]
+    # Plain words, no vendor.
+    assert "Twilio" not in err["msg"] and "LiveKit" not in err["msg"]
+
+
+async def test_handover_ring_with_two_targets_saves(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_handover_body(agent, people),
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    (ring,) = [n for n in r.json()["nodes"] if n["kind"] == "ring"]
+    assert ring["targets"] == people
+
+
+async def test_detect_is_still_not_available(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_forward_body(people[:1], answer_check="detect"),
+        headers=headers,
     )
     assert r.status_code == 422, r.text
     assert {
@@ -382,12 +509,16 @@ async def test_several_broken_rules_give_several_errors(
     body = {
         "nodes": [
             {"key": "start", "kind": "start"},
+            # A second start: a flow-wide error.
+            {"key": "start2", "kind": "start"},
             # No agent, and no way in.
             {"key": "desk", "kind": "agent"},
             {"key": "end", "kind": "end"},
         ],
-        "edges": [{"from_key": "start", "to_key": "end", "kind": "next"}],
-        "recording_enabled": True,
+        "edges": [
+            {"from_key": "start", "to_key": "end", "kind": "next"},
+            {"from_key": "start2", "to_key": "end", "kind": "next"},
+        ],
     }
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
@@ -732,8 +863,8 @@ async def test_delete_failure_keeps_the_flow(
 
 
 # ---------------------------------------------------------------------------
-# check_targets: the per-person save checks. Unreachable through the route
-# while ring steps are refused, so called directly.
+# check_targets: the per-person save checks, one test each (called
+# directly; test_ring_put_runs_the_people_checks covers the route).
 # ---------------------------------------------------------------------------
 
 
@@ -789,12 +920,86 @@ async def test_check_targets_accepts_verified_people(async_session) -> None:
     assert await check_targets(async_session, org_id, flow) == []
 
 
-async def test_check_targets_extension_skips_phone_checks(async_session) -> None:
+def _handover_ring_flow(targets: list[str]) -> FlowIn:
+    return FlowIn(
+        nodes=[
+            FlowNodeIn(key="start", kind="start"),
+            FlowNodeIn(key="agent", kind="agent", agent_id=uuid.uuid4()),
+            FlowNodeIn(key="ring", kind="ring", ring_seconds=20, targets=targets),
+        ],
+        edges=[
+            FlowEdgeIn(from_key="start", to_key="agent", kind="next"),
+            FlowEdgeIn(from_key="agent", to_key="ring", kind="handover"),
+        ],
+    )
+
+
+async def test_check_targets_forward_ring_refuses_an_extension(async_session) -> None:
+    """A forward ring rings phone numbers only: an extension could forward
+    the call back to the Hail number and loop."""
     org_id, _k, _p = await insert_org_and_key(async_session)
     contact = await _contact(async_session, org_id, phone=None, extension="204")
-    assert (
-        await check_targets(async_session, org_id, _ring_flow([str(contact.id)])) == []
+    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
+    assert [e.key for e in errs] == ["ring"]
+    assert errs[0].msg == (
+        "Sam Lee has only an extension, and this ring step rings phone "
+        "numbers. To reach an extension, let an agent hand the call over."
     )
+
+
+async def test_check_targets_handover_ring_keeps_an_extension(async_session) -> None:
+    """On a phone system number the agent's handover dials the extension
+    inside that phone system."""
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    flow = _handover_ring_flow([str(contact.id)])
+    assert await check_targets(async_session, org_id, flow, pbx=True) == []
+
+
+async def test_check_targets_carrier_handover_ring_refuses_an_extension(
+    async_session,
+) -> None:
+    """A number that is not on a phone system cannot dial an extension."""
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    contact = await _contact(async_session, org_id, phone=None, extension="204")
+    flow = _handover_ring_flow([str(contact.id)])
+    errs = await check_targets(async_session, org_id, flow, pbx=False)
+    assert [e.key for e in errs] == ["ring"]
+    assert errs[0].msg == (
+        "Sam Lee has only an extension, and only a connected phone system can "
+        "ring one. Add a phone number for Sam Lee, or choose someone else."
+    )
+
+
+NO_PHONE = "Sam Lee has no phone number. Add one, or choose someone else."
+NO_PHONE_OR_EXTENSION = (
+    "Sam Lee has no phone number or extension. Add one, or choose someone else."
+)
+
+
+@pytest.mark.parametrize(
+    ("handover", "pbx", "msg"),
+    [
+        (False, False, NO_PHONE),
+        (False, True, NO_PHONE),
+        (True, False, NO_PHONE),
+        (True, True, NO_PHONE_OR_EXTENSION),
+    ],
+)
+async def test_check_targets_person_with_nothing_to_ring(
+    async_session, handover, pbx, msg
+) -> None:
+    """The message asks for what this ring can ring: an extension only
+    where a handover ring on a phone system can ring one."""
+    org_id, _k, _p = await insert_org_and_key(async_session)
+    # An email only: nothing a ring can dial.
+    contact = Contact(organization_id=org_id, name="Sam Lee", email="sam@a.test")
+    async_session.add(contact)
+    await async_session.commit()
+    wires = [str(contact.id)]
+    flow = _handover_ring_flow(wires) if handover else _ring_flow(wires)
+    errs = await check_targets(async_session, org_id, flow, pbx=pbx)
+    assert [(e.key, e.msg) for e in errs] == [("ring", msg)]
 
 
 async def test_check_targets_unverified_phone(async_session) -> None:

@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 from hailhq.core.call_allowance import SAFETY_SECONDS
-from hailhq.voicebot import agent
+from hailhq.voicebot import agent, sip_legs
 from livekit import rtc
 from livekit.api import ServerError
 
@@ -21,7 +21,7 @@ CALL_ID = UUID("11111111-2222-3333-4444-555555555555")
 )
 async def test_room_teardown_observes_api_outcome(monkeypatch, caplog, failure):
     ctx = FakeJobContext()
-    monkeypatch.setattr(agent, "_ROOM_DELETE_TIMEOUT_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(sip_legs, "ROOM_DELETE_TIMEOUT_SECONDS", 0.01)
     unavailable = ServerError("unavailable", "room service unavailable", status=503)
     if failure == "transient":
         delete = AsyncMock(side_effect=[unavailable, None])
@@ -52,7 +52,7 @@ async def test_room_teardown_observes_api_outcome(monkeypatch, caplog, failure):
         ctx.api.room.remove_participant.side_effect = unavailable
 
     # The outer deadline makes an unbounded implementation fail promptly.
-    result = await asyncio.wait_for(agent._drop_room(ctx, CALL_ID), timeout=0.5)
+    result = await asyncio.wait_for(sip_legs.drop_room(ctx, CALL_ID), timeout=0.5)
 
     expected_attempts = {"transient": 2, "missing": 1}.get(failure, 3)
     assert delete.await_count == expected_attempts
@@ -192,13 +192,13 @@ def test_goodbye_and_teardown_fit_the_paid_safety_time():
     )
     # One full delete try and the phone leg removal fit in the reserve.
     assert agent._SOFT_CAP_TEARDOWN_RESERVE_SECONDS >= (
-        agent._ROOM_DELETE_TIMEOUT_SECONDS + agent._SIP_REMOVE_RESERVE_SECONDS
+        sip_legs.ROOM_DELETE_TIMEOUT_SECONDS + sip_legs.SIP_REMOVE_RESERVE_SECONDS
     )
 
 
 async def test_teardown_under_deadline_ends_on_time(monkeypatch):
     ctx = FakeJobContext()
-    monkeypatch.setattr(agent, "_SIP_REMOVE_RESERVE_SECONDS", 0.05)
+    monkeypatch.setattr(sip_legs, "SIP_REMOVE_RESERVE_SECONDS", 0.05)
 
     async def stall(_request):
         await asyncio.Event().wait()
@@ -213,7 +213,7 @@ async def test_teardown_under_deadline_ends_on_time(monkeypatch):
     loop = asyncio.get_running_loop()
     start = loop.time()
     result = await asyncio.wait_for(
-        agent._drop_room(ctx, CALL_ID, deadline=start + 0.2), timeout=1.0
+        sip_legs.drop_room(ctx, CALL_ID, deadline=start + 0.2), timeout=1.0
     )
     assert result is False
     assert loop.time() - start < 0.3
@@ -268,7 +268,7 @@ async def test_teardown_past_deadline_still_tries_once():
     ctx = FakeJobContext()
     ctx.api.room.delete_room = AsyncMock()
     loop = asyncio.get_running_loop()
-    assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() - 1) is True
+    assert await sip_legs.drop_room(ctx, CALL_ID, deadline=loop.time() - 1) is True
     ctx.api.room.delete_room.assert_awaited_once()
 
 
@@ -276,14 +276,14 @@ async def test_teardown_near_deadline_gets_one_real_try(monkeypatch):
     """A shutdown just before the deadline still gives the delete a full
     reserve, not the few milliseconds left."""
     ctx = FakeJobContext()
-    monkeypatch.setattr(agent, "_SIP_REMOVE_RESERVE_SECONDS", 0.1)
+    monkeypatch.setattr(sip_legs, "SIP_REMOVE_RESERVE_SECONDS", 0.1)
 
     async def slow(_request):
         await asyncio.sleep(0.05)
 
     ctx.api.room.delete_room = AsyncMock(side_effect=slow)
     loop = asyncio.get_running_loop()
-    assert await agent._drop_room(ctx, CALL_ID, deadline=loop.time() + 0.11) is True
+    assert await sip_legs.drop_room(ctx, CALL_ID, deadline=loop.time() + 0.11) is True
     ctx.api.room.delete_room.assert_awaited_once()
 
 
@@ -299,7 +299,7 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
         calls.append(deadline)
         return next(results)
 
-    monkeypatch.setattr(agent, "_drop_room", drop)
+    monkeypatch.setattr(sip_legs, "drop_room", drop)
     state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
     await agent._drop_call_room(ctx, state, CALL_ID)
     before = asyncio.get_running_loop().time()
@@ -327,7 +327,7 @@ async def test_shutdown_skips_teardown_retry_with_no_leg_up(monkeypatch):
         calls.append(deadline)
         return False
 
-    monkeypatch.setattr(agent, "_drop_room", drop)
+    monkeypatch.setattr(sip_legs, "drop_room", drop)
     state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
     await agent._drop_call_room(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: False)
@@ -344,9 +344,9 @@ async def test_shutdown_teardown_fits_its_budget(monkeypatch):
     async def stall(_ctx, _call_id, deadline=None):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(agent, "_drop_room", stall)
+    monkeypatch.setattr(sip_legs, "drop_room", stall)
     state: dict = {"human": None, "connected": False}
-    agent._start_room_teardown(ctx, state, CALL_ID)
+    sip_legs.start_room_teardown(ctx, state, CALL_ID)
     loop = asyncio.get_running_loop()
     start = loop.time()
     await asyncio.wait_for(
@@ -368,9 +368,9 @@ async def test_shutdown_skips_retry_when_legs_left_during_join(monkeypatch):
         up["value"] = False  # the legs leave while the first try runs
         return False
 
-    monkeypatch.setattr(agent, "_drop_room", drop)
+    monkeypatch.setattr(sip_legs, "drop_room", drop)
     state: dict = {"human": None, "connected": False}
-    agent._start_room_teardown(ctx, state, CALL_ID)
+    sip_legs.start_room_teardown(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: up["value"])
     assert len(calls) == 1
 
@@ -386,9 +386,9 @@ async def test_finish_room_teardown_waits_for_a_late_teardown(monkeypatch):
         await release.wait()
         return True
 
-    monkeypatch.setattr(agent, "_drop_room", slow)
+    monkeypatch.setattr(sip_legs, "drop_room", slow)
     state: dict = {"human": None, "connected": False}
-    agent._start_room_teardown(ctx, state, CALL_ID)
+    sip_legs.start_room_teardown(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: True)
     assert not state["room_delete_task"].done()
     asyncio.get_running_loop().call_later(0.05, release.set)
@@ -403,9 +403,9 @@ async def test_finish_room_teardown_is_bounded(monkeypatch):
     async def stall(_ctx, _call_id, deadline=None):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(agent, "_drop_room", stall)
+    monkeypatch.setattr(sip_legs, "drop_room", stall)
     state: dict = {"human": None, "connected": False}
-    agent._start_room_teardown(ctx, state, CALL_ID)
+    sip_legs.start_room_teardown(ctx, state, CALL_ID)
     await asyncio.wait_for(agent.finish_room_teardown(state, CALL_ID), timeout=1.0)
     state["room_delete_task"].cancel()
     await asyncio.gather(state["room_delete_task"], return_exceptions=True)
@@ -423,8 +423,8 @@ async def test_shutdown_skips_retry_with_no_time_left(monkeypatch):
         await asyncio.sleep(0.2)
         return False
 
-    monkeypatch.setattr(agent, "_drop_room", drop)
+    monkeypatch.setattr(sip_legs, "drop_room", drop)
     state: dict = {"human": None, "connected": False}
-    agent._start_room_teardown(ctx, state, CALL_ID)
+    sip_legs.start_room_teardown(ctx, state, CALL_ID)
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: True)
     assert len(calls) == 1

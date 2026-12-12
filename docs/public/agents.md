@@ -49,7 +49,13 @@ accent's voices from `ACCENTS` in
 [`approved_voices.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/approved_voices.py):
 
 ```json
-{"voice_config": {"language": "en", "voice_id": "en-gb-csagent-10", "voice_provider": "gemini"}}
+{
+  "voice_config": {
+    "language": "en",
+    "voice_id": "en-gb-csagent-10",
+    "voice_provider": "gemini"
+  }
+}
 ```
 
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.

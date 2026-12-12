@@ -5151,8 +5151,7 @@ class FlowNodeIn(BaseModel):
     kind: Literal["start", "agent", "ring", "end"] = Field(
         description=(
             "What the step does. `start` is where a call enters. `agent` hands the "
-            "call to a voice agent. `ring` rings phones. `end` hangs up. "
-            "`ring` steps are not available yet: a save with one is refused."
+            "call to a voice agent. `ring` rings phones. `end` hangs up."
         )
     )
     agent_id: UUID | None = Field(
@@ -5176,7 +5175,11 @@ class FlowNodeIn(BaseModel):
         max_length=32,
         description=(
             "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
-            "Only on `ring` steps, which need at least one."
+            "Only on `ring` steps, which need at least one. A ring that forwards the "
+            "call rings one person; a ring an agent hands over to can list several, "
+            "and the agent calls one of them at a time. A ring that forwards the "
+            "call rings phone numbers only: a person with only a phone system "
+            "extension is reached through an agent's handover."
         ),
     )
 
@@ -5215,17 +5218,18 @@ class FlowIn(BaseModel):
         return v
 
     show_caller_number: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Show the caller's number on the phones that ring, not the Hail number. "
-            "Not available yet: a save with `true` is refused."
+            "When the caller's number cannot be shown (a hidden caller, or the "
+            "number's carrier does not pass it on), the phones show the Hail number."
         ),
     )
     recording_enabled: bool = Field(
         default=False,
         description=(
-            "Record the whole call. The caller and each person who picks up hear a "
-            "notice first. Not available yet: a save with `true` is refused."
+            "Record the whole call, whatever each agent's own recording choice. "
+            "The caller and each person who picks up hear a notice first."
         ),
     )
     language: Language = Field(

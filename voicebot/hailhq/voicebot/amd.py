@@ -259,6 +259,45 @@ def house_classifier(
     return ClassifierFailover(*classifiers), classifiers
 
 
+def build_leg_classifier(
+    org_cfgs: dict[str, ResolvedLayer] | None, language: str | None
+) -> tuple[STT, LLM] | None:
+    """The models a call flow ring's ``detect`` check uses on a leg that
+    picked up: one-shot transcription of the greeting, then the classifier
+    :func:`build_classifier` picks. Needs no session (a forward ring runs
+    before any agent). None when either cannot be built; the caller closes
+    both. ``language`` is not passed on: the one-shot model detects it."""
+    if not (settings.deepgram_api_key and settings.deepgram_model):
+        logger.warning("no greeting transcription (language=%s); skipping", language)
+        return None
+    org = (org_cfgs or {}).get("llm")
+    if org is not None and not org.fallback_enabled:
+        # The customer's own model only, as build_classifier does.
+        llm = _try_build(lambda: org_llm(org))
+        classifiers = [llm] if llm is not None else []
+    else:
+        builders: list[Callable[[], LLM | None]] = [
+            lambda: house_llm("anthropic", settings.anthropic_backup_model),
+            lambda: house_llm("openai", settings.openai_model),
+            lambda: house_llm("google", settings.google_amd_model),
+        ]
+        if org is not None:
+            builders.insert(0, lambda: org_llm(org))
+        classifiers = [m for build in builders if (m := _try_build(build)) is not None]
+    if not classifiers:
+        logger.warning("no greeting classifier; skipping the check")
+        return None
+    try:
+        stt = recheck_stt(settings.deepgram_model, settings.deepgram_api_key)
+    except Exception:
+        logger.warning("greeting check transcription setup unavailable")
+        for model in classifiers:
+            # Not awaited here: a plain client close, done by the loop.
+            asyncio.ensure_future(model.aclose())
+        return None
+    return stt, ClassifierFailover(*classifiers)
+
+
 def recheck_stt(model: str, api_key: str) -> STT:
     """One-shot Deepgram for a finished greeting. Deepgram detects the
     language only in one-shot requests, and its default is English.

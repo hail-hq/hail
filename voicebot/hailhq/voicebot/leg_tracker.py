@@ -1,7 +1,8 @@
 """The SIP participants of one call, kept as carrier legs.
 
 Each SIP participant in the room is one phone line the carrier bills: the
-caller (or the person Hail dialed), and each handover dial.
+caller (or the person Hail dialed), each handover dial, and each call flow
+forward ring dial.
 The tracker notes the ids that find the leg in the carrier's records and
 when it joined, was answered and left. The call's shutdown hands the legs
 to ``hailhq.core.call_legs.record_call_legs``.
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+from uuid import UUID
 
 from hailhq.core.call_legs import LegRecord
 from livekit import rtc
@@ -23,9 +25,21 @@ def _now() -> datetime:
 
 
 class LegTracker:
-    def __init__(self, inbound: bool, is_handover: Callable[[str], bool]) -> None:
+    """``live_legs`` maps a forward leg's identity to the leg row the ring
+    wrote at dial time (``hailhq.core.call_legs.open_live_leg``): that row
+    is updated at call end, not inserted again."""
+
+    def __init__(
+        self,
+        inbound: bool,
+        is_handover: Callable[[str], bool],
+        is_forward: Callable[[str], bool] = lambda _identity: False,
+        live_legs: dict[str, UUID | None] | None = None,
+    ) -> None:
         self._inbound = inbound
         self._is_handover = is_handover
+        self._is_forward = is_forward
+        self._live_legs = live_legs if live_legs is not None else {}
         self._legs: dict[str, dict] = {}
 
     def seen(self, participant: rtc.Participant) -> None:
@@ -34,12 +48,19 @@ class LegTracker:
             return
         attrs = participant.attributes or {}
         leg = self._legs.get(participant.identity)
+        if leg is not None and leg["left_at"] is not None:
+            # The same identity joined again: a forward ring redials a target
+            # the carrier refused under that identity. The refused leg was
+            # never answered; the new one is the leg that rings now.
+            leg = None
         if leg is None:
-            handover = self._is_handover(participant.identity)
-            leg = self._legs[participant.identity] = {
-                "role": "handover" if handover else "call",
+            identity = participant.identity
+            forward = self._is_forward(identity)
+            dialed = forward or self._is_handover(identity)
+            leg = self._legs[identity] = {
+                "role": "forward" if forward else "handover" if dialed else "call",
                 "direction": (
-                    "inbound" if self._inbound and not handover else "outbound"
+                    "inbound" if self._inbound and not dialed else "outbound"
                 ),
                 "joined_at": _now(),
                 "answered_at": None,
@@ -89,6 +110,7 @@ class LegTracker:
                 joined_at=leg["joined_at"],
                 answered_at=leg["answered_at"],
                 left_at=leg["left_at"] or now,
+                row_id=self._live_legs.get(identity),
             )
-            for leg in self._legs.values()
+            for identity, leg in self._legs.items()
         ]
