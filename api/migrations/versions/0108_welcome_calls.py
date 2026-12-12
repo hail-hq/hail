@@ -23,16 +23,16 @@ None fits, so a new table.
 Downgrade drops the table: welcome call history is lost and a user could be
 called again.
 
-Revision ID: 0106
-Revises: 0105
+Revision ID: 0108
+Revises: 0107
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0106"
-down_revision: str | None = "0105"
+revision: str = "0108"
+down_revision: str | None = "0107"
 branch_labels = None
 depends_on = None
 

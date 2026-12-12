@@ -681,12 +681,12 @@ def test_0104_makes_the_hail_mail_name_optional(empty_db: str) -> None:
     _run_alembic(empty_db, ["upgrade", "head"])
 
 
-def test_0106_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
-    """0106: one welcome call per user and per phone, the model's statuses
+def test_0108_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
+    """0108: one welcome call per user and per phone, the model's statuses
     and attempt bound, and a deleted call leaves the row."""
     from hailhq.core.welcome_calls import MAX_ATTEMPTS, STATUSES
 
-    _run_alembic(empty_db, ["upgrade", "0106"])
+    _run_alembic(empty_db, ["upgrade", "0108"])
     url = _to_libpq_url(to_sync_url(empty_db))
     insert = (
         "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
