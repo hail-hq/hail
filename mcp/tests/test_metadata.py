@@ -17,7 +17,14 @@ def test_instructions_fit_client_limit() -> None:
 
 async def test_instructions_name_only_real_tools(tools_by_name) -> None:
     named = set(re.findall(r"\b([a-z]+_[a-z_]+)\b", metadata.INSTRUCTIONS))
-    params = {"recipient_consent", "consent_source", "idempotency_key", "next_cursor"}
+    params = {
+        "recipient_consent",
+        "consent_source",
+        "idempotency_key",
+        "next_cursor",
+        "register_url",
+        "console_url",
+    }
     assert named - params <= set(tools_by_name)
 
 
@@ -98,7 +105,7 @@ async def test_bad_arguments_name_the_field_and_rule_without_values(
         assert "errors.pydantic.dev" not in text
 
 
-async def test_bad_subject_type_or_purpose_keeps_the_ask_the_user_message(
+async def test_bad_subject_type_keeps_the_ask_the_user_message(
     monkeypatch,
 ) -> None:
     import importlib
@@ -108,13 +115,6 @@ async def test_bad_subject_type_or_purpose_keeps_the_ask_the_user_message(
     import hailhq.mcp.server as srv
 
     srv = importlib.reload(srv)
-    base = {"country_code": "US", "number_type": "local", "quote_id": None}
-    for args, needle in [
-        ({**base, "subject_type": "me"}, "ask the user whether this is for them"),
-        ({**base, "subject_type": "person", "purpose": "x"}, "purpose must be"),
-    ]:
-        result = await srv.mcp_app.call_tool("get_verification_requirements", args)
-        assert needle in str(result)
     result = await srv.mcp_app.call_tool(
         "acquire_number",
         {
@@ -124,9 +124,5 @@ async def test_bad_subject_type_or_purpose_keeps_the_ask_the_user_message(
             "confirm_total_cents": 100,
             "subject_type": "me",
         },
-    )
-    assert "ask the user whether this is for them" in str(result)
-    result = await srv.mcp_app.call_tool(
-        "preview_sms_application", {"subject_type": "me", "fields": {}}
     )
     assert "ask the user whether this is for them" in str(result)

@@ -307,7 +307,8 @@ async with Client(api_key="sk-...") as client:
     )
 ```
 
-The MCP `place_call` tool takes the same `llm` object.
+The MCP `place_call` tool takes no `llm` object: an API key stays out of the
+chat. Save the endpoint once instead (below), and MCP calls use it.
 
 ## Standing, for every call
 
