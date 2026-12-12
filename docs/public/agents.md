@@ -548,7 +548,8 @@ What happens on inbound mail:
 
 1. Hail stores the mail and sends `email.received` as before.
 2. The agent answers once, to the `From` address, in the same thread. A hail-mail reply comes
-   from the address itself, and a custom-domain reply from `noreply@<domain>`. The agent reads
+   from the address itself, and a custom-domain reply from `noreply@<domain>`. Mail to an
+   [email inbox](#email-inboxes) is answered from the email inbox's address. The agent reads
    its instructions and the last 20 proven messages of the thread.
 3. Hail never answers spam, viruses, auto-replies, list mail, `noreply` senders, or other Hail
    addresses. Marketing mail sent through Hail to one person carries `List-Unsubscribe`, so it counts as
@@ -564,6 +565,30 @@ carry `agent_id`.
 An agent answering email can use `list_contacts`, `send_email`, and `send_sms`, unless its
 `tools` list leaves them out. Each text names a team member, each email names a team member or
 saved contact, and each email allows at most 3 sends.
+
+### Email inboxes
+
+Give each team its own address on one email domain, each answered by its own agent:
+
+```bash
+hail email inbox create <domain-id> --name support --agent <support-agent-id>
+hail email inbox create <domain-id> --name billing --agent <billing-agent-id> --scope anyone
+```
+
+The same call over the API is `POST /v1/email-domains/{id}/inboxes` with `name`, `agent_id` and
+`agent_scope`; `PATCH` and `DELETE /v1/email-inboxes/{id}` change and remove one. MCP:
+`create_email_inbox`, `list_email_inboxes`, `update_email_inbox`, `delete_email_inbox`.
+
+- On the hail-mail address an email inbox is `<workspace>+<name>@<base>`; on a custom domain,
+  `<name>@<domain>`. Its name cannot be the hail-mail address's own name.
+- Mail to an email inbox goes to its agent, under its own `agent_scope` (same values as
+  `email_agent_scope`). Mail to any other address on the domain goes to the domain's agent, as
+  before. An email inbox with no agent (or whose agent was deleted) falls back to the domain's agent.
+- Mail sent to two email inboxes of one domain is stored once. The first email inbox in `To`,
+  then `Cc`, picks the agent. The email's `inbox` field (and the `email.received` webhook) names it.
+- The agent replies from the email inbox's address, and `POST /v1/emails` accepts it as `from`.
+- Forwarding and the send switch stay per domain. Replies bill as usual.
+- Your plan sets how many email inboxes a workspace can have.
 
 ## Threads
 

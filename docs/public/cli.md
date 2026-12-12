@@ -180,6 +180,20 @@ hail email domain address <id> --local-prefix-name ""   # change the hail-mail a
 
 > Renamed: `hail sender-domain ...` is now `hail email domain ...`. The old name no longer exists.
 
+### Email inboxes
+
+Named addresses on one email domain, each answered by its own agent. On the hail-mail address an email inbox is `<workspace>+<name>@<base>`; on a custom domain it is `<name>@<domain>`. Without `--agent`, the domain's own agent answers it ([agents](agents.md#email-inboxes)).
+
+```bash
+hail email inbox list <domain-id>
+hail email inbox create <domain-id> --name sales --agent <agent-id>   # --scope members|anyone
+hail email inbox update <inbox-id> --name support      # rename; the address changes with it
+hail email inbox update <inbox-id> --clear-agent       # the domain's own agent answers again
+hail email inbox delete <inbox-id>                     # cannot be undone
+```
+
+`update` needs at least one of `--name`, `--agent`, `--clear-agent`, `--scope`; `--agent` and `--clear-agent` cannot be used together. `hail email get` shows the email inbox an inbound email came to. Aliases: `list`→`ls`, `delete`→`rm`.
+
 ## Whoami
 
 ```bash
