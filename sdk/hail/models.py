@@ -634,6 +634,14 @@ class EmailAttachmentUploadResponse(BaseModel):
     size_bytes: int
 
 
+class EmailInboxRef(BaseModel):
+    """The email inbox an inbound email came to."""
+
+    id: UUID
+    name: str
+    address: str
+
+
 class EmailResponse(EmailSummary):
     body_text: str | None = None
     body_html: str | None = None
@@ -654,6 +662,8 @@ class EmailResponse(EmailSummary):
     provider_received_at: datetime | None = None
     raw_url: str | None = None
     attachments: list[EmailAttachmentResponse] = []
+    # Inbound: the email inbox the mail came to, whose agent answers it.
+    inbox: EmailInboxRef | None = None
 
 
 class EmailListResponse(BaseModel):
@@ -953,6 +963,27 @@ class EmailDomainListResponse(BaseModel):
     # a send would be rejected: several verified custom domains (name one), or
     # none that can send yet. Whole-org answer, not per-page.
     default_from: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Email inboxes: named addresses on one email domain, each with its own agent.
+# --------------------------------------------------------------------------- #
+
+
+class EmailInboxResponse(BaseModel):
+    id: UUID
+    email_domain_id: UUID
+    name: str
+    # ``<workspace>+<name>@<base>`` on hail-mail, ``<name>@<domain>`` on custom.
+    address: str
+    # None: the domain's own agent answers.
+    agent_id: UUID | None = None
+    agent_scope: EmailAgentScope = "members"
+    created_at: datetime
+
+
+class EmailInboxListResponse(BaseModel):
+    items: list[EmailInboxResponse]
 
 
 class DnsProvider(BaseModel):
