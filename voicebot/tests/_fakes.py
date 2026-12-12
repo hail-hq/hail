@@ -230,10 +230,12 @@ class FakeSip:
 
 
 class FakeRoomService:
-    """``ctx.api.room``: ``remove_participant`` is an ``AsyncMock``."""
+    """``ctx.api.room``: ``remove_participant`` and ``update_subscriptions``
+    are ``AsyncMock``s."""
 
     def __init__(self) -> None:
         self.remove_participant = AsyncMock()
+        self.update_subscriptions = AsyncMock()
 
 
 class FakeLKApi:

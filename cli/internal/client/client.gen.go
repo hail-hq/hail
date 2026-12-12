@@ -2241,6 +2241,7 @@ const (
 	CallBusy                WebhookEventType = "call.busy"
 	CallCompleted           WebhookEventType = "call.completed"
 	CallFailed              WebhookEventType = "call.failed"
+	CallForwarded           WebhookEventType = "call.forwarded"
 	CallNoAnswer            WebhookEventType = "call.no_answer"
 	CallReceived            WebhookEventType = "call.received"
 	CallSummarized          WebhookEventType = "call.summarized"
@@ -2270,6 +2271,8 @@ func (e WebhookEventType) Valid() bool {
 	case CallCompleted:
 		return true
 	case CallFailed:
+		return true
+	case CallForwarded:
 		return true
 	case CallNoAnswer:
 		return true
@@ -4010,10 +4013,10 @@ type FlowIn struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeIn `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The version you last read. Hail refuses the save if the flow changed since.
@@ -4034,20 +4037,20 @@ type FlowNodeIn struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeInKind `json:"kind"`
 
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeInAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeInAnswerCheck string
 
-// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeInKind string
 
 // FlowNodeOut defines model for FlowNodeOut.
@@ -4061,7 +4064,7 @@ type FlowNodeOut struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeOutKind `json:"kind"`
 
 	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
@@ -4070,14 +4073,14 @@ type FlowNodeOut struct {
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeOutAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeOutAnswerCheck string
 
-// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeOutKind string
 
 // FlowOut defines model for FlowOut.
@@ -4094,10 +4097,10 @@ type FlowOut struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeOut `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The flow's version. Send it back with your next save.

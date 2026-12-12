@@ -20,9 +20,9 @@ only its own voices. They are Gemini voices made for that accent, on the same
 model as Charon, so they stay as long as that model does. A call keeps the
 language's code (``en``); the saved voice carries the accent. A new accent
 needs one entry here: 3 to 6 of Gemini's agent voices whose ``language_code``
-is that locale, both genders, spread over the regional accents Gemini lists
-for it (Manchester, Glasgow). Each must read a test line word for word at
-phone quality.
+is that locale (or its ``gemini_locale``), both genders, spread over the
+regional accents Gemini lists for it (Manchester, Glasgow). Each must read a
+test line word for word at phone quality.
 """
 
 from __future__ import annotations
@@ -155,6 +155,10 @@ class Accent(BaseModel):
     # BCP-47, as in Gemini's voice list: language, then region (en-GB).
     locale: str = Field(pattern=r"^[a-z]{2}-[A-Z]{2}$")
     name: str = Field(min_length=1, max_length=60)
+    # Gemini's locale for these voices when it is not ``locale``: Gemini lists
+    # Latin American Spanish as one es-419 locale, and its accent field
+    # (Mexico Spanish, Argentina Spanish) tells the countries apart.
+    gemini_locale: str | None = Field(default=None, pattern=r"^[a-z]{2}-[A-Z0-9]{2,3}$")
     voices: tuple[ApprovedVoice, ...] = Field(min_length=1)
 
     @property
@@ -368,6 +372,190 @@ ACCENTS: tuple[Accent, ...] = (
                 "en-gb-csagent-5",
                 "male",
                 "Male en-GB, Liverpool English. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="fr-CA",
+        name="French (Canada)",
+        voices=(
+            _gemini(
+                "fr-ca-csagent-1",
+                "female",
+                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-2",
+                "male",
+                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-3",
+                "female",
+                "Female fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-ca-csagent-5",
+                "male",
+                "Male fr-CA, Montreal French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="fr-FR",
+        name="French (France)",
+        voices=(
+            _gemini(
+                "fr-fr-csagent-1",
+                "female",
+                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-2",
+                "male",
+                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-11",
+                "female",
+                "Female fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "fr-fr-csagent-4",
+                "male",
+                "Male fr-FR, Paris French. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="pt-BR",
+        name="Portuguese (Brazil)",
+        voices=(
+            _gemini(
+                "pt-br-csagent-1",
+                "female",
+                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-10",
+                "male",
+                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-11",
+                "female",
+                "Female pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-br-csagent-2",
+                "male",
+                "Male pt-BR, Brazilian Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="pt-PT",
+        name="Portuguese (Portugal)",
+        voices=(
+            _gemini(
+                "pt-pt-csagent-1",
+                "female",
+                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-assistant-2",
+                "male",
+                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-csagent-2",
+                "female",
+                "Female pt-PT, Peninsular Portuguese. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "pt-pt-assistant-3",
+                "male",
+                "Male pt-PT, Peninsular Portuguese. Digital Assistant. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="es-AR",
+        name="Spanish (Argentina)",
+        gemini_locale="es-419",
+        voices=(
+            _gemini(
+                "es-419-csagent-1",
+                "female",
+                "Female es-419, Argentina Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-csagent-10",
+                "male",
+                "Male es-419, Argentina Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-csagent-12",
+                "female",
+                "Female es-419, Argentina Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-csagent-11",
+                "male",
+                "Male es-419, Argentina Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="es-MX",
+        name="Spanish (Mexico)",
+        gemini_locale="es-419",
+        voices=(
+            _gemini(
+                "es-419-csagent-7",
+                "female",
+                "Female es-419, Mexico Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-csagent-4",
+                "male",
+                "Male es-419, Mexico Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-concierge-5",
+                "female",
+                "Female es-419, Mexico Spanish. Concierge. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-419-csagent-9",
+                "male",
+                "Male es-419, Mexico Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+        ),
+    ),
+    Accent(
+        locale="es-ES",
+        name="Spanish (Spain)",
+        voices=(
+            _gemini(
+                "es-es-csagent-5",
+                "female",
+                "Female es-ES, Castilian Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-es-csagent-3",
+                "male",
+                "Male es-ES, Castilian Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-es-csagent-6",
+                "female",
+                "Female es-ES, Castilian Spanish. Call Center Agent. Read a test line word for word at phone quality.",
+            ),
+            _gemini(
+                "es-es-concierge-12",
+                "male",
+                "Male es-ES, Castilian Spanish. Concierge. Read a test line word for word at phone quality.",
             ),
         ),
     ),

@@ -97,7 +97,8 @@ Internal runbooks (not published) live in `docs/operations/`:
 [connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
 [3cx-field-notes.md](docs/operations/3cx-field-notes.md) (what a 3CX V20 admin enters to send calls to Hail, and how to read its failures),
 [knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, automatic tags and their backfill, the hosted embedding model and changing it, the size alert),
-[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand).
+[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand),
+[call-flows.md](docs/operations/call-flows.md) (how the voicebot walks a call flow, forward and handover rings, holding two lines apart, the answer check and its measurement, adding a caller number carrier, the recording switch, loop guards, forward rings to extensions (parked), reading a forward).
 
 ## Order of work
 
@@ -163,6 +164,6 @@ A voice provider (STT, TTS, LLM) goes through its LiveKit Agents plugin when one
 - Commit `.env` or `.env.local`.
 - Introduce a dashboard / web UI in v1.
 - Add a dependency without checking license compatibility with AGPLv3.
-- Add env vars without updating `.env.example` in the same commit. Exception: a setting with a working code default stays out of `.env` files; document it next to the code and in the ops doc.
+- Add env vars without updating `.env.example` in the same commit. Exception: a setting with a working code default stays out of `.env` files; document it next to the code and in the ops doc. A value that depends on where the server runs (such as a cloud location) still goes in `.env.example`, even with a code default.
 - Duplicate schemas across services (use `core/`).
 - Run destructive git operations unprompted.

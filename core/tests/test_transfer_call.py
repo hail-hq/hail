@@ -642,3 +642,40 @@ async def test_transfer_in_the_same_turn_as_a_cancel_waits_for_the_ring_to_end()
 def test_cancel_cannot_be_cut_short_or_wait_for_speech() -> None:
     assert transfer_call.CANCEL_SPEC.uninterruptible is True
     assert transfer_call.CANCEL_SPEC.waits_for_speech is False
+
+
+RING_META = {
+    "handover_targets": [{"contact_id": CID, "label": "Sam", "note": ""}],
+    "handover_ring": {
+        "key": "people",
+        "ring_seconds": 40,
+        "answer_check": "press_1",
+        "targets": [CID],
+    },
+}
+
+
+async def test_transfer_call_offers_snapshot_targets_not_agent_contacts() -> None:
+    """A call flow's handover ring: every post names the ring's targets, so
+    the API checks the person against them, not the agent's contacts. The
+    dial rings for the step's seconds with its answer check."""
+    spec = transfer_call.bind(RING_META)
+    assert spec.parameters["properties"]["contact"]["enum"] == ["Sam"]
+    ctx, api, bridge = _ctx(ROUTE, BridgeOutcome("no_answer", None, 40000))
+    await spec.execute(ctx, {"contact": "Sam"})
+    await _settled()
+    for path in ("/internal/agent/handover", SMS_PATH, EMAIL_PATH, RESULT_PATH):
+        for body in _posted(api, path):
+            assert body["flow_targets"] == [CID], path
+    route = bridge.await_args.args[0]
+    assert route.ring_seconds == 40 and route.answer_check == "press_1"
+
+
+async def test_agent_own_contacts_send_no_flow_targets() -> None:
+    spec = transfer_call.bind(META)
+    ctx, api, bridge = _ctx(ROUTE, BridgeOutcome("no_answer", None, 30000))
+    await spec.execute(ctx, {"contact": "Sam"})
+    await _settled()
+    assert all("flow_targets" not in c.args[1] for c in api.post.await_args_list)
+    route = bridge.await_args.args[0]
+    assert route.ring_seconds is None and route.answer_check is None

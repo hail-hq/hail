@@ -29,7 +29,6 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from email.utils import parseaddr
 from math import ceil
 from typing import Annotated, Any, Literal
@@ -70,30 +69,17 @@ from hailhq.core.agent_tools.send_email import (
 )
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.agent_tools.transfer_call import MAX_REASON_CHARS
-from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.browser_voice import reserve_browser_preview
 from hailhq.core.call_allowance import (
-    HANDOVER_MIN_SECONDS,
-    HANDOVER_PICKUP_SECONDS,
-    HANDOVER_RING_MINUTES,
-    available_cents,
-    cap_seconds,
-    fees_from_plan,
-    forget_price,
-    handover_dials,
-    hold,
-    hold_parts,
-    hold_until,
-    paid_minutes,
-    plan_minutes_left,
-    plan_split,
+    dial_cap,
 )
+from hailhq.core.call_flows import MAX_RING_TARGETS
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import (
     GateResult,
     SendContent,
     check_email_allowed,
-    check_handover_allowed,
     check_send_intent,
     check_send_intent_released,
     check_sms_allowed,
@@ -142,18 +128,24 @@ from hailhq.core.forward_targets import normalize_address
 from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
+    HANDOVER_PHONE_CHECK_ENABLED,
     ON_CALL_LINE,
+    PBX_CALLER_ID,
     HandoverPerson,
+    caller_extension,
     country_of,
+    dial_check,
+    forward_sms_text,
     handover_limit,
     handover_sms_text,
     has_answered_handover,
     load_handover,
     pbx_extension,
+    resolve_people,
 )
 from hailhq.core.integrations import zendesk
 from hailhq.core.integrations.store import conversation_person, usable_connection
-from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
+from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import (
     Agent,
@@ -182,7 +174,6 @@ from hailhq.core.sms_trial import (
 )
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
-from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.text_agent import (
     AGENT_CAPS_SKIP,
     CARRIER_REJECTED_SKIP,
@@ -2654,19 +2645,27 @@ async def agent_send_email(
 
 _SPOKEN_HANDOVER_UNAVAILABLE = "I can't connect you to that person right now."
 _SPOKEN_HANDOVER_DONE = "You are already connected."
-# A caller ID a connected phone system passes on to the handover: +E.164 or
-# an extension of 1 to 6 digits.
-_PBX_CALLER_ID = re.compile(r"\+[1-9][0-9]{1,14}|[0-9]{1,6}")
+# A caller ID a connected phone system passes on to the handover.
+_PBX_CALLER_ID = PBX_CALLER_ID
 
 # Wire id: a contact's uuid or ``member:<user uuid>`` (dispatch metadata
 # ``handover_targets``).
 HandoverWireId = Annotated[str, AfterValidator(normalize_contact_id)]
 
 
+# The people of a call flow's ring, from the call's job metadata. When set,
+# they replace the agent's own handover contacts for this call.
+FlowTargets = Annotated[
+    list[HandoverWireId] | None,
+    Field(max_length=MAX_RING_TARGETS),
+]
+
+
 class AgentHandoverRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call_id: UUID
     contact_id: HandoverWireId
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverResponse(BaseModel):
@@ -2700,6 +2699,7 @@ class AgentHandoverResultRequest(BaseModel):
     sms: str | None = Field(default=None, max_length=48)
     # What became of the email to the contact (``/handover-email``).
     email: str | None = Field(default=None, max_length=48)
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverNoticeRequest(BaseModel):
@@ -2711,6 +2711,10 @@ class AgentHandoverNoticeRequest(BaseModel):
     call_id: UUID
     contact_id: HandoverWireId
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    flow_targets: FlowTargets = None
+    # forward: a call flow forward ring dials the person (no agent speaks
+    # first), so the words name the Hail number and the caller instead.
+    kind: Literal["handover", "forward"] = "handover"
 
 
 class AgentHandoverSmsResponse(BaseModel):
@@ -2725,6 +2729,8 @@ class AgentHandoverEmailResponse(BaseModel):
 
 # Subject of the email a handover contact gets while the agent dials them.
 HANDOVER_EMAIL_SUBJECT = "{agent} is calling you to connect a caller"
+# Subject of the email a call flow forward ring's target gets while it rings.
+FORWARD_EMAIL_SUBJECT = "A call to {number} is ringing you now"
 HANDOVER_EMAIL_SUBJECT_NAME_CHARS = 80
 
 
@@ -2746,10 +2752,17 @@ async def _handover_result_event(
 
 
 async def _linked_person(
-    db: AsyncSession, call: Call, wire_id: str
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
 ) -> HandoverPerson | None:
     """The contact or org member behind ``wire_id``, if the call's agent
-    still links it and it still belongs to the call's org."""
+    still links it and it still belongs to the call's org. With
+    ``flow_targets`` (a call flow's ring) the person must be in that list
+    instead, and in the call's org; the call needs no agent."""
+    if flow_targets is not None:
+        if wire_id not in flow_targets:
+            return None
+        people = await resolve_people(db, call.organization_id, [wire_id])
+        return people.get(wire_id)
     if call.agent_id is None:
         return None
     agent = await db.get(Agent, call.agent_id)
@@ -2767,9 +2780,14 @@ async def _linked_person(
     return None
 
 
-async def _link_row_exists(db: AsyncSession, call: Call, wire_id: str) -> bool:
+async def _link_row_exists(
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
+) -> bool:
     """True if the call's agent has a handover link row for ``wire_id``,
-    even for a member who has since left the org."""
+    even for a member who has since left the org. With ``flow_targets``:
+    true when ``wire_id`` is in that list (the call's flow snapshot)."""
+    if flow_targets is not None:
+        return wire_id in flow_targets
     if call.agent_id is None:
         return False
     kind, value = parse_contact_id(wire_id)
@@ -2810,7 +2828,7 @@ async def agent_handover(
     number = await db.get(PhoneNumber, number_id) if number_id else None
     if number is None:
         return await _deny_handover(call, body, "carrier_route_failed")
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return deny
     via_pbx = call.provider == PBX
@@ -2830,19 +2848,17 @@ async def agent_handover(
             "contact_is_on_call",
             spoken=ON_CALL_LINE.format(name=contact.name),
         )
-    if extension is None:
-        # Any carrier, as on save: the second leg dials a person, not a
-        # number the call's carrier sells.
-        country = country_of(target)
-        try:
-            sold = country is not None and sells_in(country)
-        except Exception:  # e.g. a missing catalog file
-            sold = False
-        if not sold:
-            return await _deny_handover(call, body, "country_not_sold")
-        gate = await check_handover_allowed(db, call.organization_id, target)
-        if not gate.allowed:
-            return await _deny_handover(call, body, gate.reason or "gate")
+    refused = await dial_check(
+        db,
+        call.organization_id,
+        contact,
+        via_pbx=via_pbx,
+        need_phone_check=(
+            body.flow_targets is not None or HANDOVER_PHONE_CHECK_ENABLED
+        ),
+    )
+    if refused is not None:
+        return await _deny_handover(call, body, refused)
     try:
         trunk_id, headers = await voice_route(db, number)
     except Exception:  # an unset trunk, a deleted connection, a DB error
@@ -2856,7 +2872,10 @@ async def agent_handover(
         from_e164 = other_party
     max_seconds = None
     if call.metadata_.get(CALL_META_BILLED) and quotes_enabled():
-        max_seconds = await _handover_cap(db, call, target, hail_number)
+        agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+        max_seconds = await dial_cap(
+            db, call, target, hail_number, limit=handover_limit(agent)
+        )
         if max_seconds == 0:
             return await _deny_handover(call, body, "insufficient_funds")
     return AgentHandoverResponse(
@@ -2868,144 +2887,6 @@ async def agent_handover(
         headers=headers or None,
         max_seconds=max_seconds,
     )
-
-
-async def _handover_cap(
-    db: AsyncSession, call: Call, to_e164: str, hail_number: str | None
-) -> int | None:
-    """The handover's time limit from the balance (0: not one minute), and
-    the call's hold grown to cover it (hailhq.core.call_allowance). The time
-    already talked and the ring are priced as the call alone; the handover
-    as both lines plus the agent. The hold never shrinks: if nobody answers,
-    the call runs on under its own limit. When the price is unknown, None:
-    the agent's own handover limit applies, nothing more is held, and the
-    call's full hold counts after it ends; or 0 when the balance is 0 or
-    below, since plan minutes cannot be set aside without a price."""
-    caller = call.from_e164 if call.direction == "inbound" else hail_number
-    main = {
-        "direction": call.direction,
-        "carrier": call.provider,
-        "number_e164": call.to_e164 or "",
-        "caller_e164": caller or "",
-    }
-    second = {
-        "direction": "outbound",
-        "carrier": call.provider,
-        "number_e164": to_e164,
-        "caller_e164": hail_number or "",
-    }
-    org = str(call.organization_id)
-    alone, both = await asyncio.gather(
-        quote_call_price(org, [main]),
-        quote_call_price(org, [main, second]),
-    )
-    # The agent's own handover limit: the voicebot stops the handover there.
-    limit = handover_limit(
-        await db.get(Agent, call.agent_id) if call.agent_id else None
-    )
-    if alone is None or both is None:
-        # The agent's own handover limit, nothing more held: a slow price
-        # check must not cut off callers who have the credit. The second
-        # line's price is unknown, so the call's full hold counts after it
-        # ends.
-        if await get_balance_cents(db, call.organization_id) <= 0:
-            logger.warning("handover price unknown for call %s; no credits", call.id)
-            return 0
-        logger.warning("handover price unknown for call %s; agent limit", call.id)
-        # Under the lock, like the priced path, so a handover racing this one
-        # reads this dial.
-        await org_lock(db, call.organization_id)
-        # The call can now run until the handover limit ends: keep its hold
-        # counting until then.
-        await forget_price(
-            db,
-            call.id,
-            hold_until(
-                datetime.now(timezone.utc),
-                (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + limit,
-            ),
-        )
-        await db.commit()
-        return None
-    per_minute, per_call = both.cents_per_minute, both.cents_per_call
-    await org_lock(db, call.organization_id)
-    # Read under the lock: each earlier approved dial is counted, even one
-    # whose result the voicebot has not posted yet.
-    tries = await handover_dials(db, call.id)
-    now = datetime.now(timezone.utc)
-    since = call.answered_at or call.started_at or call.requested_at
-    used = ceil(max(0.0, (now - since).total_seconds()) / 60)
-    # Each earlier handover dial may have billed the second line: up to a
-    # minute (it picked up and failed the pickup check) and its per-call fee.
-    # Counted for every dial: Hail cannot tell which ones picked up, so it
-    # holds more.
-    talked = used + HANDOVER_RING_MINUTES
-    # The workspace's plan pays first (hailhq.core.call_allowance): the time
-    # talked and the ring at the call's own plan share, then the handover.
-    plan_left = (
-        await plan_minutes_left(db, call.organization_id, exclude=call.id, now=now)
-        if both.plan_minutes_per_minute > 0
-        or alone.plan_minutes_per_minute > 0
-        or both.plan_minutes_per_call > 0
-        or alone.plan_minutes_per_call > 0
-        else Decimal(0)
-    )
-    # The per-call fees first, as at call start: the call's own, then this
-    # dial's and each earlier dial's, from the plan while its minutes cover
-    # them. One by one, so the call keeps a fee the plan paid at start.
-    dial_fee = per_call - alone.cents_per_call
-    # Fee shares add up across lines (CallQuote), so the dial's is the rest.
-    dial_fee_plan = max(
-        Decimal(0), both.plan_minutes_per_call - alone.plan_minutes_per_call
-    )
-    fee_paid, plan_left, fee_plan = fees_from_plan(
-        plan_left,
-        [(alone.cents_per_call, alone.plan_minutes_per_call)]
-        + [(dial_fee, dial_fee_plan)] * (tries + 1),
-    )
-    talked_on_plan = (
-        min(talked, int(plan_left // alone.plan_minutes_per_minute))
-        if alone.plan_minutes_per_minute > 0
-        else 0
-    )
-    plan_left -= alone.plan_minutes_per_minute * talked_on_plan
-    spent = (
-        alone.cents_per_minute * talked
-        - alone.plan_cents_per_minute * talked_on_plan
-        + (per_minute - alone.cents_per_minute + per_call - alone.cents_per_call)
-        * tries
-        + per_call
-        - fee_paid
-    )
-    available = await available_cents(
-        db, call.organization_id, exclude=call.id, now=now
-    )
-    # spent goes in as the fee, so the check rounds the same sum hold() stores.
-    affordable, on_plan = plan_split(available, plan_left, both, spent)
-    # Both lines run from pickup; the limit starts after the pickup check.
-    seconds = min(cap_seconds(affordable, HANDOVER_PICKUP_SECONDS), limit)
-    if seconds < HANDOVER_MIN_SECONDS:
-        seconds = 0
-    if seconds > 0:
-        # Hold only the minutes the handover can use.
-        minutes = paid_minutes(seconds, HANDOVER_PICKUP_SECONDS)
-        cents, plan = hold_parts(both, spent, minutes, on_plan)
-        await hold(
-            db,
-            call.id,
-            cents,
-            hold_until(
-                now, (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + seconds
-            ),
-            cents_per_minute=per_minute,
-            cents_per_call=per_call,
-            dial=True,
-            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
-            + plan
-            + fee_plan,
-        )
-    await db.commit()
-    return seconds
 
 
 async def _deny_handover(
@@ -3046,7 +2927,7 @@ async def _notice_start(
         return "failed" if prior.status in failed_statuses else "sent"
     if call.status != "in_progress":
         return "skipped:call_ended"
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return "skipped:no_contact"
     # A second dial to the same person on this call sends nothing more. Not
@@ -3095,14 +2976,24 @@ def _notice_meta(call: Call, body: AgentHandoverNoticeRequest) -> dict[str, str]
     }
 
 
+def _hail_number(call: Call) -> str:
+    """The Hail number on the call: inbound rang it, outbound dials from it."""
+    return (call.to_e164 if call.direction == "inbound" else call.from_e164) or ""
+
+
 async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRequest):
-    """The agent's name and the words of the text and the email."""
+    """The agent's name and the words of the text and the email. A forward
+    ring names no agent: the name is None."""
+    caller = _other_party(call)
+    # On a phone system call a colleague's extension is named too: it is no
+    # hidden number. A carrier call names only a full number.
+    pbx = call.provider == PBX
+    shown = caller if is_e164(caller) or (pbx and caller_extension(caller)) else None
+    if body.kind == "forward":
+        return None, forward_sms_text(_hail_number(call), shown, pbx=pbx)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"
-    caller = _other_party(call)
-    words = handover_sms_text(
-        agent_name, caller if is_e164(caller) else None, body.reason
-    )
+    words = handover_sms_text(agent_name, shown, body.reason, pbx=pbx)
     return agent_name, words
 
 
@@ -3277,14 +3168,18 @@ async def agent_handover_email(
         )
 
     agent_name, words = await _notice_text(db, call, body)
-    # The name goes in a header: one line, kept short.
-    subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+    if agent_name is None:
+        subject = FORWARD_EMAIL_SUBJECT.format(number=_hail_number(call))
+    else:
+        # The name goes in a header: one line, kept short.
+        subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+        subject = HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent")
     email = Email(
         organization_id=org,
         email_domain_id=sd.id,
         from_address=from_address_for(sd, None),
         to_addresses=[to],
-        subject=HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent"),
+        subject=subject,
         body_text=words,
         status="queued",
         provider="ses",
@@ -3333,8 +3228,10 @@ async def agent_handover_result(
         return {"ok": False}
     # The dial already happened. Record it even if the person left the org
     # since: the link row still exists, only the name is gone.
-    contact = await _linked_person(db, call, body.contact_id)
-    if contact is None and not await _link_row_exists(db, call, body.contact_id):
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
+    if contact is None and not await _link_row_exists(
+        db, call, body.contact_id, body.flow_targets
+    ):
         return {"ok": False}
     recorded = await _handover_result_event(db, call.id, body.tool_invocation_id)
     if recorded is not None:

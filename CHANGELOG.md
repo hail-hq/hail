@@ -4,12 +4,26 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.56.0] (2026-12-12)
+
+Your call flow can ring your phone, record the whole call, and show your caller's number on the phones it rings.
+Your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English.
+
+Component versions cut alongside this release:
+**`cli-v0.49.0`** (Homebrew + GitHub Releases).
+Two database migrations: a new call flow shows the caller's number by default, and an index for the calls a flow connects to a phone.
+
 ### Added
 
+- Call flows: a step can ring your phone before your agent, or instead of it. Turn on the answer check, and the person who picks up presses 1 to take the call. A voicemail can't take it by mistake.
+- Call flows: record the whole call. The caller and each person who picks up hear a notice first, and you can show the caller's number on the phones that ring.
+- Webhooks: you get a `call.forwarded` event when your call flow connects the caller to a phone.
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
+- Calls: your agent can speak Spanish from Spain, Mexico or Argentina, Portuguese from Brazil or Portugal, and French from France or Canada, with 4 voices for each.
 
 ### Changed
 
+- Self-host: set the Google Cloud location of Gemini speech, chat and document search one by one, to run each where Google answers your server fastest (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_CHAT_LOCATION`, `GOOGLE_CLOUD_EMBEDDING_LOCATION`).
 - Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
 - Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
@@ -20,6 +34,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+- Calls: your agent answers as soon as the other person stops talking, even when the speech-to-text is slow to finish their words. Before, it could stay silent until they spoke again.
 
 ## [0.55.0] (2026-12-11)
 

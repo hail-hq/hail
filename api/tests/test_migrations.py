@@ -279,6 +279,22 @@ def test_call_events_summarized_marker_is_unique(empty_db: str) -> None:
         assert _index_def(conn, "call_events_analyzed_uniq") is None
 
 
+def test_open_forward_legs_index_up_and_down(empty_db: str) -> None:
+    """0107 indexes only the open forward legs by phone, for the loop
+    check before each forward dial; its downgrade drops the index."""
+    _run_alembic(empty_db, ["upgrade", "head"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url) as conn:
+        indexdef = _index_def(conn, "call_legs_live_forward_idx")
+        assert indexdef is not None, "call_legs_live_forward_idx missing"
+        assert "(to_e164)" in indexdef
+        assert "'forward'" in indexdef
+        assert "left_at IS NULL" in indexdef
+    _run_alembic(empty_db, ["downgrade", "0106"])
+    with psycopg.connect(url) as conn:
+        assert _index_def(conn, "call_legs_live_forward_idx") is None
+
+
 def test_0083_renames_call_analyzed(empty_db: str) -> None:
     """0083 moves the old marker and claim rows and the subscriptions that
     list call.analyzed (or call.transcribed, its name before merge) to the

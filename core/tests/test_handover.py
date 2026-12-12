@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from hailhq.core import handover
@@ -13,7 +14,7 @@ from hailhq.core.handover import (
     replace_handover,
     validate_handover,
 )
-from hailhq.core.models import Agent, Contact
+from hailhq.core.models import Agent, Contact, PhoneCheck, PhoneNumber
 
 
 async def _agent_and_contacts(s, *phones):
@@ -521,3 +522,141 @@ async def test_validate_handover_checks_the_extension(
     else:
         with pytest.raises(HandoverInvalid, match="no phone number or extension"):
             await validate_handover(async_session, org, items)
+
+
+# Dial-time checks (call flows) ---------------------------------------------
+
+
+async def _checked(s, org, phone, *, stopped=False) -> None:
+    now = datetime.now(timezone.utc)
+    s.add(
+        PhoneCheck(
+            organization_id=org,
+            phone_e164=phone,
+            method="sms",
+            verified_at=now,
+            stopped_at=now if stopped else None,
+        )
+    )
+    await s.flush()
+
+
+def _person(phone=None, extension=None) -> HandoverPerson:
+    return HandoverPerson(str(uuid.uuid4()), "Sam Lee", phone, None, extension)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["ok", "no_phone", "unchecked_phone", "stopped", "hail_number", "unsold", "gate"],
+)
+async def test_dial_check_each_reason(async_session, case) -> None:
+    org = uuid.uuid4()
+    phone = {
+        "no_phone": None,
+        # The Ofcom drama range: valid for a check, but never checked here.
+        "unchecked_phone": "+447700900123",
+        "unsold": "+88213000000",
+    }.get(case, "+14155550131")
+    if case not in ("no_phone", "unchecked_phone"):
+        await _checked(async_session, org, phone, stopped=case == "stopped")
+    if case == "hail_number":
+        async_session.add(
+            PhoneNumber(
+                organization_id=uuid.uuid4(),
+                e164=phone,
+                country_code="US",
+                number_type="local",
+                provider="twilio",
+                provisioning_state="active",
+            )
+        )
+    if case == "gate":
+        await add_suppression(
+            async_session,
+            organization_id=org,
+            recipient=phone,
+            channel="voice",
+            reason="manual",
+            source="test",
+        )
+    await async_session.flush()
+    reason = await handover.dial_check(
+        async_session, org, _person(phone), via_pbx=False, need_phone_check=True
+    )
+    expected = {
+        "ok": None,
+        "no_phone": "no_phone",
+        "unchecked_phone": "unchecked_phone",
+        "stopped": "unchecked_phone",
+        "hail_number": "hail_number",
+        "unsold": "country_not_sold",
+    }
+    if case == "gate":
+        assert reason  # the gate's own reason, else "gate"
+        assert reason not in expected.values()
+    else:
+        assert reason == expected[case]
+
+
+async def test_dial_check_agent_contact_skips_phone_checks(async_session) -> None:
+    # An agent's own handover contacts keep today's checks: no phone check.
+    reason = await handover.dial_check(
+        async_session,
+        uuid.uuid4(),
+        _person("+14155550132"),
+        via_pbx=False,
+        need_phone_check=False,
+    )
+    assert reason is None
+
+
+async def test_dial_check_extension_skips_on_pbx(async_session) -> None:
+    person = _person(None, extension="201")
+    assert (
+        await handover.dial_check(
+            async_session, uuid.uuid4(), person, via_pbx=True, need_phone_check=True
+        )
+        is None
+    )
+    # A carrier call never dials an extension.
+    assert (
+        await handover.dial_check(
+            async_session, uuid.uuid4(), person, via_pbx=False, need_phone_check=True
+        )
+        == "no_phone"
+    )
+
+
+async def test_handover_targets_from_flow_targets_not_agent_rows(async_session) -> None:
+    _org, agent, (linked, flow_a, flow_b, no_phone) = await _agent_and_contacts(
+        async_session, "+14155550141", "+14155550142", "+14155550143", None
+    )
+    await replace_handover(async_session, agent.id, [HandoverItem(str(linked.id), "x")])
+    await async_session.flush()
+    targets = await handover_targets(
+        async_session,
+        agent.id,
+        "+14155550143",
+        flow_targets=[
+            str(flow_b.id),
+            str(flow_a.id),
+            str(no_phone.id),
+            str(uuid.uuid4()),
+        ],
+    )
+    assert [t["contact_id"] for t in targets] == [str(flow_b.id), str(flow_a.id)]
+    assert targets[0]["on_call"] is True
+    assert "on_call" not in targets[1]
+    assert all(t["note"] == "" for t in targets)
+    assert all("+1415" not in str(t) for t in targets)
+
+
+async def test_handover_targets_flow_targets_of_other_org_dropped(
+    async_session,
+) -> None:
+    _org, agent, _ = await _agent_and_contacts(async_session)
+    _other, _, (foreign,) = await _agent_and_contacts(async_session, "+14155550144")
+    assert (
+        await handover_targets(async_session, agent.id, flow_targets=[str(foreign.id)])
+        == []
+    )

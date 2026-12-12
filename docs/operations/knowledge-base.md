@@ -126,11 +126,11 @@ The request is `{"model", "input", "dimensions"}`. Every vector is L2-normalized
 
 Measured 2026-11-24 with 6 invented manual sections and 14 questions in 7 languages, 1536 dimensions:
 
-| Model                    | Endpoint                                                     | Right piece first | Right piece cosine | Off-topic best | Floor to set |
-| ------------------------ | ------------------------------------------------------------ | ----------------- | ------------------ | -------------- | ------------ |
+| Model                    | Endpoint                                                                                                      | Right piece first | Right piece cosine | Off-topic best | Floor to set |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------ | -------------- | ------------ |
 | `gemini-embedding-001`   | Vertex AI `:predict` (measured on `generativelanguage.googleapis.com/v1beta/openai/embeddings`, same vectors) | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
-| `text-embedding-3-small` | `api.openai.com/v1/embeddings`                               | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
-| `text-embedding-3-large` | `api.openai.com/v1/embeddings`                               | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
+| `text-embedding-3-small` | `api.openai.com/v1/embeddings`                                                                                | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
+| `text-embedding-3-large` | `api.openai.com/v1/embeddings`                                                                                | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
 
 One request takes 0.3 to 0.5 s from Europe. A question in one language finds an English piece with no word in common.
 
