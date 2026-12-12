@@ -26,7 +26,8 @@ spoken lines, such as the AI line, are said in the call's language.
 An unsupported code is refused with `422`. So is a language that the
 active speech-to-text or text-to-speech provider in your workspace
 settings cannot handle, unless fallback is on for that provider. With
-fallback on, Hail uses its own provider for that call instead.
+fallback on, Hail uses its own provider for that call instead. Saving an
+agent that answers calls runs the same check.
 
 ## Supported languages
 
@@ -87,8 +88,8 @@ What the columns mean:
 - **Voices**: the providers with voices in this language. Any of them can
   be the active text-to-speech provider in your workspace settings for a
   call in this language.
-  English (`en`) also has regional accents with their own Gemini voices.
-  See [Voices](#voices).
+  English (`en`), Spanish (`es`), Portuguese (`pt`) and French (`fr`) also
+  have regional accents with their own Gemini voices. See [Voices](#voices).
 
 ## Voices
 
@@ -101,14 +102,19 @@ speech key in your workspace settings. Any other voice is refused with
 `422`.
 
 A call with `agent_id` merges its `voice_config` over the agent's, key by
-key. While the call keeps the agent's `language` and names no voice, it
-keeps the agent's voice. A call that sets a new `language` uses that
-language's default voice, unless it also sends a `voice_id`.
+key. A call that names no voice keeps the agent's voice in the agent's
+`language`, and in a new `language` when Hail's voice list says that voice
+speaks it.
+Otherwise it uses that language's default voice. An accent voice speaks only
+its own base language (`en`, `es`, `pt` or `fr`). A voice from the provider of your own speech key stays,
+and Hail checks it with that key.
 
-English has regional accents: British, Australian, Canadian, Irish,
-Indian, New Zealand and South African. Each accent has its own Gemini
-voices. To use one, keep `language` as `en` and set `voice_id` to one of
-that accent's voices. In the console, each accent is its own entry in the
+Regional accents: British, Australian, Canadian, Irish, Indian, New
+Zealand and South African English; Spanish from Spain, Mexico and
+Argentina; Portuguese from Brazil and Portugal; French from France and
+Canada. Each accent has its own Gemini voices. To use one, keep `language`
+as the base code (`en`, `es`, `pt`, `fr`) and set `voice_id` to one of that
+accent's voices. In the console, each accent is its own entry in the
 language list under
 [Language and voice](https://hail.so/console/calls/settings).
 [Agents](agents.md) shows the same choice in the API.

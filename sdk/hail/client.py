@@ -127,6 +127,8 @@ class _CallsResource:
         required — the server 422s without
         it. ``language`` is the call's spoken language for both STT and TTS
         as a lowercase ISO 639-1 code (e.g. ``"fr"``); omit for English.
+        With ``agent_id``, the agent's voice stays when Hail's voice list
+        says it speaks ``language``; otherwise the language's default voice.
         STT provider selection is console-BYO-only (no per-call override) —
         configure it on the organization to pin a provider.
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —

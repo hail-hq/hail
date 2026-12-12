@@ -57,7 +57,11 @@ from hailhq.core.http_tools import (
 from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, PhoneNumber
-from hailhq.core.provider_config import own_tts_key_provider, provider_cipher
+from hailhq.core.provider_config import (
+    load_org_provider_configs,
+    own_tts_key_provider,
+    provider_cipher,
+)
 from hailhq.core.schemas import (
     AgentCreate,
     AgentListResponse,
@@ -70,6 +74,7 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
+from hailhq.core.voice_check import language_problem, own_voice_problem
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -253,6 +258,27 @@ async def _saved_voice(
         raise HTTPException(422, str(exc)) from exc
 
 
+async def _check_voice(
+    db: AsyncSession, organization_id: UUID, voice: VoiceConfig
+) -> None:
+    """422 when an agent that takes calls has a voice or language that cannot
+    work on a call: the checks ``POST /calls`` runs
+    (``hailhq.core.voice_check``). No language on the agent: the workspace's,
+    as on a call. A provider that does not answer lets the save through."""
+    rows = await load_org_provider_configs(db, organization_id)
+    if voice.language is None and rows.get("tts") is not None:
+        voice = voice.model_copy(
+            update={"language": (rows["tts"].params or {}).get("language")}
+        )
+    problem = language_problem(rows, voice.language) or await own_voice_problem(
+        rows, voice
+    )
+    if problem is not None:
+        raise unprocessable(
+            problem.message, loc=["body", "voice_config", problem.field]
+        )
+
+
 @router.post(
     "",
     response_model=AgentResponse,
@@ -274,6 +300,9 @@ async def create_agent(
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
+    voice = await _saved_voice(db, principal.organization_id, body.voice_config)
+    if body.voice_enabled:
+        await _check_voice(db, principal.organization_id, voice)
     agent = Agent(
         organization_id=principal.organization_id,
         name=body.name,
@@ -282,9 +311,7 @@ async def create_agent(
         ai_disclosure=body.ai_disclosure,
         recording_enabled=body.recording_enabled,
         ai_disclosure_line=body.ai_disclosure_line,
-        voice_config=(
-            await _saved_voice(db, principal.organization_id, body.voice_config)
-        ).model_dump(mode="json"),
+        voice_config=voice.model_dump(mode="json"),
         tools=_with_handover_tool(tools, bool(handover)),
         max_duration_seconds=body.max_duration_seconds,
         handover_max_duration_seconds=body.handover_max_duration_seconds,
@@ -405,11 +432,34 @@ async def update_agent(
             # JSONB voice_config column would write JSON null and break every
             # read of the agent and every call it answers.
             changes.pop(field)
+    saved = agent.voice_config or {}
+    # The saved voice resent with another provider is a new choice too.
+    new_provider = "voice_config" in changes and (
+        body.voice_config.voice_provider not in (None, saved.get("voice_provider"))
+    )
     if "voice_config" in changes:
-        voice_config = await _saved_voice(
+        voice = await _saved_voice(
             db, principal.organization_id, body.voice_config, agent.voice_config
         )
-        changes["voice_config"] = voice_config.model_dump(mode="json")
+        changes["voice_config"] = voice.model_dump(mode="json")
+    else:
+        # Saved before today's rules: read as is, never validated again.
+        voice = VoiceConfig.model_construct(
+            voice_id=saved.get("voice_id"),
+            voice_provider=saved.get("voice_provider"),
+            language=saved.get("language"),
+        )
+    # Checked when an agent that takes calls gets a new voice or language,
+    # and when it starts taking calls. Resending the saved pair (the console
+    # sends voice_config on every save) is not checked again: a later
+    # workspace change must not block an unrelated edit.
+    if changes.get("voice_enabled", agent.voice_enabled) and (
+        not agent.voice_enabled
+        or new_provider
+        or (voice.voice_id, voice.language)
+        != (saved.get("voice_id"), saved.get("language"))
+    ):
+        await _check_voice(db, principal.organization_id, voice)
     if changes.get("knowledge") and not agent.knowledge:
         # Only turning it on is checked: re-sending true changes nothing.
         await _check_knowledge_on(db, principal.organization_id)

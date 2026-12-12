@@ -1710,7 +1710,8 @@ async def test_byo_elevenlabs_tts_with_cartesia_only_language_422(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 422, resp.text
-    assert "elevenlabs" in resp.text
+    assert "elevenlabs" not in resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "voice_config", "language"]
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 
@@ -1746,8 +1747,8 @@ async def test_byo_stt_incapable_language_without_fallback_422(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 422, resp.text
-    assert "speechmatics" in resp.text
-    assert "gu" in resp.text
+    assert "speechmatics" not in resp.text
+    assert "Gujarati" in resp.text
     livekit_mock.dispatch_agent.assert_not_awaited()
 
 
@@ -2071,7 +2072,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert livekit_mock.create_room.await_count == 5
 
 
-def test_agent_voice_config_merges_key_by_key() -> None:
+async def test_agent_voice_config_merges_key_by_key() -> None:
     """A request voice_config sets only the keys it sends. The agent's voice
     stays only while the request names no voice and keeps the language."""
 
@@ -2090,34 +2091,156 @@ def test_agent_voice_config_merges_key_by_key() -> None:
             to="+14155559999", recipient_consent=True, agent_id=uuid.uuid4(), **extra
         )
 
-    def merged(voice_config, saved):
-        out = apply_agent_defaults(call(voice_config=voice_config), agent(saved))
+    async def merged(voice_config, saved):
+        out = await apply_agent_defaults(call(voice_config=voice_config), agent(saved))
         vc = out.voice_config
         return vc.voice_id, vc.voice_provider, vc.language
 
     saved = {"voice_id": "v9", "voice_provider": "cartesia", "language": "fr"}
     # Same language: the agent's voice stays, with its provider.
-    assert merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
-    assert merged({}, saved) == ("v9", "cartesia", "fr")
-    # A new language: the voice was chosen for the old one, so it goes.
-    assert merged({"language": "de"}, saved) == (None, None, "de")
+    assert await merged({"language": "fr"}, saved) == ("v9", "cartesia", "fr")
+    assert await merged({}, saved) == ("v9", "cartesia", "fr")
+    # A new language Hail's voice list does not confirm: the voice goes.
+    assert await merged({"language": "de"}, saved) == (None, None, "de")
     # A new voice without a provider drops the agent's provider.
-    assert merged({"voice_id": "other"}, saved) == ("other", None, "fr")
-    assert merged({"voice_id": "other", "voice_provider": "elevenlabs"}, saved) == (
+    assert await merged({"voice_id": "other"}, saved) == ("other", None, "fr")
+    assert await merged(
+        {"voice_id": "other", "voice_provider": "elevenlabs"}, saved
+    ) == (
         "other",
         "elevenlabs",
         "fr",
     )
     # A provider alone never pairs with the agent's voice.
-    assert merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
-    assert merged({"voice_id": None}, saved) == (None, None, "fr")
+    assert await merged({"voice_provider": "elevenlabs"}, saved) == (None, None, "fr")
+    assert await merged({"voice_id": None}, saved) == (None, None, "fr")
     # No saved language means English.
     english = {"voice_id": "v9", "voice_provider": "cartesia"}
-    assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    assert await merged({"language": "en"}, english) == ("v9", "cartesia", "en")
     # No request voice_config: the agent's whole voice_config.
-    out = apply_agent_defaults(call(), agent(saved))
+    out = await apply_agent_defaults(call(), agent(saved))
     assert out.voice_config.voice_id == "v9"
-    assert merged({"language": "de"}, None) == (None, None, "de")
+    assert await merged({"language": "de"}, None) == (None, None, "de")
+
+
+async def test_agent_voice_stays_in_the_workspace_language() -> None:
+    """An agent with no language speaks the workspace's. A call that sends
+    that language is not a new language, so the agent's voice stays."""
+    agent = SimpleNamespace(
+        system_prompt="Hi.",
+        first_message=None,
+        ai_disclosure=True,
+        recording_enabled=None,
+        voice_config={"voice_id": "v9", "voice_provider": "cartesia"},
+        tools=None,
+    )
+    call = CallCreate(
+        to="+14155559999",
+        recipient_consent=True,
+        agent_id=uuid.uuid4(),
+        voice_config={"language": "de"},
+    )
+    out = (
+        await apply_agent_defaults(call, agent, workspace_language="de")
+    ).voice_config
+    assert (out.voice_id, out.voice_provider, out.language) == ("v9", "cartesia", "de")
+    # Another language is a new one: Hail's voice list decides.
+    out = (
+        await apply_agent_defaults(call, agent, workspace_language="fr")
+    ).voice_config
+    assert (out.voice_id, out.language) == (None, "de")
+    # A call that clears the language speaks the workspace's: same language.
+    cleared = CallCreate(
+        to="+14155559999",
+        recipient_consent=True,
+        agent_id=uuid.uuid4(),
+        voice_config={"language": None},
+    )
+    out = (
+        await apply_agent_defaults(cleared, agent, workspace_language="de")
+    ).voice_config
+    assert out.voice_id == "v9"
+
+
+async def test_post_calls_agent_without_language_keeps_its_voice_in_the_workspace_language(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="cartesia",
+            params={"language": "de"},
+            fallback_enabled=False,
+            is_active=True,
+        )
+    )
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "v9", "voice_provider": "cartesia"},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "voice_config": {"language": "de"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    vc = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]["voice_config"]
+    assert (vc["voice_id"], vc["language"]) == ("v9", "de")
+
+
+async def test_post_calls_with_agent_whose_saved_voice_is_invalid_422(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    from hailhq.core.models import Agent
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Answer questions about opening hours.",
+        voice_config={"voice_id": "agent-voice", "language": "xx"},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "agent_id"]
+    assert "(language)" in resp.json()["detail"][0]["msg"]
+    assert f"PATCH /v1/agents/{agent.id}" in resp.json()["detail"][0]["msg"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
 
 
 async def test_post_calls_rejects_a_paused_agent(

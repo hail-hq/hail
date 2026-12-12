@@ -48,6 +48,8 @@ log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
 _cache: dict[tuple[str, str, str], tuple[float, dict]] = {}
 _catalogue_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# ElevenLabs model lists by key fingerprint, for the API's voice check.
+_model_cache: dict[str, tuple[float, list]] = {}
 # Each preset provider keeps one saved default voice (tts_preset). Every other
 # voice comes from the provider's own list, cached here. AssemblyAI has no list.
 _PRESET_LIST_TTL = 900.0
@@ -377,16 +379,13 @@ async def _provider_catalogue(provider: str, model: str, key: str) -> dict:
         cached = _cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < 900:
             return cached[1]
-        headers = (
-            {"Authorization": f"Bearer {key}", "Cartesia-Version": HEADERS_VERSION}
-            if provider == "cartesia"
-            else {"xi-api-key": key}
-        )
-        async with httpx.AsyncClient(timeout=15, headers=headers) as client:
+        async with httpx.AsyncClient(
+            timeout=15, headers=_headers(provider, key)
+        ) as client:
             rows = await _pages(client, provider)
             models = []
             if provider == "elevenlabs":
-                response = await client.get("https://api.elevenlabs.io/v1/models")
+                response = await client.get(ELEVENLABS_MODELS_URL)
                 response.raise_for_status()
                 models = response.json()
                 if not isinstance(models, list) or not all(
@@ -844,6 +843,51 @@ async def is_hail_voice(
     return False
 
 
+async def voice_speaks(
+    voice_id: str, provider: str | None, language: str, saved_language: str
+) -> bool | None:
+    """Whether Hail's voice list for ``language`` has this voice.
+
+    True: the list has it, or it is a voice of a preset provider the list
+    marks ``multilingual`` (one preset voice speaks every language its
+    provider supports). An accent voice (``ACCENTS``) is made for its own
+    language only, as the list marks it. False: it is one of Hail's voices
+    (checked against ``saved_language``, the language it was chosen for) and
+    the list does not have it, or the lists could not tell. None: it is not
+    one of Hail's voices (a voice on the workspace's own key), so the list
+    cannot tell.
+    """
+    provider = provider or default_voice_owner(voice_id)
+    accent = next(
+        (
+            a
+            for a in ACCENTS
+            for v in a.voices
+            if provider in (None, v.provider)
+            and _same_voice(v.provider, v.voice_id, voice_id)
+        ),
+        None,
+    )
+    if accent is not None:
+        return accent.language == language
+    catalogue = await voice_catalogue(language, include_direct=True)
+    for voice in catalogue["voices"]:
+        if provider not in (None, voice["provider"]):
+            continue
+        if _same_voice(voice["provider"], voice["id"], voice_id):
+            return True
+        if (
+            voice.get("multilingual")
+            and voice["provider"] == provider
+            and await is_preset_voice(provider, voice_id)
+        ):
+            return True
+    if catalogue["partial"]:
+        return False
+    offered = await is_hail_voice(provider, voice_id, saved_language)
+    return None if offered is False else False
+
+
 async def with_voice_provider(
     voice_config: VoiceConfig,
     saved: Mapping[str, Any] | None = None,
@@ -1034,6 +1078,14 @@ _PLAIN_VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CARTESIA_VOICES_URL = "https://api.cartesia.ai/voices"
 ELEVENLABS_VOICES_URL = "https://api.elevenlabs.io/v1/voices"
 ELEVENLABS_SPEECH_URL = "https://api.elevenlabs.io/v1/text-to-speech"
+ELEVENLABS_MODELS_URL = "https://api.elevenlabs.io/v1/models"
+
+
+def _headers(provider: str, key: str) -> dict[str, str]:
+    """Request headers for Cartesia or ElevenLabs with ``key``."""
+    if provider == "cartesia":
+        return {"Authorization": f"Bearer {key}", "Cartesia-Version": HEADERS_VERSION}
+    return {"xi-api-key": key}
 
 
 def plain_voice_id(voice_id: object) -> str | None:
@@ -1063,12 +1115,7 @@ async def validate_voice_language(
         raise ValueError(
             "Voice support could not be verified. Choose a suggested voice or update Advanced."
         )
-    headers = (
-        {"Authorization": f"Bearer {key}", "Cartesia-Version": HEADERS_VERSION}
-        if provider == "cartesia"
-        else {"xi-api-key": key}
-    )
-    async with httpx.AsyncClient(timeout=15, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_headers(provider, key)) as client:
         if provider == "cartesia":
             response = await client.get(join_url(CARTESIA_VOICES_URL, segment))
             response.raise_for_status()
@@ -1078,7 +1125,7 @@ async def validate_voice_language(
         elif provider == "elevenlabs":
             response = await client.get(join_url(ELEVENLABS_VOICES_URL, segment))
             response.raise_for_status()
-            models = await client.get("https://api.elevenlabs.io/v1/models")
+            models = await client.get(ELEVENLABS_MODELS_URL)
             models.raise_for_status()
             choices = elevenlabs_choices(
                 [response.json()], models.json(), language, model, allow_private=True
@@ -1089,3 +1136,70 @@ async def validate_voice_language(
         raise ValueError(
             "This voice's support for the language and model could not be verified. Choose a suggested voice or update Advanced."
         )
+
+
+async def voice_found(provider: str, voice_id: str, key: str) -> bool:
+    """Whether ``provider`` (Cartesia or ElevenLabs) has ``voice_id`` for this key.
+
+    False for an id that is not a plain voice id, and for the provider's own
+    "no such voice" answer: 404 at Cartesia, 400 with status
+    ``voice_not_found`` at ElevenLabs (both seen on 2026-12-02). Any other
+    failure raises ``httpx.HTTPError``: no answer.
+    """
+    segment = voice_url_segment(voice_id)
+    if segment is None:
+        return False
+    base = CARTESIA_VOICES_URL if provider == "cartesia" else ELEVENLABS_VOICES_URL
+    async with httpx.AsyncClient(timeout=15, headers=_headers(provider, key)) as c:
+        response = await c.get(join_url(base, segment))
+    if response.status_code == 404:
+        return False
+    if response.status_code == 400 and provider == "elevenlabs":
+        try:
+            detail = response.json().get("detail") or {}
+        except (ValueError, AttributeError):
+            detail = {}
+        if isinstance(detail, dict) and "voice_not_found" in (
+            detail.get("status"),
+            detail.get("code"),
+        ):
+            return False
+    response.raise_for_status()
+    return True
+
+
+async def elevenlabs_model_languages(model: str, key: str) -> frozenset[str] | None:
+    """Hail language codes ElevenLabs ``model`` speaks, or None when the model
+    is not listed or its capability is not stated. Raises ``httpx.HTTPError``
+    when the provider does not answer, ``ValueError`` when its answer is not a
+    model list. The list is kept 15 minutes per key."""
+    fingerprint = hashlib.sha256(key.encode()).hexdigest()
+    cached = _model_cache.get(fingerprint)
+    if cached and time.monotonic() - cached[0] < 900:
+        rows = cached[1]
+    else:
+        async with httpx.AsyncClient(
+            timeout=15, headers=_headers("elevenlabs", key)
+        ) as c:
+            response = await c.get(ELEVENLABS_MODELS_URL)
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            raise ValueError("Invalid model catalogue")
+        _model_cache.pop(fingerprint, None)  # a refreshed entry moves to the end
+        _model_cache[fingerprint] = (time.monotonic(), rows)
+        if len(_model_cache) > 256:  # one small list per workspace key
+            del _model_cache[next(iter(_model_cache))]
+    row = next(
+        (r for r in rows if isinstance(r, dict) and r.get("model_id") == model), None
+    )
+    if row is None or row.get("can_do_text_to_speech") is None:
+        return None
+    if row.get("can_do_text_to_speech") is not True:
+        return frozenset()
+    codes = {
+        lang.get("language_id")
+        for lang in row.get("languages") or []
+        if isinstance(lang, dict)
+    }
+    return frozenset(c for c in SUPPORTED_LANGUAGES if elevenlabs_language(c) in codes)

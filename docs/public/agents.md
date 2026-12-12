@@ -26,6 +26,15 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
   -d '{"to": "+14155550100", "agent_id": "a1b2...", "recipient_consent": true}'
 ```
 
+Hail checks the voice and the language when an agent that answers calls
+gets a new voice or language, when an agent starts answering calls, and
+when a call uses a voice or language the agent does not have. It returns
+`422` when your workspace's speech provider or voice model cannot handle
+the language while its fallback is off, or when the voice provider of your
+own key cannot find the voice and it is not one of Hail's voices. If that
+provider does not answer, Hail saves the agent or places the call without
+that check.
+
 CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 `hail numbers route <number-id> --calls <agent-id> --texts <agent-id>`.
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
@@ -39,9 +48,11 @@ the line (their profile phone number matches); other callers get a short
 apology instead of setup steps.
 
 A call with `agent_id` takes the agent's settings for every field the
-request leaves out. `voice_config` merges key by key: a request that keeps
-the agent's `language` and names no voice keeps the agent's voice. A new
-`language` uses that language's default voice.
+request leaves out. `voice_config` merges key by key: a request that names
+no voice keeps the agent's voice when Hail's voice list says that voice
+speaks the call's `language`, and otherwise uses that language's default
+voice. An agent with no `language` speaks the workspace's language. A voice
+from your own voice provider key stays, and Hail checks it with that key.
 
 For a regional accent (British, Australian, Canadian, Irish, Indian, New
 Zealand or South African English; Spanish from Spain, Mexico or Argentina;
