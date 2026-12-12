@@ -217,6 +217,15 @@ _SPOKEN_SMS_SENT_REPLIES = (
     " you answer."
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
+# A text to the person on a call that the carrier did not take (their
+# country or network refuses texts from this number, or any other send
+# error): another try on the call would fail the same way, so the agent
+# moves to email.
+_SPOKEN_SMS_UNDELIVERED = (
+    "Not sent: the text did not reach their number. Do not try a text again"
+    " on this call. Offer to send it by email instead if you can send email;"
+    " otherwise offer to take a message."
+)
 _SPOKEN_SMS_UNCONFIGURED = "Text messaging isn't set up for this account."
 _SPOKEN_EMAIL_SENT = "Email sent."
 _SPOKEN_EMAIL_FAILED = "I couldn't send the email."
@@ -1097,12 +1106,14 @@ async def _send_sms_to(
     sent: str,
     screened: _ScreenedText,
     sent_replies: str | None = None,
+    failed: str = _SPOKEN_SMS_FAILED,
 ) -> AgentSendResponse:
     """Gate, cap, pick a number, write the row, audit, and deliver one text.
     The caller chose ``recipient``: the person on the line, or a member.
     ``screened`` is the send intent check the caller ran before its lock.
     ``sent_replies`` is the answer when the sending number routes texts to
-    ``agent_id``, so the person's reply reaches the agent."""
+    ``agent_id``, so the person's reply reaches the agent. ``failed`` is the
+    answer when the carrier did not take the text."""
     checks, denial = await _gate_agent_text(db, org, recipient, meta, screened)
     if denial is not None:
         return denial
@@ -1222,7 +1233,7 @@ async def _send_sms_to(
             payload={**meta, "end_reason": err},
             actor_kind="system",
         )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_FAILED)
+        return AgentSendResponse(ok=False, spoken=failed)
     if (
         sent_replies is not None
         and agent_id is not None
@@ -1419,7 +1430,9 @@ async def agent_send_sms(
                 "The text is still being submitted. Do not send it again."
                 if prior.status == "queued"
                 else (
-                    await _sms_sent_line(db, call, prior) if ok else _SPOKEN_SMS_FAILED
+                    await _sms_sent_line(db, call, prior)
+                    if ok
+                    else _SPOKEN_SMS_UNDELIVERED
                 )
             ),
         )
@@ -1473,6 +1486,7 @@ async def agent_send_sms(
             sent=_SPOKEN_SMS_SENT,
             screened=screened,
             sent_replies=_SPOKEN_SMS_SENT_REPLIES,
+            failed=_SPOKEN_SMS_UNDELIVERED,
         )
 
     checks, denial = await _gate_agent_text(db, org, counterpart, _meta(body), screened)
@@ -1625,7 +1639,7 @@ async def agent_send_sms(
             payload={**_meta(body), "end_reason": err},
             actor_kind="system",
         )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_FAILED)
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNDELIVERED)
     return AgentSendResponse(ok=True, spoken=_SPOKEN_SMS_SENT)
 
 
