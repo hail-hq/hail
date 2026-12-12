@@ -37,12 +37,8 @@ _READ_ONLY = {
     "find_number_places",
     "get_number",
     "quote_numbers",
-    "get_verification_requirements",
     "list_verifications",
     "get_verification",
-    "get_sms_application",
-    "preview_sms_application",
-    "check_verification",
     "list_knowledge_documents",
     "get_knowledge_document",
     "search_knowledge",
@@ -52,13 +48,9 @@ _READ_ONLY = {
 }
 # Read-only tools that talk to outside systems.
 _READ_ONLY_OPEN_WORLD = {
-    "check_verification",
-    "get_sms_application",
-    "preview_sms_application",
     "quote_numbers",
     # Asks the carriers for stock, and Google for place names.
     "find_number_places",
-    "get_verification_requirements",
     "list_verifications",
     "get_verification",
     # Look up the domain's public DNS.
@@ -67,7 +59,7 @@ _READ_ONLY_OPEN_WORLD = {
 }
 
 # Destructive tools. acquire_number spends money, so clients ask a human.
-# submit_verification cannot be undone; cancel_verification discards a draft.
+# cancel_verification discards a draft.
 _DESTRUCTIVE = {
     # Replace active settings or routing and can stop subsequent replies.
     "route_number",
@@ -87,9 +79,6 @@ _DESTRUCTIVE = {
     "find_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
-    "submit_verification",
-    "resubmit_verification",
-    "amend_sms_application",
     "cancel_verification",
 }
 
@@ -106,18 +95,12 @@ _OPEN_WORLD_WRITES = {
     "send_email",
     "release_number",
     "acquire_number",
-    "submit_verification",
-    "resubmit_verification",
-    "amend_sms_application",
     "cancel_verification",
-    "confirm_verification",
-    # Uses the workspace's daily document reads, which cost money.
-    "check_verification_documents",
     # Sends the whole file to the tagging model; uses the daily tag count.
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 62
+_EXPECTED_COUNT = 53
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -209,32 +192,6 @@ async def test_public_descriptions_state_contracts_without_model_instructions(
             ), name
 
 
-async def test_submit_verification_params_have_schema_types(tools_by_name) -> None:
-    props = tools_by_name["submit_verification"].input_schema["properties"]
-    assert props["fields"]["type"] == "object"
-    assert props["documents"]["type"] == "object"
-    assert props["files"]["type"] == "array"
-    assert props["files"]["maxItems"] == 20
-    upload, inline = props["files"]["items"]["anyOf"]
-    assert upload["required"] == ["slot", "upload_id"]
-    assert inline["properties"]["content_type"]["enum"] == [
-        "image/jpeg",
-        "image/png",
-        "application/pdf",
-    ]
-    address, null = props["address"]["anyOf"]
-    assert null == {"type": "null"}
-    assert address["type"] == "object"
-    assert set(address["required"]) == {
-        "customer_name",
-        "street",
-        "city",
-        "region",
-        "postal_code",
-        "country_code",
-    }
-
-
 async def test_read_only_set_is_exact(tools_by_name) -> None:
     got = {n for n, t in tools_by_name.items() if t.annotations.read_only_hint is True}
     assert got == _READ_ONLY
@@ -253,11 +210,9 @@ async def test_destructive_set_is_exact(tools_by_name) -> None:
         n for n, t in tools_by_name.items() if t.annotations.destructive_hint is True
     }
     assert got == _DESTRUCTIVE
-    # Not idempotent: a repeat submits again or fails, or reads the file
-    # again (and counts again).
+    # Not idempotent: a repeat fails, or reads the file again (and counts
+    # again).
     not_idempotent = {
-        "submit_verification",
-        "resubmit_verification",
         "cancel_verification",
         "find_knowledge_document_tags",
     }

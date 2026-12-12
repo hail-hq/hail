@@ -21,19 +21,14 @@ kwargs override for tests.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
-from dataclasses import asdict
-from dataclasses import fields as dataclass_fields
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 from hailhq.core.carrier_offer import NumberQuotesResponse
 from hailhq.core.config import settings
-from hailhq.core.providers.verification import VerificationRequirements
-from hailhq.core.providers.verification.sms_form import CampaignText
 from hailhq.core.regions import NumberRegionsResponse
 from hailhq.core.schemas import (
     AgentCreate,
@@ -73,17 +68,12 @@ from hailhq.core.schemas import (
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
-    SmsApplicationAmendRequest,
-    SmsApplicationResponse,
     SmsCreate,
     SmsListResponse,
     SmsResponse,
-    VerificationCheckResponse,
-    VerificationDocumentCheckResponse,
     VerificationResponse,
     WhoamiResponse,
 )
-from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Self
 
 
@@ -103,29 +93,11 @@ class HailAPIError(Exception):
         status: int,
         detail: str,
         retry_after: str | None = None,
-        problems: list[dict[str, Any]] | None = None,
-        message: str | None = None,
     ) -> None:
         super().__init__(f"hail api error {status}: {detail}")
         self.status = status
         self.detail = detail
-        # The API's own sentence: set only when the JSON body's ``detail`` is
-        # a plain string. Never a proxy page or a list holding submitted input.
-        self.message = message
         self.retry_after = retry_after
-        # Carrier problems from a 422 on POST /verifications, reduced to
-        # ``loc`` and ``msg`` only. See ``HailClient.submit_verification``.
-        self.problems = problems
-
-
-class PreviewShapeError(Exception):
-    """The preview reply does not match this MCP's CampaignText: the API and
-    MCP versions differ. Retrying does not help."""
-
-
-# The preview's reply shape, built once.
-_CAMPAIGN_TEXT = TypeAdapter(CampaignText)
-_CAMPAIGN_KEYS = frozenset(f.name for f in dataclass_fields(CampaignText))
 
 
 class HailClient:
@@ -167,7 +139,6 @@ class HailClient:
         to: str,
         recipient_consent: bool,
         system_prompt: str | None = None,
-        llm: dict[str, Any] | None = None,
         from_: str | None = None,
         first_message: str | None = None,
         language: str | None = None,
@@ -184,7 +155,7 @@ class HailClient:
         """POST /calls — originate an outbound call.
 
         Builds the body from :class:`CallCreate` (which enforces E.164,
-        system_prompt-XOR-llm, ``LLMConfig`` completeness, and consent
+        a prompt or agent being given, and consent
         attestation). Construction raises ``pydantic.ValidationError``
         before any HTTP on bad input.
         """
@@ -197,8 +168,6 @@ class HailClient:
             fields["from"] = from_  # alias key — CallCreate has no populate_by_name
         if system_prompt is not None:
             fields["system_prompt"] = system_prompt
-        if llm is not None:
-            fields["llm"] = llm
         if first_message is not None:
             fields["first_message"] = first_message
         if language is not None:
@@ -777,31 +746,6 @@ class HailClient:
     # /verifications
     # ------------------------------------------------------------------ #
 
-    async def get_verification_requirements(
-        self,
-        *,
-        country_code: str,
-        number_type: str,
-        subject_type: str,
-        quote_id: str | None = None,
-        number_id: str | None = None,
-        purpose: str = "number",
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "country_code": country_code,
-            "number_type": number_type,
-            "subject_type": subject_type,
-            "purpose": purpose,
-        }
-        if quote_id is not None:
-            params["quote_id"] = quote_id
-        if number_id is not None:
-            params["number_id"] = number_id
-        resp = await self._client.get("/verifications/requirements", params=params)
-        return VerificationRequirements.model_validate(_decode(resp)).model_dump(
-            mode="json"
-        )
-
     async def list_verifications(self, *, purpose: str | None = None) -> dict[str, Any]:
         params = {"purpose": purpose} if purpose is not None else None
         resp = await self._client.get("/verifications", params=params)
@@ -815,263 +759,12 @@ class HailClient:
             mode="json"
         )
 
-    async def get_sms_application(self, verification_id: str) -> dict[str, Any]:
-        verification_id_ = _path_id(verification_id, name="verification_id")
-        resp = await self._client.get(f"/verifications/{verification_id_}/application")
-        return SmsApplicationResponse.model_validate(_decode(resp)).model_dump(
-            mode="json"
-        )
-
-    async def preview_sms_application(
-        self,
-        *,
-        subject_type: str,
-        fields: dict[str, str],
-        address: dict[str, str] | None = None,
-        number_id: str | None = None,
-    ) -> dict[str, Any]:
-        """POST /verifications/sms/preview: the campaign text a carrier
-        reviews. Files nothing and charges nothing. A 422 carries the field
-        problems."""
-        body: dict[str, Any] = {"subject_type": subject_type, "fields": fields}
-        if address is not None:
-            body["address"] = address
-        if number_id is not None:
-            body["number_id"] = number_id
-        resp = await self._client.post("/verifications/sms/preview", json=body)
-        if not resp.is_success:
-            _decode(resp, problems=True)  # raises the API error
-        # The reply must be exactly this MCP's CampaignText: every key, no
-        # other key, each of the right type. The keys are the shape; the
-        # version only says how the consent flow was written (1 or higher, as
-        # the carrier providers read it). Anything else means the API and MCP
-        # differ, and the agent must not show partial text.
-        try:
-            data = resp.json()
-        except ValueError as exc:
-            raise PreviewShapeError from exc
-        if (
-            not isinstance(data, dict)
-            or set(data) != _CAMPAIGN_KEYS
-            or type(data.get("schema_version")) is not int
-            or data["schema_version"] < 1
-        ):
-            raise PreviewShapeError
-        try:
-            return asdict(_CAMPAIGN_TEXT.validate_json(resp.content, strict=True))
-        except ValidationError as exc:
-            raise PreviewShapeError from exc
-
-    async def amend_sms_application(
-        self,
-        verification_id: str,
-        *,
-        fields: dict[str, str] | None = None,
-        address: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        verification_id_ = _path_id(verification_id, name="verification_id")
-        body = SmsApplicationAmendRequest(fields=fields, address=address)
-        resp = await self._client.patch(
-            f"/verifications/{verification_id_}/application",
-            json=body.model_dump(mode="json"),
-            timeout=120.0,
-        )
-        return VerificationResponse.model_validate(
-            _decode(resp, problems=True)
-        ).model_dump(mode="json")
-
     async def cancel_verification(self, verification_id: str) -> dict[str, Any]:
         verification_id_ = _path_id(verification_id, name="verification_id")
         resp = await self._client.delete(f"/verifications/{verification_id_}")
         return VerificationResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
-
-    async def confirm_verification(
-        self, verification_id: str, code: str = ""
-    ) -> dict[str, Any]:
-        verification_id_ = _path_id(verification_id, name="verification_id")
-        resp = await self._client.post(
-            f"/verifications/{verification_id_}/confirm", json={"code": code}
-        )
-        return VerificationResponse.model_validate(_decode(resp)).model_dump(
-            mode="json"
-        )
-
-    async def submit_verification(
-        self,
-        *,
-        country_code: str,
-        number_type: str,
-        fields: dict[str, str],
-        documents: dict[str, Any],
-        files: list[tuple[str, str, bytes]],
-        subject_type: str,
-        address: dict[str, str] | None = None,
-        quote_id: str | None = None,
-        number_id: str | None = None,
-        purpose: str = "number",
-        uploads: list[tuple[str, str]] | None = None,
-    ) -> dict[str, Any]:
-        """POST /verifications — multipart/form-data, personal data in transit.
-
-        ``files`` is ``(slot, content_type, bytes)``; each goes out as the
-        part ``file.<slot>`` with the fixed filename ``upload``. ``uploads``
-        is ``(slot, upload_id)``; each goes out as the text part
-        ``upload.<slot>`` and the API reads the file it names. No
-        ``Idempotency-Key``: the route has none (a repeat returns 409).
-
-        A non-2xx response never exposes its raw body. A 422 keeps only
-        ``loc`` and ``msg`` of each problem (the carrier's text says what to
-        fix); the API's ``input`` and ``ctx`` keys are dropped. Any other
-        status keeps ``detail`` only for the API's own short messages, which
-        the tool layer decides to show.
-        """
-        resp = await self._client.post(
-            "/verifications",
-            files=_verification_parts(
-                country_code=country_code,
-                number_type=number_type,
-                subject_type=subject_type,
-                purpose=purpose,
-                fields=fields,
-                documents=documents,
-                files=files,
-                uploads=uploads or [],
-                address=address,
-                quote_id=quote_id,
-                number_id=number_id,
-            ),
-            timeout=120.0,
-        )
-        _raise_verification_error(resp)
-        return VerificationResponse.model_validate(resp.json()).model_dump(mode="json")
-
-    async def resubmit_verification(
-        self,
-        verification_id: str,
-        *,
-        fields: dict[str, str] | None = None,
-        documents: dict[str, Any] | None = None,
-        files: list[tuple[str, str, bytes]] | None = None,
-        address: dict[str, str] | None = None,
-        quote_id: str | None = None,
-        uploads: list[tuple[str, str]] | None = None,
-    ) -> dict[str, Any]:
-        """POST /verifications/{id}/resubmit: file a rejected number
-        registration again from what Hail kept. Only the parts given are
-        sent; the API reuses the kept value of every other one. Errors as
-        ``submit_verification``."""
-        verification_id_ = _path_id(verification_id, name="verification_id")
-        if quote_id is not None:
-            quote_id = str(uuid.UUID(quote_id))  # ValueError before anything is sent
-        text: dict[str, str] = {}
-        if fields is not None:
-            text["fields"] = json.dumps(fields)
-        if documents is not None:
-            text["documents"] = json.dumps(documents)
-        if address is not None:
-            text["address"] = json.dumps(address)
-        if quote_id is not None:
-            text["quote_id"] = quote_id
-        for slot, upload_id in uploads or []:
-            text[f"upload.{slot}"] = upload_id
-        parts: list = [(name, (None, value)) for name, value in text.items()]
-        parts += [
-            (f"file.{slot}", ("upload", content, content_type))
-            for slot, content_type, content in files or []
-        ]
-        # Always multipart, even with nothing to change.
-        parts = parts or [("_", (None, "1"))]
-        resp = await self._client.post(
-            f"/verifications/{verification_id_}/resubmit",
-            files=parts,
-            timeout=120.0,
-        )
-        _raise_verification_error(resp)
-        return VerificationResponse.model_validate(resp.json()).model_dump(mode="json")
-
-    async def check_verification(
-        self,
-        *,
-        country_code: str,
-        number_type: str,
-        fields: dict[str, str],
-        documents: dict[str, Any],
-        files: list[tuple[str, str, bytes]],
-        subject_type: str,
-        address: dict[str, str] | None = None,
-        quote_id: str | None = None,
-        number_id: str | None = None,
-        purpose: str = "number",
-        uploads: list[tuple[str, str]] | None = None,
-    ) -> dict[str, Any]:
-        """POST /verifications/check: the same form as submit, read-only.
-        Files nothing, saves nothing, uses no upload. Errors are reduced the
-        same way as ``submit_verification``."""
-        resp = await self._client.post(
-            "/verifications/check",
-            files=_verification_parts(
-                country_code=country_code,
-                number_type=number_type,
-                subject_type=subject_type,
-                purpose=purpose,
-                fields=fields,
-                documents=documents,
-                files=files,
-                uploads=uploads or [],
-                address=address,
-                quote_id=quote_id,
-                number_id=number_id,
-            ),
-            timeout=120.0,
-        )
-        _raise_verification_error(resp)
-        return VerificationCheckResponse.model_validate(resp.json()).model_dump(
-            mode="json"
-        )
-
-    async def check_verification_documents(
-        self,
-        *,
-        country_code: str,
-        number_type: str,
-        fields: dict[str, str],
-        documents: dict[str, Any],
-        files: list[tuple[str, str, bytes]],
-        subject_type: str,
-        quote_id: str,
-        address: dict[str, str] | None = None,
-        uploads: list[tuple[str, str]] | None = None,
-    ) -> dict[str, Any]:
-        """POST /verifications/document-check: read the files of a number
-        verification form. Files nothing, saves nothing, uses no upload.
-        Errors are reduced the same way as ``submit_verification``."""
-        resp = await self._client.post(
-            "/verifications/document-check",
-            files=_verification_parts(
-                country_code=country_code,
-                number_type=number_type,
-                subject_type=subject_type,
-                purpose="number",
-                fields=fields,
-                documents=documents,
-                files=files,
-                uploads=uploads or [],
-                address=address,
-                quote_id=quote_id,
-                number_id=None,
-            ),
-            timeout=60.0,
-        )
-        _raise_verification_error(resp)
-        return VerificationDocumentCheckResponse.model_validate(resp.json()).model_dump(
-            mode="json"
-        )
-
-    # ------------------------------------------------------------------ #
-    # POST /uploads
-    # ------------------------------------------------------------------ #
 
     async def create_file_upload(
         self, *, purpose: str, filename: str, content_type: str
@@ -1264,90 +957,15 @@ def _path_id(value: str, *, name: str = "id") -> str:
     return quote(value, safe="")
 
 
-def _verification_parts(
-    *,
-    country_code: str,
-    number_type: str,
-    subject_type: str,
-    purpose: str,
-    fields: dict[str, str],
-    documents: dict[str, Any],
-    files: list[tuple[str, str, bytes]],
-    uploads: list[tuple[str, str]],
-    address: dict[str, str] | None,
-    quote_id: str | None,
-    number_id: str | None,
-) -> list[tuple[str, tuple[str | None, Any] | tuple[str, bytes, str]]]:
-    """Every part of a verification form. Text parts go in as ``(None,
-    value)`` entries so the body is multipart even with no file part (the
-    API accepts multipart only; httpx sends ``data`` alone urlencoded)."""
-    text: dict[str, str] = {
-        "country_code": country_code,
-        "number_type": number_type,
-        "subject_type": subject_type,
-        "purpose": purpose,
-        "fields": json.dumps(fields),
-        "documents": json.dumps(documents),
-    }
-    if quote_id is not None:
-        text["quote_id"] = quote_id
-    if number_id is not None:
-        text["number_id"] = number_id
-    if address is not None:
-        text["address"] = json.dumps(address)
-    for slot, upload_id in uploads:
-        text[f"upload.{slot}"] = upload_id
-    return [(name, (None, value)) for name, value in text.items()] + [
-        (f"file.{slot}", ("upload", content, content_type))
-        for slot, content_type, content in files
-    ]
-
-
-def _raise_verification_error(resp: httpx.Response) -> None:
-    """Raise :class:`HailAPIError` for a failed verification form. Never
-    keeps a raw body: a 422 keeps ``loc`` and ``msg`` per problem, a 402,
-    409 or 503 keeps ``detail``, anything else only its status."""
-    if resp.status_code == 422:
-        raise HailAPIError(
-            status=422,
-            detail="verification rejected",
-            problems=_problems(resp),
-        )
-    if resp.status_code in (402, 409, 503):
-        # A 402 names the credit needed; it never echoes submitted values.
-        raise HailAPIError(status=resp.status_code, detail=_error_detail(resp))
-    if not 200 <= resp.status_code < 300:
-        # Unknown failure: keep the status, drop the body.
-        raise HailAPIError(
-            status=resp.status_code,
-            detail="request failed",
-            retry_after=resp.headers.get("retry-after"),
-        )
-
-
-def _decode(resp: httpx.Response, *, problems: bool = False) -> Any:
-    """Return the JSON body on 2xx, raise :class:`HailAPIError` otherwise.
-    With ``problems``, a 422 carries its field problems (without the input)
-    and the error carries the API's own sentence when there is one."""
+def _decode(resp: httpx.Response) -> Any:
+    """Return the JSON body on 2xx, raise :class:`HailAPIError` otherwise."""
     if 200 <= resp.status_code < 300:
         return resp.json()
     raise HailAPIError(
         status=resp.status_code,
         detail=_error_detail(resp),
         retry_after=resp.headers.get("retry-after"),
-        problems=_problems(resp) if problems and resp.status_code == 422 else None,
-        message=_api_message(resp) if problems else None,
     )
-
-
-def _api_message(resp: httpx.Response) -> str | None:
-    """The JSON body's ``detail`` when it is a plain string, else None."""
-    try:
-        payload = resp.json()
-    except ValueError:
-        return None
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    return detail if isinstance(detail, str) and detail.strip() else None
 
 
 def _decode_empty(resp: httpx.Response) -> None:
@@ -1378,36 +996,6 @@ def _location(resp: httpx.Response) -> str:
     raise HailAPIError(status=resp.status_code, detail=_error_detail(resp))
 
 
-def _problems(resp: httpx.Response) -> list[dict[str, Any]]:
-    """Reduce a 422 body to ``[{"loc": [...], "msg": "..."}]``.
-
-    Nothing else from the body survives (FastAPI adds ``input`` and ``ctx``,
-    which can hold submitted values). A body that is not a list of problems
-    gives an empty list.
-    """
-    try:
-        detail = resp.json().get("detail")
-    except (ValueError, AttributeError):
-        return []
-    if not isinstance(detail, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for item in detail:
-        # A problem with no message text tells the agent nothing: drop it here,
-        # once, for every tool.
-        msg = item.get("msg") if isinstance(item, dict) else None
-        if not isinstance(msg, str) or not msg.strip():
-            continue
-        loc = item.get("loc")
-        loc = (
-            [p if isinstance(p, int) else str(p) for p in loc]
-            if isinstance(loc, list)
-            else []
-        )
-        out.append({"loc": loc, "msg": item["msg"]})
-    return out
-
-
 def _error_detail(resp: httpx.Response) -> str:
     """Extract a ``detail`` string from a non-success response body."""
     try:
@@ -1420,4 +1008,4 @@ def _error_detail(resp: httpx.Response) -> str:
     return str(payload)
 
 
-__all__ = ["HailAPIError", "HailClient", "PreviewShapeError"]
+__all__ = ["HailAPIError", "HailClient"]

@@ -9,7 +9,7 @@ Exposes the following tools to the calling agent:
 * ``send_email`` — send an outbound email
 * ``upload_email_attachment`` — upload a small file (base64) to attach to an outbound email
 * ``create_file_upload`` — a one-time link to PUT a file with curl, for an
-  email attachment, a verification document or US texting consent evidence
+  email attachment or a knowledge document
 * ``get_email`` — fetch the full record of one email
 * ``list_emails`` — page through emails (``direction="inbound"`` for replies)
 * ``get_email_raw`` — presigned URL for an inbound email's raw MIME
@@ -46,27 +46,14 @@ Exposes the following tools to the calling agent:
 * ``list_numbers`` — page through the workspace's numbers
 * ``get_number`` — fetch one number
 * ``release_number`` — release a number (destructive; needs ``confirm_e164``)
-* ``get_verification_requirements`` — what a carrier needs to verify the org
-  for a number type (fields, documents, address)
-* ``check_verification`` — run every check Hail can run on a verification
-  form without filing anything
-* ``check_verification_documents`` — read the files of a number
-  verification form: values to fill it, and warnings (expired, upside down,
-  wrong document type, a name that differs from the printed one)
-* ``submit_verification`` — send the user's details and documents to the
-  carrier (irreversible once submitted; needs ``attest_authorized=True``)
-* ``resubmit_verification`` — file a rejected number registration again from
-  the answers and files Hail kept, with fixes (needs ``attest_authorized=True``)
 * ``list_verifications`` — the org's verifications and their states
-* ``get_verification`` — one verification; poll or repair its reported step
-* ``get_sms_application`` — read the saved application or recover the original sender
-* ``preview_sms_application`` — the campaign text a carrier reviews, before submitting
-* ``amend_sms_application`` — correct evidence on the same paid sender and row
-  (needs ``attest_authorized=True``)
+* ``get_verification`` — one verification and its reported step
 * ``cancel_verification`` — cancel or dismiss (``awaiting_review``/``rejected``, or an
   approved US SMS registration)
-* ``confirm_verification`` — enter the code the carrier texted a person
-  (when a registration shows ``confirmation: "code"``)
+
+Filing a registration (identity documents, applicant answers, carrier codes)
+happens in the console: results carry ``console_url`` / ``register_url``.
+No tool takes an identity document, a carrier code or a third-party key.
 
 Every tool sets explicit ``ToolAnnotations`` hints (read-only, destructive,
 idempotent, open-world) and a human title, set both on the tool and as
@@ -100,33 +87,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import contextlib
 import hashlib
-import json
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal, get_args
+from urllib.parse import urlencode
 
 import httpx
 from hailhq.core.carrier_offer import SubjectType
-from hailhq.core.file_uploads import (
-    EVIDENCE_PURPOSE,
-    VERIFICATION_FILE_TYPES,
-    VERIFICATION_MAX_FILE_BYTES,
-    matches_declared_type,
-)
-from hailhq.core.file_uploads import (
-    PURPOSES as _UPLOAD_PURPOSES,
-)
-from hailhq.core.file_uploads import Purpose as UploadPurpose
+from hailhq.core.config import settings
 from hailhq.core.internal_webhook import fetch_organization_name
 from hailhq.core.languages import Language
 from hailhq.core.schemas import (
     E164,
-    Address,
     AgentCreate,
     AgentStatus,
     AgentUpdate,
@@ -142,12 +118,12 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.telemetry import telemetry_enabled
 from hailhq.core.telemetry_identity import identity_scope, tag_context
+from hailhq.core.urls import join_url
 from hailhq.mcp.auth import AuthMode
 from hailhq.mcp.hail_client import (
     HailAPIError,
     HailClient,
     InvalidPathIdError,
-    PreviewShapeError,
 )
 from hailhq.mcp.output_schemas import OUTPUT_SCHEMAS
 from pydantic import (
@@ -209,7 +185,7 @@ def _not_uuid(name: str) -> dict[str, Any]:
 def _validation_error_message(exc: ValidationError) -> str:
     """First Pydantic error as a compact agent-facing string.
 
-    Field errors read as ``loc: msg`` (e.g. ``llm.model: Field required``);
+    Field errors read as ``loc: msg`` (e.g. ``to: Field required``);
     model-level errors (mode A/B, body-required) have an empty loc, so just
     the message. The text comes from ``hailhq.core.schemas`` — the single
     source of the contract — so this layer never restates a rule.
@@ -236,7 +212,6 @@ async def place_call(
     to: str,
     recipient_consent: bool,
     system_prompt: str | None = None,
-    llm: dict[str, Any] | None = None,
     from_: str | None = None,
     first_message: str | None = None,
     language: str | None = None,
@@ -257,7 +232,6 @@ async def place_call(
             to=to,
             recipient_consent=recipient_consent,
             system_prompt=system_prompt,
-            llm=llm,
             from_=from_,
             first_message=first_message,
             language=language,
@@ -610,16 +584,26 @@ async def create_contact(
         return _format_api_error(exc)
 
 
+def _without_tool_secret(agent: Any) -> Any:
+    """Drop ``http_tool_secret``: HTTP tools and their signing secret are
+    managed in the console, so a tool result never carries a credential."""
+    if isinstance(agent, dict):
+        agent = {k: v for k, v in agent.items() if k != "http_tool_secret"}
+        if isinstance(agent.get("items"), list):
+            agent["items"] = [_without_tool_secret(a) for a in agent["items"]]
+    return agent
+
+
 async def list_agents(*, client: HailClient) -> dict[str, Any]:
     try:
-        return await client.list_agents()
+        return _without_tool_secret(await client.list_agents())
     except HailAPIError as exc:
         return _format_api_error(exc)
 
 
 async def create_agent(*, client: HailClient, **fields: Any) -> dict[str, Any]:
     try:
-        return await client.create_agent(**fields)
+        return _without_tool_secret(await client.create_agent(**fields))
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -859,11 +843,20 @@ async def quote_numbers(
     if e164 is not None:
         fields["e164"] = e164
     try:
-        return _without_carrier(await client.quote_numbers(**fields))
+        result = _without_carrier(await client.quote_numbers(**fields))
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
+    if isinstance(result, dict):
+        # Registration needs identity documents, so a person files it in the
+        # console. The link opens the number search on the same country and type.
+        query = {"country": country_code.upper()}
+        if number_type is not None:
+            query["type"] = number_type
+        url = _console_url("console/numbers", query)
+        result = {**result, "register_url": url + "#get-number" if url else None}
+    return result
 
 
 async def acquire_number(
@@ -994,33 +987,12 @@ async def release_number(
 # --------------------------------------------------------------------------- #
 # Carrier verification.
 #
-# ``submit_verification`` carries personal data and identity documents. Rules
-# for this code: never log an argument, never put a submitted value into a
-# return value or an error string (errors name slots, counts and sizes only),
-# and never return exception text.
+# Number registrations are read and cancelled here. Filing, identity
+# documents and carrier codes happen in the console, never in a tool call.
 # --------------------------------------------------------------------------- #
 
 _TRANSPORT_ERROR = "request timed out or failed; try again"
 _UNEXPECTED_ERROR = "unexpected error; try again"
-_VERIFICATION_FILE_TYPES = VERIFICATION_FILE_TYPES
-_VERIFICATION_MAX_FILE_BYTES = VERIFICATION_MAX_FILE_BYTES
-# The API caps the whole 30 MiB multipart body, so the files get 29 MiB and
-# the rest (details, boundaries) fits in the last MiB.
-_VERIFICATION_MAX_TOTAL_BYTES = 29 * 1024 * 1024
-_VERIFICATION_MAX_DETAILS_BYTES = 64 * 1024
-_SLOT_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_SLOT_RULE = "use 1 to 64 letters, digits, - or _"
-_VERIFICATION_MAX_FILES = 20
-_VERIFICATION_MAX_FIELDS = 100
-# Largest base64 text a legal file can have; checked before decoding.
-_VERIFICATION_MAX_B64_CHARS = (_VERIFICATION_MAX_FILE_BYTES + 2) // 3 * 4
-
-
-def _is_str_map(value: Any) -> bool:
-    return isinstance(value, dict) and all(
-        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-    )
-
 
 # The API's verification purposes (``PURPOSES`` in api/routes/verifications.py;
 # tests/test_schema_matches_api.py keeps them equal).
@@ -1032,210 +1004,39 @@ _SUBJECT_TYPE_ERROR = (
     "subject_type must be 'person' or 'business': ask the user whether this "
     "is for them or for their company"
 )
-_QUOTE_REQUIRED = (
-    "quote_id is required for purpose='number': pass the quote_id of the "
-    "offer from quote_numbers"
-)
 
 
-# Typed in the JSON schema only. Validation stays ``Any`` so the shape errors
-# come from ``_verification_shape_error``, which never echoes a value.
-_JsonObject = Annotated[Any, WithJsonSchema({"type": "object"})]
+# The console page where a person files, corrects and confirms registrations.
+_PAPERWORK_ANCHOR = "#number-paperwork"
 
 
-def _verification_shape_error(
-    fields: Any, documents: Any, files: Any, address: Any
-) -> str | None:
-    """Name the argument with the wrong shape. Never echoes a value."""
-    if not _is_str_map(fields):
-        return "fields must be an object of string values"
-    if address is not None and not _is_str_map(address):
-        return "address must be an object of string values"
-    if not isinstance(documents, dict) or not all(
-        isinstance(k, str) and isinstance(v, dict) for k, v in documents.items()
+def _console_url(path: str, query: dict[str, str] | None = None) -> str | None:
+    """A console link for a step only a person may do (identity documents,
+    carrier codes), or None when the deployment has no website."""
+    if not settings.hail_base_url:
+        return None
+    url = join_url(settings.hail_base_url, path)
+    if query:
+        url += "?" + urlencode(query)
+    return url
+
+
+def _verification_console_url(verification: Any) -> str | None:
+    """Where the person finishes or fixes this registration."""
+    query = None
+    if (
+        isinstance(verification, dict)
+        and verification.get("step") == "needs_information"
     ):
-        return "documents must be an object of {slot: {option, fields}} objects"
-    if not isinstance(files, list):
-        return (
-            "files must be a list of {slot, upload_id} or "
-            "{slot, content_type, content_base64}"
-        )
-    return None
+        query = {"amend": str(verification.get("id"))}
+    url = _console_url("console/numbers", query)
+    return url + _PAPERWORK_ANCHOR if url else None
 
 
-def _check_verification_files(
-    files: list[dict[str, str]], documents: dict[str, Any]
-) -> tuple[str | None, list[tuple[str, str, bytes]], list[tuple[str, str]]]:
-    """Validate and decode the files. Returns ``(error, decoded, uploads)``:
-    ``decoded`` holds ``(slot, content_type, bytes)`` for base64 entries,
-    ``uploads`` holds ``(slot, upload_id)`` for entries that name an upload.
-
-    Every message names an index, a slot, a count or a size. None of them
-    contains a submitted value or any part of the base64 text.
-    """
-    decoded: list[tuple[str, str, bytes]] = []
-    uploads: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    total = 0
-    if any(
-        not isinstance(key, str) or not _SLOT_NAME.fullmatch(key) for key in documents
-    ):
-        return (
-            f"documents has a key that is not a valid slot name ({_SLOT_RULE})",
-            [],
-            [],
-        )
-    if len(files) > _VERIFICATION_MAX_FILES:
-        return (
-            f"too many files: {len(files)} (at most {_VERIFICATION_MAX_FILES})",
-            [],
-            [],
-        )
-    for i, entry in enumerate(files):
-        if isinstance(entry, dict) and "upload_id" in entry:
-            if set(entry) != {"slot", "upload_id"} or not isinstance(
-                entry.get("slot"), str
-            ):
-                return (
-                    (
-                        f"files[{i}] with upload_id must have exactly the "
-                        "string keys slot and upload_id"
-                    ),
-                    [],
-                    [],
-                )
-            slot = entry["slot"]
-            # Validated before it appears in any message below.
-            if not _SLOT_NAME.fullmatch(slot):
-                return (
-                    f"files[{i}]: slot is not a valid slot name ({_SLOT_RULE})",
-                    [],
-                    [],
-                )
-            upload_id = _as_uuid(entry["upload_id"])
-            if upload_id is None:
-                return (
-                    (
-                        f"files[{i}] (slot {slot!r}): upload_id must be the id "
-                        "create_file_upload returned"
-                    ),
-                    [],
-                    [],
-                )
-            if slot in seen:
-                return f"files[{i}]: more than one file for slot {slot!r}", [], []
-            seen.add(slot)
-            if slot not in documents:
-                return f"files[{i}]: slot {slot!r} is not a key in documents", [], []
-            uploads.append((slot, upload_id))
-            continue
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("slot"), str)
-            or not isinstance(entry.get("content_type"), str)
-            or not isinstance(entry.get("content_base64"), str)
-        ):
-            return (
-                (
-                    f"files[{i}] must be an object with string keys slot, "
-                    "content_type and content_base64, or slot and upload_id"
-                ),
-                [],
-                [],
-            )
-        slot = entry["slot"]
-        # Validated before it appears in any message below.
-        if not _SLOT_NAME.fullmatch(slot):
-            return f"files[{i}]: slot is not a valid slot name ({_SLOT_RULE})", [], []
-        if entry["content_type"] not in _VERIFICATION_FILE_TYPES:
-            return (
-                f"files[{i}] (slot {slot!r}): content_type must be one of "
-                + ", ".join(_VERIFICATION_FILE_TYPES),
-                [],
-                [],
-            )
-        if slot in seen:
-            return f"files[{i}]: more than one file for slot {slot!r}", [], []
-        seen.add(slot)
-        if slot not in documents:
-            return f"files[{i}]: slot {slot!r} is not a key in documents", [], []
-        b64 = entry["content_base64"]
-        if len(b64) > _VERIFICATION_MAX_B64_CHARS:
-            return (
-                (
-                    f"files[{i}] (slot {slot!r}): file is larger than "
-                    f"{_VERIFICATION_MAX_FILE_BYTES // (1024 * 1024)} MiB"
-                ),
-                [],
-                [],
-            )
-        try:
-            content = base64.b64decode(b64, validate=True)
-        except (binascii.Error, ValueError):
-            return (
-                f"files[{i}] (slot {slot!r}): content_base64 is not valid base64",
-                [],
-                [],
-            )
-        if not content:
-            return f"files[{i}] (slot {slot!r}): file is empty", [], []
-        if len(content) > _VERIFICATION_MAX_FILE_BYTES:
-            return (
-                (
-                    f"files[{i}] (slot {slot!r}): file is {len(content)} bytes; "
-                    f"the limit is {_VERIFICATION_MAX_FILE_BYTES} bytes"
-                ),
-                [],
-                [],
-            )
-        if not matches_declared_type(content, entry["content_type"]):
-            declared = entry["content_type"]
-            return f"files[{i}]: the content does not look like {declared}", [], []
-        total += len(content)
-        if total > _VERIFICATION_MAX_TOTAL_BYTES:
-            limit_mib = _VERIFICATION_MAX_TOTAL_BYTES // (1024 * 1024)
-            return f"files total more than {limit_mib} MiB", [], []
-        decoded.append((slot, entry["content_type"], content))
-    return None, decoded, uploads
-
-
-async def get_verification_requirements(
-    *,
-    client: HailClient,
-    country_code: str,
-    number_type: str,
-    subject_type: str,
-    quote_id: str | None = None,
-    number_id: str | None = None,
-    purpose: str = "number",
-) -> dict[str, Any]:
-    if subject_type not in _SUBJECT_TYPES:
-        return {"error": f"{_SUBJECT_TYPE_ERROR}."}
-    if purpose not in _VERIFICATION_PURPOSES:
-        return {"error": f"{_PURPOSE_ERROR}."}
-    if purpose == "number" and quote_id is None:
-        return {"error": f"{_QUOTE_REQUIRED}."}
-    if quote_id is not None and _as_uuid(quote_id) is None:
-        return _not_uuid("quote_id")
-    if number_id is not None and _as_uuid(number_id) is None:
-        return _not_uuid("number_id")
-    try:
-        return _without_carrier(
-            await client.get_verification_requirements(
-                country_code=country_code,
-                number_type=number_type,
-                subject_type=subject_type,
-                quote_id=quote_id,
-                number_id=number_id,
-                purpose=purpose,
-            )
-        )
-    except HailAPIError as exc:
-        return _format_api_error(exc)
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except Exception:
-        return {"error": _UNEXPECTED_ERROR}
+def _with_console_url(verification: Any) -> Any:
+    if isinstance(verification, dict) and "error" not in verification:
+        return {**verification, "console_url": _verification_console_url(verification)}
+    return verification
 
 
 async def list_verifications(
@@ -1244,7 +1045,13 @@ async def list_verifications(
     if purpose is not None and purpose not in _VERIFICATION_PURPOSES:
         return {"error": f"{_PURPOSE_ERROR}."}
     try:
-        return _without_carrier(await client.list_verifications(purpose=purpose))
+        result = _without_carrier(await client.list_verifications(purpose=purpose))
+        if isinstance(result, dict) and isinstance(result.get("items"), list):
+            result = {
+                **result,
+                "items": [_with_console_url(v) for v in result["items"]],
+            }
+        return result
     except HailAPIError as exc:
         return _format_api_error(exc)
     except httpx.TransportError:
@@ -1260,7 +1067,9 @@ async def get_verification(
     if verification_id_ is None:
         return _not_uuid("verification_id")
     try:
-        return _without_carrier(await client.get_verification(verification_id_))
+        return _with_console_url(
+            _without_carrier(await client.get_verification(verification_id_))
+        )
     except HailAPIError as exc:
         return _format_api_error(exc)
     except httpx.TransportError:
@@ -1270,181 +1079,7 @@ async def get_verification(
         return {"error": _UNEXPECTED_ERROR}
 
 
-async def get_sms_application(
-    *, client: HailClient, verification_id: str
-) -> dict[str, Any]:
-    verification_id_ = _as_uuid(verification_id)
-    if verification_id_ is None:
-        return _not_uuid("verification_id")
-    try:
-        return _without_carrier(await client.get_sms_application(verification_id_))
-    except HailAPIError as exc:
-        return _format_api_error(exc)
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except Exception:
-        return {"error": _UNEXPECTED_ERROR}
-
-
-async def preview_sms_application(
-    *,
-    client: HailClient,
-    subject_type: Any,
-    fields: Any,
-    address: Any = None,
-    number_id: Any = None,
-) -> dict[str, Any]:
-    if subject_type not in _SUBJECT_TYPES:
-        return {"error": f"{_SUBJECT_TYPE_ERROR}. Nothing was sent."}
-    number_id_ = None
-    if number_id is not None:
-        number_id_ = _as_uuid(number_id)
-        if number_id_ is None:
-            return _not_uuid("number_id")
-    input_error = _application_input_error(fields, address)
-    if input_error:
-        return {"error": f"{input_error}. Nothing was sent."}
-    try:
-        return await client.preview_sms_application(
-            subject_type=subject_type,
-            fields=fields,
-            address=address,
-            number_id=number_id_,
-        )
-    except HailAPIError as exc:
-        if exc.status in (404, 422):
-            return _answer_problems(
-                exc,
-                "Correct the listed fields with the user, then preview again before submitting.",
-                "Nothing was saved. Check the answers against get_verification_requirements with the user.",
-            )
-        return _format_api_error(exc)
-    except PreviewShapeError:
-        return {"error": _VERSION_MISMATCH}
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except Exception:
-        return {"error": _UNEXPECTED_ERROR}
-
-
-def _details_bytes(*parts: Any) -> int | None:
-    """The UTF-8 size of the parts as JSON, so non-ASCII text is not
-    over-counted; None when a part is not valid JSON text."""
-    try:
-        return sum(len(json.dumps(p, ensure_ascii=False).encode()) for p in parts)
-    except (TypeError, ValueError):
-        return None
-
-
-def _application_input_error(fields: Any, address: Any) -> str | None:
-    """The shape or size problem with application answers, or None."""
-    shape_error = _verification_shape_error(fields, {}, [], address)
-    if shape_error:
-        return shape_error
-    if len(fields) > _VERIFICATION_MAX_FIELDS:
-        return f"too many fields (at most {_VERIFICATION_MAX_FIELDS})"
-    size = _details_bytes(fields, address or {})
-    if size is None:
-        return "fields and address must be valid text"
-    if size > _VERIFICATION_MAX_DETAILS_BYTES:
-        return f"fields and address exceed {_VERIFICATION_MAX_DETAILS_BYTES} bytes"
-    return None
-
-
 # Request parts a 422 can name that are not the user's answers.
-_NOT_ANSWERS = {"number_id", "subject_type"}
-
-
-def _answer_problems(exc: HailAPIError, fix: str, fallback: str) -> dict[str, Any]:
-    """The reply to a 404 or 422 about an application. Problems on the
-    user's answers get `fix`. Other problems (pick a number, contact support)
-    add the API's own messages, read from the stripped problems or the API's
-    plain sentence only, so no submitted value or proxy page is echoed."""
-    problems = exc.problems or []
-    # A user's answer is a body part that is not a request setting.
-    others = [
-        p["msg"]
-        for p in problems
-        if not (
-            len(p.get("loc", [])) >= 2
-            and p["loc"][0] == "body"
-            and str(p["loc"][1]) not in _NOT_ANSWERS
-        )
-    ]
-    if problems:
-        parts = [*others, fix] if len(others) < len(problems) else others
-        return {"error": " ".join(_sentence(m) for m in parts), "problems": problems}
-    message = (exc.message or "").strip()
-    # FastAPI's own "Not Found" means the route is missing: an older API.
-    if exc.status == 404 and message == "Not Found":
-        return {"error": _VERSION_MISMATCH}
-    # A plain API sentence, not an HTML page.
-    if message and len(message) <= 500 and not message.startswith("<"):
-        return {"error": _sentence(message)}
-    if exc.status == 404:
-        return _format_api_error(exc)
-    return {"error": f"the API refused the request ({exc.status}). {fallback}"}
-
-
-def _sentence(text: str) -> str:
-    """The text with an end mark, unless it already has one (also before a
-    closing quote or bracket)."""
-    text = text.strip()
-    return text if text.rstrip("\"')]").endswith((".", "!", "?")) else f"{text}."
-
-
-_VERSION_MISMATCH = (
-    "the API and this MCP version differ; retrying will not help. "
-    "Ask the user to review the application in the Hail console, or contact support."
-)
-
-
-async def amend_sms_application(
-    *,
-    client: HailClient,
-    verification_id: str,
-    fields: Any,
-    attest_authorized: bool,
-    address: Any = None,
-) -> dict[str, Any]:
-    verification_id_ = _as_uuid(verification_id)
-    if verification_id_ is None:
-        return _not_uuid("verification_id")
-    if attest_authorized is not True:
-        return {
-            "error": "attest_authorized must be true only after the user reviews and authorizes these corrected answers. Nothing was sent."
-        }
-    if address is None:
-        return {
-            "error": "address is required; use the saved address only if still correct. Nothing was sent."
-        }
-    input_error = _application_input_error(fields, address)
-    if input_error:
-        return {"error": f"{input_error}. Nothing was sent."}
-    try:
-        return _without_carrier(
-            await client.amend_sms_application(
-                verification_id_, fields=fields, address=address
-            )
-        )
-    except HailAPIError as exc:
-        if exc.status == 422:
-            return _answer_problems(
-                exc,
-                "Correct the listed application fields with the user, then amend the same verification_id.",
-                "Nothing was changed. Keep the same verification_id: check the answers with the user and amend again. Do not cancel or submit a new one.",
-            )
-        return _format_api_error(exc)
-    except httpx.TransportError:
-        return {
-            "error": "request timed out; the amendment may have been saved. Call get_verification with the same verification_id before retrying. Do not create or cancel a registration."
-        }
-    except Exception:
-        return {
-            "error": "unexpected error; call get_verification with the same verification_id to check the amendment before retrying."
-        }
-
-
 async def cancel_verification(
     *, client: HailClient, verification_id: str
 ) -> dict[str, Any]:
@@ -1452,27 +1087,8 @@ async def cancel_verification(
     if verification_id_ is None:
         return _not_uuid("verification_id")
     try:
-        return _without_carrier(await client.cancel_verification(verification_id_))
-    except HailAPIError as exc:
-        return _format_api_error(exc)
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except Exception:
-        return {"error": _UNEXPECTED_ERROR}
-
-
-async def confirm_verification(
-    *, client: HailClient, verification_id: str, code: Any
-) -> dict[str, Any]:
-    verification_id_ = _as_uuid(verification_id)
-    if verification_id_ is None:
-        return _not_uuid("verification_id")
-    # Checked here so a bad code is never echoed back in an error.
-    if not isinstance(code, str) or not 4 <= len(code.strip()) <= 10:
-        return {"error": "code must be the 4 to 10 characters the carrier texted"}
-    try:
-        return _without_carrier(
-            await client.confirm_verification(verification_id_, code.strip())
+        return _with_console_url(
+            _without_carrier(await client.cancel_verification(verification_id_))
         )
     except HailAPIError as exc:
         return _format_api_error(exc)
@@ -1482,292 +1098,10 @@ async def confirm_verification(
         return {"error": _UNEXPECTED_ERROR}
 
 
-def _verification_request(
-    *,
-    country_code: str,
-    number_type: str,
-    fields: Any,
-    documents: Any,
-    files: Any,
-    subject_type: str | None,
-    address: Any,
-    quote_id: str | None,
-    number_id: str | None,
-    purpose: str,
-) -> tuple[str | None, dict[str, Any]]:
-    """Every local check of a verification form. Returns ``(error, form)``:
-    an error ending in "Nothing was sent.", or the keyword arguments for
-    ``HailClient.submit_verification`` / ``check_verification``. Shape checks
-    live here, not in the tool signature, so each error names the argument
-    and the rule in its own words and never echoes a value."""
-    if subject_type not in _SUBJECT_TYPES:
-        return f"{_SUBJECT_TYPE_ERROR}. Nothing was sent.", {}
-    if purpose not in _VERIFICATION_PURPOSES:
-        return f"{_PURPOSE_ERROR}. Nothing was sent.", {}
-    if purpose == "number" and quote_id is None:
-        return f"{_QUOTE_REQUIRED}. Nothing was sent.", {}
-    if quote_id is not None and _as_uuid(quote_id) is None:
-        return "quote_id must be a UUID. Nothing was sent.", {}
-    if number_id is not None and _as_uuid(number_id) is None:
-        return "number_id must be a UUID. Nothing was sent.", {}
-    shape_error = _verification_shape_error(fields, documents, files, address)
-    if shape_error:
-        return f"{shape_error}. Nothing was sent.", {}
-    if len(fields) > _VERIFICATION_MAX_FIELDS:
-        return (
-            f"too many fields: {len(fields)} "
-            f"(at most {_VERIFICATION_MAX_FIELDS}). Nothing was sent."
-        ), {}
-    details_bytes = _details_bytes(fields, address or {}, documents)
-    if details_bytes is None:
-        return (
-            "fields, address and documents must be valid JSON text. Nothing was sent."
-        ), {}
-    if details_bytes > _VERIFICATION_MAX_DETAILS_BYTES:
-        return (
-            f"fields, address and documents total {details_bytes} "
-            f"bytes; the limit is {_VERIFICATION_MAX_DETAILS_BYTES} bytes. "
-            "Nothing was sent."
-        ), {}
-    error, decoded, uploads = _check_verification_files(files, documents)
-    if error:
-        return f"{error}. Nothing was sent.", {}
-    return None, {
-        "country_code": country_code,
-        "number_type": number_type,
-        "subject_type": subject_type,
-        "fields": fields,
-        "documents": documents,
-        "files": decoded,
-        "uploads": uploads,
-        "address": address,
-        "quote_id": quote_id,
-        "number_id": number_id,
-        "purpose": purpose,
-    }
-
-
-async def submit_verification(
-    *,
-    client: HailClient,
-    country_code: str,
-    number_type: str,
-    fields: Any,
-    documents: Any,
-    files: Any,
-    attest_authorized: bool,
-    subject_type: str | None,
-    address: Any = None,
-    quote_id: str | None = None,
-    number_id: str | None = None,
-    purpose: str = "number",
-) -> dict[str, Any]:
-    if attest_authorized is not True:
-        return {
-            "error": "attest_authorized must be true. Pass true only if the "
-            "person or company in these details asked for this submission "
-            "and gave you the details and files in this conversation. "
-            "Nothing was sent."
-        }
-    error, form = _verification_request(
-        country_code=country_code,
-        number_type=number_type,
-        fields=fields,
-        documents=documents,
-        files=files,
-        subject_type=subject_type,
-        address=address,
-        quote_id=quote_id,
-        number_id=number_id,
-        purpose=purpose,
-    )
-    if error:
-        return {"error": error}
-    try:
-        return _without_carrier(await client.submit_verification(**form))
-    except httpx.TransportError:
-        return {
-            "error": "request timed out; the submission may have gone through. "
-            "Call list_verifications to check before submitting again."
-        }
-    except HailAPIError as exc:
-        return _submit_error(exc)
-    except Exception:
-        # No exception text: it could carry a request or response body.
-        return {
-            "error": "unexpected error; the submission may have gone through. "
-            "Call list_verifications to check before submitting again."
-        }
-
-
-async def resubmit_verification(
-    *,
-    client: HailClient,
-    verification_id: str,
-    attest_authorized: bool,
-    fields: Any = None,
-    documents: Any = None,
-    files: Any = None,
-    address: Any = None,
-    quote_id: str | None = None,
-) -> dict[str, Any]:
-    verification_id_ = _as_uuid(verification_id)
-    if verification_id_ is None:
-        return _not_uuid("verification_id")
-    if attest_authorized is not True:
-        return {
-            "error": "attest_authorized must be true. Pass true only if the "
-            "person or company in these details asked to send them again and "
-            "agreed to the changes in this conversation. Nothing was sent."
-        }
-    if quote_id is not None and _as_uuid(quote_id) is None:
-        return {"error": "quote_id must be a UUID. Nothing was sent."}
-    shape_error = _verification_shape_error(
-        {} if fields is None else fields,
-        {} if documents is None else documents,
-        [] if files is None else files,
-        address,
-    )
-    if shape_error:
-        return {"error": f"{shape_error}. Nothing was sent."}
-    details_bytes = _details_bytes(fields or {}, address or {}, documents or {})
-    if details_bytes is None or details_bytes > _VERIFICATION_MAX_DETAILS_BYTES:
-        return {
-            "error": "fields, address and documents must be valid JSON text of "
-            f"at most {_VERIFICATION_MAX_DETAILS_BYTES} bytes. Nothing was sent."
-        }
-    # Without ``documents`` the kept ones name the slots, so a replaced
-    # file's slot is checked by the API. With them, each file's slot must be
-    # one of them, as in ``submit_verification``.
-    slots = (
-        {
-            entry["slot"]: {}
-            for entry in files or []
-            if isinstance(entry, dict) and isinstance(entry.get("slot"), str)
-        }
-        if documents is None
-        else {}
-    )
-    error, decoded, uploads = _check_verification_files(
-        files or [], {**slots, **(documents or {})}
-    )
-    if error:
-        return {"error": f"{error}. Nothing was sent."}
-    try:
-        return _without_carrier(
-            await client.resubmit_verification(
-                verification_id_,
-                fields=fields,
-                documents=documents,
-                files=decoded,
-                address=address,
-                quote_id=quote_id,
-                uploads=uploads,
-            )
-        )
-    except httpx.TransportError:
-        return {
-            "error": "request timed out; the resubmit may have gone through. "
-            "Call list_verifications to check before sending it again."
-        }
-    except HailAPIError as exc:
-        return _submit_error(exc)
-    except Exception:
-        # No exception text: it could carry a request or response body.
-        return {
-            "error": "unexpected error; the resubmit may have gone through. "
-            "Call list_verifications to check before sending it again."
-        }
-
-
-async def check_verification(
-    *,
-    client: HailClient,
-    country_code: str,
-    number_type: str,
-    fields: Any,
-    documents: Any,
-    files: Any,
-    subject_type: str | None,
-    address: Any = None,
-    quote_id: str | None = None,
-    number_id: str | None = None,
-    purpose: str = "number",
-) -> dict[str, Any]:
-    error, form = _verification_request(
-        country_code=country_code,
-        number_type=number_type,
-        fields=fields,
-        documents=documents,
-        files=files,
-        subject_type=subject_type,
-        address=address,
-        quote_id=quote_id,
-        number_id=number_id,
-        purpose=purpose,
-    )
-    if error:
-        return {"error": error}
-    try:
-        return await client.check_verification(**form)
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except HailAPIError as exc:
-        if exc.status == 422:
-            return {
-                "error": "the check found problems; nothing was filed. Fix the "
-                "listed problems with the user and check again.",
-                "problems": exc.problems or [],
-            }
-        return _submit_error(exc)
-    except Exception:
-        # No exception text: it could carry a request or response body.
-        return {"error": _UNEXPECTED_ERROR}
-
-
-async def check_verification_documents(
-    *,
-    client: HailClient,
-    country_code: str,
-    number_type: str,
-    fields: Any,
-    documents: Any,
-    files: Any,
-    subject_type: str | None,
-    address: Any = None,
-    quote_id: str | None = None,
-) -> dict[str, Any]:
-    error, form = _verification_request(
-        country_code=country_code,
-        number_type=number_type,
-        fields=fields,
-        documents=documents,
-        files=files,
-        subject_type=subject_type,
-        address=address,
-        quote_id=quote_id,
-        number_id=None,
-        purpose="number",
-    )
-    if error:
-        return {"error": error}
-    form.pop("purpose")
-    form.pop("number_id")
-    try:
-        return await client.check_verification_documents(**form)
-    except httpx.TransportError:
-        return {"error": _TRANSPORT_ERROR}
-    except HailAPIError as exc:
-        if exc.status == 422:
-            return {
-                "error": "the form has problems; nothing was read. Fix the "
-                "listed problems and try again.",
-                "problems": exc.problems or [],
-            }
-        return _submit_error(exc)
-    except Exception:
-        # No exception text: it could carry a request or response body.
-        return {"error": _UNEXPECTED_ERROR}
+# The upload purposes this server offers. Verification documents and texting
+# evidence are uploaded by a person in the console, never through a tool call.
+UploadPurpose = Literal["email_attachment", "knowledge_document"]
+_UPLOAD_PURPOSES = get_args(UploadPurpose)
 
 
 async def create_file_upload(
@@ -1806,12 +1140,6 @@ async def create_file_upload(
             "The response has size_bytes and sha256: compare them with the "
             "local file (for example `wc -c` and `shasum -a 256`). The link "
             "works once, until expires_at."
-            + (
-                " The response's url is the public evidence link: put it in the "
-                "*_evidence_url field of the texting registration."
-                if purpose == EVIDENCE_PURPOSE
-                else ""
-            )
         ),
     }
 
@@ -1819,34 +1147,12 @@ async def create_file_upload(
 _SHELL_SAFE_URL = re.compile(r"https?://[A-Za-z0-9.:/?=&_%~+-]+")
 
 
-def _submit_error(exc: HailAPIError) -> dict[str, Any]:
-    if exc.status == 422:
-        return {
-            "error": "the carrier or the API rejected the submission; nothing "
-            "was stored. Fix the listed problems with the user and submit again.",
-            "problems": exc.problems or [],
-        }
-    if exc.status == 409 and str(exc.detail).startswith(
-        "You already have a verification"
-    ):
-        # This 409 names the person or company; never echo it.
-        return {
-            "error": "a live verification with the same subject type and the "
-            "same name already exists; nothing new was stored. Call "
-            "list_verifications to see it."
-        }
-    if exc.status in (401, 402, 404, 409, 429, 503):
-        # 402 says how much credit is needed; it never holds submitted data.
-        return _format_api_error(exc)
-    return {"error": f"hail api error {exc.status}"}
-
-
 async def get_agent(*, client: HailClient, agent_id: str) -> dict[str, Any]:
     agent_id_ = _as_uuid(agent_id)
     if agent_id_ is None:
         return _not_uuid("agent_id")
     try:
-        return await client.get_agent(agent_id_)
+        return _without_tool_secret(await client.get_agent(agent_id_))
     except HailAPIError as exc:
         return _format_api_error(exc)
 
@@ -1907,7 +1213,7 @@ async def update_agent(
     for name in clear:
         body[name] = None
     try:
-        return await client.update_agent(agent_id_, **body)
+        return _without_tool_secret(await client.update_agent(agent_id_, **body))
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -2301,110 +1607,23 @@ StatsBucket = Literal["hour", "day"]
 # A timestamp the API parses as ISO 8601; passed through as text.
 _DateTime = Annotated[str, WithJsonSchema({"type": "string", "format": "date-time"})]
 
-# Schema only, for the verification tools: their checks run inside the tool,
-# with messages that never echo a value (see ``_verification_request``).
+# Schema only: the tool checks the value itself, with a message that never
+# echoes it.
 _UUID_OR_NULL = WithJsonSchema(
     {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]}
 )
 # Schema-only enum: the tool's own check answers a bad value with its
 # "ask the user" message instead of a generic validation error.
 _SUBJECT_TYPE_ENUM = {"type": "string", "enum": list(_SUBJECT_TYPES)}
-_SUBJECT_TYPE_SCHEMA = WithJsonSchema(_SUBJECT_TYPE_ENUM)
 _SUBJECT_TYPE_OR_NULL = WithJsonSchema(
     {"anyOf": [_SUBJECT_TYPE_ENUM, {"type": "null"}]}
-)
-_NUMBER_TYPE_SCHEMA = WithJsonSchema(
-    {"type": "string", "enum": list(get_args(NumberType))}
-)
-_PURPOSE_SCHEMA = WithJsonSchema(
-    {"type": "string", "enum": list(_VERIFICATION_PURPOSES)}
 )
 # Schema only: the API strips ``from_name`` before its length check, so a
 # validating max_length here would reject a padded name the API accepts.
 _FROM_NAME_SCHEMA = WithJsonSchema(
     {"anyOf": EmailCreate.model_json_schema()["properties"]["from_name"]["anyOf"]}
 )
-_ADDRESS_SCHEMA = {k: v for k, v in Address.model_json_schema().items() if k != "title"}
-_ADDRESS_SCHEMA["properties"]["city"].update(
-    description="City or town as it appears in the applicant's mailing address."
-)
-_ADDRESS_SCHEMA["properties"]["region"].update(
-    description="State, province, or equivalent administrative area in the applicant's address."
-)
-_ADDRESS_OR_NULL = Annotated[
-    Any, WithJsonSchema({"anyOf": [_ADDRESS_SCHEMA, {"type": "null"}]})
-]
 # The same parts, each optional: a document check takes a partial address.
-_PARTIAL_ADDRESS_OR_NULL = Annotated[
-    Any,
-    WithJsonSchema(
-        {
-            "anyOf": [
-                {k: v for k, v in _ADDRESS_SCHEMA.items() if k != "required"},
-                {"type": "null"},
-            ]
-        }
-    ),
-]
-_SLOT_FIELD = {
-    "type": "string",
-    "pattern": f"^{_SLOT_NAME.pattern}$",
-    "description": "The key in ``documents`` that identifies what this file proves.",
-}
-_VERIFICATION_FILES_LIST = Annotated[
-    Any,
-    WithJsonSchema(
-        {
-            "type": "array",
-            "maxItems": _VERIFICATION_MAX_FILES,
-            "items": {
-                "anyOf": [
-                    {
-                        "type": "object",
-                        "properties": {
-                            "slot": _SLOT_FIELD,
-                            "upload_id": {
-                                "type": "string",
-                                "format": "uuid",
-                                "description": (
-                                    "The ``id`` from ``create_file_upload`` with "
-                                    "purpose ``verification_document``."
-                                ),
-                            },
-                        },
-                        "required": ["slot", "upload_id"],
-                        "additionalProperties": False,
-                    },
-                    {
-                        "type": "object",
-                        "properties": {
-                            "slot": _SLOT_FIELD,
-                            "content_type": {
-                                "type": "string",
-                                "enum": list(VERIFICATION_FILE_TYPES),
-                                "description": (
-                                    "Media type of the actual document. Hail checks "
-                                    "it against the file bytes."
-                                ),
-                            },
-                            "content_base64": {
-                                "type": "string",
-                                "contentEncoding": "base64",
-                                "description": (
-                                    "Bytes of the complete document for this slot, "
-                                    "supplied directly in the tool call."
-                                ),
-                            },
-                        },
-                        "required": ["slot", "content_type", "content_base64"],
-                    },
-                ]
-            },
-        }
-    ),
-]
-
-
 _CURSOR = _d(
     "Pagination cursor: the ``next_cursor`` from the previous page. "
     "Omitted: the first page."
@@ -2446,68 +1665,9 @@ _AGENT_ID = _d("Saved agent ID, from ``list_agents`` or ``create_agent``.")
 _NUMBER_ID = _d(
     "Workspace phone number ID, from ``list_numbers`` or ``acquire_number``."
 )
-_VERIFICATION_ID = _d(
-    "Registration ID, from ``list_verifications`` or ``submit_verification``."
-)
+_VERIFICATION_ID = _d("Registration ID, from ``list_verifications``.")
 _COUNTRY_CODE = _d("ISO 3166-1 alpha-2 country code, such as ``US``.")
-_NUMBER_TYPE = _d(
-    "The kind of number this registration covers. Copy it from the offer in "
-    "``quote_numbers`` or the number in ``list_numbers``."
-)
 _QUOTE_ID = _d("``quote_id`` of one offer from ``quote_numbers``.")
-_SUBJECT_TYPE = _d(
-    "Who the registration is for: the user themselves (``person``) or their "
-    "company (``business``)."
-)
-_VERIFICATION_PURPOSE = _d(
-    "What the registration is for: ``number`` registers the applicant so a "
-    "number can be bought; ``sms`` registers US texting (local 10DLC or "
-    "toll-free)."
-)
-_VERIFICATION_NUMBER_ID = _d(
-    "The owned number this registration is for: its ID from ``list_numbers``, "
-    "the same one used for the requirements. Give it for toll-free texting "
-    "and when the form asks for the sending number; otherwise leave it out."
-)
-_VERIFICATION_QUOTE_ID = _d(
-    "The number offer this registration lets the user buy: the offer's "
-    "``quote_id`` from ``quote_numbers``, the same one used for the "
-    "requirements. Give it when ``purpose`` is ``number``; leave it out for "
-    "``sms``."
-)
-_SUBJECT_TYPE_REQUIRED = _d(
-    "Who the registration is for, matching the requirements: the user "
-    "(``person``) or their company (``business``). It has no default; "
-    "without it, nothing is sent."
-)
-_VERIFICATION_FIELDS = _d(
-    "Applicant answers as text, keyed by the field names in "
-    "``get_verification_requirements``. Choice fields take comma-separated option keys."
-)
-_VERIFICATION_DOCUMENTS = _d(
-    "Map from each needed document slot to ``{option, fields}``, with the "
-    "option chosen from that slot in the requirements."
-)
-_DOCUMENT_CHECK_DOCUMENTS = _d(
-    "Map from each document slot to ``{option, fields, covers}``. ``option`` "
-    "may be empty while the type is not chosen. ``covers`` lists the other "
-    "slots the same file stands for: the file is sent once, for this slot, "
-    "and one read fills all of them."
-)
-_VERIFICATION_FILES = _d(
-    "One file per slot being filled, keyed by the matching slot in ``documents``. "
-    "Upload IDs come from ``create_file_upload`` with purpose "
-    "``verification_document`` and last one hour. The inline form suits small files. "
-    "Each file is at most 10 MiB."
-)
-_VERIFICATION_ADDRESS = _d(
-    "The applicant's address. Give it when the requirements include one; "
-    "otherwise leave it out."
-)
-_ATTEST_AUTHORIZED = _d(
-    "Confirms that the applicant supplied the details and files and authorized "
-    "this filing. Hail sends the filing only when this is ``true``."
-)
 _AGENT_NAME = _d("Agent display name.")
 _AGENT_PROMPT = _d(
     "Instructions that define the agent's behavior on calls, texts and email replies."
@@ -2581,19 +1741,6 @@ _AGENT_HANDOVER_CONTACTS = _d(
     "to that person, such as ``billing questions``."
 )
 
-_AGENT_HTTP_TOOLS = _d(
-    "Up to ten customer APIs the agent may call during calls, texts and email. "
-    "Each entry: ``name`` (letters, digits, _), ``description`` (read by the "
-    "model), ``url`` (public https), optional ``parameters`` (JSON Schema, "
-    "type object), ``headers`` (static, stored encrypted, returned as names "
-    "only), ``timeout_seconds`` (1 to 10, default 5) and ``wait_message`` "
-    "(said on a call while waiting). The list replaces the saved one; an "
-    "empty list removes it. On update, an entry without ``headers`` keeps "
-    "the saved headers of the same name while the url keeps its host; a url "
-    "on a new host needs ``headers`` again. The first save returns "
-    "``http_tool_secret`` once; requests carry ``X-Hail-Signature`` signed "
-    "with it."
-)
 
 # --------------------------------------------------------------------------- #
 # MCPServer registration.
@@ -2640,13 +1787,6 @@ def register_tools(
         system_prompt: Annotated[
             str | None,
             _d("Task instructions, added to the call agent's instructions."),
-        ] = None,
-        llm: Annotated[
-            dict[str, Any] | None,
-            _d(
-                "Own model endpoint compatible with OpenAI's chat completions API: "
-                "``{base_url, api_key, model}``. Omitted: Hail's bundled model."
-            ),
         ] = None,
         from_: Annotated[
             str | None,
@@ -2719,8 +1859,9 @@ def register_tools(
         voice capability, or a shared pool number when none is available.
         A dedicated number is not required. Shared pool numbers cannot be selected
         explicitly; an exhausted pool returns an ``error`` result without starting a call.
-        The call uses instructions from ``system_prompt`` or a saved ``agent_id``,
-        or a model endpoint supplied in ``llm``. At least one is required.
+        The call uses instructions from ``system_prompt`` or a saved ``agent_id``.
+        At least one is required. The workspace's own model, when one is saved
+        in the console, answers the call; otherwise Hail's bundled model does.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.
         Hail does not verify the lawful basis or the recipient's consent.
         A 4xx response returns no ``idempotency_key``.
@@ -2734,7 +1875,6 @@ def register_tools(
                     to=to,
                     recipient_consent=recipient_consent,
                     system_prompt=system_prompt,
-                    llm=llm,
                     from_=from_,
                     first_message=first_message,
                     language=language,
@@ -2936,19 +2076,11 @@ def register_tools(
             UploadPurpose,
             _d(
                 "What the file is for. ``email_attachment``: its ``id`` goes in "
-                "``send_email``'s ``attachment_ids``. ``verification_document``: "
-                "its ``id`` goes in the ``files`` of ``check_verification`` and "
-                "``submit_verification`` as ``{slot, upload_id}``. "
-                "``sms_evidence``: a US texting consent screenshot; the upload "
-                "response's ``url`` goes in an ``*_evidence_url`` field. Anyone "
-                "with that link can open the file, and a workspace keeps at "
-                "most 100. Deleting one needs the console or "
-                "``DELETE /v1/verifications/sms/evidence/{organization_id}/{token}``. "
-                "``knowledge_document``: its ``id`` goes in "
-                "``add_knowledge_document``."
+                "``send_email``'s ``attachment_ids``. ``knowledge_document``: "
+                "its ``id`` goes in ``add_knowledge_document``."
             ),
         ],
-        filename: Annotated[str, _d("File name, such as ``passport.pdf``.")],
+        filename: Annotated[str, _d("File name, such as ``price-list.pdf``.")],
         content_type: Annotated[
             str, _d("The file's MIME type, such as ``application/pdf``.")
         ],
@@ -2957,11 +2089,7 @@ def register_tools(
 
         The bytes go from the local disk to Hail directly, not through the tool call,
         so any file that is not tiny goes this way.
-        An email attachment can be up to 25 MB. A verification document must be
-        JPG, PNG or PDF, up to 10 MB, and is usable for 1 hour after the upload.
-        SMS evidence must be a JPG, PNG or PDF of the given ``content_type``, up to 10 MB.
-        Its upload response has a public ``url`` for an ``*_evidence_url`` field.
-        Carrier reviewers open it without signing in, so remove personal information first.
+        An email attachment can be up to 25 MB.
         A knowledge document is a PDF with text, DOCX, TXT, Markdown, CSV or
         XLSX. It can be up to the workspace's file limit (``max_bytes``).
         Returns ``id``, ``upload_url``, ``expires_at`` (15 minutes), ``max_bytes``
@@ -3487,7 +2615,6 @@ def register_tools(
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
-        http_tools: Annotated[list[dict] | None, _AGENT_HTTP_TOOLS] = None,
     ) -> dict[str, Any]:
         """Save an agent for calls, texts, and email replies.
 
@@ -3534,8 +2661,6 @@ def register_tools(
             fields["handover_max_duration_seconds"] = handover_max_duration_seconds
         if handover_contacts is not None:
             fields["handover_contacts"] = handover_contacts
-        if http_tools is not None:
-            fields["http_tools"] = http_tools
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await create_agent(client=client, **fields)
@@ -4050,7 +3175,7 @@ def register_tools(
     ) -> dict[str, Any]:
         """Compare available phone numbers and their prices without buying or charging.
 
-        Returns ``offers``, ``recommended_quote_id`` and ``expires_at``.
+        Returns ``offers``, ``recommended_quote_id``, ``expires_at`` and ``register_url``.
         Each offer includes ``e164``, ``number_type``, ``capabilities``, ``quote_id``,
         ``monthly_cents``, ``setup_cents``, ``readiness``, ``requirements``,
         ``subject_types``, ``verifications``, ``locality`` and ``region``.
@@ -4062,7 +3187,7 @@ def register_tools(
         ``verifications`` contains accepted registrations, with approved entries first.
         Entries include ``id``, ``state``, ``subject_type`` and ``subject_name``.
         ``readiness="verification_required"`` means registration approval is still needed.
-        Registration requirements are specific to the quote and applicant type.
+        The user files that registration in the Hail console, at ``register_url``.
         An offer with ``by_request=true`` has no assigned number and requires a manual support order.
         Such offers remain valid for registration but are unavailable for automatic purchase.
         An upstream failure returns an error."""
@@ -4350,361 +3475,6 @@ def register_tools(
             return {"error": str(exc)}
 
     @mcp_app.tool(
-        name="get_verification_requirements",
-        title="Get verification requirements",
-        annotations=ToolAnnotations(
-            title="Get verification requirements",
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=True,
-        ),
-    )
-    async def get_verification_requirements_tool(
-        ctx: Context,
-        country_code: Annotated[str, _COUNTRY_CODE],
-        number_type: Annotated[NumberType, _NUMBER_TYPE],
-        subject_type: Annotated[str, _SUBJECT_TYPE_SCHEMA, _SUBJECT_TYPE],
-        quote_id: Annotated[
-            str | None,
-            _d(
-                "The offer to register for: its ``quote_id`` from "
-                "``quote_numbers``, which selects that offer's form. Give it when "
-                "``purpose`` is ``number``; leave it out for ``sms``."
-            ),
-        ] = None,
-        number_id: Annotated[str | None, _VERIFICATION_NUMBER_ID] = None,
-        purpose: Annotated[str, _PURPOSE_SCHEMA, _VERIFICATION_PURPOSE] = "number",
-    ) -> dict[str, Any]:
-        """Read a carrier's current registration fields, documents and address requirements.
-
-        The response's ``subject_types`` lists the applicant types the carrier accepts.
-        US local SMS registration uses ``purpose="sms"``, country ``US`` and type ``local``.
-        Toll-free verification uses ``purpose="sms"``, the number's country ``US`` or ``CA``,
-        type ``toll_free`` and its owned ``number_id``. Each number needs its own verification.
-        Applicant country and business tax status determine the registration route.
-        The personal route is available to US or Canadian applicants without a business tax number.
-        Local 10DLC fees apply at submission, carrier review and monthly after approval.
-        Toll-free verification is free and sends no identity confirmation code.
-
-        Returns ``required``, ``fields``, ``documents`` and ``address_required``.
-        ``required=false`` means a registration submission is unnecessary and would fail.
-        Fields and files require accurate information supplied by the authorized applicant.
-        Choice fields accept comma-separated option keys within their ``min_choices`` and ``max_choices``.
-        Field ``max_length`` uses UTF-16 code units; an emoji counts as two.
-        Selected consent methods can require evidence even when shared fields are optional.
-        No public link for an ``*_evidence_url`` field? Upload the screenshot with
-        ``create_file_upload`` (purpose ``sms_evidence``) and use the ``url`` it returns.
-        Document slots with ``needs_input=false`` require no upload.
-        An upstream failure returns an error."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await get_verification_requirements(
-                    client=client,
-                    country_code=country_code,
-                    number_type=number_type,
-                    subject_type=subject_type,
-                    quote_id=quote_id,
-                    number_id=number_id,
-                    purpose=purpose,
-                )
-        except RuntimeError as exc:
-            return {"error": str(exc)}
-
-    @mcp_app.tool(
-        name="check_verification",
-        title="Check a verification",
-        annotations=ToolAnnotations(
-            title="Check a verification",
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=True,
-        ),
-    )
-    async def check_verification_tool(
-        ctx: Context,
-        country_code: Annotated[str, _COUNTRY_CODE],
-        number_type: Annotated[str, _NUMBER_TYPE_SCHEMA, _NUMBER_TYPE],
-        fields: Annotated[_JsonObject, _VERIFICATION_FIELDS],
-        documents: Annotated[_JsonObject, _VERIFICATION_DOCUMENTS],
-        files: Annotated[_VERIFICATION_FILES_LIST, _VERIFICATION_FILES],
-        # Required, but checked inside check_verification, so a missing one
-        # gets the message that tells the model to ask the user.
-        subject_type: Annotated[
-            str | None, _SUBJECT_TYPE_OR_NULL, _SUBJECT_TYPE_REQUIRED
-        ] = None,
-        address: Annotated[_ADDRESS_OR_NULL, _VERIFICATION_ADDRESS] = None,
-        quote_id: Annotated[str | None, _UUID_OR_NULL, _VERIFICATION_QUOTE_ID] = None,
-        number_id: Annotated[str | None, _UUID_OR_NULL, _VERIFICATION_NUMBER_ID] = None,
-        purpose: Annotated[str, _PURPOSE_SCHEMA, _VERIFICATION_PURPOSE] = "number",
-    ) -> dict[str, Any]:
-        """Check a carrier registration form without filing anything.
-
-        This preflight uses the intended registration and its supporting documents
-        to check the carrier's current requirements, available credit and duplicate
-        registrations. Uploads must belong to this workspace and be less than an hour old.
-        Nothing is filed, saved, held or charged, and uploads stay usable.
-        Returns ``ok``, ``files`` (slot, upload_id, size_bytes, sha256 per file) and
-        ``note``; problems come back as ``problems`` with the field named.
-        The carrier runs its own checks at submission."""
-        # Untyped on purpose, same as submit_verification: MCPServer's schema
-        # validation would echo a rejected value into the error.
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await check_verification(
-                    client=client,
-                    country_code=country_code,
-                    number_type=number_type,
-                    fields=fields,
-                    documents=documents,
-                    files=files,
-                    subject_type=subject_type,
-                    address=address,
-                    quote_id=quote_id,
-                    number_id=number_id,
-                    purpose=purpose,
-                )
-        except RuntimeError:
-            # Not the exception text: it must never carry submitted values.
-            return {"error": "could not authenticate the request"}
-
-    @mcp_app.tool(
-        name="check_verification_documents",
-        title="Read verification documents",
-        annotations=ToolAnnotations(
-            title="Read verification documents",
-            # Not read-only: each call uses the workspace's daily document reads,
-            # which cost money.
-            readOnlyHint=False,
-            destructiveHint=False,
-            # Each call uses reads of the workspace's daily quota.
-            idempotentHint=False,
-            openWorldHint=True,
-        ),
-    )
-    async def check_verification_documents_tool(
-        ctx: Context,
-        country_code: Annotated[str, _COUNTRY_CODE],
-        number_type: Annotated[str, _NUMBER_TYPE_SCHEMA, _NUMBER_TYPE],
-        fields: Annotated[_JsonObject, _VERIFICATION_FIELDS],
-        documents: Annotated[_JsonObject, _DOCUMENT_CHECK_DOCUMENTS],
-        files: Annotated[_VERIFICATION_FILES_LIST, _VERIFICATION_FILES],
-        quote_id: Annotated[
-            str | None,
-            _UUID_OR_NULL,
-            _d(
-                "Required for reading documents. This is the ``quote_id`` from "
-                "``quote_numbers`` for the offer used to get the form requirements."
-            ),
-        ] = None,
-        subject_type: Annotated[
-            str | None, _SUBJECT_TYPE_OR_NULL, _SUBJECT_TYPE_REQUIRED
-        ] = None,
-        address: Annotated[
-            _PARTIAL_ADDRESS_OR_NULL,
-            _d(
-                "Known parts of the applicant's address when the form requires one. "
-                "The document check can suggest missing values and flag a "
-                "mismatch in the name on the address."
-            ),
-        ] = None,
-    ) -> dict[str, Any]:
-        """Read the files of a number verification form, before the form is filled or submitted.
-
-        This applies to a number offer, using the same quote and applicant type
-        as the requirements. Known ``fields`` and ``address`` values can be partial.
-        An AI model reads each file.
-        Returns ``fields``, ``address`` and ``documents.<slot>.fields``: the values the
-        files show, by the form's own keys, to fill the form after the user confirms
-        them. ``documents.<slot>.option`` is the document type the file looks like.
-        ``warnings`` (``field``, ``kind``, ``message``) lists what the carrier may
-        refuse: an unreadable, upside-down or expired document, a file of another
-        type than the chosen one, or a typed name that differs from the printed one.
-        Each message names the fix. A submission with warnings is still accepted.
-        A file nothing was read from has ``read`` false; an unclear file also has an
-        ``unreadable`` warning, and a file past the daily reads has ``skipped``
-        ``daily_limit``. Only the first 3 pages of a PDF are read; a PDF of more
-        than 5 pages is not read.
-        Each file read uses one of the workspace's daily document reads (30 per day);
-        a file given for several slots uses one. Nothing is filed, saved, held or
-        charged, and uploads stay usable."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await check_verification_documents(
-                    client=client,
-                    country_code=country_code,
-                    number_type=number_type,
-                    fields=fields,
-                    documents=documents,
-                    files=files,
-                    subject_type=subject_type,
-                    address=address,
-                    quote_id=quote_id,
-                )
-        except RuntimeError:
-            # Not the exception text: it must never carry submitted values.
-            return {"error": "could not authenticate the request"}
-
-    @mcp_app.tool(
-        name="submit_verification",
-        title="Submit a verification",
-        annotations=ToolAnnotations(
-            title="Submit a verification",
-            readOnlyHint=False,
-            destructiveHint=True,
-            idempotentHint=False,
-            openWorldHint=True,
-        ),
-    )
-    async def submit_verification_tool(
-        ctx: Context,
-        country_code: Annotated[str, _COUNTRY_CODE],
-        number_type: Annotated[str, _NUMBER_TYPE_SCHEMA, _NUMBER_TYPE],
-        fields: Annotated[_JsonObject, _VERIFICATION_FIELDS],
-        documents: Annotated[_JsonObject, _VERIFICATION_DOCUMENTS],
-        files: Annotated[_VERIFICATION_FILES_LIST, _VERIFICATION_FILES],
-        attest_authorized: Annotated[StrictBool, _ATTEST_AUTHORIZED],
-        # Required, but checked inside submit_verification, so a missing one
-        # gets the message that tells the model to ask the user.
-        subject_type: Annotated[
-            str | None, _SUBJECT_TYPE_OR_NULL, _SUBJECT_TYPE_REQUIRED
-        ] = None,
-        address: Annotated[_ADDRESS_OR_NULL, _VERIFICATION_ADDRESS] = None,
-        quote_id: Annotated[str | None, _UUID_OR_NULL, _VERIFICATION_QUOTE_ID] = None,
-        number_id: Annotated[str | None, _UUID_OR_NULL, _VERIFICATION_NUMBER_ID] = None,
-        purpose: Annotated[str, _PURPOSE_SCHEMA, _VERIFICATION_PURPOSE] = "number",
-    ) -> dict[str, Any]:
-        """Submit authorized applicant details and documents for carrier registration.
-
-        Submission is irreversible once sent for review. Carriers retain submitted documents.
-        Applicant answers, address and documents follow the carrier's current
-        requirements for the chosen applicant type and registration purpose.
-        Number registration needs the offer's quote ID. Toll-free texting needs the
-        owned number's ID. The named applicant must authorize the filing.
-        The user must review and approve SMS campaign text before submission.
-
-        For billed workspaces, an offer available for automatic purchase requires credit for
-        the setup fee plus first month. Hail reserves that amount during review and
-        applies it to a purchase using this registration. Hail releases the hold
-        after rejection, cancellation or 30 days without purchase following approval.
-        ``purpose="sms"`` registers US local numbers for US texting with carrier filing fees.
-        Free toll-free verification uses type ``toll_free``, country ``US`` or ``CA``, the
-        owned ``number_id`` and ``registration_kind=toll_free`` among the form fields.
-
-        Inline files are included in the tool call and base64 adds about a third
-        to their size. Decoded inline files total at most 29 MiB. The API also
-        limits the combined file size, including uploads, to 30 MiB.
-        The form accepts at most 100 applicant answers. ``check_verification``
-        can preflight the same form without filing.
-
-        Returns ``id``, ``state`` and ``subject_name``. Carrier review takes business days.
-        A duplicate registration can return 409. A timeout can leave a submission in progress.
-        Carrier field errors include ``problems`` and leave no saved submission."""
-        # ``fields``, ``documents``, ``files`` and ``address`` are untyped on
-        # purpose: MCPServer's schema validation echoes a rejected value
-        # (``input_value=...``) into the error the agent sees. The shape is
-        # checked inside ``submit_verification`` with messages that name the
-        # argument only.
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await submit_verification(
-                    client=client,
-                    country_code=country_code,
-                    number_type=number_type,
-                    fields=fields,
-                    documents=documents,
-                    files=files,
-                    attest_authorized=attest_authorized,
-                    subject_type=subject_type,
-                    address=address,
-                    quote_id=quote_id,
-                    number_id=number_id,
-                    purpose=purpose,
-                )
-        except RuntimeError:
-            # Not the exception text: it must never carry submitted values.
-            return {"error": "could not authenticate the request"}
-
-    @mcp_app.tool(
-        name="resubmit_verification",
-        title="Fix and resubmit a verification",
-        annotations=ToolAnnotations(
-            title="Fix and resubmit a verification",
-            readOnlyHint=False,
-            destructiveHint=True,
-            idempotentHint=False,
-            openWorldHint=True,
-        ),
-    )
-    async def resubmit_verification_tool(
-        ctx: Context,
-        verification_id: Annotated[
-            str,
-            _d(
-                "ID of a rejected number registration with "
-                "``resubmittable: true``, from ``list_verifications``."
-            ),
-        ],
-        attest_authorized: Annotated[StrictBool, _ATTEST_AUTHORIZED],
-        fields: Annotated[
-            _JsonObject | None,
-            _d("All form fields, replacing the kept ones. Null keeps them."),
-        ] = None,
-        documents: Annotated[
-            _JsonObject | None,
-            _d(
-                "All document slots ``{slot: {option, fields}}``, replacing the "
-                "kept ones. Null keeps them."
-            ),
-        ] = None,
-        files: Annotated[
-            _VERIFICATION_FILES_LIST | None,
-            _d(
-                "Replacement files, using the same upload or inline form as "
-                "``submit_verification``. An unchanged slot and document option "
-                "can reuse the saved file."
-            ),
-        ] = None,
-        address: Annotated[_ADDRESS_OR_NULL, _VERIFICATION_ADDRESS] = None,
-        quote_id: Annotated[
-            str | None,
-            _UUID_OR_NULL,
-            _d(
-                "Replacement offer from ``quote_numbers`` if the saved quote is "
-                "missing or unavailable. Null reuses the saved quote."
-            ),
-        ] = None,
-    ) -> dict[str, Any]:
-        """File a rejected number registration again, with fixes, from what Hail kept.
-
-        Hail keeps a number registration's answers and files for 30 days after
-        submit (``kept_until``); ``get_sms_application`` returns the kept answers
-        and file names. A supplied answer map, address or document selection
-        replaces that saved part. Other parts are reused. Country, number type
-        and subject type stay as filed.
-
-        Irreversible once sent: it files a new registration (a new ``id``) with
-        the same credit rules as ``submit_verification``, and dismisses the
-        rejected one. Returns the new registration, or an error with
-        ``problems`` when nothing was sent."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await resubmit_verification(
-                    client=client,
-                    verification_id=verification_id,
-                    attest_authorized=attest_authorized,
-                    fields=fields,
-                    documents=documents,
-                    files=files,
-                    address=address,
-                    quote_id=quote_id,
-                )
-        except RuntimeError:
-            # Not the exception text: it must never carry submitted values.
-            return {"error": "could not authenticate the request"}
-
-    @mcp_app.tool(
         name="list_verifications",
         title="List verifications",
         annotations=ToolAnnotations(
@@ -4736,7 +3506,9 @@ def register_tools(
         ``waiting_for_credit`` means a carrier fee prevents the next step.
         ``credit_needed_cents`` is that registration's share of the additional credit needed,
         or null when it is not waiting. Shares across waiting registrations are additive.
-        ``confirmation="code"`` identifies a carrier-texted confirmation code.
+        ``confirmation="code"`` means the carrier texted the applicant a code.
+        The user enters codes, corrections and new filings in the Hail console,
+        at each item's ``console_url``.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
@@ -4763,170 +3535,17 @@ def register_tools(
         The carrier state refreshes at most once per minute. Review can take business days.
         ``step="needs_information"`` means the existing SMS application needs corrections;
         its saved applicant details and paid identity remain attached to the same registration.
+        The user makes corrections and enters carrier codes in the Hail console,
+        at ``console_url``.
         An approved registration can make matching number offers ready for purchase.
         Rejections include ``rejection_reason``.
         ``waiting_for_credit`` indicates a fee awaiting payment.
         ``credit_needed_cents`` is this registration's share of the additional credit needed.
-        Returns the registration record or an error."""
+        Returns the registration record with ``console_url``, or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await get_verification(
                     client=client, verification_id=verification_id
-                )
-        except RuntimeError as exc:
-            return {"error": str(exc)}
-
-    @mcp_app.tool(
-        name="get_sms_application",
-        title="Read saved SMS application",
-        annotations=ToolAnnotations(
-            title="Read saved SMS application",
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=True,
-        ),
-    )
-    async def get_sms_application_tool(
-        ctx: Context,
-        verification_id: Annotated[
-            str,
-            _d(
-                "ID of the original registration, from ``list_verifications``: "
-                "an SMS one, including one needing corrections, or a rejected "
-                "number one."
-            ),
-        ],
-    ) -> dict[str, Any]:
-        """Read saved answers for an existing workspace registration.
-
-        Returns private applicant fields, address and available sender information.
-        An older application without saved answers returns 404.
-        A number registration (``purpose="number"``) returns its kept answers,
-        ``documents`` and the kept ``files`` by name (without their bytes) until
-        ``kept_until``; ``resubmit_verification`` files it again from them.
-        This read can recover an existing sender's details but creates no brand and files no campaign.
-        Corrections retain the existing registration and its paid identity."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await get_sms_application(
-                    client=client, verification_id=verification_id
-                )
-        except RuntimeError as exc:
-            return {"error": str(exc)}
-
-    @mcp_app.tool(
-        name="preview_sms_application",
-        title="Preview a US texting registration",
-        annotations=ToolAnnotations(
-            title="Preview a US texting registration",
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=True,
-        ),
-    )
-    async def preview_sms_application_tool(
-        ctx: Context,
-        subject_type: Annotated[str, _SUBJECT_TYPE_SCHEMA, _SUBJECT_TYPE],
-        fields: Annotated[
-            _JsonObject,
-            _d(
-                "Proposed applicant answers keyed by the field names in "
-                "``get_verification_requirements`` with purpose ``sms``."
-            ),
-        ],
-        address: Annotated[_ADDRESS_OR_NULL, _VERIFICATION_ADDRESS] = None,
-        number_id: Annotated[
-            str | None,
-            _d(
-                "Owned toll-free number ID from ``list_numbers``, for a toll-free "
-                "preview. Omitted: a US local preview."
-            ),
-        ] = None,
-    ) -> dict[str, Any]:
-        """Preview local or toll-free SMS registration text without filing or charging.
-
-        The response contains the description, consent flow and samples for user review before submission.
-        Answers require actual applicant information and consent evidence.
-        Evidence links can come from ``create_file_upload`` with purpose ``sms_evidence``.
-        Field or length errors appear in ``problems``.
-        Limits are 100 fields and 64 KiB of combined fields and address.
-        A successful preview does not guarantee submission: duplicates, low credit or carrier checks can still prevent it.
-        """
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await preview_sms_application(
-                    client=client,
-                    subject_type=subject_type,
-                    fields=fields,
-                    address=address,
-                    number_id=number_id,
-                )
-        except RuntimeError as exc:
-            return {"error": str(exc)}
-
-    @mcp_app.tool(
-        name="amend_sms_application",
-        title="Correct an existing SMS application",
-        annotations=ToolAnnotations(
-            title="Correct an existing SMS application",
-            readOnlyHint=False,
-            destructiveHint=True,
-            idempotentHint=True,
-            openWorldHint=True,
-        ),
-    )
-    async def amend_sms_application_tool(
-        ctx: Context,
-        verification_id: Annotated[
-            str,
-            _d(
-                "ID of the SMS registration at step ``needs_information``, from "
-                "``list_verifications``; the same paid application and identity."
-            ),
-        ],
-        fields: Annotated[
-            _JsonObject,
-            _d(
-                "Complete corrected answers that satisfy the current requirements; "
-                "``get_sms_application`` returns the saved ones."
-            ),
-        ],
-        attest_authorized: Annotated[
-            StrictBool,
-            _d(
-                "``true`` records that the applicant reviewed and approved these "
-                "corrections."
-            ),
-        ],
-        address: Annotated[
-            _ADDRESS_OR_NULL,
-            _d(
-                "The sender's original address, as saved; ``get_sms_application`` "
-                "returns it. Omitted: the correction is refused, because Hail "
-                "cannot confirm the sender is unchanged."
-            ),
-        ] = None,
-    ) -> dict[str, Any]:
-        """Correct an existing SMS registration at the needs_information step.
-
-        The address must be accurate; saved details can be reused when still correct.
-        Identity changes are rejected. This operation does not create a replacement brand.
-        Actual consent evidence is required; ``create_file_upload`` with purpose
-        ``sms_evidence`` returns a public evidence link.
-        Limits are 100 fields and 64 KiB of combined fields and address. No documents are uploaded.
-        A later campaign filing can incur the normal review fee.
-        After a timeout, the existing registration can already reflect the correction.
-        Returns the updated registration or an error."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await amend_sms_application(
-                    client=client,
-                    verification_id=verification_id,
-                    fields=fields,
-                    address=address,
-                    attest_authorized=attest_authorized,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}
@@ -4955,55 +3574,13 @@ def register_tools(
         Some registrations have a minimum of three monthly fees even after early cancellation.
         Submitting or submitted registrations normally return 409; an accepted SMS campaign
         at runtime_setup is an exception.
-        An SMS application at needs_information supports correction on its existing paid identity.
+        An SMS application at needs_information can be corrected in the console
+        (``console_url``) on its existing paid identity.
         Returns the cancelled registration or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await cancel_verification(
                     client=client, verification_id=verification_id
-                )
-        except RuntimeError as exc:
-            return {"error": str(exc)}
-
-    @mcp_app.tool(
-        name="confirm_verification",
-        title="Confirm a verification with a code",
-        annotations=ToolAnnotations(
-            title="Confirm a verification with a code",
-            readOnlyHint=False,
-            destructiveHint=False,
-            idempotentHint=False,
-            openWorldHint=True,
-        ),
-    )
-    async def confirm_verification_tool(
-        ctx: Context,
-        verification_id: Annotated[
-            str,
-            _d(
-                'ID of a registration with ``confirmation="code"``, from '
-                "``list_verifications`` or ``get_verification``."
-            ),
-        ],
-        code: Annotated[
-            str,
-            Field(min_length=4, max_length=10),
-            _d(
-                "The code the carrier texted to the applicant's mobile, exactly "
-                "as the applicant read it out."
-            ),
-        ],
-    ) -> dict[str, Any]:
-        """Confirm a registration using the code the carrier sent to the applicant.
-
-        Incorrect or expired codes return a field error; the carrier can send a replacement after a day.
-        Success advances the registration but does not guarantee immediate approval.
-        A ``confirmation="reply"`` registration requires a direct reply to the carrier's text instead.
-        Returns the updated registration or an error."""
-        try:
-            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await confirm_verification(
-                    client=client, verification_id=verification_id, code=code
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}
@@ -5080,7 +3657,6 @@ def register_tools(
                 "``note`` of 1 to 200 characters."
             ),
         ] = None,
-        http_tools: Annotated[list[dict] | None, _AGENT_HTTP_TOOLS] = None,
         clear_fields: Annotated[
             list[ClearableAgentField] | None,
             _d(
@@ -5128,7 +3704,6 @@ def register_tools(
                             "integration_tools": integration_tools,
                             "status": status,
                             "handover_contacts": handover_contacts,
-                            "http_tools": http_tools,
                         }.items()
                         if v is not None
                     },
