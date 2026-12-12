@@ -51,6 +51,8 @@ __all__ = [
     "KNOWLEDGE_HEADING",
     "KNOWLEDGE_NO_MATCH",
     "KNOWLEDGE_SEARCH_RULE",
+    "KNOWLEDGE_WRITTEN_RULE",
+    "KNOWLEDGE_WRITTEN_SEARCH_RULE",
     "PRIVACY_REMINDER",
     "SETTINGS_HELP_OUTSIDER",
     "SETTINGS_HELP_STUB",
@@ -1057,7 +1059,16 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
 KNOWLEDGE_HEADING = "# Reference material from the business's documents"
 # Products often differ by one letter or digit of a model code, and speech
 # recognition mishears codes: a figure given for the wrong model is worse
-# than no figure.
+# than no figure. The no-match block carries the written rule too: the
+# turn that asks for an email or text often finds no passage of its own.
+KNOWLEDGE_WRITTEN_RULE = (
+    "When you send product figures in writing, put the model they confirmed "
+    "first, then any similar models (those that also matched what they said, or "
+    "whose code differs by one letter or digit) with their figures, each "
+    "under its full code, and say that they are similar models. Write only "
+    "figures you found in the documents, tool results or this conversation: "
+    "leave out a similar model whose figures you do not have."
+)
 KNOWLEDGE_MODELS_RULE = (
     "Model codes often differ by one letter or digit, and each model has its "
     "own figures. Speech recognition mishears codes, so a passage whose "
@@ -1066,10 +1077,8 @@ KNOWLEDGE_MODELS_RULE = (
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, tell them which models match and ask which one "
     "is theirs before you give a figure. Give every figure with the full "
-    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". When '
-    "you send it in writing, put the model they confirmed first, then the "
-    "similar models with their figures, each under its full code, and say "
-    "that they are similar models."
+    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". '
+    + KNOWLEDGE_WRITTEN_RULE
 )
 KNOWLEDGE_RULES = (
     "These passages were found in the business's documents for what was "
@@ -1096,7 +1105,7 @@ KNOWLEDGE_NO_MATCH = (
     "prices, opening hours, policies, products or availability, use only "
     "the instructions above, tool results, or what was said earlier in "
     "this conversation. Never make up such facts: say you are not sure "
-    "instead of guessing."
+    "instead of guessing. " + KNOWLEDGE_WRITTEN_RULE
 )
 # Added to the passages and to the no-match rule when the agent has the
 # search_knowledge tool (hailhq.core.agent_tools.search_knowledge).
@@ -1114,6 +1123,15 @@ KNOWLEDGE_SEARCH_RULE = (
     "you have on this call: by text if you can send texts, otherwise by "
     "email if you can send email. Tell them they can reply to it with more "
     "questions. With neither tool, never promise a message."
+)
+# Added whenever the agent has search_knowledge, even on a filler turn: the
+# "yes please" that accepts an offer to write finds no passage of its own.
+KNOWLEDGE_WRITTEN_SEARCH_RULE = (
+    "Before you send figures in writing, when you do not have the similar "
+    "models' figures here, call search_knowledge for them first, for "
+    "example with the part of the code they share. On a call, first say "
+    "one short sentence in the conversation's language that you are "
+    "checking, so the person never waits in silence."
 )
 # The serial IDs closest to a code that matched none (hailhq.core.knowledge.codes).
 KNOWLEDGE_CODES_HEADING = "# Closest product codes in the business's documents"
@@ -1137,11 +1155,18 @@ def knowledge_codes_section(codes: list[str]) -> str | None:
     return f"{KNOWLEDGE_CODES_HEADING}\n\n{KNOWLEDGE_CODES_RULE}\n\n{listed}"
 
 
-def knowledge_no_match(*, can_search: bool = False) -> str:
-    """The no-match rule, with the search rule when the agent can search."""
-    if not can_search:
-        return KNOWLEDGE_NO_MATCH
-    return f"{KNOWLEDGE_NO_MATCH} {KNOWLEDGE_SEARCH_RULE}"
+def knowledge_no_match(
+    *, can_search: bool = False, has_tool: bool | None = None
+) -> str:
+    """The no-match rule, with the search rule when this turn is worth a
+    search (``can_search``), and the written lookup rule whenever the agent
+    has the search tool (``has_tool``, by default ``can_search``)."""
+    rules = [KNOWLEDGE_NO_MATCH]
+    if can_search:
+        rules.append(KNOWLEDGE_SEARCH_RULE)
+    if can_search if has_tool is None else has_tool:
+        rules.append(KNOWLEDGE_WRITTEN_SEARCH_RULE)
+    return " ".join(rules)
 
 
 def knowledge_section(
@@ -1155,7 +1180,9 @@ def knowledge_section(
     if not pieces:
         return None
     rules = (
-        f"{KNOWLEDGE_RULES} {KNOWLEDGE_SEARCH_RULE}" if can_search else KNOWLEDGE_RULES
+        f"{KNOWLEDGE_RULES} {KNOWLEDGE_SEARCH_RULE} {KNOWLEDGE_WRITTEN_SEARCH_RULE}"
+        if can_search
+        else KNOWLEDGE_RULES
     )
     blocks = []
     for name, page, row, body in pieces:

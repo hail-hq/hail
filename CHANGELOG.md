@@ -29,7 +29,7 @@ Two database migrations: a new call flow shows the caller's number by default, a
 - Calls: a caller who spells out their email address can get more than one email from your agent, on the same call or a later one, and your agent tells them the real reason when an email cannot go out.
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
 - Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
-- Knowledge base: when several models match what the person said, your agent names them and confirms which one is theirs before giving a figure, gives every figure with its full model code, and lists the similar models in a written follow-up.
+- Knowledge base: when several models match what the person said, your agent confirms which one is theirs before giving a figure, names the full model code with every figure, and lists similar models with their figures in written follow-ups.
 - Email: the notice that Hail stopped forwarding to an address links to Email settings in the console.
 
 ### Fixed
