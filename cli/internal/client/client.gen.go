@@ -3290,7 +3290,7 @@ type EmailCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender email address. Must be a verified identity on the organization's email domains. Omitted: the org's resolved default sending address, if one exists.
+	// From Sender email address. Must be a verified identity on the organization's email domains, or one of their email inbox addresses. Omitted: the org's resolved default sending address, if one exists.
 	From *string `json:"from,omitempty"`
 
 	// FromName Display name for the From: header (e.g. 'Acme Billing'). Omitted: no display name.
