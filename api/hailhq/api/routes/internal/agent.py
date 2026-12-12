@@ -217,12 +217,13 @@ _SPOKEN_SMS_SENT_REPLIES = (
     " you answer."
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
-# A text to the person on a call that the carrier did not take (their
-# country or network refuses texts from this number, or any other send
-# error): another try on the call would fail the same way, so the agent
-# moves to email.
+# A failed text to the person on a call, whatever the cause: a carrier
+# that refuses the route (their country or network does not take texts
+# from this number) refuses every retry the same way, and a short outage
+# is not worth the caller's wait. The agent moves to email (owner
+# decision, 2026-12-11: switch on any failure, no per-country table).
 _SPOKEN_SMS_UNDELIVERED = (
-    "Not sent: the text did not reach their number. Do not try a text again"
+    "Not sent: the text could not go to their number. Do not try a text again"
     " on this call. Offer to send it by email instead if you can send email;"
     " otherwise offer to take a message."
 )
