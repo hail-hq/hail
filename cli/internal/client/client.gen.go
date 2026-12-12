@@ -5835,7 +5835,7 @@ type VerificationResponseStep string
 
 // VoiceConfig defines model for VoiceConfig.
 type VoiceConfig struct {
-	// Language Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional English accent (British, Indian and others), keep 'en' and set voice_id to one of that accent's voices.
+	// Language Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional accent (British English, Mexican Spanish, Brazilian Portuguese and others), keep the base language and set voice_id to one of that accent's voices.
 	Language *VoiceConfigLanguage `json:"language,omitempty"`
 
 	// Tts Text-to-speech provider. Currently only 'cartesia'.
@@ -5854,7 +5854,7 @@ type VoiceConfig struct {
 	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
-// VoiceConfigLanguage Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional English accent (British, Indian and others), keep 'en' and set voice_id to one of that accent's voices.
+// VoiceConfigLanguage Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional accent (British English, Mexican Spanish, Brazilian Portuguese and others), keep the base language and set voice_id to one of that accent's voices.
 type VoiceConfigLanguage string
 
 // VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.

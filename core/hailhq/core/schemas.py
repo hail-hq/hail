@@ -216,9 +216,10 @@ class VoiceConfig(BaseModel):
             "One of the 39 supported codes: see "
             "https://hail.so/docs/languages. Applied to STT, TTS, and turn "
             "detection. Omitted: the language of the workspace's "
-            "text-to-speech provider, then English. For a regional English "
-            "accent (British, Indian and others), keep 'en' and set voice_id "
-            "to one of that accent's voices."
+            "text-to-speech provider, then English. For a regional accent "
+            "(British English, Mexican Spanish, Brazilian Portuguese and "
+            "others), keep the base language and set voice_id to one of that "
+            "accent's voices."
         ),
     )
     voice_provider: TTSProvider | None = Field(
