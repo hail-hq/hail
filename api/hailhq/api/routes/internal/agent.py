@@ -100,7 +100,9 @@ from hailhq.core.email_agent import (
     FOLLOW_UP_ROOT,
     MAX_TOOL_SENDS,
     SPOKEN_ADDRESS_KEY,
+    EmailRoute,
     answers_emails,
+    email_route,
     emails_sent_on_call,
     follow_up_root,
     reply_address,
@@ -1871,8 +1873,8 @@ def _finished_reply(row: Email) -> AgentReplyEmailResponse | None:
 
 async def _routed_email(
     db: AsyncSession, inbound: Email
-) -> tuple[EmailDomain, Agent] | None:
-    """The inbound row's address and the agent that answers it now, or None.
+) -> tuple[EmailRoute, Agent] | None:
+    """The inbound row's route and the agent that answers it now, or None.
     Routing can change while the model writes."""
     routed = await routed_agent(db, inbound)
     if routed is None or inbound.agent_id != routed[1].id:
@@ -1884,7 +1886,7 @@ async def _routed_email(
         agent_id=routed[1].id,
         email_id=inbound.id,
         from_=inbound.from_address,
-        to=from_address_for(routed[0]),
+        to=routed[0].reply_from,
     )
     return routed
 
@@ -1931,7 +1933,7 @@ async def agent_reply_email(
     routed = await _routed_email(db, inbound)
     if routed is None:
         return await skip("no_agent")
-    domain, agent = routed
+    route, agent = routed
     if prior is None and inbound.agent_reply_state != "processing":
         # The worker lost its claim: the row expired, failed, or was settled.
         # Its final state stands, so nothing is stamped.
@@ -1939,7 +1941,7 @@ async def agent_reply_email(
     org = inbound.organization_id
     recipient = normalize_address(inbound.from_address)
 
-    refusal = await run_refusal(db, domain, inbound, check_cap=prior is None)
+    refusal = await run_refusal(db, route, inbound, check_cap=prior is None)
     if refusal is not None:
         return await skip(refusal)
     gate = await check_email_allowed(db, org, [recipient])
@@ -2040,10 +2042,11 @@ async def agent_reply_email(
     reply_meta.update(await _follow_up_meta(db, inbound))
     reply = Email(
         organization_id=org,
-        email_domain_id=domain.id,
+        email_domain_id=route.domain.id,
         agent_id=agent.id,
-        # Never To or Cc: the sender writes those headers.
-        from_address=from_address_for(domain),
+        # Never To or Cc: the sender writes those headers. From is the address
+        # the mail came to: the email inbox's, or the domain's own.
+        from_address=route.reply_from,
         from_name=agent.name,
         to_addresses=[recipient],
         subject=reply_subject(inbound.subject),
@@ -2106,7 +2109,10 @@ async def _follow_up_meta(db: AsyncSession, inbound: Email) -> dict[str, str]:
     passes the "members" scope too, and the reply window still counts from
     the call email."""
     domain = await db.get(EmailDomain, inbound.email_domain_id)
-    root = await follow_up_root(db, domain, inbound) if domain else None
+    if domain is None:
+        return {}
+    route = await email_route(db, domain, inbound.email_inbox_id)
+    root = await follow_up_root(db, route, inbound)
     return {FOLLOW_UP_KEY: str(root)} if root is not None else {}
 
 
@@ -2165,8 +2171,8 @@ async def _email_run(
     routed = await _routed_email(db, inbound)
     if routed is None or inbound.agent_reply_state != "processing":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_RUN_UNAVAILABLE)
-    domain, agent = routed
-    refusal = await run_refusal(db, domain, inbound, count_own_sends=True)
+    route, agent = routed
+    refusal = await run_refusal(db, route, inbound, count_own_sends=True)
     if refusal == "thread_cap":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_RUN_LIMIT)
     if refusal == "insufficient_funds":

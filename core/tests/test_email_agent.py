@@ -15,6 +15,7 @@ from hailhq.core.models import (
     Agent,
     Email,
     EmailDomain,
+    EmailInbox,
     OrganizationMember,
     PhoneNumber,
     Sms,
@@ -577,7 +578,7 @@ async def test_a_custom_domain_with_sends_off_queues_nothing(async_session):
     await async_session.commit()
     decision = await email_agent.queue_decision(
         async_session,
-        custom,
+        await email_agent.email_route(async_session, custom, None),
         parsed=parse_mime(_raw()),
         envelope_from=MEMBER,
         dmarc_verdict="PASS",
@@ -1683,8 +1684,34 @@ async def test_a_reply_to_a_call_follow_up_is_answered_under_members(
     sent = await _sent_on_call(async_session, org, domain)
     row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
     assert row.agent_reply_state == "pending"
-    assert await email_agent.run_refusal(async_session, domain, row) is None
+    route = await email_agent.email_route(async_session, domain, None)
+    assert await email_agent.run_refusal(async_session, route, row) is None
     assert await email_agent.sender_trust(async_session, row) == "outside"
+
+
+@pytest.mark.asyncio
+async def test_a_call_follow_up_does_not_open_an_email_inbox_agent(
+    async_session, monkeypatch
+):
+    """Call emails come from the domain's own address: their follow-up pass
+    holds for the domain's agent only, never an email inbox's own agent."""
+    monkeypatch.setattr(email_agent, "has_funds", AsyncMock(return_value=True))
+    org, agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(async_session, org, domain)
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    inbox = EmailInbox(
+        organization_id=org,
+        email_domain_id=domain.id,
+        local_part="support",
+        email_agent_id=agent.id,
+    )
+    async_session.add(inbox)
+    await async_session.commit()
+    route = await email_agent.email_route(async_session, domain, inbox.id)
+    assert route.by_inbox
+    refusal = await email_agent.run_refusal(async_session, route, row)
+    assert refusal == "sender_not_member"
+    assert await email_agent.follow_up_root(async_session, route, row) is None
 
 
 async def _agent_reply(session, org, agent, domain, inbound, root_id) -> Email:
@@ -1715,7 +1742,8 @@ async def test_a_reply_to_the_agents_reply_keeps_the_thread(async_session):
     for _ in range(4):
         row = await _ingest(async_session, _reply_to(answering), envelope_from=CALLER)
         assert row.agent_reply_state == "pending"
-        root = await email_agent.follow_up_root(async_session, domain, row)
+        route = await email_agent.email_route(async_session, domain, None)
+        root = await email_agent.follow_up_root(async_session, route, row)
         assert root == first.id
         answering = await _agent_reply(async_session, org, agent, domain, row, root)
     first.requested_at -= email_agent.FOLLOW_UP_REPLY_WINDOW

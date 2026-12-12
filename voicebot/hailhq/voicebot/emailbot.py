@@ -40,7 +40,6 @@ from hailhq.core.email_agent import (
     sender_trust,
     tool_sends_for_reply,
 )
-from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import EmailAttachment
 from hailhq.core.telemetry import observe_email_reply, operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
@@ -163,7 +162,7 @@ async def _prepare(
         # The route reads the rules for a reply that exists, and owns its row.
         if await prior_reply(db, email) is not None:
             return None
-        refusal = await run_refusal(db, claimed.domain, email)
+        refusal = await run_refusal(db, claimed.route, email)
         if refusal is not None:
             return refusal
         # Asked every time: under "members" a caller answering a call's
@@ -312,7 +311,7 @@ async def reply_once(api: AgentApiClient) -> bool:
             agent_id=claimed.agent.id,
             email_id=claimed.email.id,
             from_=claimed.email.from_address,
-            to=from_address_for(claimed.domain),
+            to=claimed.route.reply_from,
         )
         return await _reply_claimed(api, claimed, span)
 

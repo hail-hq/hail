@@ -70,11 +70,14 @@ def build_event_data(
     raw_url: str | None,
     attachments: list[dict[str, Any]],
     email_domain: str | None = None,
+    inbox: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": email_id,
         "direction": direction,
         "email_domain": email_domain,
+        # The email inbox the mail came to ({id, name, address}), or None.
+        "inbox": inbox,
         "from_address": from_address,
         "to_addresses": to_addresses,
         "subject": subject,

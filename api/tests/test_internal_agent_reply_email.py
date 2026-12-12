@@ -13,6 +13,7 @@ import pytest
 from hailhq.api.routes.internal import agent as internal_agent
 from hailhq.core import email_agent, hmac_signing
 from hailhq.core.config import settings
+from hailhq.core.email_agent import EmailRoute
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -45,7 +46,12 @@ async def test_routed_email_tags_the_workspace_mailbox(
     monkeypatch, kind, domain, address
 ):
     agent = SimpleNamespace(id=uuid.uuid4())
-    route = (SimpleNamespace(kind=kind, domain=domain), agent)
+    route = (
+        EmailRoute(
+            SimpleNamespace(kind=kind, domain=domain), None, agent.id, "members", False
+        ),
+        agent,
+    )
     inbound = SimpleNamespace(
         id=uuid.uuid4(),
         agent_id=agent.id,

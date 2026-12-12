@@ -29,7 +29,6 @@ from hailhq.core.email_attachment_limits import (
     text_chunk,
 )
 from hailhq.core.email_mime import readable_email_body
-from hailhq.core.email_sender import from_address_for
 from hailhq.core.forward_targets import normalize_address
 from hailhq.core.models import (
     Call,
@@ -69,14 +68,14 @@ async def email_scope(db, call: Call | Email) -> EmailScope | None:
             or call.agent_id != routed[1].id
         ):
             return None
-        domain, _ = routed
-        if await run_refusal(db, domain, call, check_cap=False) is not None:
+        route, _ = routed
+        if await run_refusal(db, route, call, check_cap=False) is not None:
             return None
         return EmailScope(
             call.organization_id,
             normalize_address(call.from_address),
-            from_address_for(domain),
-            email_domain_id=domain.id,
+            route.reply_from,
+            email_domain_id=route.domain.id,
         )
     if call.transport == "browser":
         peer = await verified_email(
