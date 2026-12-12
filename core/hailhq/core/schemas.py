@@ -212,10 +212,14 @@ class VoiceConfig(BaseModel):
     language: Language | None = Field(
         default=None,
         description=(
-            "Spoken language for the call as a lowercase ISO 639-1 code "
-            "(e.g. 'da'). One of the 39 supported codes — see "
-            "docs/languages.md. Applied to STT, TTS, and turn detection. "
-            "Omitted: the providers' defaults (English)."
+            "Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). "
+            "One of the 39 supported codes: see "
+            "https://hail.so/docs/languages. Applied to STT, TTS, and turn "
+            "detection. Omitted: the language of the workspace's "
+            "text-to-speech provider, then English. For a regional accent "
+            "(British English, Mexican Spanish, Brazilian Portuguese and "
+            "others), keep the base language and set voice_id to one of that "
+            "accent's voices."
         ),
     )
     voice_provider: TTSProvider | None = Field(
@@ -359,12 +363,13 @@ class CallCreate(ConsentAttestationMixin):
     first_message: str | None = Field(
         default=None,
         description=(
-            "Opening line the agent speaks first, after the AI line. It is "
-            "said as written, except that a hello the AI line already said is "
-            "usually left out (not on your own model). "
-            "Null, empty or only spaces: the agent waits for the callee to "
-            "speak first. Omitted: the agent's greeting with agent_id, else "
-            "the agent waits too."
+            "Opening line, spoken after the AI disclosure line when it is "
+            "on. It is said as written, except that a hello the AI line "
+            "already said is usually left out (not on your own model). "
+            "Omitted: the saved agent's first_message when agent_id is set. "
+            "Null, empty or only spaces, or omitted with no agent greeting: "
+            "no opening line, and the agent's model usually writes a short "
+            "opening after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -395,17 +400,21 @@ class CallCreate(ConsentAttestationMixin):
         default_factory=VoiceConfig,
         description=(
             "TTS voice, VAD, turn-detection, and spoken-language settings "
-            "for this call."
+            "for this call. With agent_id, each key you send replaces the "
+            "agent's and the other keys come from the agent. The agent's "
+            "voice stays while you send neither voice_id nor voice_provider "
+            "and keep the agent's language; a new language uses that "
+            "language's default voice."
         ),
     )
     metadata: dict = Field(
         default_factory=dict,
         description=(
-            "Free-form JSON object attached to the call and echoed back on "
-            "reads. Not interpreted by Hail. Keys starting with "
-            "'recording_' and the keys 'failure_code', "
-            "'caller_hidden_reason' and 'help_desk_email' are reserved and "
-            "rejected."
+            "Free-form JSON object stored with the call. Not interpreted by "
+            "Hail. API responses and webhooks do not return it. Keys starting "
+            "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
+            "'failure_code', 'caller_hidden_reason' and 'help_desk_email' "
+            "are reserved and rejected."
         ),
     )
 
@@ -445,8 +454,8 @@ class CallCreate(ConsentAttestationMixin):
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
-            "knowledge base); a saved agent's "
-            "HTTP tools stay on. "
+            "knowledge base). A saved agent's HTTP tools and integration "
+            "tools (the agent's integration_tools) stay on with any list. "
             "Tool names are validated "
             "against the server's registry."
         ),
@@ -665,9 +674,9 @@ class SmsCreate(ConsentAttestationMixin):
     metadata: dict = Field(
         default_factory=dict,
         description=(
-            "Free-form JSON object attached to the message and echoed back "
-            "on reads. Not interpreted by Hail. The key 'sms_trial' is "
-            "reserved and rejected."
+            "Free-form JSON object stored with the message. Not interpreted "
+            "by Hail. API responses and webhooks do not return it. The key "
+            "'sms_trial' is reserved and rejected."
         ),
     )
 
@@ -1970,11 +1979,16 @@ class AgentCreate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "Opening line spoken after the AI line. It is said as written, "
-            "except that a hello the AI line already said is usually left out "
-            "(not on your own model). On inbound calls with the default AI "
-            "line, that line goes after its first sentence. Omitted, empty or "
-            "only spaces: the agent waits for the other side to speak first."
+            "Opening line. The AI line, when it is on, comes first. It is said "
+            "as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). On a call the agent "
+            "answers with Hail's built-in AI line, a short form of that "
+            "line, in the call's language, goes after the greeting's first "
+            "sentence (or first, when the greeting is one question). "
+            "Omitted, empty or only spaces: on a call the agent answers, it "
+            "speaks the AI line when it is on, then waits for the caller; on "
+            "a call it places, its model usually writes a short opening "
+            "after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -2012,8 +2026,8 @@ class AgentCreate(BaseModel):
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
-            "knowledge base). HTTP tools stay "
-            "on."
+            "knowledge base). HTTP tools and integration_tools stay on with "
+            "any list."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -2115,10 +2129,11 @@ class AgentUpdate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "New opening line; null, empty or only spaces makes the agent "
-            "wait for the other side. "
-            "A hello the AI line already said is usually left out (not on "
-            "your own model)."
+            "New opening line, placed with the AI line as on POST /agents. A "
+            "hello the AI line already said is usually left out (not on your "
+            "own model). null, empty or only spaces removes it: on calls it "
+            "answers, the agent then waits for the caller after the AI line; "
+            "on calls it places, its model usually writes an opening."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -2143,7 +2158,8 @@ class AgentUpdate(BaseModel):
             "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
             "Hail's settings guide when a workspace member is on the line, "
             "and search_knowledge when the agent answers from the "
-            "knowledge base."
+            "knowledge base. HTTP tools and integration_tools stay on with "
+            "any list."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -2225,7 +2241,9 @@ class AgentResponse(BaseModel):
     organization_id: UUID = Field(description="Organization that owns this agent.")
     name: str = Field(description="Display name, unique per organization.")
     system_prompt: str = Field(description="Task instructions.")
-    first_message: str | None = Field(description="Opening line, or null to wait.")
+    first_message: str | None = Field(
+        description="Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening."
+    )
     recording_enabled: bool | None = Field(
         default=None,
         description="Null inherits the workspace recording choice; true or false sets recording for this agent's calls, whatever the workspace setting.",

@@ -2513,10 +2513,13 @@ _AGENT_PROMPT = _d(
     "Instructions that define the agent's behavior on calls, texts and email replies."
 )
 _AGENT_FIRST_MESSAGE = _d(
-    "Greeting spoken after the AI disclosure, as written, except that a hello "
-    "the disclosure already said is usually left out (not on a customer's "
-    "own model, workspace or per call). Without one (empty or only spaces "
-    "counts as none), an inbound agent waits for the caller."
+    "Greeting. The AI disclosure comes first, except on calls the agent answers "
+    "with Hail's built-in AI line: a short form of it, in the call's language, goes "
+    "after the greeting's first sentence, or first when the greeting is one question. "
+    "The greeting is said as written, except that a hello the disclosure already "
+    "said is usually left out (not on a customer's own model, workspace or per call). "
+    "Without one (empty or only spaces counts as none), the agent waits for the "
+    "caller on calls it answers, and usually writes an opening on calls it places."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_RECORDING = _d(
@@ -2538,7 +2541,7 @@ _AGENT_TOOLS = _d(
     "extend_call, send_dtmf and wait_for_other_party, plus Hail's settings "
     "guide when a workspace member is on the line, and search_knowledge "
     "when the agent answers from the knowledge base). "
-    "HTTP tools stay on."
+    "HTTP tools and integration tools stay on with any list."
     " Hail adds call transfer when handover contacts are configured."
 )
 _AGENT_MAX_DURATION = _d(
@@ -2658,10 +2661,12 @@ def register_tools(
         first_message: Annotated[
             str | None,
             _d(
-                "Line spoken on pickup, after the AI notice, as written, except "
-                "that a hello the notice already said is usually left out "
-                "(not on a customer's own model, workspace or per call). "
-                "Without it, the agent reacts to the answer or silence."
+                "Line spoken on pickup, after the AI disclosure when it is on, "
+                "as written, except that a hello the disclosure already said is "
+                "usually left out (not on a customer's own model, workspace or "
+                "per call). Without it, a saved agent's (agent_id) "
+                "first_message is used; otherwise the agent usually writes a "
+                "short opening, or replies if the other side speaks first."
             ),
         ] = None,
         language: Annotated[
@@ -2670,8 +2675,10 @@ def register_tools(
                 "Spoken language override, using a supported lowercase ISO 639-1 "
                 "code such as ``es``. When omitted, the call uses the saved agent's "
                 "language, then the workspace's text-to-speech language if "
-                "configured, then English. An unsupported code returns an error "
-                "before dialing."
+                "configured, then English. With ``agent_id``, the agent's other "
+                "voice settings stay; a language other than the agent's uses "
+                "that language's default voice. An unsupported code returns an "
+                "error before dialing."
             ),
         ] = None,
         ai_disclosure: Annotated[
@@ -2685,7 +2692,9 @@ def register_tools(
             dict[str, Any] | None,
             _d(
                 "Extra data stored on the call record. Keys starting "
-                "with ``recording_`` are reserved."
+                "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
+                "the keys ``failure_code``, ``caller_hidden_reason`` and "
+                "``help_desk_email`` are reserved."
             ),
         ] = None,
         tools: Annotated[
@@ -2695,9 +2704,9 @@ def register_tools(
                 "only the tools every call keeps (end_call, extend_call, "
                 "send_dtmf and wait_for_other_party, plus Hail's settings guide "
                 "when a workspace member is on the line, and search_knowledge "
-                "when the agent answers from the knowledge base). "
-                "A saved "
-                "agent's HTTP tools stay on. Omitted: every tool the "
+                "when the agent answers from the knowledge base). A saved "
+                "agent's HTTP tools and integration tools stay on with any "
+                "list. Omitted: every tool the "
                 "workspace's channels support."
             ),
         ] = None,
@@ -3497,7 +3506,8 @@ def register_tools(
 
         Without a voice override, the built-in providers use the deployment's
         configured voice. A workspace provider uses its configured voice or its
-        own default. An omitted language uses the speech providers' defaults (English).
+        own default. An omitted language uses the workspace text-to-speech language,
+        then English.
         Without a tool list, the workspace's channels determine the available tools.
         The workspace call limit applies unless overridden, and the handover limit
         defaults to 30 minutes from the contact answering.
