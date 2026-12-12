@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection
@@ -36,7 +37,7 @@ from uuid import UUID
 
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
-from hailhq.core import threads
+from hailhq.core import google_cloud, threads
 from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
@@ -2267,10 +2268,16 @@ def prewarm(proc: JobProcess) -> None:
 
     The SDK runs this hook during job-process initialization. VAD is cached
     in ``proc.userdata`` for the session; the filter's native library is loaded
-    before the event loop starts handling live audio.
+    before the event loop starts handling live audio. Hail's Google Cloud
+    token loads in a background thread, for the first knowledge search of a
+    call: finding credentials can wait on network lookups, and the SDK limits
+    how long this hook may take.
     """
     prewarm_audio()
     proc.userdata["vad"] = silero.VAD.load()
+    threading.Thread(
+        target=google_cloud.warm, name="google-cloud-warm", daemon=True
+    ).start()
 
 
 def parse_metadata(raw: str | None) -> dict[str, Any]:

@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
+- Self-host: set the Google Cloud location of Gemini speech, chat and document search one by one, to run each where Google answers your server fastest (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_CHAT_LOCATION`, `GOOGLE_CLOUD_EMBEDDING_LOCATION`).
 - Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
 - Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
@@ -22,6 +23,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
 - A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
+- Calls: your agent answers as soon as the other person stops talking, even when the speech-to-text is slow to finish their words. Before, it could stay silent until they spoke again.
 
 ## [0.55.0] (2026-12-11)
 
