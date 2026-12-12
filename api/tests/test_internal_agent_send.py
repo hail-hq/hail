@@ -1131,7 +1131,16 @@ async def test_send_sms_provider_failure_writes_send_failed_audit(
     resp = await client.post(
         "/internal/agent/send-sms", content=body, headers=_signed(body)
     )
-    assert resp.json()["ok"] is False
+    data = resp.json()
+    assert data["ok"] is False
+    # The agent moves to email instead of trying another text on the call,
+    # and the same answer comes back when the send is replayed.
+    assert "Offer to send it by email instead" in data["spoken"]
+    assert "Do not try a text again" in data["spoken"]
+    replay = await client.post(
+        "/internal/agent/send-sms", content=body, headers=_signed(body)
+    )
+    assert replay.json() == data
 
     rows = (
         (

@@ -23,6 +23,7 @@ Two database migrations: a new call flow shows the caller's number by default, a
 
 ### Changed
 
+- Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Self-host: set the Google Cloud location of Gemini speech, chat and document search one by one, to run each where Google answers your server fastest (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_CHAT_LOCATION`, `GOOGLE_CLOUD_EMBEDDING_LOCATION`).
 - Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
 - Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
