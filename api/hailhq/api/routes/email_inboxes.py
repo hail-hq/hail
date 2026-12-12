@@ -195,7 +195,7 @@ async def list_email_inboxes(
     response_model=EmailInboxResponse,
     status_code=http_status.HTTP_201_CREATED,
     responses={
-        403: {"description": "The workspace reached its plan's email inbox limit."},
+        403: {"description": "The workspace's plan does not allow another one."},
         409: {"description": "The name is taken on this email domain."},
     },
 )
@@ -211,8 +211,7 @@ async def create_email_inbox(
     domain, <name>@<domain>. Mail to it goes to agent_id under agent_scope.
     With no agent, the domain's own agent answers. Replies go out from the
     email inbox's address, and a send may use it as its from address.
-    Returns 409 when the name is taken, and 403 when the workspace has as
-    many email inboxes as its plan allows.
+    Returns 409 when the name is taken.
     """
     org = principal.organization_id
     # One creation at a time per workspace, so two cannot both take the last place.

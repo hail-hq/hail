@@ -252,14 +252,27 @@ async def test_a_members_email_inbox_refuses_a_stranger_on_an_open_domain(
 
 
 @pytest.mark.asyncio
-async def test_an_email_inbox_of_the_domain_gets_no_reply(async_session):
-    """Two email inboxes of one custom domain must not answer each other."""
+async def test_an_agent_reply_to_an_email_inbox_gets_no_reply(async_session):
+    """Two email inboxes of one custom domain never answer each other: every
+    agent reply carries Auto-Submitted, which ingest skips."""
     await _seed(async_session, kind="custom", domain_scope="anyone")
-    [row] = await _ingest(
-        async_session, to=f"billing@{CUSTOM}", sender=f"support@{CUSTOM}"
+    s3 = AsyncMock()
+    raw = _raw(to=f"billing@{CUSTOM}", sender=f"support@{CUSTOM}")
+    s3.fetch_raw.return_value = raw.replace(
+        b"Subject:", b"Auto-Submitted: auto-replied\r\nSubject:"
     )
+    result = await ingest_inbound(
+        async_session,
+        message=_message([f"billing@{CUSTOM}"], f"support@{CUSTOM}"),
+        s3=s3,
+        hail_mail_base_domain=BASE,
+        funds_check=AsyncMock(return_value=True),
+        org_rate_per_hour=10_000,
+    )
+    row = await async_session.get(Email, result.email_ids[0])
+    await async_session.refresh(row)
     assert row.agent_reply_state == "skipped"
-    assert row.metadata_["agent_skip_reason"] == "sender_blocked"
+    assert row.metadata_["agent_skip_reason"] == "auto_generated"
 
 
 @pytest.mark.asyncio

@@ -2331,9 +2331,7 @@ paths:
 
         email inbox's address, and a send may use it as its from address.
 
-        Returns 409 when the name is taken, and 403 when the workspace has as
-
-        many email inboxes as its plan allows."
+        Returns 409 when the name is taken."
       operationId: create_email_inbox_v1_email_domains__domain_id__inboxes_post
       parameters:
         - name: domain_id
@@ -2386,7 +2384,7 @@ paths:
               schema:
                 type: integer
         "403":
-          description: The workspace reached its plan's email inbox limit.
+          description: The workspace's plan does not allow another one.
         "409":
           description: The name is taken on this email domain.
         "422":
@@ -10858,8 +10856,8 @@ components:
           title: From
           description:
             "Sender email address. Must be a verified identity on the organization's
-            email domains. Omitted: the org's resolved default sending address, if
-            one exists."
+            email domains, or one of their email inbox addresses. Omitted: the org's
+            resolved default sending address, if one exists."
         from_name:
           anyOf:
             - type: string

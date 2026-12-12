@@ -273,32 +273,17 @@ def with_skip_reason(reason: str) -> ColumnElement[Any]:
 
 def _sender_blocked(sender: str, base_domain: str) -> bool:
     """True for an address that must never get a reply: a daemon, a noreply
-    box, or Hail itself. With ``_is_email_inbox`` these stop every loop: a
-    hail-mail reply comes from the base domain, and a custom-domain reply from
-    ``noreply@`` or one of the domain's email inboxes. A custom domain's host
-    is not checked: the team's members send from it, and a member who Cc's
-    themselves still gets a reply."""
+    box, or Hail itself. A hail-mail reply comes from the base domain and a
+    custom-domain reply from ``noreply@`` or an email inbox; every agent reply
+    carries ``Auto-Submitted``, which ingest skips, so two agents never answer
+    each other. A custom domain's host is not checked: the team's members send
+    from it, and a member who Cc's themselves still gets a reply."""
     local, _, host = sender.rpartition("@")
     if not local or not host:
         return True
     if _NO_REPLY_LOCAL.match(local):
         return True
     return bool(base_domain) and host == base_domain.lower()
-
-
-async def _is_email_inbox(db: AsyncSession, domain: EmailDomain, sender: str) -> bool:
-    """True when ``sender`` is an email inbox of this custom domain. Its agent
-    replies from that address, so two email inboxes must not answer each
-    other. (Hail-mail senders are already blocked by the base domain.)"""
-    if domain.kind != "custom":
-        return False
-    local, _, host = sender.rpartition("@")
-    if host != domain.domain.lower():
-        return False
-    stmt = select(EmailInbox.id).where(
-        EmailInbox.email_domain_id == domain.id, EmailInbox.local_part == local
-    )
-    return (await db.execute(stmt.limit(1))).first() is not None
 
 
 async def sender_refusal(
@@ -610,9 +595,7 @@ async def queue_decision(
     if parsed.auto_generated or not envelope_from:
         return skip("auto_generated")
     sender = normalize_address(parsed.from_address or "")
-    if _sender_blocked(sender, base_domain) or await _is_email_inbox(
-        db, domain, sender
-    ):
+    if _sender_blocked(sender, base_domain):
         return skip("sender_blocked")
     refusal = await sender_refusal(
         db,

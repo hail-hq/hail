@@ -3249,8 +3249,9 @@ class EmailCreate(ConsentAttestationMixin):
         alias="from",
         description=(
             "Sender email address. Must be a verified identity on the "
-            "organization's email domains. Omitted: the org's resolved "
-            "default sending address, if one exists."
+            "organization's email domains, or one of their email inbox "
+            "addresses. Omitted: the org's resolved default sending address, "
+            "if one exists."
         ),
     )
     # Friendly display name for the From: header ("Acme Billing
