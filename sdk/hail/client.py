@@ -745,7 +745,7 @@ class _EmailInboxesResource:
     ) -> EmailInboxResponse:
         """Create an email inbox. ``agent_id`` answers its mail (None: the
         domain's agent); ``agent_scope`` is ``"members"`` (default) or
-        ``"anyone"``. The workspace's plan sets how many it can have."""
+        ``"anyone"``."""
         body: dict[str, Any] = {"name": name}
         if agent_id is not None:
             body["agent_id"] = str(agent_id)
