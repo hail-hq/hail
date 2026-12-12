@@ -13,7 +13,7 @@ from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_TYPES
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import OrganizationMember, PhoneNumber, User
-from hailhq.core.pool import claim_pool_number
+from hailhq.core.pool import CALL_POOL, claim_pool_number
 from hailhq.core.providers.email.ses import credentials_ready
 from hailhq.core.sms_reach import can_text_clause, number_can_text
 from hailhq.core.sms_registration_gate import is_us, us_registration_block
@@ -65,12 +65,23 @@ async def sms_sender(db, org, recipient, *, claim=False, call=None):
         )
     for pool in (False, True):
         if pool and claim:
+            # A claim locks the row until the call commits, and other calls
+            # skip locked rows: never claim one that cannot text the recipient.
+            unreachable = tuple(
+                (
+                    await db.execute(
+                        select(PhoneNumber.id).where(
+                            *CALL_POOL, ~can_text_clause(recipient)
+                        )
+                    )
+                ).scalars()
+            )
             excluded = []
             while len(excluded) < 100:
                 number = await claim_pool_number(
                     db,
                     capability="sms",
-                    exclude_ids=tuple(excluded),
+                    exclude_ids=unreachable + tuple(excluded),
                     preserve_voice_capacity=True,
                 )
                 if number is None:

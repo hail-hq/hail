@@ -266,6 +266,29 @@ async def test_claim_skips_unfunded_org_and_takes_the_next_row(
     assert poor_row2.metadata_["skipped_reason"] == "insufficient_funds"
 
 
+async def test_claim_skips_text_the_number_cannot_answer(async_session) -> None:
+    """The number that got the text cannot text the sender's country: the
+    same rule as POST /internal/agent/reply-sms, checked at claim so no
+    model call runs for a reply that cannot be sent."""
+    await _seed(async_session)
+    result = await ingest_inbound_sms(
+        async_session,
+        from_e164="+43664123456",  # foreign numbers cannot text it
+        to_e164=ORG_NUMBER,
+        body="hi",
+        provider_message_sid="SM26",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    row = await async_session.get(Sms, result.sms_id)
+    await async_session.refresh(row)
+    assert row.agent_reply_state == "skipped"
+    assert row.agent_reply_attempts == 0
+    assert row.metadata_["skipped_reason"] == "number_cannot_reach"
+
+
 async def test_retried_text_of_unfunded_org(async_session) -> None:
     """A retry with no reply sent yet is skipped like a first claim, and so
     is an expired lease. A retry whose reply was sent (POST timed out after

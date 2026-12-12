@@ -30,6 +30,7 @@ from hailhq.core.prompts import (
     build_text_instructions,
     safe_clock_section,
 )
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
@@ -285,6 +286,11 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         if sms.agent_reply_attempts and await prior_reply(db, sms) is not None:
             # An earlier attempt sent the reply but its POST timed out.
             await finish_reply(db, sms, "done")
+            continue
+        if not number_can_text(number.provider, number.country_code, sms.from_e164):
+            # reply-sms would refuse the send: skip before the model runs.
+            logger.info("sms_id=%s reply skipped: %s", sms.id, NUMBER_CANNOT_REACH_SKIP)
+            await finish_reply(db, sms, "skipped", reason=NUMBER_CANNOT_REACH_SKIP)
             continue
         # The reply goes to the sender; a plan includes texts to some
         # countries only, so the check is per destination country.
