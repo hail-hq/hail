@@ -64,6 +64,11 @@ Other items:
 
 ## Notes
 
+- Review of version 1.0.1 (2026-12-12) asked for changes under 4.2b-c (restricted
+  data) and 6.2b (each operation its own reviewed tool). The MCP server now takes
+  no identity document, carrier code or third-party key, and agents' HTTP tools
+  are set in the console only. After the deploy, run **MCPs → Rescan Hail**, then
+  submit a new version.
 - MCP findings checked on 2026-11-16: `route_number` and `update_agent` were
   flagged for `destructiveHint: false`. Both overwrite active configuration and
   can stop subsequent replies. `route_email_domain` has the same risk.

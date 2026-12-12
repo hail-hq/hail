@@ -11,8 +11,6 @@ from typing import Any
 
 from hailhq.core import schemas as api
 from hailhq.core.carrier_offer import NumberQuotesResponse
-from hailhq.core.providers.verification.base import VerificationRequirements
-from hailhq.core.providers.verification.sms_form import CampaignText
 from hailhq.core.regions import NumberRegionsResponse
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema
@@ -77,24 +75,18 @@ _RETRY_KEY = {
         "description": "Key that identifies this exact request when retrying.",
     },
 }
-_PROBLEMS = {
-    "problems": {
-        "type": "array",
-        "description": "Validation issues with an input path and a message.",
-        "items": _object(
-            {
-                "loc": {"type": "array", "items": {"type": ["string", "integer"]}},
-                "msg": _STRING,
-            }
-        ),
-    },
-}
 _FILE_URL = _result(
     _object({"url": {"type": "string", "description": "Short-lived download URL."}})
 )
-_VERIFICATION = _model(api.VerificationResponse)
+_CONSOLE_URL = {
+    "console_url": {
+        "type": ["string", "null"],
+        "description": "Console page where the user corrects this registration, "
+        "enters the carrier's code or files again. Null without a website.",
+    },
+}
+_VERIFICATION = _model(api.VerificationResponse, extra=_CONSOLE_URL)
 _VERIFICATION_RESULT = _result(_VERIFICATION)
-_REGISTRATION_RESULT = _result(_VERIFICATION, error_fields=_PROBLEMS)
 _VERIFICATION_LIST = _object(
     {
         "items": {
@@ -104,10 +96,20 @@ _VERIFICATION_LIST = _object(
     }
 )
 _VERIFICATION_LIST["$defs"] = _VERIFICATION.get("$defs", {})
-_PREVIEW = _model(CampaignText)
-_PREVIEW["properties"]["schema_version"]["minimum"] = 1
-_PREVIEW["additionalProperties"] = False
-_AGENT = _result(_model(api.AgentResponse))
+
+
+def _without_tool_secret(schema: dict[str, Any]) -> dict[str, Any]:
+    """The agent tools drop ``http_tool_secret`` (see tools._without_tool_secret)."""
+    for node in [schema, *schema.get("$defs", {}).values()]:
+        if "http_tool_secret" in node.get("properties", {}):
+            node["properties"].pop("http_tool_secret")
+            node["required"] = [
+                r for r in node.get("required", []) if r != "http_tool_secret"
+            ]
+    return schema
+
+
+_AGENT = _result(_without_tool_secret(_model(api.AgentResponse)))
 _KNOWLEDGE_DOCUMENT = _result(_model(api.KnowledgeDocumentResponse))
 _NUMBER = _result(_model(api.PhoneNumberResponse))
 _CONTACTS = _result(_model(api.ContactListResponse))
@@ -123,28 +125,43 @@ _MANUAL_CONTACT["properties"].update(
         },
     }
 )
-_QUOTES = _model(NumberQuotesResponse)
+_QUOTES = _model(
+    NumberQuotesResponse,
+    extra={
+        "register_url": {
+            "type": ["string", "null"],
+            "description": "Console page where the user files the registration "
+            'an offer with readiness="verification_required" needs. Null '
+            "without a website.",
+        }
+    },
+)
 # This tool never sends subject_type, so the API omits subject-specific paperwork.
 _QUOTES["$defs"]["QuoteOffer"]["properties"]["paperwork"] = {
     "type": "null",
-    "description": "Always null for this tool. Applicant-specific paperwork is "
-    "available from get_verification_requirements for the chosen offer.",
+    "description": "Always null for this tool. The console at register_url "
+    "shows the paperwork for the chosen offer.",
 }
 _QUOTES["$defs"].pop("PaperworkItem")
+
+_UPLOAD_LINK = _model(
+    api.FileUploadLinkResponse,
+    extra={
+        "curl": {"type": "string", "description": "Upload command template."},
+        "next": {"type": "string", "description": "Upload instructions."},
+    },
+)
+# The tool offers only these purposes (tools.UploadPurpose).
+_UPLOAD_LINK["properties"]["purpose"]["enum"] = [
+    "email_attachment",
+    "knowledge_document",
+]
 
 OUTPUT_SCHEMAS = {
     "place_call": _result(_model(api.CallResponse, extra=_RETRY_KEY)),
     "send_email": _result(_model(api.EmailResponse, extra=_RETRY_KEY)),
     "upload_email_attachment": _result(_model(api.EmailAttachmentUploadResponse)),
-    "create_file_upload": _result(
-        _model(
-            api.FileUploadLinkResponse,
-            extra={
-                "curl": {"type": "string", "description": "Upload command template."},
-                "next": {"type": "string", "description": "Upload instructions."},
-            },
-        )
-    ),
+    "create_file_upload": _result(_UPLOAD_LINK),
     "get_call": _result(_model(api.CallResponse)),
     "list_calls": _result(_model(api.CallListResponse)),
     "send_sms": _result(_model(api.SmsResponse, extra=_RETRY_KEY)),
@@ -157,7 +174,7 @@ OUTPUT_SCHEMAS = {
     "get_email_events": _result(_model(api.EmailEventListResponse)),
     "get_email_stats": _result(_model(api.EmailStatsResponse, by_alias=True)),
     "get_events": _result(_model(api.EventStreamResponse)),
-    "list_agents": _result(_model(api.AgentListResponse)),
+    "list_agents": _result(_without_tool_secret(_model(api.AgentListResponse))),
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
@@ -183,22 +200,9 @@ OUTPUT_SCHEMAS = {
         _object({"released": _TRUE, "number_id": _STRING, "e164": _STRING}),
         _object({"dismissed": _TRUE, "number_id": _STRING, "e164": _STRING}),
     ),
-    "get_verification_requirements": _result(_model(VerificationRequirements)),
-    "check_verification": _result(
-        _model(api.VerificationCheckResponse), error_fields=_PROBLEMS
-    ),
-    "check_verification_documents": _result(
-        _model(api.VerificationDocumentCheckResponse), error_fields=_PROBLEMS
-    ),
-    "submit_verification": _REGISTRATION_RESULT,
-    "resubmit_verification": _REGISTRATION_RESULT,
     "list_verifications": _result(_VERIFICATION_LIST),
     "get_verification": _VERIFICATION_RESULT,
-    "get_sms_application": _result(_model(api.SmsApplicationResponse)),
-    "preview_sms_application": _result(_PREVIEW, error_fields=_PROBLEMS),
-    "amend_sms_application": _REGISTRATION_RESULT,
     "cancel_verification": _VERIFICATION_RESULT,
-    "confirm_verification": _VERIFICATION_RESULT,
     "get_agent": _AGENT,
     "update_agent": _AGENT,
     "delete_agent": _result(

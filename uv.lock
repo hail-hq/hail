@@ -1253,7 +1253,7 @@ provides-extras = ["knowledge", "dev"]
 
 [[package]]
 name = "hailhq-mcp"
-version = "0.10.0"
+version = "0.11.0"
 source = { editable = "mcp" }
 dependencies = [
     { name = "fastapi" },

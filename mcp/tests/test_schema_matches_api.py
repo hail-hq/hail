@@ -61,14 +61,3 @@ def test_verification_purposes_match_api() -> None:
     from hailhq.api.routes.verifications import PURPOSES
 
     assert set(get_args(VerificationPurpose)) == PURPOSES
-
-
-async def test_confirm_code_length_matches_api(tools_by_name) -> None:
-    from hailhq.api.routes.verifications import ConfirmRequest
-
-    code = tools_by_name["confirm_verification"].input_schema["properties"]["code"]
-    api = ConfirmRequest.model_json_schema()["properties"]["code"]
-    assert (code["minLength"], code["maxLength"]) == (
-        api["minLength"],
-        api["maxLength"],
-    )
