@@ -35,6 +35,7 @@ from hailhq.core.db import session_scope
 from hailhq.core.flow_runtime import FlowSnapshot, next_step
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
 from hailhq.core.inbound_calls import start_agent_step
+from hailhq.voicebot import answer_check
 from hailhq.voicebot.call_time import call_limit_seconds
 from hailhq.voicebot.forward_ring import RingResult, run_forward_ring
 from hailhq.voicebot.sip_legs import start_room_teardown
@@ -186,10 +187,12 @@ async def walk_until_agent(
         say=say,
     )
     if answered is not None and not answered.is_set():
-        try:
-            await asyncio.wait_for(answered.wait(), ANSWER_WAIT_SECONDS)
-        except TimeoutError:
-            logger.warning("call_id=%s caller leg not answered yet", call_id)
+        # LiveKit answers the caller's leg once the voicebot publishes audio.
+        async with answer_check.answer_track(ctx, call_id):
+            try:
+                await asyncio.wait_for(answered.wait(), ANSWER_WAIT_SECONDS)
+            except TimeoutError:
+                logger.warning("call_id=%s caller leg not answered yet", call_id)
     if snap.recording_enabled and record is not None and not state.get("ending"):
         # Told first, then recorded.
         await say(spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS)
@@ -244,7 +247,8 @@ async def walk_until_agent(
         # this wait.
         if answered is not None and not answered.is_set():
             logger.warning("call_id=%s ring waits for the caller's answer", call_id)
-            await answered.wait()
+            async with answer_check.answer_track(ctx, call_id):
+                await answered.wait()
             if state.get("ending"):
                 return None
         result = await ring(

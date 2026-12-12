@@ -100,6 +100,37 @@ async def synthesize(text: str, language: str | None) -> list[rtc.AudioFrame]:
     return frames
 
 
+@contextlib.asynccontextmanager
+async def answer_track(ctx: Any, call_id: UUID) -> AsyncIterator[None]:
+    """Answer the caller's leg: publish a silent audio track while inside.
+
+    LiveKit answers an inbound call only once another participant in the
+    room publishes an audio track (the caller's leg goes ``active`` when it
+    subscribes to one). A flow that rings first publishes nothing before it
+    waits for the answer, and a ring dials only once the call is answered:
+    without this track that call is never answered. Best effort: a refused
+    publish leaves the wait to its own limits."""
+    source = rtc.AudioSource(SAMPLE_RATE, 1)
+    track = rtc.LocalAudioTrack.create_audio_track("answer", source)
+    options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+    sid: str | None = None
+    try:
+        publication = await ctx.room.local_participant.publish_track(track, options)
+        sid = publication.sid
+    except Exception:
+        logger.warning("call_id=%s could not publish the answer track", call_id)
+    try:
+        yield
+    finally:
+        if sid is not None:
+            try:
+                await ctx.room.local_participant.unpublish_track(sid)
+            except Exception:
+                logger.warning("call_id=%s could not unpublish a track", call_id)
+        with contextlib.suppress(Exception):
+            await source.aclose()
+
+
 class LegAudio:
     """Who hears whom on one call while ring legs are checked.
 

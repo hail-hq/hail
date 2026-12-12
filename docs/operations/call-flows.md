@@ -15,8 +15,9 @@ and the answer check in `hailhq.voicebot.answer_check`.
 2. The first step is an `agent`: the call runs exactly as an agent call did
    before flows.
 3. The first step is a `ring` (or `end`): the voicebot builds no agent
-   session. It waits up to 10 s for the caller's leg to be answered, then
-   walks:
+   session. It publishes a silent audio track, because LiveKit answers the
+   caller's leg only once another participant publishes audio. It waits up
+   to 10 s for the answer, takes the track away, then walks:
    - `ring` dials its person (a forward ring, below). `answered` connects
      the caller and the person until one hangs up. `no_answer` and `failed`
      follow that arrow.

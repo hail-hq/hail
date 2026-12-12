@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
+
 ## [0.56.0] (2026-12-12)
 
 Your call flow can ring your phone, record the whole call, and show your caller's number on the phones it rings.
