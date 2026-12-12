@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
+- Calls: your agent can speak Spanish from Spain, Mexico or Argentina, Portuguese from Brazil or Portugal, and French from France or Canada, with 4 voices for each.
 
 ### Changed
 
