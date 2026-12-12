@@ -15296,11 +15296,13 @@ components:
             use the organization's sender ID, or the platform default 'HAIL' when
             none is set; Australia (+61) may always use 'HAIL', depending on the
             carrier. Every other destination, including the US and Canada, uses the
-            organization's oldest active SMS-capable number; if none exists the request
-            fails with 422. SMS never uses the shared pool. Trial texts (only to the
-            workspace's verified trial phone): with no from, Hail uses one when the
-            workspace's own number cannot text that US phone; set from to the trial
-            number to use one directly."
+            organization's oldest active SMS-capable number that can text that country
+            (core/hailhq/core/sms_reach.py); if none exists, or none can text that
+            country, the request fails with 422 and says what to do next. A named
+            from that cannot text that country also fails with 422. SMS never uses
+            the shared pool. Trial texts (only to the workspace's verified trial
+            phone): with no from, Hail uses one when the workspace's own number cannot
+            text that US phone; set from to the trial number to use one directly."
         body:
           type: string
           maxLength: 1600
@@ -15450,6 +15452,28 @@ components:
           description:
             Carrier error code if delivery failed. Null on success or while
             pending.
+        failure_reason:
+          anyOf:
+            - type: string
+              enum:
+                - sender_cannot_reach_destination
+                - destination_requires_registered_sender
+                - destination_country_not_enabled
+            - type: "null"
+          title: Failure Reason
+          description:
+            "Why the carrier could not route the text, when error_code
+            says so: 'sender_cannot_reach_destination' (this sender cannot text
+            that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'.
+            Null otherwise."
+        failure_message:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Failure Message
+          description:
+            Plain-language reason and next step for failure_reason. Null
+            when failure_reason is null.
         requested_at:
           type: string
           format: date-time

@@ -40,8 +40,9 @@ in core/hailhq/core/sender_id_corridors.py)
 use your organization's sender ID (or HAIL, the platform default); Australia
 (+61) always uses HAIL when that carrier is Twilio; every other destination,
 including the US and
-Canada, uses your organization's oldest active SMS-capable number (422 when
-there is none). SMS never uses the shared voice pool.
+Canada, uses your organization's oldest active SMS-capable number that can
+text that country (422 when there is none, with the next step). SMS never
+uses the shared voice pool.
 
 Trial texts (only to your verified trial phone; console: Overview > Test a
 text): without --from, Hail uses one when your own number cannot text that US
@@ -57,7 +58,7 @@ Example (minimal):
 	}
 
 	cmd.Flags().StringVar(&f.body, "body", "", "Message text (required)")
-	cmd.Flags().StringVar(&f.from, "from", "", "Sender number (default: sender ID for UK/DE/AU, else the org's oldest active SMS-capable number)")
+	cmd.Flags().StringVar(&f.from, "from", "", "Sender number (default: sender ID for UK/DE/AU, else the org's oldest active SMS-capable number that can text that country)")
 	cmd.Flags().StringVar(&f.idempotencyKey, "idempotency-key", "", "Defaults to a fresh UUID")
 	f.registerConsentFlags(cmd, "text")
 	cmd.MarkFlagRequired("body")

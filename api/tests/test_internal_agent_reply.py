@@ -34,7 +34,7 @@ def _internal_secret(monkeypatch):
     monkeypatch.setattr(settings, "hail_internal_secret", HMAC_SECRET)
 
 
-async def _seed(session: AsyncSession, *, credits=10_000):
+async def _seed(session: AsyncSession, *, credits=10_000, person=PERSON):
     org = uuid.uuid4()
     if credits:
         session.add(
@@ -63,7 +63,7 @@ async def _seed(session: AsyncSession, *, credits=10_000):
     await session.commit()
     result = await ingest_inbound_sms(
         session,
-        from_e164=PERSON,
+        from_e164=person,
         to_e164=ORG_NUMBER,
         body="Can I book?",
         provider_message_sid="SM-in-1",
@@ -158,6 +158,24 @@ async def test_reply_skipped_without_funds(client, async_session, sms_mock) -> N
     )
     assert resp.json()["state"] == "skipped"
     assert resp.json()["reason"] == "insufficient_funds"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_reply_skipped_when_the_number_cannot_text_the_sender(
+    client, async_session, sms_mock
+) -> None:
+    """A reply leaves from the number that got the text. When that number
+    cannot text the sender's country, the reply is skipped before the
+    carrier, with its own reason."""
+    _org, _agent, _number, sms_id = await _seed(
+        async_session, person="+43664123456"  # foreign numbers cannot text it
+    )
+    body = _payload(sms_id)
+    resp = await client.post(
+        "/internal/agent/reply-sms", content=body, headers=_signed(body)
+    )
+    assert resp.json()["state"] == "skipped"
+    assert resp.json()["reason"] == "number_cannot_reach"
     sms_mock.send_sms.assert_not_awaited()
 
 

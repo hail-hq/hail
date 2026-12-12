@@ -227,6 +227,11 @@ class SmsResponse(BaseModel):
     provider_message_sid: str | None = None
     segment_count: int
     error_code: str | None = None
+    # Why the carrier could not route the text, when error_code says so
+    # (``sender_cannot_reach_destination``, ...). A plain string, so a reason
+    # the server adds later still parses.
+    failure_reason: str | None = None
+    failure_message: str | None = None
     requested_at: datetime
     sent_at: datetime | None = None
 

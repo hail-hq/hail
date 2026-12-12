@@ -30,6 +30,7 @@ from hailhq.core.prompts import (
     build_text_instructions,
     safe_clock_section,
 )
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
@@ -56,6 +57,7 @@ __all__ = [
     "MAX_REPLIES_PER_THREAD",
     "MAX_REPLY_CHARS",
     "NO_AGENT_SKIP",
+    "NUMBER_CANNOT_REACH_SKIP",
     "PROVIDER_ERROR_SKIP",
     "REPLY_FAILED_SKIP",
     "RETRY_BACKOFF",
@@ -109,6 +111,9 @@ EMPTY_REPLY_SKIP = "empty_reply"
 THREAD_CAP_SKIP = "thread_cap"
 SEND_BLOCKED_SKIP = "send_blocked"
 SMS_REGISTRATION_SKIP = "sms_registration"
+# The number that got the text cannot text the sender's country
+# (``hailhq.core.sms_reach``), so a reply would fail at the carrier.
+NUMBER_CANNOT_REACH_SKIP = "number_cannot_reach"
 AGENT_CAPS_SKIP = "agent_caps"
 # The send intent check (``compliance_gate.check_send_intent``) found a
 # sales or promotional reply. Agent texts are not marked marketing.
@@ -130,6 +135,7 @@ SKIP_REASONS = frozenset(
         THREAD_CAP_SKIP,
         SEND_BLOCKED_SKIP,
         SMS_REGISTRATION_SKIP,
+        NUMBER_CANNOT_REACH_SKIP,
         AGENT_CAPS_SKIP,
         MARKETING_MESSAGE_SKIP,
         PROVIDER_ERROR_SKIP,
@@ -280,6 +286,11 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         if sms.agent_reply_attempts and await prior_reply(db, sms) is not None:
             # An earlier attempt sent the reply but its POST timed out.
             await finish_reply(db, sms, "done")
+            continue
+        if not number_can_text(number.provider, number.country_code, sms.from_e164):
+            # reply-sms would refuse the send: skip before the model runs.
+            logger.info("sms_id=%s reply skipped: %s", sms.id, NUMBER_CANNOT_REACH_SKIP)
+            await finish_reply(db, sms, "skipped", reason=NUMBER_CANNOT_REACH_SKIP)
             continue
         # The reply goes to the sender; a plan includes texts to some
         # countries only, so the check is per destination country.
