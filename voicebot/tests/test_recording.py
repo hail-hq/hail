@@ -16,7 +16,7 @@ from hailhq.core.recordings import (
     recording_state,
 )
 from hailhq.voicebot.agent import on_call_end
-from hailhq.voicebot.recording import start_recording, stop_recording
+from hailhq.voicebot.recording import is_recorded, start_recording, stop_recording
 from livekit import api
 from sqlalchemy import select
 
@@ -831,3 +831,33 @@ async def test_erased_recording_still_stops_active_capture(async_session):
     lk.egress.stop_egress.assert_awaited_once()
     await async_session.refresh(call)
     assert call.metadata_["recording_status"] == "erased"
+
+
+async def test_flow_recorded_call_starts_with_no_agent(async_session, monkeypatch):
+    """A ring-first call that the flow records has no agent: the recording
+    starts all the same, and is_recorded tells the people who pick up."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "s3_bucket", "recordings-test")
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.agent_id = None
+    call.livekit_room = f"hail-{call_id}"
+    call.metadata_ = {"recording_enabled": True, "recording_status": "requested"}
+    await async_session.commit()
+    assert await is_recorded(call_id) is True
+    info = api.EgressInfo(
+        egress_id="egress-1", room_name=call.livekit_room, status=api.EGRESS_ACTIVE
+    )
+    lk = SimpleNamespace(
+        egress=SimpleNamespace(start_room_composite_egress=AsyncMock(return_value=info))
+    )
+    await start_recording(call_id, call.livekit_room, lk)
+    lk.egress.start_room_composite_egress.assert_awaited_once()
+
+
+async def test_is_recorded_false_when_off(async_session):
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.metadata_ = {"recording_enabled": False, "recording_status": "disabled"}
+    await async_session.commit()
+    assert await is_recorded(call_id) is False

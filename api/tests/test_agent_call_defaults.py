@@ -106,9 +106,18 @@ async def test_an_accent_voice_takes_the_default_voice(monkeypatch) -> None:
     _voice_list(
         monkeypatch, [{"provider": "gemini", "id": "Charon", "multilingual": True}]
     )
-    voice = next(a for a in ACCENTS if a.language == "en").voices[0]
+    for accent in ("en-GB", "es-MX"):
+        voice = next(a for a in ACCENTS if a.locale == accent).voices[0]
+        saved = {"voice_id": voice.voice_id, "voice_provider": voice.provider}
+        assert await _new_language(saved) == (None, None, "fr")
+
+
+async def test_an_accent_voice_stays_in_its_own_language(monkeypatch) -> None:
+    """A call that moves to the accent's base language keeps the voice."""
+    _voice_list(monkeypatch, [])
+    voice = next(a for a in ACCENTS if a.locale == "fr-CA").voices[0]
     saved = {"voice_id": voice.voice_id, "voice_provider": voice.provider}
-    assert await _new_language(saved) == (None, None, "fr")
+    assert await _new_language(saved) == (voice.voice_id, "gemini", "fr")
 
 
 async def test_a_voice_of_one_language_takes_the_default_voice(monkeypatch) -> None:

@@ -20,7 +20,9 @@ def test_each_accent_offers_three_to_six_gemini_voices_of_both_genders(accent):
     for voice in accent.voices:
         assert voice.provider == "gemini"
         # Gemini names each regional voice after its locale (en-gb-...).
-        assert voice.voice_id.startswith(accent.locale.lower() + "-")
+        assert voice.voice_id.startswith(
+            (accent.gemini_locale or accent.locale).lower() + "-"
+        )
         # The weekly voice list still has it, with the same gender: a voice
         # Gemini drops or changes fails here.
         assert PRESET_VOICE_GENDERS["gemini"][voice.voice_id] == voice.gender

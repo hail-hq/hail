@@ -45,6 +45,7 @@ from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
+from hailhq.core.call_flows import ANSWER_KEY_SECONDS, RING_SECONDS
 from hailhq.core.call_legs import record_call_legs
 from hailhq.core.call_limits import (
     HANDOVER_RING_SECONDS,
@@ -52,10 +53,11 @@ from hailhq.core.call_limits import (
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
 )
+from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
 from hailhq.core.disclosure import after_greeting_text, disclosure_text
-from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS
+from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
     CheckArrived,
@@ -112,8 +114,8 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
+from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
-from hailhq.voicebot import text_watch
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     MACHINE_IVR_CATEGORY,
@@ -130,6 +132,13 @@ from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
+from hailhq.voicebot.flow_walk import cancel_flow_cap, walk_until_agent
+from hailhq.voicebot.forward_ring import (
+    finish_forward,
+    forward_leg_open,
+    is_forward_leg,
+    wait_notices,
+)
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
 from hailhq.voicebot.ivr import GREET_TIMEOUT_SECONDS, PhoneMenu
@@ -150,9 +159,16 @@ from hailhq.voicebot.pipeline import (
     resolve_org_configs,
     stt_takes_keyterms,
 )
-from hailhq.voicebot.recording import CallRecorder, start_recording, stop_recording
+from hailhq.voicebot.recording import (
+    CallRecorder,
+    is_recorded,
+    start_recording,
+    stop_recording,
+)
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
+from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
@@ -171,10 +187,7 @@ from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
-    DeleteRoomRequest,
-    RoomParticipantIdentity,
-    ServerError,
-    ServerErrorCode,
+    Destination,
     SipCallError,
 )
 from livekit.plugins import silero
@@ -728,12 +741,6 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
     return _send_dtmf
 
 
-# SIP final responses that mean the person is there but declined / busy, and
-# the ones that mean nobody picked up. Anything else is a failed dial.
-_SIP_BUSY = frozenset({486, 600, 603})
-_SIP_NO_ANSWER = frozenset({408, 480, 487})
-
-
 def human_identity(call_id: UUID, attempt: int = 1) -> str:
     """Room identity of the handover contact's SIP leg: one per dial, so a
     cancelled leg that rings on is never taken for a later dial's."""
@@ -747,8 +754,13 @@ def is_handover_leg(identity: str, call_id: UUID) -> bool:
 
 def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
     """True while a contact leg may be in the room or still ring: the
-    current dial, or a cancelled one whose leg could not be removed."""
-    return bool(bridge_state.get("human") or bridge_state.get("stray_legs"))
+    current dial, or a cancelled one whose leg could not be removed, or a
+    call flow forward ring's leg."""
+    return bool(
+        bridge_state.get("human")
+        or bridge_state.get("stray_legs")
+        or forward_leg_open(bridge_state)
+    )
 
 
 async def _remove_or_end(
@@ -760,22 +772,6 @@ async def _remove_or_end(
         return True
     await _drop_call_room(ctx, bridge_state, call_id)
     ctx.shutdown(reason="handover_leg_stuck")
-    return False
-
-
-async def _remove_handover_leg(ctx: JobContext, identity: str, call_id: UUID) -> bool:
-    """Hang up the contact's leg. Two tries; False when both failed. A leg
-    already gone counts as removed."""
-    for _ in range(2):
-        if identity not in ctx.room.remote_participants:
-            return True
-        try:
-            await ctx.api.room.remove_participant(
-                RoomParticipantIdentity(room=ctx.room.name, identity=identity)
-            )
-            return True
-        except Exception:
-            logger.exception("call_id=%s could not drop the handover leg", call_id)
     return False
 
 
@@ -801,14 +797,6 @@ def set_agent_track_muted(ctx: JobContext, call_id: UUID, muted: bool) -> None:
             logger.exception(
                 "call_id=%s could not set the agent track muted=%s", call_id, muted
             )
-
-
-def _sip_outcome(code: int | None) -> str:
-    if code in _SIP_BUSY:
-        return "busy"
-    if code in _SIP_NO_ANSWER:
-        return "no_answer"
-    return "failed"
 
 
 # How long job shutdown waits for a pending "answered" post before cancelling.
@@ -846,6 +834,11 @@ def make_agent_bridge(
     on_cap_fired: Callable[[], None] | None = None,
     watch: Callable[[str], Awaitable[bool]] | None = None,
     language: str | None = None,
+    *,
+    caller_e164: str | None = None,
+    caller_pbx: bool = False,
+    org_cfgs: dict | None = None,
+    vad: Any = None,
 ) -> Callable[[BridgeRoute], Awaitable[BridgeOutcome]]:
     """Build the bridge handle wired into the ``transfer_call`` agent tool.
 
@@ -878,6 +871,14 @@ def make_agent_bridge(
     pins ``ringing_timeout`` and sizes the HTTP timeout from it). The
     contact's SIP participant joins the room when the trunk accepts the
     INVITE, so it can be removed while it rings.
+
+    A call flow's handover ring (``route.answer_check`` set) rings for the
+    step's ``ring_seconds`` and runs its answer check
+    (:mod:`hailhq.voicebot.answer_check`) instead of the silence watch: the
+    contact's leg is held apart from the moment it joins, the caller hears
+    ringback, and only a person who passes the check is connected.
+    ``caller_e164``, ``org_cfgs`` and ``vad`` feed that check; the person
+    is told when the call is recorded.
     """
 
     async def _bridge(route: BridgeRoute) -> BridgeOutcome:
@@ -886,9 +887,74 @@ def make_agent_bridge(
             # identity is fixed, so a second dial would collide with the first.
             logger.info("call_id=%s handover already in progress", call_id)
             return BridgeOutcome("failed", None, 0)
+        if route.answer_check is None:
+            return await _dial(route, None)
+        audio = answer_check.LegAudio(
+            ctx,
+            call_id,
+            _caller_identity(ctx, [], call_id),
+            lambda identity: is_handover_leg(identity, call_id),
+        )
+        recording = await is_recorded(call_id)
+        if route.answer_check == "press_1":
+            prompt, notice = answer_check.prompt_text(
+                caller_e164, language, recording=recording, pbx=caller_pbx
+            )
+            if notice is not None:
+                audio.prepare(notice, language)
+            audio.prepare(prompt, language)
+        audio.watch()
+        await audio.start_ringback()
+        try:
+            return await _dial(route, audio, recording)
+        finally:
+            await audio.aclose()
+
+    async def _passes(
+        route: BridgeRoute,
+        audio: answer_check.LegAudio,
+        identity: str,
+        recording: bool,
+    ) -> bool:
+        """The call flow's answer check on a picked-up leg; raises HoldError
+        when the leg cannot be held apart."""
+        await audio.hold_apart(identity)
+        if route.answer_check == "detect":
+            verdict = await answer_check.detect(
+                ctx.room, call_id, identity, org_cfgs=org_cfgs, language=language
+            )
+            if verdict == "machine":
+                return False
+            if verdict == "no_verdict" and vad is not None:
+                return await contact_speaks(
+                    ctx.room, identity, vad, HANDOVER_SILENCE_SECONDS
+                )
+            return True
+        return await answer_check.press_1(
+            ctx.room,
+            audio,
+            identity,
+            caller_e164=caller_e164,
+            language=language,
+            recording=recording,
+            pbx=caller_pbx,
+        )
+
+    async def _dial(
+        route: BridgeRoute,
+        audio: answer_check.LegAudio | None,
+        recording: bool = False,
+    ) -> BridgeOutcome:
+        hold_failed: set[str] = set()
+        if audio is not None:
+            audio.on_hold_failed = hold_failed.add
         bridge_state["attempt"] = bridge_state.get("attempt", 0) + 1
         identity = human_identity(call_id, bridge_state["attempt"])
         bridge_state["human"] = identity
+        if audio is not None:
+            # A held-apart leg: the recording leaves it out until it is
+            # joined, after the notice.
+            audio.expect(identity)
         bridge_state.pop("cancelled", None)
         started = time.monotonic()
 
@@ -907,28 +973,36 @@ def make_agent_bridge(
                 outcome = "cancelled"
             return BridgeOutcome(outcome, code, _ring_ms())  # type: ignore[arg-type]
 
-        native_limit = handover_call_backstop(handover_seconds)
-        dial = asyncio.ensure_future(
-            ctx.api.sip.create_sip_participant(
-                CreateSIPParticipantRequest(
-                    sip_trunk_id=route.trunk_id,
-                    sip_call_to=route.to_e164,
-                    sip_number=route.from_e164,
-                    room_name=ctx.room.name,
-                    participant_identity=identity,
-                    participant_name=route.name,
-                    headers=route.headers or {},
-                    wait_until_answered=True,
-                    ringing_timeout=Duration(seconds=HANDOVER_RING_SECONDS),
-                    max_call_duration=(
-                        Duration(seconds=native_limit)
-                        if native_limit is not None
-                        else None
-                    ),
-                    play_dialtone=True,
-                )
-            )
+        native_limit = handover_call_backstop(
+            handover_seconds,
+            int(route.ring_seconds or HANDOVER_RING_SECONDS)
+            # A held-apart leg waits for the key press after pickup.
+            + (ANSWER_KEY_SECONDS if audio is not None else 0),
         )
+        request = CreateSIPParticipantRequest(
+            sip_trunk_id=route.trunk_id,
+            sip_call_to=route.to_e164,
+            sip_number=route.from_e164,
+            room_name=ctx.room.name,
+            participant_identity=identity,
+            participant_name=route.name,
+            headers=route.headers or {},
+            wait_until_answered=True,
+            ringing_timeout=Duration(
+                seconds=int(route.ring_seconds or HANDOVER_RING_SECONDS)
+            ),
+            # A held-apart leg's dial tone would not reach the caller: the
+            # answer check plays its own ringback.
+            play_dialtone=audio is None,
+            max_call_duration=(
+                Duration(seconds=native_limit) if native_limit is not None else None
+            ),
+        )
+        country = country_of(route.to_e164) if route.to_e164.startswith("+") else None
+        if country:
+            # Upper case: LiveKit refuses a lower case country.
+            request.destination.CopyFrom(Destination(country=country.upper()))
+        dial = asyncio.ensure_future(ctx.api.sip.create_sip_participant(request))
         bridge_state["dial_task"] = dial
         cancels = asyncio.current_task().cancelling()
         try:
@@ -991,7 +1065,18 @@ def make_agent_bridge(
             logger.info("call_id=%s handover cancelled at pickup", call_id)
             return await _give_back("cancelled")
         spoke = True
-        if watch is not None:
+        if audio is not None:
+            try:
+                spoke = await _passes(route, audio, identity, recording)
+            except answer_check.HoldError:
+                logger.warning("call_id=%s handover leg not held apart", call_id)
+                return await _give_back("failed")
+            except Exception:
+                logger.exception("call_id=%s handover answer check failed", call_id)
+                spoke = False
+            if identity in hold_failed:
+                return await _give_back("failed")
+        elif watch is not None:
             try:
                 spoke = await watch(identity)
             except Exception:
@@ -1005,6 +1090,17 @@ def make_agent_bridge(
         if not spoke:
             logger.info("call_id=%s handover contact line silent, dropping", call_id)
             return await _give_back("no_answer")
+        if audio is not None:
+            # Passed: the caller and the person hear each other now.
+            await audio.drop_prompt(identity)
+            try:
+                if route.answer_check == "detect" and recording:
+                    await answer_check.notice_to_leg(audio, identity, language)
+                await audio.stop_ringback()
+                await audio.join(identity)
+            except answer_check.HoldError:
+                logger.warning("call_id=%s handover leg not joined", call_id)
+                return await _give_back("failed")
         # Connected, but a leg that hangs up within HANDOVER_SETTLE_SECONDS
         # was a recording: the disconnect handler leaves it to this handle.
         bridge_state["connected"] = True
@@ -1083,8 +1179,9 @@ def make_agent_bridge(
 
 
 # How long after a cancel the bridge keeps watching for a ringing leg that
-# could not be removed: past the ring timeout, so a late pickup is caught.
-LATE_LEG_WATCH_SECONDS = HANDOVER_RING_SECONDS + 10
+# could not be removed: past the longest ring (a call flow step's maximum),
+# so a late pickup is caught.
+LATE_LEG_WATCH_SECONDS = max(HANDOVER_RING_SECONDS, RING_SECONDS[1]) + 10
 
 
 def make_bridge_cancel(
@@ -1114,7 +1211,10 @@ def make_bridge_cancel(
             if identity not in ctx.room.remote_participants:
                 await asyncio.wait_for(joined.wait(), LATE_LEG_WATCH_SECONDS)
             logger.info("call_id=%s dropping a leg that rang on", call_id)
-            await _remove_or_end(ctx, bridge_state, identity, call_id)
+            # Nobody holds it apart any more: it must not hear the call, or
+            # be heard, until it is gone.
+            async with answer_check.held_apart(ctx, call_id, identity):
+                await _remove_or_end(ctx, bridge_state, identity, call_id)
         except TimeoutError:
             pass
         finally:
@@ -1952,7 +2052,6 @@ async def reconcile_sip_rejection(
     )
 
 
-_ROOM_DELETE_TIMEOUT_SECONDS = 2.0
 # The limit keeps SAFETY_SECONDS of paid time for the goodbye and the
 # hang-up together. The goodbye gets all but this reserve; the room
 # teardown aims to end by the same deadline. A teardown that starts late
@@ -1960,112 +2059,13 @@ _ROOM_DELETE_TIMEOUT_SECONDS = 2.0
 # up matters more than those seconds.
 _SOFT_CAP_TEARDOWN_RESERVE_SECONDS = 3.0
 _SOFT_CAP_ANNOUNCEMENT_SECONDS = SAFETY_SECONDS - _SOFT_CAP_TEARDOWN_RESERVE_SECONDS
-# Under a deadline, room deletion stops this early so removing the phone
-# legs still has time.
-_SIP_REMOVE_RESERVE_SECONDS = 1.0
-
-
-async def _drop_room(
-    ctx: JobContext, call_id: UUID, deadline: float | None = None
-) -> bool:
-    """Bound room teardown, with SIP removal as a fallback.
-
-    Use RoomService directly: JobContext.delete_room in Agents 1.8.8
-    suppresses API errors, so awaiting it does not confirm disconnection.
-    A missing room/participant already satisfies the requested teardown.
-
-    ``deadline`` (event loop time) shortens the tries so teardown ends by
-    it when it can. The first delete try and the phone leg removal each
-    get at least ``_SIP_REMOVE_RESERVE_SECONDS``, so a teardown that
-    starts late can end up to about 2 s past the deadline.
-    """
-    loop = asyncio.get_running_loop()
-
-    def budget(reserve: float) -> float:
-        if deadline is None:
-            return _ROOM_DELETE_TIMEOUT_SECONDS
-        return min(_ROOM_DELETE_TIMEOUT_SECONDS, deadline - loop.time() - reserve)
-
-    for attempt in range(3):
-        timeout = budget(_SIP_REMOVE_RESERVE_SECONDS)
-        if attempt == 0 and deadline is not None:
-            # At or past the deadline: one real try still beats the budget.
-            timeout = max(timeout, _SIP_REMOVE_RESERVE_SECONDS)
-        elif timeout <= 0:
-            break
-        try:
-            async with asyncio.timeout(timeout):
-                await ctx.api.room.delete_room(DeleteRoomRequest(room=ctx.room.name))
-            return True
-        except ServerError as exc:
-            if exc.code == ServerErrorCode.NOT_FOUND:
-                return True
-        except Exception:
-            pass
-        logger.warning(
-            "call_id=%s room deletion attempt %d failed", call_id, attempt + 1
-        )
-
-    remove_timeout = max(budget(0), _SIP_REMOVE_RESERVE_SECONDS)
-
-    async def remove_sip(identity: str) -> bool:
-        try:
-            async with asyncio.timeout(remove_timeout):
-                await ctx.api.room.remove_participant(
-                    RoomParticipantIdentity(room=ctx.room.name, identity=identity)
-                )
-            return True
-        except ServerError as exc:
-            if exc.code == ServerErrorCode.NOT_FOUND:
-                return True
-        except Exception:
-            pass
-        return False
-
-    # Remove only this job's phone legs; leave non-phone participants alone.
-    identities = _phone_leg_identities(ctx)
-    if not identities:
-        # No phone leg in view: most likely gone already, but the room API
-        # never confirmed it.
-        logger.warning(
-            "call_id=%s room deletion unconfirmed; no phone legs in view", call_id
-        )
-        return False
-    if all(await asyncio.gather(*(remove_sip(i) for i in identities))):
-        return True
-    logger.error(
-        "call_id=%s could not disconnect phone legs after room teardown", call_id
-    )
-    return False
-
-
-def _phone_leg_identities(ctx: JobContext) -> list[str]:
-    return [
-        p.identity
-        for p in ctx.room.remote_participants.values()
-        if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-    ]
-
-
-def _start_room_teardown(
-    ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
-) -> asyncio.Task[bool]:
-    """Publish the task before yielding or requesting job shutdown."""
-    task = bridge_state.get("room_delete_task")
-    if task is None:
-        bridge_state["ending"] = True
-        task = asyncio.create_task(
-            _drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
-        )
-        bridge_state["room_delete_task"] = task
-    return task
 
 
 async def _drop_call_room(
     ctx: JobContext, bridge_state: dict[str, Any], call_id: UUID
 ) -> None:
     """Share teardown with shutdown, which can cancel the cap mid-request."""
-    task = _start_room_teardown(ctx, bridge_state, call_id)
+    task = sip_legs.start_room_teardown(ctx, bridge_state, call_id)
     bridge_state["room_disconnected"] = await asyncio.shield(task)
 
 
@@ -2107,7 +2107,7 @@ async def drop_handover_leg(
 
     async def join() -> bool:
         """True once the hang-up is confirmed or still being tried."""
-        task = _start_room_teardown(ctx, bridge_state, call_id)
+        task = sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         try:
             ok = await asyncio.wait_for(
                 asyncio.shield(task), max(0.0, deadline - loop.time())
@@ -2130,7 +2130,7 @@ async def drop_handover_leg(
         if await join() or not leg_up():
             return
         # A retry needs time for one delete try and the phone leg removal.
-        if deadline - loop.time() < 2 * _SIP_REMOVE_RESERVE_SECONDS:
+        if deadline - loop.time() < 2 * sip_legs.SIP_REMOVE_RESERVE_SECONDS:
             logger.error("call_id=%s no time left to retry room teardown", call_id)
             return
         # The earlier teardown could not confirm the hang-up: one more try
@@ -2203,6 +2203,20 @@ def handle_sip_disconnect(
         # A handover teardown already deleted the room; this is the other
         # leg leaving because of it.
         return
+    if is_forward_leg(participant.identity, call_id):
+        forward = bridge_state.get("forward") or {}
+        forward.get("open", set()).discard(participant.identity)
+        if participant.identity != forward.get("bridged"):
+            # Ringing, checked or removed: the forward ring reports it.
+            return
+        logger.info("call_id=%s forwarded person hung up, ending call", call_id)
+        if captured["end_reason"] is None:
+            captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
+        # Published before the shutdown, as for a handover: the shutdown
+        # joins this teardown and retries it when the hang-up is unconfirmed.
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
+        ctx.shutdown(reason="forward_ended")
+        return
     # Match the contact's leg by its fixed identity, not by
     # bridge_state["human"]: the handle clears that on a failed dial, and
     # the leg's own disconnect can arrive after it.
@@ -2218,7 +2232,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s handover contact hung up, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        _start_room_teardown(ctx, bridge_state, call_id)
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="handover_ended")
         return
     leg_open = handover_leg_open(bridge_state)
@@ -2247,7 +2261,7 @@ def handle_sip_disconnect(
         logger.info("call_id=%s caller left, ending call", call_id)
         if captured["end_reason"] is None:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
-        _start_room_teardown(ctx, bridge_state, call_id)
+        sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="caller_left")
         return
     if status is None:
@@ -3314,6 +3328,300 @@ async def _run_traced_call(ctx: JobContext, parent) -> None:
         otel_context.detach(token)
 
 
+def recording_role(identity: str, call_id: UUID) -> str:
+    """A remote participant's name on the recording's timeline: a person a
+    handover or a call flow ring connected, else the caller."""
+    if is_handover_leg(identity, call_id) or is_forward_leg(identity, call_id):
+        return "handover_contact"
+    return "caller"
+
+
+async def start_call_recording(ctx: JobContext, call_id: UUID) -> CallRecorder | None:
+    """Start recording an answered call: in this process (``RECORDED_BY``
+    "hail", the recorder is returned) or with LiveKit Egress (None)."""
+    if call_recording.RECORDED_BY == "hail":
+        return await CallRecorder.start(
+            call_id,
+            ctx.room,
+            role_of=lambda identity: recording_role(identity, call_id),
+        )
+    await start_recording(call_id, ctx.room.name, ctx.api)
+    return None
+
+
+def stop_walk_capture(task: asyncio.Future | None) -> None:
+    """The call ended: a recording the call flow walk started adds no more
+    audio, also one whose start is still running (it stops the moment the
+    start returns). The upload comes later (:func:`finish_walk_recording`)."""
+    if task is None:
+        return
+
+    def _stop(done: asyncio.Future) -> None:
+        if done.cancelled() or done.exception() is not None:
+            return
+        started = done.result()
+        if started:
+            started.stop_capture()
+
+    if task.done():
+        _stop(task)
+    else:
+        task.add_done_callback(_stop)
+
+
+def agent_stops_egress(walk_recording: asyncio.Future | None) -> bool:
+    """The agent's shutdown stops a LiveKit Egress it started itself; one the
+    call flow walk started is stopped once, by :func:`finish_walk_recording`."""
+    return call_recording.RECORDED_BY != "hail" and walk_recording is None
+
+
+async def finish_walk_recording(
+    ctx: JobContext, call_id: UUID, task: asyncio.Future | None
+) -> None:
+    """End a recording the call flow walk started, when no agent took the
+    call over: stop it and save the file (or stop the Egress). A slow or
+    failed start never holds the shutdown more than a few seconds."""
+    if task is None:
+        return
+    started: CallRecorder | None = None
+    # Only a cancel sent during the wait below is for this task: it stops
+    # the shutdown chain after the cleanup, as finish_recording does.
+    cancels = asyncio.current_task().cancelling()
+    own_cancel: asyncio.CancelledError | None = None
+    try:
+        started = await asyncio.wait_for(asyncio.shield(task), timeout=6)
+    except (Exception, asyncio.CancelledError) as exc:
+        if (
+            isinstance(exc, asyncio.CancelledError)
+            and asyncio.current_task().cancelling() > cancels
+        ):
+            own_cancel = exc
+        logger.warning("call_id=%s recording start did not finish", call_id)
+        task.cancel()
+        # Bounded: the start's cleanup writes the call row.
+        await asyncio.wait({task}, timeout=6)
+    if call_recording.RECORDED_BY != "hail":
+        # Stopped even on a cancel: the row must not stay "starting".
+        await stop_recording(call_id, ctx.api, ctx.room.name)
+    elif started is not None:
+        started.stop_capture()
+        try:
+            await started.finish()
+        finally:
+            if own_cancel is not None:
+                raise own_cancel
+    if own_cancel is not None:
+        raise own_cancel
+
+
+async def finish_recorders(
+    ctx: JobContext,
+    call_id: UUID,
+    recorder: list[CallRecorder],
+    walk_recording: asyncio.Future | None,
+) -> None:
+    """Last in an agent's shutdown chain: save this agent's recording, and a
+    recording the call flow walk started before the agent took the call."""
+    try:
+        if recorder:
+            await recorder[0].finish()
+    finally:
+        await finish_walk_recording(ctx, call_id, walk_recording)
+
+
+def flow_records(metadata: dict[str, Any]) -> bool:
+    """True when the call's flow switch records the whole call."""
+    flow = metadata.get("flow")
+    return isinstance(flow, dict) and flow.get("recording_enabled") is True
+
+
+def flow_language(metadata: dict[str, Any]) -> str | None:
+    flow = metadata.get("flow")
+    return flow.get("language") if isinstance(flow, dict) else None
+
+
+async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+    """Tell the caller the call is recorded, in the flow's language, and
+    wait until it is said. Best effort: an error is logged."""
+    try:
+        handle = session.say(
+            spoken_lines(language).recording_notice, allow_interruptions=False
+        )
+        await handle
+    except Exception as exc:
+        logger.warning("recording notice not said (%s)", type(exc).__name__)
+
+
+def walks_first(metadata: dict[str, Any]) -> bool:
+    """True when an inbound call's flow starts with a step other than an
+    agent: the walk runs before any session is built."""
+    flow = metadata.get("flow")
+    step = metadata.get("flow_step")
+    if not isinstance(flow, dict) or not step:
+        return False
+    node = next((n for n in flow.get("nodes") or [] if n.get("key") == step), None)
+    return node is not None and node.get("kind") != "agent"
+
+
+def _caller_identity(
+    ctx: JobContext, callers: list[rtc.Participant], call_id: UUID
+) -> str:
+    """The inbound caller's room identity (assigned by LiveKit)."""
+    if callers:
+        return callers[0].identity
+    for participant in ctx.room.remote_participants.values():
+        identity = participant.identity
+        if participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP and not (
+            is_handover_leg(identity, call_id) or is_forward_leg(identity, call_id)
+        ):
+            return identity
+    return ""
+
+
+# How long the walk's shutdown waits for a ring to hang up its legs and
+# record their outcomes.
+WALK_CLEANUP_SECONDS = 10.0
+
+
+async def _close_after_notices(api: Any, bridge_state: dict[str, Any]) -> None:
+    """Close the walk's API client once the ring's notice posts end."""
+    await wait_notices(bridge_state)
+    await api.aclose()
+
+
+async def _walk_flow(
+    ctx: JobContext,
+    metadata: dict[str, Any],
+    bridge_state: dict[str, Any],
+    captured: dict[str, Any],
+    legs: LegTracker,
+    *,
+    caller_identity: str,
+    answer_event: asyncio.Event,
+    answer_tasks: set[asyncio.Task[None]],
+    telemetry_span: Any,
+    settlement_registered: list[bool] | None,
+) -> dict[str, Any] | None:
+    """Run the call flow before any agent (:mod:`hailhq.voicebot.flow_walk`).
+
+    Until an agent takes over, this function's shutdown callback ends the
+    call: it stops the walk (the ring hangs up its legs), records the legs
+    and closes the call row. It does nothing once ``agent_started`` is set,
+    since the agent path's own shutdown then owns the end. Returns the
+    agent's metadata, or None when no agent runs."""
+    call_id: UUID = metadata["call_id"]
+    room_name = ctx.room.name
+    api = (
+        AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+        if settings.hail_internal_secret
+        else None
+    )
+    shutdown_identity = get_identity()
+
+    async def _walk_shutdown_body() -> None:
+        recorded = False
+        # The recording ends with the call, before the walk's cleanup.
+        stop_walk_capture(bridge_state.get("recording_task"))
+        try:
+            walk = bridge_state.get("walk_task")
+            if walk is not None and not walk.done():
+                walk.cancel()
+                await asyncio.wait({walk}, timeout=WALK_CLEANUP_SECONDS)
+            await cancel_flow_cap(bridge_state)
+            recording = bridge_state.pop("recording_task", None)
+            # A start that finished meanwhile: stop its capture too.
+            stop_walk_capture(recording)
+            # Worker shutdown while a leg rings or is connected: drop both.
+            await drop_handover_leg(ctx, bridge_state, call_id)
+            await record_call_legs(call_id, legs.records())
+            recorded = True
+            await finish_forward(bridge_state, call_id)
+            if answer_tasks:
+                await asyncio.gather(*list(answer_tasks), return_exceptions=True)
+            if api is not None:
+                await api.aclose()
+            await on_call_end(
+                call_id,
+                room_name,
+                status_override=captured["status"],
+                end_reason_override=captured["end_reason"],
+                failure_code=captured.get("failure_code"),
+            )
+            # After the call row: billing never waits on the upload.
+            await finish_walk_recording(ctx, call_id, recording)
+        finally:
+            if not recorded:
+                await record_call_legs(call_id, legs.records())
+            if telemetry_span is not None:
+                telemetry_span.set_attribute(
+                    "call.status", captured["status"] or "completed"
+                )
+                telemetry_span.set_attribute(
+                    "call.end_reason", captured["end_reason"] or ""
+                )
+                telemetry_span.end()
+            await asyncio.to_thread(flush_telemetry)
+
+    async def _walk_shutdown() -> None:
+        if bridge_state.get("agent_started"):
+            return
+        with identity_scope(shutdown_identity):
+            await _walk_shutdown_body()
+
+    ctx.add_shutdown_callback(_walk_shutdown)
+    if settlement_registered is not None:
+        settlement_registered[0] = True
+
+    async def _say(line: str, language: str | None, seconds: float) -> None:
+        await say_fixed_line(ctx, line, language, seconds)
+
+    walk = asyncio.ensure_future(
+        walk_until_agent(
+            ctx,
+            metadata,
+            bridge_state,
+            captured=captured,
+            caller_identity=caller_identity,
+            say=_say,
+            answered=answer_event,
+            org_cfgs=await _detect_configs(metadata),
+            vad=ctx.proc.userdata.get("vad"),
+            api=api,
+            record=lambda: start_call_recording(ctx, call_id),
+        )
+    )
+    bridge_state["walk_task"] = walk
+    try:
+        walked = await walk
+    except asyncio.CancelledError:
+        if walk.cancelled():
+            return None  # the shutdown stopped the walk
+        raise
+    if walked is not None and api is not None:
+        # An agent takes the call: the forward ring's text and email posts
+        # may still run on this client. Close it once they end, without
+        # holding up the agent.
+        bridge_state["walk_api_close"] = asyncio.ensure_future(
+            _close_after_notices(api, bridge_state)
+        )
+    return walked
+
+
+async def _detect_configs(metadata: dict[str, Any]) -> dict | None:
+    """The workspace's model settings, for a ring step that uses the
+    ``detect`` answer check; None otherwise or on any error (the check
+    then uses Hail's models)."""
+    flow = metadata.get("flow") or {}
+    if not any(n.get("answer_check") == "detect" for n in flow.get("nodes") or []):
+        return None
+    try:
+        org_raw = metadata.get("organization_id")
+        return await resolve_org_configs(UUID(org_raw) if org_raw else None)
+    except Exception:
+        logger.warning("call_id=%s workspace models unavailable", metadata["call_id"])
+        return None
+
+
 async def _run_call(
     ctx: JobContext, telemetry_span=None, settlement_registered=None
 ) -> None:
@@ -3390,7 +3698,12 @@ async def _run_call(
     bridge_state: dict[str, Any] = {"human": None, "connected": False}
 
     # Every SIP leg of the call, for its carrier cost (hailhq.core.call_legs).
-    legs = LegTracker(inbound, lambda identity: is_handover_leg(identity, call_id))
+    legs = LegTracker(
+        inbound,
+        lambda identity: is_handover_leg(identity, call_id),
+        lambda identity: is_forward_leg(identity, call_id),
+        bridge_state.setdefault("live_legs", {}),
+    )
 
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
@@ -3467,6 +3780,24 @@ async def _run_call(
         ctx.shutdown(reason="caller_left")
         return
 
+    if inbound and walks_first(metadata):
+        # The call flow rings a phone (or ends) before any agent runs.
+        walked = await _walk_flow(
+            ctx,
+            metadata,
+            bridge_state,
+            captured,
+            legs,
+            caller_identity=_caller_identity(ctx, callers, call_id),
+            answer_event=answer_event,
+            answer_tasks=answer_tasks,
+            telemetry_span=telemetry_span,
+            settlement_registered=settlement_registered,
+        )
+        if walked is None:
+            return
+        metadata = walked
+
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
     voice_id_override = voice_cfg.get("voice_id")
@@ -3538,6 +3869,12 @@ async def _run_call(
         # fails before we ever reach that line. Finalize directly here so a
         # BYO build failure still releases the pool reservation and closes
         # out the Call row, exactly like every other terminal path does.
+        # This path ends the call itself: a call flow walk before it no
+        # longer does.
+        bridge_state["agent_started"] = True
+        # A recording the walk started ends with the call, not after the
+        # steps below.
+        stop_walk_capture(bridge_state.get("recording_task"))
         await on_call_end(
             call_id,
             ctx.room.name,
@@ -3551,6 +3888,10 @@ async def _run_call(
             except Exception:
                 logger.exception("room teardown failed after a provider key error")
         await record_call_legs(call_id, legs.records())
+        # A recording the call flow walk started ends with the call.
+        await finish_walk_recording(
+            ctx, call_id, bridge_state.pop("recording_task", None)
+        )
         ctx.shutdown(reason="provider_key_error")
         return
 
@@ -3668,6 +4009,10 @@ async def _run_call(
                 on_cap_fired=_on_soft_cap_fired,
                 language=language,
                 watch=lambda identity: _contact_spoke(ctx, session, identity),
+                caller_e164=metadata.get("from_e164") if inbound else None,
+                caller_pbx=inbound and bool(metadata.get("pbx")),
+                org_cfgs=org_cfgs,
+                vad=vad,
             ),
             spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
@@ -3755,30 +4100,32 @@ async def _run_call(
         session_host=False,
     )
 
+    # A call flow that records the call tells the caller before the
+    # recording starts: just before the greeting, unless the walk did.
+    notice_done = asyncio.Event()
+    if not flow_records(metadata) or bridge_state.get("recording_notice_said"):
+        notice_done.set()
     # The in-process recorder, once the call is answered and records.
     recorder: list[CallRecorder] = []
     # Set when shutdown begins: a recorder that starts later adds no audio.
     capture_over = {"done": False}
 
+    # The call flow walk's recording, read now: the same recording goes on
+    # through this agent, and this agent's shutdown stops and saves it
+    # (finish_recorders), whatever happens to record_answered_call.
+    walk_recording = bridge_state.get("recording_task")
+
     async def record_answered_call() -> None:
+        if walk_recording is not None:
+            return
         # Record nothing during ringing or on unanswered calls.
         await answer_event.wait()
-        if call_recording.RECORDED_BY == "hail":
-            started = await CallRecorder.start(
-                call_id,
-                ctx.room,
-                role_of=lambda identity: (
-                    "handover_contact"
-                    if is_handover_leg(identity, call_id)
-                    else "caller"
-                ),
-            )
-            if started is not None:
-                recorder.append(started)
-                if capture_over["done"]:
-                    started.stop_capture()
-            return
-        await start_recording(call_id, ctx.room.name, ctx.api)
+        await notice_done.wait()
+        started = await start_call_recording(ctx, call_id)
+        if started is not None:
+            recorder.append(started)
+            if capture_over["done"]:
+                started.stop_capture()
 
     recording_task = asyncio.create_task(record_answered_call())
 
@@ -3812,7 +4159,7 @@ async def _run_call(
         # The hail upload runs after the room teardown (below). An Egress
         # is stopped even on a cancel: LiveKit may have started it, and the
         # row must not stay "starting".
-        if call_recording.RECORDED_BY != "hail":
+        if agent_stops_egress(walk_recording):
             await stop_recording(call_id, ctx.api, ctx.room.name)
         if own_cancel is not None:
             raise own_cancel
@@ -3988,6 +4335,7 @@ async def _run_call(
         capture_over["done"] = True
         if recorder:
             recorder[0].stop_capture()
+        stop_walk_capture(walk_recording)
         try:
             await _shutdown()
         finally:
@@ -4000,9 +4348,12 @@ async def _run_call(
                     await finish_room_teardown(bridge_state, call_id)
                 finally:
                     # Last: the upload needs no room, and can take seconds.
-                    if recorder:
-                        await recorder[0].finish()
+                    await finish_recorders(ctx, call_id, recorder, walk_recording)
 
+    # From here this shutdown ends the call; a call flow walk's no longer.
+    # It also ends a recording the walk started (finish_recorders).
+    bridge_state["agent_started"] = True
+    bridge_state.pop("recording_task", None)
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:
         settlement_registered[0] = True
@@ -4162,6 +4513,11 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         try:
+            if not notice_done.is_set():
+                try:
+                    await say_recording_notice(session, flow_language(metadata))
+                finally:
+                    notice_done.set()
             await speak_greeting(
                 session,
                 metadata,

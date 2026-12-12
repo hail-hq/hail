@@ -54,13 +54,21 @@ speaks the call's `language`, and otherwise uses that language's default
 voice. An agent with no `language` speaks the workspace's language. A voice
 from your own voice provider key stays, and Hail checks it with that key.
 
-For a regional English accent (British, Australian, Canadian, Irish, Indian,
-New Zealand, South African), keep `language` as `en` and pick one of that
+For a regional accent (British, Australian, Canadian, Irish, Indian, New
+Zealand or South African English; Spanish from Spain, Mexico or Argentina;
+Portuguese from Brazil or Portugal; French from France or Canada), keep
+`language` as the base code (`en`, `es`, `pt`, `fr`) and pick one of that
 accent's voices from `ACCENTS` in
 [`approved_voices.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/approved_voices.py):
 
 ```json
-{"voice_config": {"language": "en", "voice_id": "en-gb-csagent-10", "voice_provider": "gemini"}}
+{
+  "voice_config": {
+    "language": "en",
+    "voice_id": "en-gb-csagent-10",
+    "voice_provider": "gemini"
+  }
+}
 ```
 
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.

@@ -45,8 +45,9 @@ Every field on `POST /v1/calls` applies to that call only.
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [help desk tools](agents.md#use-your-help-desk-zendesk) stay on too.
 - `voice_config`: `language` (one of the [39 languages](languages.md)),
-  `voice_id`, and `voice_provider`. For a regional English accent, keep
-  `language` as `en` and set one of that accent's voices as `voice_id`. See
+  `voice_id`, and `voice_provider`. For a regional accent, keep `language`
+  as the base code (`en`, `es`, `pt`, `fr`) and set one of that accent's
+  voices as `voice_id`. See
   [Voices](languages.md#voices).
 - `recording_enabled`: `true` or `false` for this call. Omitted, the agent
   and then the workspace setting decide.
