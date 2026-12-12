@@ -43,6 +43,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
+from hailhq.core.providers.sms.base import ProviderSmsResult
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
@@ -1148,6 +1149,40 @@ async def test_send_sms_provider_failure_writes_send_failed_audit(
     assert len(rows) == 1
     assert rows[0].organization_id == org
     assert rows[0].payload["end_reason"] == "provider_error"
+
+
+@pytest.mark.parametrize(
+    ("code", "country"),
+    [
+        # The sender cannot reach the destination country: a retry fails too.
+        ("21612", True),
+        # Any other refusal: still nothing sent, and no retry on the call.
+        ("30007", False),
+    ],
+)
+async def test_send_sms_carrier_refusal_says_nothing_was_sent(
+    client, async_session, sms_mock, add_phone_number, code, country
+):
+    sms_mock.send_sms.side_effect = None
+    sms_mock.send_sms.return_value = ProviderSmsResult(
+        provider_message_sid=None, status="failed", segment_count=0, error_code=code
+    )
+    call = await _insert_live_call(async_session, uuid.uuid4(), add_phone_number)
+    body = _sms_payload(call.id)
+    resp = await client.post(
+        "/internal/agent/send-sms", content=body, headers=_signed(body)
+    )
+    spoken = resp.json()["spoken"]
+    assert resp.json()["ok"] is False
+    assert "Nothing was sent" in spoken
+    assert ("that country" in spoken) is country
+    assert "again" in spoken
+
+    # A replay of the same send gives the same answer.
+    again = await client.post(
+        "/internal/agent/send-sms", content=body, headers=_signed(body)
+    )
+    assert again.json() == resp.json()
 
 
 async def test_send_sms_blocked_by_agent_kill_switch(

@@ -165,6 +165,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sms_failures import sms_failure_reason
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
@@ -218,7 +219,20 @@ _SPOKEN_SMS_SENT_REPLIES = (
     "Text message sent to the number on this call. When they reply to it,"
     " you answer."
 )
-_SPOKEN_SMS_FAILED = "I couldn't send the text message."
+# Tool results for a text the carrier refused. Nothing went out, and the
+# model is told not to send it again: a retry is a new send with a new
+# tool_invocation_id, so the route cannot tell it from a new text.
+# ``sms_failures`` names the carrier codes that mean the sender cannot reach
+# that country (a retry fails the same way).
+_SPOKEN_SMS_FAILED = (
+    "Not sent: the text could not be delivered. Nothing was sent. Do not send"
+    " it again on this call: offer another way to get it to them."
+)
+_SPOKEN_SMS_FAILED_COUNTRY = (
+    "Not sent: this account cannot text phones in that country. Nothing was"
+    " sent, and sending it again will fail the same way. Offer another way to"
+    " get it to them."
+)
 _SPOKEN_SMS_UNCONFIGURED = "Text messaging isn't set up for this account."
 _SPOKEN_SMS_UNREACHABLE = (
     "No number on this account can text phones in that country. Nothing was sent."
@@ -425,6 +439,14 @@ def _ambiguous_recipient(name: str) -> AgentSendResponse:
         ok=False,
         spoken=f"More than one person is named {name}, so I can't pick a recipient.",
     )
+
+
+def _sms_failed_spoken(sms: Sms) -> str:
+    """The tool result for a text the carrier refused (``sms`` holds its
+    code)."""
+    if sms_failure_reason(sms.provider, sms.error_code) is not None:
+        return _SPOKEN_SMS_FAILED_COUNTRY
+    return _SPOKEN_SMS_FAILED
 
 
 async def _no_sender_spoken(db: AsyncSession, org: UUID, recipient: str) -> str:
@@ -1225,7 +1247,7 @@ async def _send_sms_to(
             payload={**meta, "end_reason": err},
             actor_kind="system",
         )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_FAILED)
+        return AgentSendResponse(ok=False, spoken=_sms_failed_spoken(sms))
     if (
         sent_replies is not None
         and agent_id is not None
@@ -1422,7 +1444,9 @@ async def agent_send_sms(
                 "The text is still being submitted. Do not send it again."
                 if prior.status == "queued"
                 else (
-                    await _sms_sent_line(db, call, prior) if ok else _SPOKEN_SMS_FAILED
+                    await _sms_sent_line(db, call, prior)
+                    if ok
+                    else _sms_failed_spoken(prior)
                 )
             ),
         )
@@ -1632,7 +1656,7 @@ async def agent_send_sms(
             payload={**_meta(body), "end_reason": err},
             actor_kind="system",
         )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_FAILED)
+        return AgentSendResponse(ok=False, spoken=_sms_failed_spoken(sms))
     return AgentSendResponse(ok=True, spoken=_SPOKEN_SMS_SENT)
 
 
@@ -2145,7 +2169,8 @@ def _replayed_send(prior: Email | Sms) -> AgentSendResponse:
         )
     ok = prior.status not in ("failed", "undelivered")
     return AgentSendResponse(
-        ok=ok, spoken=_SPOKEN_SMS_SENT_MEMBER if ok else _SPOKEN_SMS_FAILED
+        ok=ok,
+        spoken=_SPOKEN_SMS_SENT_MEMBER if ok else _sms_failed_spoken(prior),
     )
 
 
