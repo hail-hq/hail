@@ -89,7 +89,7 @@ async def _due_row(session, **overrides) -> WelcomeCall:
         "first_name": "Sam",
         "workspace_name": "Northgate Dental",
         "email": "sam@example.com",
-        "due_at": datetime.now(timezone.utc) - timedelta(seconds=1),
+        "due_at": datetime.now(timezone.utc) - timedelta(minutes=1),
         **overrides,
     }
     row = WelcomeCall(**values)
@@ -136,7 +136,7 @@ async def _make_due(session, row: WelcomeCall) -> None:
     await session.execute(
         update(WelcomeCall)
         .where(WelcomeCall.id == row.id)
-        .values(due_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        .values(due_at=datetime.now(timezone.utc) - timedelta(minutes=1))
     )
     await session.commit()
 
@@ -306,6 +306,21 @@ async def test_answered_call_is_not_retried(
     await _end_call(
         async_session, row.last_call_id, "completed", "normal_hangup", answered=True
     )
+    await _settle(session_factory)
+    row = await _reload(async_session, row)
+    assert row.status == "answered" and row.attempts == 1
+
+
+async def test_completed_call_without_answer_stamp_is_not_retried(
+    async_session, session_factory, livekit_mock
+) -> None:
+    """A missed answer signal: the call still completed, so a person was
+    reached."""
+    await _pool(async_session)
+    row = await _due_row(async_session)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    await _end_call(async_session, row.last_call_id, "completed", "normal_hangup")
     await _settle(session_factory)
     row = await _reload(async_session, row)
     assert row.status == "answered" and row.attempts == 1

@@ -17,10 +17,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
-from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX
+from hailhq.core.handover import handover_limit
+from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
 
 __all__ = [
+    "CALLER_NAME",
     "CALL_SOURCE",
     "CARRIER_RETRY",
     "DIAL_DELAY",
@@ -31,16 +35,21 @@ __all__ = [
     "POOL_WAIT_LIMIT",
     "STATUSES",
     "WELCOME_CALL_META",
+    "dispatch_metadata",
     "hail_pays",
+    "voice_config",
 ]
 
 # calls.metadata key holding the welcome_calls row id. Starts with the
 # reserved prefix, so POST /calls refuses it and no customer call can be
 # made free by setting it.
-WELCOME_CALL_META = f"{WELCOME_CALL_METADATA_PREFIX}_id"
+WELCOME_CALL_META = f"{WELCOME_CALL_METADATA_PREFIX}id"
 # calls.metadata ``source``, as on the website's own welcome call, so the
 # console's activity views show it the same way.
 CALL_SOURCE = "welcome"
+
+# The AI line names Hail: Hail places this call, not the user's workspace.
+CALLER_NAME = "Hail"
 
 # From the request to the first dial: the person is still on the signup
 # screens when the phone rings.
@@ -71,3 +80,46 @@ STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
     """True for a call Hail pays for: no usage is recorded for it."""
     return bool(call_metadata) and WELCOME_CALL_META in call_metadata
+
+
+def voice_config() -> dict[str, Any]:
+    """The call's voice: Hail's default, as for a call that names none."""
+    return VoiceConfig().model_dump()
+
+
+def dispatch_metadata(
+    *,
+    call_id: UUID,
+    organization_id: UUID,
+    from_e164: str,
+    to_e164: str,
+    prompt: str,
+) -> dict[str, Any]:
+    """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
+    sends, set for Hail's own call."""
+    return {
+        "call_id": str(call_id),
+        "direction": "outbound",
+        "from_e164": from_e164,
+        "to_e164": to_e164,
+        CALL_META_FROM_POOL: True,
+        "await_agent_ready": True,
+        "agent_id": None,
+        "max_duration_seconds": MAX_DURATION_SECONDS,
+        "organization_id": str(organization_id),
+        "voice_config": voice_config(),
+        "voice_id_explicit": False,
+        "system_prompt": prompt,
+        "llm": None,
+        # No fixed line: the model opens in the call's language, after the
+        # built-in AI line.
+        "first_message": None,
+        "ai_disclosure": True,
+        "ai_disclosure_line": None,
+        # Only the tools every call keeps: no texts, emails or transfers from
+        # the user's workspace.
+        "tools": [],
+        "handover_targets": [],
+        "handover_max_duration_seconds": handover_limit(None),
+        "org_name": CALLER_NAME,
+    }

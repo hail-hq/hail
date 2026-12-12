@@ -8,8 +8,6 @@ from hailhq.core.file_uploads import LINK_SWEEP_GRACE
 from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, caller_hidden_reason
 from hailhq.core.sms_failures import sms_failure_message, sms_failure_reason
-from hailhq.core.welcome_calls import MAX_ATTEMPTS as WELCOME_MAX_ATTEMPTS
-from hailhq.core.welcome_calls import STATUSES as WELCOME_STATUSES
 from sqlalchemy import (
     ARRAY,
     DDL,
@@ -963,13 +961,14 @@ class WelcomeCall(Base):
     __table_args__ = (
         UniqueConstraint("user_id", name="welcome_calls_user_id_key"),
         UniqueConstraint("phone_e164", name="welcome_calls_phone_e164_key"),
+        # hailhq.core.welcome_calls STATUSES and MAX_ATTEMPTS
+        # (core/tests/test_welcome_calls.py keeps them equal).
         CheckConstraint(
-            "status IN ({})".format(",".join(f"'{s}'" for s in WELCOME_STATUSES)),
+            "status IN ('scheduled','calling','answered','unanswered','refused')",
             name="welcome_calls_status_check",
         ),
         CheckConstraint(
-            f"attempts BETWEEN 0 AND {WELCOME_MAX_ATTEMPTS}",
-            name="welcome_calls_attempts_check",
+            "attempts BETWEEN 0 AND 2", name="welcome_calls_attempts_check"
         ),
         CheckConstraint(
             r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="welcome_calls_e164_check"

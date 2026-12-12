@@ -44,7 +44,7 @@ from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspen
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
-from hailhq.core.handover import country_of, handover_limit
+from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import Call, CallEvent, PhoneNumber, WelcomeCall
 from hailhq.core.phone_checks import is_hail_number
@@ -60,7 +60,7 @@ from hailhq.core.prompts import (
 )
 from hailhq.core.providers.llm.document_reader import read_text
 from hailhq.core.recordings import recording_call_metadata
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES, VoiceConfig
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
@@ -72,6 +72,8 @@ from hailhq.core.welcome_calls import (
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
     WELCOME_CALL_META,
+    dispatch_metadata,
+    voice_config,
 )
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,8 +93,6 @@ __all__ = [
 POLL_SECONDS = 10
 # Dials and summary emails per tick, each.
 _BATCH = 5
-# The AI line names Hail: Hail places this call, not the user's workspace.
-_CALLER_NAME = "Hail"
 # The summary model's whole time limit.
 _SUMMARY_TIMEOUT_S = 30.0
 _SUMMARY_MAX_TOKENS = 400
@@ -103,8 +103,12 @@ def _now() -> datetime:
 
 
 def _reached_person(call: Call) -> bool:
-    """A person picked up. Voicemail answers the line too, but the voicebot
-    hangs up on it and closes the call ``no_answer``."""
+    """A person picked up. ``completed`` counts even without ``answered_at``
+    (a missed answer signal, as the voicebot's billing rule allows).
+    Voicemail answers the line too, but the voicebot hangs up on it and
+    closes the call ``no_answer``."""
+    if call.status == "completed":
+        return True
     return call.answered_at is not None and call.status != "no_answer"
 
 
@@ -226,7 +230,7 @@ async def dial_next(lk: LiveKitClient) -> bool:
             to_e164=row.phone_e164,
             direction="outbound",
             status="queued",
-            voice_config=VoiceConfig().model_dump(),
+            voice_config=voice_config(),
             initial_prompt=prompt,
             max_duration_seconds=MAX_DURATION_SECONDS,
             metadata_={
@@ -276,32 +280,13 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
         await lk.dispatch_agent(
             room_name=room_name,
             agent_name="hail-voicebot",
-            metadata={
-                "call_id": str(call_id),
-                "direction": "outbound",
-                "from_e164": dial.from_e164,
-                "to_e164": dial.to_e164,
-                CALL_META_FROM_POOL: True,
-                "await_agent_ready": True,
-                "agent_id": None,
-                "max_duration_seconds": MAX_DURATION_SECONDS,
-                "organization_id": str(dial.organization_id),
-                "voice_config": VoiceConfig().model_dump(),
-                "voice_id_explicit": False,
-                "system_prompt": dial.prompt,
-                "llm": None,
-                # No fixed line: the model opens in the call's language,
-                # after the built-in AI line.
-                "first_message": None,
-                "ai_disclosure": True,
-                "ai_disclosure_line": None,
-                # Only the tools every call keeps: no texts, emails or
-                # transfers from the user's workspace.
-                "tools": [],
-                "handover_targets": [],
-                "handover_max_duration_seconds": handover_limit(None),
-                "org_name": _CALLER_NAME,
-            },
+            metadata=dispatch_metadata(
+                call_id=call_id,
+                organization_id=dial.organization_id,
+                from_e164=dial.from_e164,
+                to_e164=dial.to_e164,
+                prompt=dial.prompt,
+            ),
         )
         stage = "agent_ready"
 

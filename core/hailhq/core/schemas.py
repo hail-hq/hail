@@ -303,7 +303,7 @@ PBX_CHECK_METADATA_PREFIX = "pbx_check_"
 PHONE_CHECK_METADATA_PREFIX = "phone_check_"
 # Call.metadata keys of Hail's signup welcome call (hailhq.core.welcome_calls),
 # which Hail pays for; POST /calls rejects them too.
-WELCOME_CALL_METADATA_PREFIX = "welcome_call"
+WELCOME_CALL_METADATA_PREFIX = "welcome_call_"
 # Call.metadata key Hail writes when it hides an inbound caller, read back as
 # ``CallResponse.caller_hidden_reason``; POST /calls rejects it.
 CALLER_HIDDEN_META = "caller_hidden_reason"

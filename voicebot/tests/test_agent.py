@@ -44,8 +44,10 @@ from hailhq.core.prompts import (
     call_language_section,
     fit_to_tools,
     other_party_section,
+    welcome_call_instructions,
 )
 from hailhq.core.welcome_calls import WELCOME_CALL_META
+from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
@@ -70,6 +72,7 @@ from hailhq.voicebot.agent import (
     mark_call_answered,
     on_call_end,
     opening_instructions,
+    opening_line,
     parse_metadata,
     soft_cap_announce_and_hangup,
     speak_greeting,
@@ -4109,3 +4112,27 @@ async def test_walk_shutdown_does_nothing_once_the_agent_started(walk_job) -> No
     walk_job.state["agent_started"] = True
     await walk_job.callbacks[0]()
     assert walk_job.seen["ended"] == [] and walk_job.seen["legs"] == []
+
+
+def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
+    """The API's welcome call dispatch, as the voicebot reads it: the AI line
+    names Hail and is said alone, so the model generates the opening in the
+    call's language; the welcome instructions and no tools reach the call."""
+    call_id = uuid4()
+    raw = json.dumps(
+        welcome_dispatch_metadata(
+            call_id=call_id,
+            organization_id=uuid4(),
+            from_e164="+14155550100",
+            to_e164="+14155550123",
+            prompt=welcome_call_instructions("Sam", "support@example.com"),
+        )
+    )
+    metadata = parse_metadata(raw)
+    assert metadata["call_id"] == call_id
+    assert metadata["tools"] == []
+    assert "Hi Sam" in metadata["system_prompt"]
+    line, interruptible = opening_line(metadata, "en")
+    assert line == "Hi, this is an AI assistant calling on behalf of Hail."
+    assert interruptible
+    assert not blends_greeting(metadata, "en")
