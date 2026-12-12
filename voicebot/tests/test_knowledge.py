@@ -929,3 +929,8 @@ async def test_reply_search_for_texts_and_email(async_session) -> None:
     assert "search_knowledge" in section
     answer = await search(["NG M2R4000 TS"])
     assert "450 V" in answer
+    # A message not worth a search ("thanks", "yes please") keeps the
+    # written lookup rule when the reply has the tool.
+    filler = await reply_knowledge(org, agent_id, "yes please", search=search)
+    assert KNOWLEDGE_WRITTEN_SEARCH_RULE in filler
+    assert KNOWLEDGE_SEARCH_RULE not in filler

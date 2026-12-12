@@ -1062,8 +1062,8 @@ KNOWLEDGE_HEADING = "# Reference material from the business's documents"
 # than no figure. The no-match block carries the written rule too: the
 # turn that asks for an email or text often finds no passage of its own.
 KNOWLEDGE_WRITTEN_RULE = (
-    "When you send figures in writing, put the model they confirmed first, "
-    "then the similar models (those that also matched what they said, or "
+    "When you send product figures in writing, put the model they confirmed "
+    "first, then any similar models (those that also matched what they said, or "
     "whose code differs by one letter or digit) with their figures, each "
     "under its full code, and say that they are similar models. Write only "
     "figures you found in the documents, tool results or this conversation: "
@@ -1129,7 +1129,9 @@ KNOWLEDGE_SEARCH_RULE = (
 KNOWLEDGE_WRITTEN_SEARCH_RULE = (
     "Before you send figures in writing, when you do not have the similar "
     "models' figures here, call search_knowledge for them first, for "
-    "example with the part of the code they share."
+    "example with the part of the code they share. On a call, first say "
+    "one short sentence in the conversation's language that you are "
+    "checking, so the person never waits in silence."
 )
 # The serial IDs closest to a code that matched none (hailhq.core.knowledge.codes).
 KNOWLEDGE_CODES_HEADING = "# Closest product codes in the business's documents"
