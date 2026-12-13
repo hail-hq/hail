@@ -294,7 +294,10 @@ class MemoryIndex:
         if query_vector is not None:
             sims = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
             sims[~self._has_vector[rows]] = -np.inf
-            ranked.append([rows[j] for j in np.argsort(-sims, kind="stable")])
+            floor = min_similarity()
+            ranked.append(
+                [rows[j] for j in np.argsort(-sims, kind="stable") if sims[j] >= floor]
+            )
         # Only the pieces with a question word: an order among the others
         # would be the index's, not the question's.
         scores = self._bm25_scores(question_words(query, code))

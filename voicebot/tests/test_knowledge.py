@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.config import settings
 from hailhq.core.knowledge.codes import CodeBook
 from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
@@ -989,11 +990,13 @@ async def _add_document(session, org, name, pieces, *, sheet=False, codes=()):
 
 
 async def test_a_code_said_in_full_brings_the_pieces_that_name_it(
-    async_session,
+    async_session, monkeypatch
 ) -> None:
     """A code named once on a short form, a serial list that repeats it,
     and a long data sheet of another model with the question's words: the
     form's figure is found on a call and in a reply."""
+    # The fake embedder scores on its own scale (``min_similarity``).
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
     org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
     await _add_document(
         async_session,
@@ -1135,9 +1138,12 @@ async def test_a_search_naming_a_code_asks_no_second_vector(
             assert fake.calls == len(queries)
 
 
-async def test_a_repeated_search_keeps_the_code_pieces(async_session) -> None:
+async def test_a_repeated_search_keeps_the_code_pieces(
+    async_session, monkeypatch
+) -> None:
     """The same query again reads its answer from memory, and the code step
     still ranks by its vector: the form, not only serial rows."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
     org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
     await _add_document(
         async_session,
@@ -1155,10 +1161,12 @@ async def test_a_repeated_search_keeps_the_code_pieces(async_session) -> None:
         org,
         "hy-form.md",
         [
-            "Grid connection form, page 1. Installer details, site address,"
-            " meter number, protection settings and signatures. Inverter model"
-            " NG-K8000-HY, rated current In 11.6 A, short-circuit current"
-            " Icc 17.3 A, power factor range 0.8 to 1, three phases."
+            (
+                "Grid connection form, page 1. Installer details, site address,"
+                " meter number, protection settings and signatures. Inverter"
+                " model NG-K8000-HY, rated current In 11.6 A, short-circuit"
+                " current Icc 17.3 A, power factor range 0.8 to 1, three phases."
+            )
         ],
         codes=["NG-K8000-HY"],
     )
@@ -1177,3 +1185,30 @@ def test_a_misheard_code_keeps_its_pieces_beside_a_named_one() -> None:
     codes, holds = module._code_for(book, "NG-K8000-HY, and the ng k 400 lv")
     assert codes == ["NG-K4000-LV"]
     assert holds == ["NG-K8000-HY", "NG-K4000-LV"]
+
+
+async def test_a_failed_code_step_keeps_the_suggestions(
+    async_session, monkeypatch
+) -> None:
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "lv-form.md",
+        ["Model NG-K4000-LV | rated current In 5.8 A"],
+        codes=["NG-K4000-LV"],
+    )
+    knowledge = await loaded(org, agent_id)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("index")
+
+    async def broken_sql(*_args, **_kwargs):
+        raise RuntimeError("database")
+
+    monkeypatch.setattr(MemoryIndex, "holding", broken)
+    monkeypatch.setattr(module, "holding_pieces", broken_sql)
+    codes, found = await knowledge._closest("the ng k 400 lv rated current")
+    assert codes == ["NG-K4000-LV"] and found == []
+    codes, found = await ReplySearch(org).closest("the ng k 400 lv rated current")
+    assert codes == ["NG-K4000-LV"] and found == []

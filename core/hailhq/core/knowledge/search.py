@@ -107,7 +107,8 @@ HOLDING_CANDIDATES = 200
 # subquery (OFFSET 0 keeps the planner from merging it) is read by the
 # words index, so the vector index never filters them out after its scan.
 _HOLDING_NEAREST = text(f"""
-    SELECT id FROM (
+    SELECT id, 1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
+    FROM (
         SELECT id, embedding FROM knowledge_pieces
         WHERE organization_id = :org AND embedding_model = :model
           AND terms @@ CAST(quote_literal(:term) AS tsquery)
@@ -261,7 +262,8 @@ async def holding_pieces(
                 "limit": HOLDING_CANDIDATES,
             },
         )
-        ranked.append([r.id for r in rows])
+        floor = min_similarity()
+        ranked.append([r.id for r in rows if r.similarity >= floor])
     # Only the pieces with a question word (see ``MemoryIndex.holding``).
     words = question_words(query, code)
     if words:

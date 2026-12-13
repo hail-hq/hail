@@ -709,8 +709,12 @@ class CallKnowledge:
             return [], []
         try:
             codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
-            if not holds:
-                return codes, []
+        except Exception as exc:
+            logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
+            return [], []
+        if not holds:
+            return codes, []
+        try:
             if vector is _Vector.LATER:
                 vector = await self._vector_for(text)
             lists: list[list[Hit]] = []
@@ -730,19 +734,20 @@ class CallKnowledge:
                             CODE_PIECES,
                             model=self._embedder.model if self._embedder else None,
                         )
-                if not found:
-                    # No piece holds the code as one search word (a very
-                    # long code), or nothing ranks them (no vector and no
-                    # question word): its words alone, one place per
-                    # document so a serial list does not fill them all.
+                if not found and vector is None:
+                    # Nothing to rank by meaning (no vector) and no question
+                    # word: the code's words alone, one place per document
+                    # so a serial list does not fill them all. With a vector,
+                    # none means none close enough (``min_similarity``).
                     found = one_per_document(
                         await self._search(code, None, CANDIDATES), CODE_PIECES
                     )
                 lists.append(found)
             found = _take_turns(lists, CODE_PIECES)
         except Exception as exc:
-            logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
-            return [], []
+            # The suggestions stay: the model can still ask about them.
+            logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
+            return codes, []
         return codes, found
 
     async def search(self, queries: list[str]) -> str:
@@ -969,8 +974,12 @@ class ReplySearch:
             if not self._codes:
                 return [], []
             codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
-            if not holds:
-                return codes, []
+        except Exception as exc:
+            logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
+            return [], []
+        if not holds:
+            return codes, []
+        try:
             embedder = get_embedder()
             if vector is _Vector.LATER:
                 vector = await _reply_vector(embedder, text)
@@ -986,7 +995,7 @@ class ReplySearch:
                         CODE_PIECES,
                         model=embedder.model if embedder else None,
                     )
-                    if not found:
+                    if not found and vector is None:
                         # As on calls (``CallKnowledge._closest``).
                         found = one_per_document(
                             await search_pieces(
@@ -997,8 +1006,9 @@ class ReplySearch:
                     lists.append(found)
             found = _take_turns(lists, CODE_PIECES)
         except Exception as exc:
-            logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
-            return [], []
+            # As on calls: the suggestions stay.
+            logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
+            return codes, []
         return codes, found
 
 

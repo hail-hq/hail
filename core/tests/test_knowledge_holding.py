@@ -3,6 +3,7 @@
 import uuid
 
 import numpy as np
+from hailhq.core.config import settings
 from hailhq.core.knowledge.index import MemoryIndex, Piece, question_words
 from hailhq.core.testing.knowledge import FakeEmbedder
 
@@ -57,9 +58,11 @@ def test_a_code_split_by_speech_is_not_a_question_word() -> None:
     assert not {"ng", "k", "8000", "hy", "8000hy", "k8000hy"} & set(words)
 
 
-def test_pieces_with_no_question_word_rank_by_meaning_only() -> None:
+def test_pieces_with_no_question_word_rank_by_meaning_only(monkeypatch) -> None:
     """With no question word in any of them, the word ranking adds no
-    order of its own (index order would push a serial row up)."""
+    order of its own (index order would push a serial row up). Only pieces
+    close enough in meaning (``min_similarity``) take a place."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
     serials, form = uuid.uuid4(), uuid.uuid4()
     pieces = [
         Piece(uuid.uuid4(), serials, "serials.csv", "SN1 NG-K8000-HY", csv_row=1),
@@ -71,3 +74,6 @@ def test_pieces_with_no_question_word_rank_by_meaning_only() -> None:
     got = index.holding("NG-K8000-HY", "NG-K8000-HY?", embed.one(pieces[1].text), 2)
     assert [h.piece.document_name for h in got] == ["form.md", "serials.csv"]
     assert index.holding("NG-K8000-HY", "NG-K8000-HY?", None, 2) == []
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", embed.one(pieces[1].text), 2)
+    assert got == []
