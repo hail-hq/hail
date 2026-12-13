@@ -360,24 +360,7 @@ class SpeechSanitizingAgent(Agent):
             and not (self.hold is not None and self.hold.active)
             and not (self.phone_menu is not None and self.phone_menu.active)
         ):
-            # A tool the caller heard "I'm on it" about still runs. A full
-            # reply now would run beside it without its result, and could
-            # send the same text or email again: one short line with no
-            # tool call answers them. The tool's answer comes next, and
-            # answers these words too.
-            self.keep_turn(new_message)
-            session = self._activity.session
-            # Not while the call ends or a handover contact is on the line.
-            if may_answer_while_working(session):
-                try:
-                    session.generate_reply(
-                        instructions=STILL_WORKING_ANSWER, tool_choice="none"
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "still-working answer not said (%s)", type(exc).__name__
-                    )
-            raise StopResponse()
+            self._answer_while_working(new_message)
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.
             # The explicit introduction owns the first turn, including when a
@@ -434,6 +417,29 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
+        if self._activity is not None and still_working(self._activity.session):
+            # The hold or the phone menu let these words through, and a held
+            # tool still runs: the same rule as above.
+            self._drop_early_reply()
+            self._answer_while_working(new_message)
+
+    def _answer_while_working(self, new_message: Any) -> None:
+        """A tool the caller heard "I'm on it" about still runs. A full reply
+        now would run beside it without its result, and could send the same
+        text or email again: one short line with no tool call answers them.
+        The tool's answer comes next, and answers these words too. Always
+        raises StopResponse."""
+        self.keep_turn(new_message)
+        session = self._activity.session
+        # Not while the call ends or a handover contact is on the line.
+        if may_answer_while_working(session):
+            try:
+                session.generate_reply(
+                    instructions=STILL_WORKING_ANSWER, tool_choice="none"
+                )
+            except Exception as exc:
+                logger.warning("still-working answer not said (%s)", type(exc).__name__)
+        raise StopResponse()
 
     def keep_turn(self, message: Any) -> None:
         """Keep a turn that StopResponse drops, as LiveKit keeps a turn it

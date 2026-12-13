@@ -1240,3 +1240,34 @@ async def test_no_answer_line_while_the_agent_must_stay_quiet(monkeypatch):
     tctx = dataclasses.replace(_tctx(), can_speak=lambda: False)
     assert await _make_handler(spec, tctx)({}, ReplyRunContext(session)) == "sent"
     assert session.replies == []
+
+
+async def test_a_turn_the_hold_lets_through_waits_for_a_held_tool(monkeypatch):
+    """The hold ends while a held send runs: the caller's words get the
+    short line, not a full reply beside the send (it could send again)."""
+    from unittest.mock import AsyncMock, Mock
+
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    kept = []
+    agent.keep_turn = kept.append
+    agent.hold = Mock(active=True, auto=True)
+    agent.hold.keep_holding = AsyncMock(return_value=False)
+    words = ChatMessage(role="user", content=["I'm back."])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert kept == [words]
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
