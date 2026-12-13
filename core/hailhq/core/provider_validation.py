@@ -23,9 +23,10 @@ verified probe):
 3. EMPIRICALLY VERIFY the ordering before trusting a capability probe: a bad
    key must return 401/403, and a valid key with bad params must return one
    post-auth 4xx. Record that answer as the probe's ``proof`` (status and the
-   provider's error code): only it proves the key, and any other 4xx marks
-   the key invalid. A capability probe without ``proof`` never says valid on
-   a 4xx. If auth is NOT checked before params, use ``auth`` mode instead.
+   provider's error code): only it proves the key. Any other 4xx is
+   indeterminate, with the provider's code in the message. A capability probe
+   without ``proof`` never says valid on a 4xx. If auth is NOT checked before
+   params, use ``auth`` mode instead.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ class _Probe:
     # could not run the request (an account or key problem a provider can
     # report as a 400), so it is not valid. Checked live 2026-12-13 with a
     # working and a bad key: the bad key got 401 from each provider.
-    proof: tuple[int, str | None] | None = None
+    proof: tuple[int, str] | None = None
 
 
 def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
@@ -134,8 +135,9 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
                 },
             },
             "capability",
-            # Plain-text body, no code: "Voice not found".
-            proof=(404, None),
+            # Plain-text body: "Voice not found: The requested voice was not
+            # found."
+            proof=(404, "Voice not found"),
         )
     if provider == "deepgram":
         return _Probe(
@@ -184,25 +186,32 @@ def _error_body(resp: httpx.Response) -> dict:
     return detail if isinstance(detail, dict) else body
 
 
-def _error_code(error: dict) -> str | None:
+def _error_code(error: dict, text: str = "") -> str | None:
     # ``status`` is ElevenLabs' older name for ``code``; ``err_code`` is
-    # Deepgram's.
+    # Deepgram's. Cartesia answers in plain text: "<Code>: <message>".
     for key in ("code", "status", "err_code"):
         value = error.get(key)
         if isinstance(value, str) and value:
             return value
-    return None
+    head, sep, _ = text.partition(":")
+    if error or not sep:
+        return None
+    return head.strip() or None
 
 
 def _is_key_error(status: int, error: dict) -> bool:
-    return status in (401, 402, 403) or error.get("type") in _KEY_ERROR_TYPES
+    kind = error.get("type")
+    return status in (401, 402, 403) or (
+        isinstance(kind, str) and kind in _KEY_ERROR_TYPES
+    )
 
 
 def _classify(
     mode: str,
     status: int,
     error: dict | None = None,
-    proof: tuple[int, str | None] | None = None,
+    proof: tuple[int, str] | None = None,
+    text: str = "",
 ) -> ValidationStatus:
     error = error or {}
     if _is_key_error(status, error):
@@ -213,11 +222,12 @@ def _classify(
         # A redirect, a rate limit or a server error proves nothing; neither
         # does a capability probe nobody checked against the provider.
         return "indeterminate"
-    proof_status, proof_code = proof
-    if status == proof_status and proof_code in (None, _error_code(error)):
+    if (status, _error_code(error, text)) == proof:
         return "valid"
-    # The key could not run a request every working key answers this way.
-    return "invalid"
+    # Not the answer every working key gets. It can be the key or account,
+    # or a probe the provider no longer answers the same way, so it proves
+    # neither: the message names the provider's code.
+    return "indeterminate"
 
 
 async def validate_tts_options(
@@ -369,18 +379,19 @@ async def validate_provider_key(
             await client.aclose()
 
     error = _error_body(resp)
-    status = _classify(probe.mode, resp.status_code, error, probe.proof)
+    text = resp.text[:200]
+    status = _classify(probe.mode, resp.status_code, error, probe.proof, text)
     if status == "valid":
         return status, "ok"
-    code = _error_code(error)
+    code = _error_code(error, text)
     reason = f"HTTP {resp.status_code}" + (f", {code}" if code else "")
-    if status == "invalid" and not _is_key_error(resp.status_code, error):
-        return status, (
-            f"{provider} did not accept a test request with this key ({reason})."
-            f" Check the key's permissions and your {provider} account."
-        )
     if status == "invalid":
         return status, f"{provider} rejected the key ({reason})"
+    if probe.proof is not None and 400 <= resp.status_code < 500:
+        return status, (
+            f"{provider} did not run a test request with this key ({reason})."
+            f" Check the key's permissions and your {provider} account."
+        )
     return status, f"couldn't verify with {provider} ({reason}) — try again"
 
 

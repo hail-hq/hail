@@ -92,7 +92,9 @@ async def test_probe_shape(
         if provider == "deepgram":
             return httpx.Response(400, json={"err_code": "PAYLOAD_ERROR"})
         if provider == "cartesia":
-            return httpx.Response(404, text="Voice not found")
+            return httpx.Response(
+                404, text="Voice not found: The requested voice was not found."
+            )
         return httpx.Response(404, json={"detail": {"code": "voice_not_found"}})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -159,7 +161,7 @@ async def test_deepgram_payload_error_proves_the_key() -> None:
     assert status == "valid"
 
 
-async def test_deepgram_other_400_is_invalid() -> None:
+async def test_deepgram_other_400_is_not_proof() -> None:
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda r: httpx.Response(400, json={"err_code": "SOMETHING_ELSE"})
@@ -168,21 +170,28 @@ async def test_deepgram_other_400_is_invalid() -> None:
     status, message = await validate_provider_key(
         "stt", "deepgram", "k", {}, client=client
     )
-    assert status == "invalid"
+    assert status == "indeterminate"
     assert "SOMETHING_ELSE" in message
 
 
 async def test_cartesia_proof_is_voice_not_found_only() -> None:
-    def respond(status):
+    def respond(status, text):
         return httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda r: httpx.Response(status, text="x"))
+            transport=httpx.MockTransport(lambda r: httpx.Response(status, text=text))
         )
 
-    ok, _ = await validate_provider_key("tts", "cartesia", "k", {}, client=respond(404))
-    bad, _ = await validate_provider_key(
-        "tts", "cartesia", "k", {}, client=respond(400)
+    voice = "Voice not found: The requested voice was not found."
+    ok, _ = await validate_provider_key(
+        "tts", "cartesia", "k", {}, client=respond(404, voice)
     )
-    assert (ok, bad) == ("valid", "invalid")
+    route, _ = await validate_provider_key(
+        "tts", "cartesia", "k", {}, client=respond(404, "Not Found")
+    )
+    model, message = await validate_provider_key(
+        "tts", "cartesia", "k", {}, client=respond(400, "Invalid model: unknown")
+    )
+    assert (ok, route, model) == ("valid", "indeterminate", "indeterminate")
+    assert "Invalid model" in message
 
 
 async def test_capability_mode_3xx_is_indeterminate() -> None:
@@ -323,13 +332,14 @@ async def test_elevenlabs_legacy_status_field_proves_the_key() -> None:
         (422, {"type": "validation_error", "code": "invalid_text"}),
     ],
 )
-async def test_elevenlabs_other_4xx_is_a_key_that_cannot_speak(code, detail) -> None:
+async def test_elevenlabs_other_4xx_is_not_proof(code, detail) -> None:
     # A 400 passed this check while the same key failed on every call.
     client = _elevenlabs(code, detail)
     status, message = await validate_provider_key(
         "tts", "elevenlabs", "k", {}, client=client
     )
-    assert status == "invalid"
+    assert status == "indeterminate"
+    assert "permissions" in message
     assert f"HTTP {code}" in message
     assert "try again" not in message
 
@@ -352,3 +362,13 @@ async def test_payment_required_is_invalid() -> None:
     )
     status, _ = await validate_provider_key("stt", "deepgram", "k", {}, client=client)
     assert status == "invalid"
+
+
+async def test_odd_error_type_never_raises() -> None:
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(400, json={"detail": {"type": ["x"]}})
+        )
+    )
+    status, _ = await validate_provider_key("tts", "elevenlabs", "k", {}, client=client)
+    assert status == "indeterminate"
