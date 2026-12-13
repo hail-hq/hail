@@ -827,6 +827,56 @@ async def test_a_misheard_code_reads_around_its_own_sheet(monkeypatch) -> None:
     assert elsewhere[1] in pieces[4:]
 
 
+async def test_a_code_row_leaves_the_window_on_the_best_hit(monkeypatch) -> None:
+    """A code found only as a spreadsheet row has no text around it: the
+    window stays on the best hit's data sheet."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    row = Piece(uuid.uuid4(), other, "prices.csv", "AB12 9.99", ordinal=0, csv_row=1)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*sheet, row], np.zeros((5, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(row, 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, got = await knowledge._arrange("AB 12 current", [Hit(sheet[1], 1.0)], 5)
+    assert [h.piece for h in got] == [row, sheet[1], sheet[0], sheet[2], sheet[3]]
+
+
+async def test_a_guessed_code_the_question_did_not_find_leaves_the_window(
+    monkeypatch,
+) -> None:
+    """A code guessed from a number on a turn about something else: its
+    piece is not among the question's hits, so the window stays on them."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    policy = [
+        Piece(uuid.uuid4(), other, "refunds.md", f"refunds {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *policy], np.zeros((6, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return ["AB4520"], [Hit(sheet[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, got = await knowledge._arrange("order 4521 refund", [Hit(policy[1], 1.0)], 5)
+    pieces = [h.piece for h in got]
+    assert pieces[0] == sheet[1]
+    # The refund policy is read with the text around it.
+    assert {policy[0], policy[1], policy[2]} <= set(pieces)
+
+
 async def test_the_window_stays_on_a_best_hit_the_code_search_found(
     monkeypatch,
 ) -> None:

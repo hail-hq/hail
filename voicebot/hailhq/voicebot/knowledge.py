@@ -76,6 +76,7 @@ from hailhq.core.knowledge.index import (
     MemoryIndex,
     Piece,
     fuse,
+    has_neighbours,
     holds_code,
     one_per_document,
     with_window,
@@ -195,13 +196,21 @@ def _around_best(
 ) -> tuple[list[Hit], int]:
     """The hits to read with the text around the best one, after the
     code pieces ``found``, and how many of them to keep. With code pieces,
-    the window is on the best of them: a misheard code can rank another
-    product's file first for the caller's words, and a data sheet's other
-    figures sit in the pieces around the one that matched. The centre is
+    the window is on the best of them that the question's own search also
+    found: a misheard code can rank another product's file first for the
+    caller's words, and a data sheet's other figures sit in the pieces
+    around the one that matched. A code piece the question did not find (a
+    guessed code on a turn about something else) or with no text around it
+    (a spreadsheet row) leaves the window on the best hit. The centre is
     read once, at the front, and takes no place of the other hits."""
     rest = _without(found, hits)
-    if found:
-        return [found[0], *rest], limit - len(found) + 1
+    asked = {h.piece.id for h in hits}
+    centre = next(
+        (f for f in found if f.piece.id in asked and has_neighbours(f.piece)),
+        None,
+    )
+    if centre is not None:
+        return [centre, *_without([centre], rest)], limit - len(found) + 1
     if hits and (not rest or rest[0].piece.id != hits[0].piece.id):
         return [hits[0], *rest], limit - len(found) + 1
     return rest, limit - len(found)
@@ -706,9 +715,9 @@ class CallKnowledge:
         vector: np.ndarray | None | _Vector = _Vector.LATER,
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` and the pieces for the model: the
-        closest code's pieces first, then ``hits`` with the best one read
-        with the text around it, in the places left (see ``_with_window``:
-        nothing cuts the window afterwards)."""
+        closest code's pieces first, then ``hits``, with the text around the
+        best code piece (or else the best hit) read, in the places left
+        (see ``_with_window``: nothing cuts the window afterwards)."""
         codes, found = await self._closest(text, vector)
         rest = await self._with_window(*_around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.

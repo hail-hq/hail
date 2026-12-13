@@ -34,6 +34,7 @@ One database migration: a new table for signup calls.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
 - When a caller's answer does not come through, your agent asks them to repeat it within seconds instead of staying silent.
 - Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
+- Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
 
 ## [0.59.0] (2026-12-13)
 
@@ -45,7 +46,6 @@ No database migration.
 
 ### Changed
 
-- Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
 - Agents: an HTTP tool's description is optional.
 
 ## [0.58.0] (2026-12-13)
