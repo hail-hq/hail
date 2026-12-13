@@ -156,8 +156,8 @@ def _inbox_names(
     """The email inbox names ``addresses`` name on ``domain``, in order.
 
     Hail-mail: the tail of ``<workspace>+<tail>@<base>`` on this row's
-    workspace. Custom: the local part of ``<local>@<domain>``. Lowercase,
-    as names are stored."""
+    workspace. Custom: the local part of ``<local>@<domain>``, up to a
+    ``+``. Lowercase, as names are stored."""
     names: list[str] = []
     for address in addresses:
         if domain.kind == "hail_mail":
@@ -172,23 +172,38 @@ def _inbox_names(
             local, _, host = address.strip().rpartition("@")
             if host.lower() != domain.domain.lower():
                 continue
-            name = local.lower()
+            # billing+tag@ reaches billing@, as the hail-mail tail does.
+            name = local.lower().partition("+")[0]
         if name and name not in names:
             names.append(name)
     return names
 
 
 async def _inbox_for(
-    db: AsyncSession, domain: EmailDomain, parsed: ParsedMime, base_domain: str
+    db: AsyncSession,
+    domain: EmailDomain,
+    parsed: ParsedMime,
+    envelope_recipients: list[str],
+    base_domain: str,
 ) -> EmailInbox | None:
     """The email inbox this mail came to on ``domain``: the first one named in
-    ``To``, then ``Cc``, in header order. None: mail to any other address on
-    the domain, which the domain's own agent answers."""
-    names = _inbox_names(
-        domain, [*parsed.to_addresses, *parsed.cc_addresses], base_domain
-    )
-    if not names:
+    ``To``, then ``Cc``, in header order, then a ``Bcc`` one from the envelope.
+    Only an address the mail was delivered to counts: the headers are the
+    sender's text, and a name there that the envelope lacks would let a
+    sender pick another agent and its scope. None: mail to any other address
+    on the domain, which the domain's own agent answers."""
+    delivered = set(_inbox_names(domain, envelope_recipients, base_domain))
+    if not delivered:
         return None
+    names = [
+        name
+        for name in _inbox_names(
+            domain,
+            [*parsed.to_addresses, *parsed.cc_addresses, *envelope_recipients],
+            base_domain,
+        )
+        if name in delivered
+    ]
     stmt = select(EmailInbox).where(
         EmailInbox.email_domain_id == domain.id, EmailInbox.local_part.in_(names)
     )
@@ -534,7 +549,13 @@ async def ingest_inbound(
         over_cap = await _org_over_inbound_cap(
             db, organization_id=domain.organization_id, cap=org_rate_per_hour
         )
-        inbox = await _inbox_for(db, domain, parsed, hail_mail_base_domain)
+        inbox = await _inbox_for(
+            db,
+            domain,
+            parsed,
+            list(message.envelope_recipients),
+            hail_mail_base_domain,
+        )
 
         email_id, created = await _persist_one(
             db,

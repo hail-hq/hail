@@ -178,6 +178,7 @@ async def test_hail_mail_tail_picks_the_email_inbox(async_session, to, expected)
     [
         (f"support@{CUSTOM}", "support"),
         (f"Billing@{CUSTOM.upper()}", "billing"),
+        (f"billing+refunds@{CUSTOM}", "billing"),
         (f"hello@{CUSTOM}", None),
     ],
 )
@@ -223,6 +224,42 @@ async def test_an_email_inbox_in_cc_wins_over_the_plain_address_in_to(async_sess
     [row] = await _ingest(async_session, to=ADDRESS, cc=f"{HEAD}+support@{BASE}")
     assert row.email_inbox_id == inboxes["support"].id
     assert row.agent_id == agents["support"].id
+
+
+async def _ingest_envelope(session, *, to: str, recipients: list[str]) -> Email:
+    s3 = AsyncMock()
+    s3.fetch_raw.return_value = _raw(to=to)
+    result = await ingest_inbound(
+        session,
+        message=_message(recipients),
+        s3=s3,
+        hail_mail_base_domain=BASE,
+        funds_check=AsyncMock(return_value=True),
+        org_rate_per_hour=10_000,
+    )
+    [email_id] = result.email_ids
+    row = await session.get(Email, email_id)
+    await session.refresh(row)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_bcc_email_inbox_comes_from_the_envelope(async_session):
+    _, agents, inboxes = await _seed(async_session)
+    row = await _ingest_envelope(
+        async_session, to=STRANGER, recipients=[f"{HEAD}+support@{BASE}"]
+    )
+    assert row.email_inbox_id == inboxes["support"].id
+    assert row.agent_id == agents["support"].id
+
+
+@pytest.mark.asyncio
+async def test_an_email_inbox_only_in_the_headers_is_not_picked(async_session):
+    await _seed(async_session)
+    row = await _ingest_envelope(
+        async_session, to=f"{HEAD}+support@{BASE}", recipients=[ADDRESS]
+    )
+    assert row.email_inbox_id is None
 
 
 @pytest.mark.asyncio

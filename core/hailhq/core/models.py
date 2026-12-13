@@ -2047,7 +2047,7 @@ class EmailInbox(Base):
     )
 
     __table_args__ = (
-        # Mirrors migration 0106.
+        # Mirrors migration 0108.
         ForeignKeyConstraint(
             ["organization_id", "email_domain_id"],
             ["email_domains.organization_id", "email_domains.id"],
