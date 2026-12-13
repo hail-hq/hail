@@ -1032,3 +1032,79 @@ async def test_a_code_said_in_full_brings_the_pieces_that_name_it(
         first = re.findall(r'<reference source="([^"]+)"', answer)[:2]
         assert sorted(first) == ["grid-form.md", "serials.csv"]
         assert "11.6 A" in answer
+
+
+async def test_a_question_about_two_codes_brings_the_pieces_of_both(
+    async_session,
+) -> None:
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "other-model.md",
+        [f"NG-K8000-TP rated current part {i}: rated current 12.2 A" for i in range(8)],
+        codes=["NG-K8000-TP"],
+    )
+    for code, name in (("NG-K8000-HY", "hy"), ("NG-K4000-LV", "lv")):
+        # A serial list repeats each code; a form names it once.
+        await _add_document(
+            async_session,
+            org,
+            f"{name}-serials.csv",
+            [
+                "\n".join(f"Row {r}: SN{r:05d} | {code}" for r in range(i, i + 20))
+                for i in range(0, 160, 20)
+            ],
+            sheet=True,
+            codes=[code],
+        )
+        await _add_document(
+            async_session,
+            org,
+            f"{name}-form.md",
+            [f"Model {code} | rated current In 11.6 A"],
+            codes=[code],
+        )
+    question = ["rated current of NG-K8000-HY and NG-K4000-LV"]
+    knowledge = await loaded(org, agent_id)
+    for answer in (await knowledge.search(question), await ReplySearch(org)(question)):
+        first = re.findall(r'<reference source="([^"]+)"', answer)[:2]
+        assert sorted(first) == ["hy-form.md", "lv-form.md"]
+
+
+async def test_a_turn_naming_a_code_asks_for_one_vector(
+    async_session, fake, monkeypatch
+) -> None:
+    """The code step reuses the turn's vector, even when that request
+    failed: no second wait for the same words."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    asked: list[str] = []
+    vector_for = CallKnowledge._vector_for
+
+    async def counted(self, text):
+        asked.append(text)
+        return await vector_for(self, text)
+
+    monkeypatch.setattr(CallKnowledge, "_vector_for", counted)
+    assert "11.6 A" in await knowledge.context_for("NG-K8000-HY rated current")
+    assert len(asked) == 1
+    fake.fail = True
+    asked.clear()
+    assert "11.6 A" in await knowledge.context_for("NG-K8000-HY current, please")
+    assert len(asked) == 1
+    # A text or email reply: one request for the message.
+    fake.fail = False
+    fake.calls = 0
+    section = await reply_knowledge(
+        org, agent_id, "NG-K8000-HY rated current?", search=ReplySearch(org)
+    )
+    assert "11.6 A" in section
+    assert fake.calls == 1

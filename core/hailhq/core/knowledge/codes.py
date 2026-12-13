@@ -107,6 +107,16 @@ def _message_parts(text: str) -> list[str]:
     return out
 
 
+def _spans(text: str, part: str) -> list[tuple[int, int]]:
+    """Where ``part`` occurs in ``text``: (start, end) of each."""
+    out: list[tuple[int, int]] = []
+    at = text.find(part)
+    while part and at >= 0:
+        out.append((at, at + len(part)))
+        at = text.find(part, at + 1)
+    return out
+
+
 def _distance(a: str, b: str) -> int:
     previous = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
@@ -253,8 +263,11 @@ class CodeBook:
         return [d for s, d in scored[:MAX_SUGGESTIONS] if s >= top - _SPREAD]
 
     def named(self, text: str) -> list[str]:
-        """The display spellings of the codes ``text`` names in full, in
-        the order it names them."""
+        """The display spellings of the codes ``text`` names in full, the
+        one it names last first: a caller who corrects a code means the new
+        one. A code named only inside a longer code it names (a family code
+        inside a model code) is left out: the longer code is the one
+        meant."""
         said = _message_parts(text)
         spoken = "".join(said)
         numbers = _numbers(said)
@@ -267,7 +280,21 @@ class CodeBook:
             said = _mark(said, found)
             numbers = _numbers(said)
         named = [c for c in self._codes if c.spelled in full]
-        return [c.display for c in sorted(named, key=lambda c: spoken.find(c.spelled))]
+        spans = {c.spelled: _spans(spoken, c.spelled) for c in named}
+
+        def inside_longer(code: str) -> bool:
+            return bool(spans[code]) and all(
+                any(
+                    len(other) > len(code) and start <= a and b <= end
+                    for other in spans
+                    for start, end in spans[other]
+                )
+                for a, b in spans[code]
+            )
+
+        kept = [c for c in named if not inside_longer(c.spelled)]
+        kept.sort(key=lambda c: spoken.rfind(c.spelled), reverse=True)
+        return [c.display for c in kept]
 
     def _rank(
         self, said: list[str], numbers: list[str]

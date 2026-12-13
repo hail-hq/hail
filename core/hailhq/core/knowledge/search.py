@@ -138,11 +138,10 @@ _HOLDING_KEYWORDS = text("""
         WHERE organization_id = :org
           AND terms @@ CAST(quote_literal(:term) AS tsquery)
     )
-    SELECT h.id,
-           coalesce(sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))), 0) AS score
+    SELECT h.id, sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) AS score
     FROM holding h
     CROSS JOIN total
-    LEFT JOIN df ON df.n > 0 AND h.terms @@ df.tq
+    JOIN df ON df.n > 0 AND h.terms @@ df.tq
     GROUP BY h.id
     ORDER BY score DESC, h.id
     LIMIT :limit
@@ -263,17 +262,20 @@ async def holding_pieces(
             },
         )
         ranked.append([r.id for r in rows])
-    rows = await db.execute(
-        _HOLDING_KEYWORDS,
-        {
-            "terms": question_words(query, code),
-            "term": term,
-            "org": organization_id,
-            "limit": HOLDING_CANDIDATES,
-            "min_pieces": MIN_IDF_PIECES,
-        },
-    )
-    ranked.append([r.id for r in rows])
+    # Only the pieces with a question word (see ``MemoryIndex.holding``).
+    words = question_words(query, code)
+    if words:
+        rows = await db.execute(
+            _HOLDING_KEYWORDS,
+            {
+                "terms": words,
+                "term": term,
+                "org": organization_id,
+                "limit": HOLDING_CANDIDATES,
+                "min_pieces": MIN_IDF_PIECES,
+            },
+        )
+        ranked.append([r.id for r in rows])
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []

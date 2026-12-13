@@ -177,9 +177,12 @@ def code_key(code: str) -> str:
 
 
 def question_words(query: str, code: str) -> list[str]:
-    """``query``'s search words without ``code``'s own."""
+    """``query``'s search words without ``code``'s own: its words, and
+    any part of it however the query splits it ("ng k 8000 hy" gives "k",
+    "8000" and "8000hy", all inside the code)."""
     own = set(terms(code))
-    return [w for w in query_terms(query) if w not in own]
+    key = code_key(code)
+    return [w for w in query_terms(query) if w not in own and w not in key]
 
 
 def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
@@ -292,8 +295,14 @@ class MemoryIndex:
             sims = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
             sims[~self._has_vector[rows]] = -np.inf
             ranked.append([rows[j] for j in np.argsort(-sims, kind="stable")])
+        # Only the pieces with a question word: an order among the others
+        # would be the index's, not the question's.
         scores = self._bm25_scores(question_words(query, code))
-        ranked.append(sorted(rows, key=lambda i: -scores.get(i, 0.0)))
+        worded = [i for i in rows if scores.get(i, 0.0) > 0]
+        if worded:
+            ranked.append(sorted(worded, key=lambda i: -scores[i]))
+        if not ranked:
+            return []
         by_index = {self.pieces[i].id: self.pieces[i] for i in rows}
         fused = fuse([[self.pieces[i].id for i in r] for r in ranked], len(rows))
         return one_per_document(
