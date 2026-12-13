@@ -574,3 +574,68 @@ async def test_refused_permissions_publish_no_private_track():
     with pytest.raises(answer_check.HoldError):
         await audio._publish_private(LEG, "prompt", 24_000)
     assert "publish TR_prompt" not in order
+
+
+async def test_a_late_leg_hold_that_ends_keeps_a_ring_prompt_private():
+    # A leg that picked up after its ring ended is held by its own
+    # LegAudio while another ring runs: its end must not open that ring.
+    ctx = FakeJobContext()
+    ring = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    ctx.room.remote_participants[OTHER] = _participant(OTHER, "TR_other")
+    _publishing(ctx, "TR_prompt")
+    await ring.hold_apart(LEG)
+    prompt = await ring._publish_private(LEG, "prompt", 24_000)
+    async with answer_check.held_apart(ctx, CALL_ID, OTHER):
+        _, allowed = ctx.room.local_participant.permissions[-1]
+        assert allowed[OTHER] == []
+        assert prompt not in allowed[CALLER]
+    allow_all, allowed = ctx.room.local_participant.permissions[-1]
+    assert allow_all is False
+    assert prompt not in allowed[CALLER]
+    assert allowed[LEG] == [prompt]
+    ring._prompt_tracks[LEG] = prompt
+    await ring.aclose()
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
+async def test_a_prompt_is_not_shared_while_its_publish_is_in_flight():
+    # LiveKit can emit ``local_track_published`` before ``publish_track``
+    # returns: that refresh must not hand the new prompt to the caller.
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    audio.watch()
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    local = ctx.room.local_participant
+    _publishing(ctx, "TR_prompt")
+    publish = local.publish_track
+
+    async def publish_and_announce(track, options):
+        publication = await publish(track, options)
+        ctx.room.emit("local_track_published", publication, track)
+        return publication
+
+    local.publish_track = publish_and_announce
+    await audio.hold_apart(LEG)
+    sid = await audio._publish_private(LEG, "prompt", 24_000)
+    for _allow_all, allowed in local.permissions:
+        assert sid not in allowed.get(CALLER, [])
+    await audio.aclose()
+
+
+async def test_a_hold_that_ends_after_the_ring_does_not_close_the_room():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    release = asyncio.Event()
+
+    async def slow_hold() -> None:
+        await release.wait()
+        await audio.hold_apart(LEG)
+
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    audio._spawn(LEG, slow_hold())
+    closing = asyncio.ensure_future(audio.aclose())
+    await asyncio.sleep(0)
+    release.set()
+    await closing
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
