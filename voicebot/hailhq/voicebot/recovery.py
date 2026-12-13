@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
+from hailhq.voicebot.hold import MUSIC_SECONDS
 from hailhq.voicebot.short_speech import VAD_SILENCE_SECONDS
 from livekit.agents import AgentSession
 
@@ -39,7 +40,9 @@ STILL_THERE = (
 # normally arrive within about 1.5 s of the end of speech.
 LOST_SPEECH_SECONDS = 4.0
 # Speech shorter than this is a cough or a click, not a lost answer. Measured
-# without the silence VAD waits before it reports the end of speech.
+# without the silence VAD waits before it reports the end of speech, and from
+# when the agent stopped talking. Wordless audio as long as hold music
+# (hold.MUSIC_SECONDS) is not an answer either.
 LOST_SPEECH_MIN_SECONDS = 0.5
 
 
@@ -71,7 +74,11 @@ class ConversationRecovery:
         # already asked them to repeat it.
         self._speech_started: float | None = None
         self._speech_worded = False
-        self._speech_over_agent = False
+        # When the agent last stopped talking, and whether the other party
+        # already spoke since: only the first speech after the agent's turn
+        # can be the answer to it.
+        self._agent_stopped: float | None = None
+        self._answered = False
         self._lost_speech_ended: float | None = None
         self._lost_asked = False
 
@@ -84,19 +91,22 @@ class ConversationRecovery:
                 if self._speech_started is None:
                     self._speech_started = clock()
                     self._speech_worded = False
-                    # short_speech drops short words said over the agent on
-                    # purpose: speech that started then is never a lost answer.
-                    self._speech_over_agent = session.agent_state == "speaking"
             elif self._speech_started is not None:
-                ended = clock()
-                length = ended - self._speech_started - VAD_SILENCE_SECONDS
+                started, self._speech_started = self._speech_started, None
+                first, self._answered = not self._answered, True
                 if (
-                    not self._speech_worded
-                    and not self._speech_over_agent
-                    and length >= LOST_SPEECH_MIN_SECONDS
+                    self._speech_worded
+                    or not first
+                    or self._agent_stopped is None
+                    or session.agent_state == "speaking"
                 ):
+                    return
+                ended = clock()
+                # short_speech drops short words said over the agent on
+                # purpose: only what was said after the agent stopped counts.
+                length = ended - max(started, self._agent_stopped) - VAD_SILENCE_SECONDS
+                if LOST_SPEECH_MIN_SECONDS <= length < MUSIC_SECONDS:
                     self._lost_speech_ended = ended
-                self._speech_started = None
 
         @session.on("user_input_transcribed")
         def on_transcript(event) -> None:
@@ -115,8 +125,11 @@ class ConversationRecovery:
             if event.new_state in ("speaking", "thinking"):
                 self._last_progress = clock()
                 self._heard = False
-                self._speech_started = None
+                self._agent_stopped = None
                 self._lost_speech_ended = None
+            elif self._agent_stopped is None:
+                self._agent_stopped = clock()
+                self._answered = False
 
         @session.on("close")
         def on_close(_event) -> None:
@@ -160,7 +173,8 @@ class ConversationRecovery:
                 "call_id=%s speech got no words; asking caller to repeat",
                 self._call_id,
             )
-            self._ask(CANT_HEAR)
+            # The turn is not cleared: a late transcript still gets an answer.
+            self._ask(CANT_HEAR, clear_turn=False)
             return
         if self._clock() - self._last_progress < self._timeout:
             return
@@ -181,8 +195,9 @@ class ConversationRecovery:
         )
         self._ask(CANT_HEAR if heard else STILL_THERE)
 
-    def _ask(self, instructions: str) -> None:
-        self._session.clear_user_turn()
+    def _ask(self, instructions: str, *, clear_turn: bool = True) -> None:
+        if clear_turn:
+            self._session.clear_user_turn()
         # No tools during a recovery prompt. Uninterruptible playout breaks a
         # repeated noise/false-interruption loop; the prompt uses the call language.
         self._session.generate_reply(
