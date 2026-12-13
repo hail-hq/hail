@@ -85,8 +85,11 @@ async def test_probe_shape(
         seen["method"] = req.method
         seen["url"] = str(req.url)
         seen["headers"] = req.headers
-        # 200 for auth-mode success, a post-auth 4xx for capability-mode success
-        return httpx.Response(200 if mode == "auth" else 404, json={})
+        # 200 for auth-mode success, a post-auth 4xx for capability-mode
+        # success; ElevenLabs proves a key only with voice_not_found.
+        if mode == "auth":
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={"detail": {"code": "voice_not_found"}})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     status, _ = await validate_provider_key(
@@ -256,3 +259,63 @@ async def test_voice_preset_key_check_synthesizes_with_the_workspace_key(
         assert await validate_provider_key(
             "tts", provider, "workspace-key", {}, client
         ) == ("valid", "ok")
+
+
+def _elevenlabs(status: int, detail: dict | None) -> httpx.AsyncClient:
+    body = {"detail": detail} if detail is not None else {}
+    return httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(status, json=body))
+    )
+
+
+async def test_elevenlabs_voice_not_found_proves_the_key() -> None:
+    client = _elevenlabs(
+        404, {"type": "not_found", "code": "voice_not_found", "message": "x"}
+    )
+    status, _ = await validate_provider_key("tts", "elevenlabs", "k", {}, client=client)
+    assert status == "valid"
+
+
+async def test_elevenlabs_legacy_status_field_proves_the_key() -> None:
+    client = _elevenlabs(404, {"status": "voice_not_found", "message": "x"})
+    status, _ = await validate_provider_key("tts", "elevenlabs", "k", {}, client=client)
+    assert status == "valid"
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        (400, {"type": "validation_error", "code": "invalid_parameters"}),
+        (400, None),
+        (404, {"type": "not_found", "code": "model_not_found"}),
+        (422, {"type": "validation_error", "code": "invalid_text"}),
+    ],
+)
+async def test_elevenlabs_other_4xx_proves_nothing(code, detail) -> None:
+    # A 400 passed this check while the same key failed on every call.
+    client = _elevenlabs(code, detail)
+    status, message = await validate_provider_key(
+        "tts", "elevenlabs", "k", {}, client=client
+    )
+    assert status == "indeterminate"
+    assert f"HTTP {code}" in message
+
+
+@pytest.mark.parametrize(
+    "error_type", ["authentication_error", "authorization_error", "payment_required"]
+)
+async def test_key_error_type_is_invalid_whatever_the_status(error_type) -> None:
+    client = _elevenlabs(400, {"type": error_type, "code": "some_code"})
+    status, message = await validate_provider_key(
+        "tts", "elevenlabs", "k", {}, client=client
+    )
+    assert status == "invalid"
+    assert "some_code" in message
+
+
+async def test_payment_required_is_invalid() -> None:
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(402, json={}))
+    )
+    status, _ = await validate_provider_key("stt", "deepgram", "k", {}, client=client)
+    assert status == "invalid"

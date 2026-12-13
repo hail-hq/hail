@@ -64,6 +64,12 @@ class _Probe:
     headers: dict[str, str]
     json_body: dict | None
     mode: Literal["auth", "capability"]
+    # The error code that proves the key in a capability probe. With it set,
+    # only a response naming that code is "valid": any other 4xx proves
+    # nothing (it can be an account or key problem the provider reports as a
+    # 400). Checked live 2026-12-13: ElevenLabs answers a working key 404
+    # voice_not_found and a bad key 401, whatever the model.
+    proof_code: str | None = None
 
 
 def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
@@ -105,6 +111,7 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
             {"xi-api-key": api_key},
             {"text": ".", "model_id": "eleven_multilingual_v2"},
             "capability",
+            proof_code="voice_not_found",
         )
     if provider == "cartesia":
         return _Probe(
@@ -144,15 +151,55 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
     return None
 
 
-def _classify(mode: str, status: int) -> ValidationStatus:
-    if status in (401, 403):
+# Error types that say the key cannot run the request: a bad key, a key
+# without the permission, or an account that cannot pay for it. ElevenLabs
+# names them in ``detail.type``.
+# https://elevenlabs.io/docs/eleven-api/resources/errors
+_KEY_ERROR_TYPES = frozenset(
+    {"authentication_error", "authorization_error", "payment_required"}
+)
+
+
+def _error_detail(resp: httpx.Response) -> dict:
+    """The provider's ``detail`` error object, or {} when there is none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return detail if isinstance(detail, dict) else {}
+
+
+def _error_code(detail: dict) -> str | None:
+    # ``status`` is ElevenLabs' older name for ``code``.
+    for key in ("code", "status"):
+        value = detail.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _classify(
+    mode: str,
+    status: int,
+    detail: dict | None = None,
+    proof_code: str | None = None,
+) -> ValidationStatus:
+    detail = detail or {}
+    if status in (401, 402, 403) or detail.get("type") in _KEY_ERROR_TYPES:
         return "invalid"
     if mode == "auth":
         return "valid" if status in (200, 206) else "indeterminate"
+    if proof_code is not None:
+        return (
+            "valid"
+            if 200 <= status < 300 or _error_code(detail) == proof_code
+            else "indeterminate"
+        )
     # capability: we sent bad params, so a 2xx or a post-auth 4xx (not auth/
     # ratelimit) proves the key authenticated AND had the capability permission.
     # A 3xx redirect proves neither, so it stays indeterminate.
-    if (200 <= status < 300) or (400 <= status < 500 and status not in (401, 403, 429)):
+    if (200 <= status < 300) or (400 <= status < 500 and status != 429):
         return "valid"
     return "indeterminate"
 
@@ -305,15 +352,15 @@ async def validate_provider_key(
         if owns_client:
             await client.aclose()
 
-    status = _classify(probe.mode, resp.status_code)
+    detail = _error_detail(resp)
+    status = _classify(probe.mode, resp.status_code, detail, probe.proof_code)
     if status == "valid":
         return status, "ok"
+    code = _error_code(detail)
+    reason = f"HTTP {resp.status_code}" + (f", {code}" if code else "")
     if status == "invalid":
-        return status, f"{provider} rejected the key (HTTP {resp.status_code})"
-    return (
-        status,
-        f"couldn't verify with {provider} (HTTP {resp.status_code}) — try again",
-    )
+        return status, f"{provider} rejected the key ({reason})"
+    return status, f"couldn't verify with {provider} ({reason}) — try again"
 
 
 async def _validate_preset_key(
