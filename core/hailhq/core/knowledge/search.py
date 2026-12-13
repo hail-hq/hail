@@ -107,14 +107,21 @@ HOLDING_CANDIDATES = 200
 # the ones that name the code.
 _HOLDING_READ = 32
 
-# The first piece of each document that holds a code, in document order
-# (``holding_order``): one per document, so a long serial list does not
-# take every row of the limit.
+# The pieces that hold a code, in document order (``holding_order``): the
+# first piece of every document, then the second of every document, and so
+# on, so a long serial list does not take every row of the limit. A later
+# piece still comes: a document's first holder can name only a longer code
+# ("NG-K8000-HY-PRO"), and ``holds_code`` then reads its next one.
 _HOLDING = text("""
-    SELECT DISTINCT ON (document_id) id, document_id FROM knowledge_pieces
-    WHERE organization_id = :org
-      AND terms @@ CAST(quote_literal(:term) AS tsquery)
-    ORDER BY document_id, ordinal, csv_row
+    SELECT id, document_id FROM (
+        SELECT id, document_id, row_number() OVER (
+            PARTITION BY document_id ORDER BY ordinal, csv_row
+        ) AS nth
+        FROM knowledge_pieces
+        WHERE organization_id = :org
+          AND terms @@ CAST(quote_literal(:term) AS tsquery)
+    ) AS holding
+    ORDER BY nth, document_id
     LIMIT :limit
     """)
 

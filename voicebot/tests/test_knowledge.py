@@ -1364,3 +1364,23 @@ def test_one_catalog_gives_a_piece_for_each_code() -> None:
     assert module._take_turns([[hy], [lv]], 3) == [hy, lv]
     # A piece that names both is read once.
     assert module._take_turns([[hy], [hy]], 3) == [hy]
+
+
+async def test_sql_holders_read_past_a_first_piece_that_names_a_longer_code(
+    async_session,
+) -> None:
+    """A document whose first piece names only a longer code still gives
+    its later piece that names the code, with no vector and no question
+    word (``search._HOLDING`` reads past each document's first holder)."""
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "catalog.md",
+        ["NG-K8000-HY-PRO rated current 14 A", "Model NG-K8000-HY. In 11.6 A"],
+        codes=["NG-K8000-HY", "NG-K8000-HY-PRO"],
+    )
+    found = await search_mod.holding_pieces(
+        async_session, org, "NG-K8000-HY", "NG-K8000-HY?", None, 3
+    )
+    assert [h.piece.text for h in found] == ["Model NG-K8000-HY. In 11.6 A"]
