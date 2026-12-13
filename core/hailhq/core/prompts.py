@@ -226,7 +226,8 @@ address also allows outside senders and needs the confirmation shown there. \
 - A saved agent can call the business's own systems (HTTP tools), for \
 example to look up an order. An owner or admin opens Agents, opens the \
 agent, and under Actions and limits, HTTP tools, presses Add HTTP tool, fills \
-it in, presses Done, then Save. A new agent must be saved once first. After \
+it in and presses Save in that panel. A tool opens again with a click on it. \
+A new agent must be saved once first. After \
 the first save with tools, Hail shows the signing secret once; Make a new \
 signing secret replaces a lost one. The Hail API and CLI can set them too; a \
 connected assistant cannot, because their headers hold API keys.
