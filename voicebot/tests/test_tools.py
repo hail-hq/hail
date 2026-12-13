@@ -1271,3 +1271,75 @@ async def test_a_turn_the_hold_lets_through_waits_for_a_held_tool(monkeypatch):
     assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
     assert kept == [words]
     assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+
+
+async def test_a_slow_lookup_gets_the_line_and_stays_interruptible(monkeypatch):
+    """Only a tool that sends or changes something holds the caller off: a
+    caller can still change their mind during a slow lookup."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.1)
+        seen.append(tools_mod.still_working(session))
+        return "found"
+
+    lookup = _spec(
+        name="lookup", tier="read_only", execute=_slow(0.1, "found", reply, seen)
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(lookup, _tctx())({}, rc) == "found"
+    assert len(session.replies) == 1 and seen == [True]
+    probe = _spec(name="lookup", tier="read_only", execute=execute)
+    reply.num_steps = 2
+    assert await _make_handler(probe, _tctx())({}, ReplyRunContext(session, reply))
+    assert seen == [True, False]
+
+
+async def test_a_send_beside_a_slow_lookup_still_holds(monkeypatch):
+    """The lookup passed its quiet first; the send of the same step still
+    holds the caller off, and the reply is interruptible again after."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    lookup = _spec(name="lookup", tier="read_only", execute=_slow(0.05))
+    email = _spec(
+        name="send_email", tier="outbound_send", execute=_slow(0.2, "sent", reply, seen)
+    )
+    run = asyncio.ensure_future(
+        _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    await asyncio.sleep(0.03)
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    await run
+    assert seen == [False]
+    assert reply.allow_interruptions is True
+    assert not tools_mod.still_working(session)
+
+
+async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch):
+    from hailhq.voicebot.browser import BrowserAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = BrowserAgent(
+        call_id=uuid.uuid4(), messaging_api=None, capabilities={}, instructions="t"
+    )
+    agent._activity = SimpleNamespace(session=session)
+    kept: list = []
+    agent.keep_turn = kept.append
+    words = ChatMessage(role="user", content=["Did you send it?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert kept == [words]
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER

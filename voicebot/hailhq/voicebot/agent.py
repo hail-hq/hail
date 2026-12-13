@@ -174,15 +174,17 @@ from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import (
-    STILL_WORKING_ANSWER,
     SpeechTracker,
+    answer_while_working,
     build_agent_tools,
     drop_stale_tool_outcomes,
     every_call_tools,
     for_other_party,
-    may_answer_while_working,
     pop_tool_outcome,
     still_working,
+)
+from hailhq.voicebot.tools import (
+    keep_turn as keep_agent_turn,
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
@@ -424,35 +426,10 @@ class SpeechSanitizingAgent(Agent):
             self._answer_while_working(new_message)
 
     def _answer_while_working(self, new_message: Any) -> None:
-        """A tool the caller heard "I'm on it" about still runs. A full reply
-        now would run beside it without its result, and could send the same
-        text or email again: one short line with no tool call answers them.
-        The tool's answer comes next, and answers these words too. Always
-        raises StopResponse."""
-        self.keep_turn(new_message)
-        session = self._activity.session
-        # Not while the call ends or a handover contact is on the line.
-        if may_answer_while_working(session):
-            try:
-                session.generate_reply(
-                    instructions=STILL_WORKING_ANSWER, tool_choice="none"
-                )
-            except Exception as exc:
-                logger.warning("still-working answer not said (%s)", type(exc).__name__)
-        raise StopResponse()
+        answer_while_working(self, new_message)
 
     def keep_turn(self, message: Any) -> None:
-        """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
-        does not answer (``skip_reply`` in agent_activity.py): in the
-        agent's history, placed by time, and in the session's history and
-        transcript. Later replies answer it. Private in livekit-agents
-        1.8.10; test_ivr.py fails if it moves."""
-        if message is None or self._chat_ctx.get_by_id(message.id) is not None:
-            return
-        self._chat_ctx.insert(message)
-        # No activity once the session closed (a hang-up): nothing to report.
-        if self._activity is not None:
-            self._activity.session._conversation_item_added(message)
+        keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
