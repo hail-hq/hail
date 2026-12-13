@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
+- Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
 
 ## [0.57.0] (2026-12-13)
 
@@ -19,7 +20,6 @@ No database migration.
 ### Fixed
 
 - Texts: with no `from`, Hail picks a number that can text the recipient's country, and refuses the text, with the next step, when none of your numbers can, instead of sending one the carrier will refuse. Agent texts, replies and handover notices follow the same rule. A text the carrier refuses for its route has `failure_reason` and `failure_message`.
-- Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
 
 ## [0.56.0] (2026-12-12)
 
