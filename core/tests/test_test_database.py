@@ -13,14 +13,22 @@ from hailhq.core.testing.fixtures import _local_only
         "postgresql+psycopg://postgres@127.0.0.1:55432/hail_test",
         "postgresql+psycopg://postgres@[::1]:5432/hail_test",
         "postgresql+psycopg:///hail_test",
+        "postgresql+psycopg://postgres@LOCALHOST/hail_test",
+        "postgresql+psycopg:///hail_test?host=/tmp",
     ],
 )
 def test_a_local_database_is_used(url: str) -> None:
     assert _local_only(url) == url
 
 
-def test_a_remote_database_stops_the_run() -> None:
-    url = "postgresql+psycopg://app:secret@db.example.com:6543/postgres"
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+psycopg://app:secret@db.example.com:6543/postgres",
+        "postgresql+psycopg://app:secret@/postgres?host=db.example.com",
+    ],
+)
+def test_a_remote_database_stops_the_run(url: str) -> None:
     with pytest.raises(pytest.exit.Exception) as stopped:
         _local_only(url)
     assert "db.example.com" in str(stopped.value)

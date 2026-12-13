@@ -35,7 +35,14 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 def _local_only(url: str) -> str:
     """``url``, or a stopped test run when its host is not this machine."""
-    host = make_url(url).host or "localhost"
+    parsed = make_url(url)
+    # libpq also reads the host from a ``?host=`` query argument.
+    query_host = parsed.query.get("host")
+    if isinstance(query_host, tuple):
+        query_host = query_host[0] if query_host else None
+    host = (query_host or parsed.host or "localhost").lower()
+    if host.startswith("/"):
+        host = "localhost"  # a Unix socket directory is this machine
     if host not in _LOCAL_HOSTS:
         pytest.exit(
             f"DATABASE_URL points at {host!r}, not this machine: the tests drop "
