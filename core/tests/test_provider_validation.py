@@ -179,7 +179,9 @@ async def test_cartesia_proof_is_voice_not_found_only() -> None:
         )
 
     ok, _ = await validate_provider_key("tts", "cartesia", "k", {}, client=respond(404))
-    bad, _ = await validate_provider_key("tts", "cartesia", "k", {}, client=respond(400))
+    bad, _ = await validate_provider_key(
+        "tts", "cartesia", "k", {}, client=respond(400)
+    )
     assert (ok, bad) == ("valid", "invalid")
 
 
