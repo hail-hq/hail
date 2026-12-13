@@ -279,7 +279,9 @@ def tool_spec(tool: HttpTool, conv: Conversation) -> ToolSpec:
 
     return ToolSpec(
         name=tool.name,
-        description=tool.description,
+        # Some model APIs (Bedrock) refuse an empty description: the name is
+        # all the model has then.
+        description=tool.description.strip() or tool.name,
         parameters=tool.parameters,
         risk_tier="customer_api",
         is_available=_always,
