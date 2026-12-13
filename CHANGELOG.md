@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
+
 ### Fixed
 
 - Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
